@@ -3,7 +3,6 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"jijm/internal/git"
@@ -370,37 +369,40 @@ func observedWorkspaceFixture(t *testing.T) (*App, *chatState, string, string) {
 	return a, chat, repo, wt
 }
 
-func TestChatWorkspaceObservesAgentWorktreeAcrossEngines(t *testing.T) {
+// setHostObserved installs the link projection the host would push for
+// the chat: detection itself is hostcore's job (covered there), the UI
+// contract is snapshot observed -> crumbs/targets.
+func setHostObserved(t *testing.T, a *App, chat *chatState, repo, worktree string, rev uint64) {
+	t.Helper()
+	link := a.remoteChats[a.chatHostID(chat)]
+	if link == nil {
+		link = &remoteChatLink{app: a, chatID: chat.meta.ID}
+		if a.remoteChats == nil {
+			a.remoteChats = map[string]*remoteChatLink{}
+		}
+		a.remoteChats[a.chatHostID(chat)] = link
+	}
+	link.applyObserved(chat.meta.ID, repo, worktree, rev)
+}
+
+func TestChatWorkspaceShowsHostObservedWorktreeLocalAndRemote(t *testing.T) {
 	for _, tc := range []struct {
-		name, tool string
-		input      string
+		name   string
+		hostID string
 	}{
-		{"claude edit", "Edit", `{"file_path":"%WT%/main.go","old_string":"a","new_string":"b"}`},
-		{"pi write", "Write", `{"path":"%WT%/main.go","content":"x"}`},
-		{"codex fileChange", "Edit", `{"changes":[{"path":"%WT%/main.go","kind":"update"}]}`},
-		{"agy edit", "Edit", `{"Path":"%WT%/main.go","OldText":"a","NewText":"b"}`},
-		{"claude worktree create", "Bash", `{"command":"git worktree add .worktrees/feat -b feat"}`},
-		{"shell cd", "Bash", `{"command":"cd .worktrees/feat && gofmt -w main.go"}`},
-		{"pi python -c", "Bash", `{"command":"python3 -c \"from pathlib import Path; Path('.worktrees/feat/main.go').write_text('x')\""}`},
-		{"pi python heredoc", "Bash", `{"command":"cd .worktrees/feat && python3 - <<'PY'\nfrom pathlib import Path\nPath('main.go').write_text('x')\nPY"}`},
-		{"pi python chdir", "Bash", `{"command":"python3 - <<'PY'\nimport os\nos.chdir('.worktrees/feat')\nopen('main.go','w').write('x')\nPY"}`},
-		{"nested bash", "Bash", `{"command":"bash -lc \"cd .worktrees/feat && python3 -c 'print(1)'\""}`},
+		{"local host", ""},
+		{"remote host", "remote-host-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, chat, repo, wt := observedWorkspaceFixture(t)
-			input := filepath.ToSlash(tc.input)
-			input = filepath.ToSlash(strings.ReplaceAll(input, "%WT%", wt))
-			chat.items = []ChatItem{{ID: "tool:1", Kind: ChatTool, ToolName: tc.tool, ToolInput: []byte(input)}}
+			chat.meta.HostID = tc.hostID
+			setHostObserved(t, a, chat, repo, wt, 1)
 			repoLabel, wtLabel := a.chatWorkspaceCrumbs()
 			if repoLabel != "jijm" || wtLabel != "feat" {
 				t.Fatalf("crumbs = %q / %q, want jijm / feat", repoLabel, wtLabel)
 			}
-			target, ok := a.gitTarget()
-			if !ok || target.cwd != wt || target.runID != "project:p1" {
-				t.Fatalf("git target = %+v ok=%v, want cwd %q", target, ok, wt)
-			}
-			if !a.gitReadsActive() {
-				t.Fatal("observed worktree should be an active Git consumer")
+			if _, effWT := a.chatEffectiveWorkspace(chat); effWT != wt {
+				t.Fatalf("effective worktree = %q, want %q", effWT, wt)
 			}
 			if repo == "" {
 				t.Fatal("missing repo")
@@ -411,34 +413,32 @@ func TestChatWorkspaceObservesAgentWorktreeAcrossEngines(t *testing.T) {
 
 func TestChatWorkspaceObservedWorktreeFollowsNewestWriteAndManualPick(t *testing.T) {
 	a, chat, repo, wt := observedWorkspaceFixture(t)
-	chat.items = []ChatItem{
-		{ID: "tool:1", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"` + filepath.ToSlash(filepath.Join(wt, "main.go")) + `"}`)},
-	}
+	setHostObserved(t, a, chat, repo, wt, 1)
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
 		t.Fatalf("newest worktree edit = %q, want feat", wtLabel)
 	}
 
-	// A newer edit back in the main checkout returns the display there.
-	chat.items = append(chat.items, ChatItem{ID: "tool:2", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"` + filepath.ToSlash(filepath.Join(repo, "main.go")) + `"}`)})
+	// A newer observed move back to the main checkout returns there.
+	setHostObserved(t, a, chat, repo, "", 2)
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "" {
-		t.Fatalf("edit in main checkout still showed worktree %q", wtLabel)
+		t.Fatalf("observed main checkout still showed worktree %q", wtLabel)
 	}
 
-	// Editing the worktree again switches back, and a newer plain shell
-	// command that names no worktree does not clear it.
-	chat.items = append(chat.items, ChatItem{ID: "tool:3", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"` + filepath.ToSlash(filepath.Join(wt, "main.go")) + `"}`)})
+	// Moving into the worktree again switches back; a stale (lower-rev)
+	// projection never overwrites the newer one.
+	setHostObserved(t, a, chat, repo, wt, 3)
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
 		t.Fatalf("latest worktree edit = %q, want feat", wtLabel)
 	}
-	chat.items = append(chat.items, ChatItem{ID: "tool:3b", Kind: ChatTool, ToolName: "Bash", ToolInput: []byte(`{"command":"go test ./..."}`)})
+	setHostObserved(t, a, chat, repo, "", 2)
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
-		t.Fatalf("plain shell command cleared worktree: %q", wtLabel)
+		t.Fatalf("stale observed projection overwrote %q", wtLabel)
 	}
 	a.setActiveChatWorkspace(repo, "")
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "" {
 		t.Fatalf("manual main workspace pick was overridden by stale observation %q", wtLabel)
 	}
-	chat.items = append(chat.items, ChatItem{ID: "tool:4", Kind: ChatTool, ToolName: "Edit", ToolInput: []byte(`{"file_path":"` + filepath.ToSlash(filepath.Join(wt, "other.go")) + `"}`)})
+	setHostObserved(t, a, chat, repo, wt, 4)
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
 		t.Fatalf("newer worktree edit after manual pick = %q, want feat", wtLabel)
 	}

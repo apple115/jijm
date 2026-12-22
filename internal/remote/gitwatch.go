@@ -14,6 +14,7 @@ import (
 type gitChangedEvent struct {
 	ProjectID string `json:"project_id"`
 	Repo      string `json:"repo,omitempty"`
+	Tree      string `json:"tree,omitempty"`
 	Refs      bool   `json:"refs,omitempty"`
 	Rescan    bool   `json:"rescan,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -123,6 +124,7 @@ func (c *conn) serveGitWatch(req request) {
 			c.pushEvent("git.changed", gitChangedEvent{
 				ProjectID: params.ProjectID,
 				Repo:      params.Repo,
+				Tree:      change.Tree,
 				Refs:      change.Refs,
 				Rescan:    change.Rescan,
 				Error:     change.Error,

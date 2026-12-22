@@ -191,6 +191,9 @@ type Host interface {
 // metadata (commits, refs, index...) changes; Error stops the watch and tells
 // the client why, so it can fall back to manual refresh or retry later.
 type GitChange struct {
+	// Tree is the absolute checkout tree that changed, when the batch
+	// touched exactly one watched tree (empty for refs/metadata batches).
+	Tree   string
 	Refs   bool
 	Rescan bool
 	Error  string

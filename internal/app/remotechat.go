@@ -1020,27 +1020,35 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	switch ev.Name {
 	case "chat":
 		var payload struct {
-			ChatID    string            `json:"chat_id"`
-			Version   uint64            `json:"version"`
-			Items     []remote.ChatItem `json:"items"`
-			Truncated bool              `json:"truncated"`
+			ChatID           string            `json:"chat_id"`
+			Version          uint64            `json:"version"`
+			Items            []remote.ChatItem `json:"items"`
+			Truncated        bool              `json:"truncated"`
+			ObservedRepo     string            `json:"observed_repo"`
+			ObservedWorktree string            `json:"observed_worktree"`
+			ObservedRev      uint64            `json:"observed_rev"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
 			return
 		}
+		l.applyObserved(payload.ChatID, payload.ObservedRepo, payload.ObservedWorktree, payload.ObservedRev)
 		l.applyChatData(payload.ChatID, payload.Version, payload.Items, payload.Truncated)
 	case "chat.delta":
 		var payload struct {
-			ChatID      string            `json:"chat_id"`
-			BaseVersion uint64            `json:"base_version"`
-			Version     uint64            `json:"version"`
-			Upsert      []remote.ChatItem `json:"upsert"`
-			Remove      []string          `json:"remove"`
-			Reset       bool              `json:"reset"`
+			ChatID           string            `json:"chat_id"`
+			BaseVersion      uint64            `json:"base_version"`
+			Version          uint64            `json:"version"`
+			Upsert           []remote.ChatItem `json:"upsert"`
+			Remove           []string          `json:"remove"`
+			Reset            bool              `json:"reset"`
+			ObservedRepo     string            `json:"observed_repo"`
+			ObservedWorktree string            `json:"observed_worktree"`
+			ObservedRev      uint64            `json:"observed_rev"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
 			return
 		}
+		l.applyObserved(payload.ChatID, payload.ObservedRepo, payload.ObservedWorktree, payload.ObservedRev)
 		l.applyChatDeltaData(payload.ChatID, payload.BaseVersion, payload.Version, payload.Upsert, payload.Remove, payload.Reset)
 	case "chats":
 		var payload struct {
@@ -1579,6 +1587,20 @@ func (l *remoteChatLink) dispatchEvent(ev remote.Event) {
 // while dropping ephemeral stream rows it no longer names. An event for a
 // chat this link is not watching is ignored: a link never shows or applies
 // another chat's projection.
+// applyObserved stores the host-decided checkout this chat's agent most
+// recently wrote in. It rides the same chat/chat.delta projections as the
+// items, ahead of the version fence, so a delta carrying only an observed
+// move still lands; a stale rev never overwrites a newer one.
+func (l *remoteChatLink) applyObserved(chatID, repo, worktree string, rev uint64) {
+	if l == nil || chatID == "" || chatID != l.chatID {
+		return
+	}
+	if rev < l.snapshot.ObservedRev {
+		return
+	}
+	l.snapshot.ObservedRepo, l.snapshot.ObservedWorktree, l.snapshot.ObservedRev = repo, worktree, rev
+}
+
 func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []remote.ChatItem, truncated bool) {
 	if l == nil || chatID == "" || chatID != l.chatID {
 		return
@@ -1589,7 +1611,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	live := l.hasVersion && l.State() == remoteChatOnline
 	l.version, l.hasVersion = version, true
 	l.projectedChatID = chatID
-	l.snapshot = remote.ChatSnapshot{Version: version, Items: items, Truncated: truncated}
+	l.snapshot = remote.ChatSnapshot{Version: version, Items: items, Truncated: truncated, ObservedRepo: l.snapshot.ObservedRepo, ObservedWorktree: l.snapshot.ObservedWorktree, ObservedRev: l.snapshot.ObservedRev}
 	l.app.hydrateChatRows(l.app.chatByID(chatID))
 	incoming := make(map[string]bool, len(items))
 	for _, item := range items {
@@ -1831,9 +1853,12 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 		base = resumeSnapshotBase(c)
 	}
 	l.snapshot = remote.ChatSnapshot{
-		Version:   version,
-		Items:     mergeChatDeltaItems(base, upsert, remove),
-		Truncated: l.snapshot.Truncated,
+		Version:          version,
+		Items:            mergeChatDeltaItems(base, upsert, remove),
+		Truncated:        l.snapshot.Truncated,
+		ObservedRepo:     l.snapshot.ObservedRepo,
+		ObservedWorktree: l.snapshot.ObservedWorktree,
+		ObservedRev:      l.snapshot.ObservedRev,
 	}
 
 	if c == nil {

@@ -314,6 +314,14 @@ type ChatSnapshot struct {
 	Version   uint64     `json:"version"`
 	Items     []ChatItem `json:"items"`
 	Truncated bool       `json:"truncated"`
+	// ObservedRepo/ObservedWorktree name the checkout this chat's agent
+	// most recently wrote in, as decided by the host that owns the files
+	// (empty repo means none observed yet). ObservedRev increases every
+	// time the pair changes, so a client can tell a manual override from
+	// a fresh agent move. Additive: older hosts omit them.
+	ObservedRepo     string `json:"observed_repo,omitempty"`
+	ObservedWorktree string `json:"observed_worktree,omitempty"`
+	ObservedRev      uint64 `json:"observed_rev,omitempty"`
 }
 
 // ChatItem is one transcript row.
@@ -1238,10 +1246,13 @@ type projectsEvent struct {
 }
 
 type chatEvent struct {
-	ChatID    string     `json:"chat_id"`
-	Version   uint64     `json:"version"`
-	Items     []ChatItem `json:"items"`
-	Truncated bool       `json:"truncated"`
+	ChatID           string     `json:"chat_id"`
+	Version          uint64     `json:"version"`
+	Items            []ChatItem `json:"items"`
+	Truncated        bool       `json:"truncated"`
+	ObservedRepo     string     `json:"observed_repo,omitempty"`
+	ObservedWorktree string     `json:"observed_worktree,omitempty"`
+	ObservedRev      uint64     `json:"observed_rev,omitempty"`
 }
 
 // chatSettingsEvent is pushed whenever the open chat's settings differ from
@@ -1365,12 +1376,15 @@ func ChatActivityEmpty(v ChatAgentStatus) bool { return len(v.Activities) == 0 }
 // says the client must replace the whole thread with Upsert. BaseVersion is
 // the version the client is expected to hold.
 type chatDeltaEvent struct {
-	ChatID      string     `json:"chat_id"`
-	BaseVersion uint64     `json:"base_version"`
-	Version     uint64     `json:"version"`
-	Upsert      []ChatItem `json:"upsert"`
-	Remove      []string   `json:"remove,omitempty"`
-	Reset       bool       `json:"reset,omitempty"`
+	ChatID           string     `json:"chat_id"`
+	BaseVersion      uint64     `json:"base_version"`
+	Version          uint64     `json:"version"`
+	Upsert           []ChatItem `json:"upsert"`
+	Remove           []string   `json:"remove,omitempty"`
+	Reset            bool       `json:"reset,omitempty"`
+	ObservedRepo     string     `json:"observed_repo,omitempty"`
+	ObservedWorktree string     `json:"observed_worktree,omitempty"`
+	ObservedRev      uint64     `json:"observed_rev,omitempty"`
 }
 
 type terminalEvent struct {

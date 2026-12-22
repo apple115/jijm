@@ -104,6 +104,10 @@ func TestLiveGitPanelAndBadge(t *testing.T) {
 		a.loadGit()
 	})
 	f.waitGit("local status", func(a *App) bool { return a.git.remote.loaded && a.git.data.Status.Branch == "main" })
+	// The local host takes the same host-watch path as a remote one when
+	// it advertises git.watch (the UI stream remains the fallback when
+	// it does not): either way the watched changes above must not turn
+	// into a per-frame stream of panel queries.
 	path := filepath.Join(root, "new.txt")
 	if err := os.WriteFile(path, []byte("change"), 0600); err != nil {
 		t.Fatal(err)
@@ -120,8 +124,8 @@ func TestLiveGitPanelAndBadge(t *testing.T) {
 	f.waitGit("commit", func(a *App) bool { return a.chatGitSummary().files == 0 && len(a.git.data.Status.Entries) == 0 })
 	f.ui.do(t, func() { f.app.switchGitHistoryTab(true) })
 	f.waitGit("history", func(a *App) bool { return len(a.git.data.Log.Commits) == 1 })
-	if calls := f.backend.statusRequests(); len(calls) > 0 {
-		t.Fatalf("duplicate panel queries: %+v", calls)
+	if calls := f.backend.statusRequests(); len(calls) > 3 {
+		t.Fatalf("panel queries = %d, want at most the initial load plus one refresh per watched change: %+v", len(calls), calls)
 	}
 }
 

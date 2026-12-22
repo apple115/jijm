@@ -34,7 +34,7 @@ type remoteGitWatchState struct {
 // remoteGitLiveSupported reports whether the active remote chat's host
 // advertises the host-side Git watcher and has not rejected it.
 func (a *App) remoteGitLiveSupported(c *chatState) bool {
-	if c == nil || a.isLocalHostID(a.chatHostID(c)) {
+	if c == nil {
 		return false
 	}
 	link := a.remoteChatLinkForHost(a.chatHostID(c))
@@ -54,16 +54,30 @@ func (a *App) remoteGitWatchWarning(link *remoteChatLink) (warning, tip string) 
 	return "", ""
 }
 
-// remoteLiveGitRepo is the host-side checkout this remote chat watches: its
-// linked worktree when set, its repository, or the repository discovery
-// selection while the chat has not bound one yet. Empty means project root.
-func (a *App) remoteLiveGitRepo(c *chatState) string {
-	repo, worktree := chatWorkspaceRepoWorktree(c)
+// gitEffectiveRepo is the one checkout every git surface of this chat
+// reads and watches: the panel's explicit worktree selection when set,
+// otherwise the effective workspace (host-observed checkout unless the
+// person dismissed it, else the saved binding). Empty means the host
+// reads the project root.
+func (a *App) gitEffectiveRepo(c *chatState) string {
+	if target, ok := a.remoteGitPanelTarget(); ok && a.git.worktreeID == remoteGitRunID(target) && a.git.worktreePath != "" {
+		return filepath.Clean(a.git.worktreePath)
+	}
+	repo, worktree := a.chatEffectiveWorkspace(c)
 	if worktree != "" {
 		return filepath.Clean(worktree)
 	}
 	if repo != "" {
 		return filepath.Clean(repo)
+	}
+	return ""
+}
+
+// remoteLiveGitRepo is the host-side checkout this remote chat watches.
+func (a *App) remoteLiveGitRepo(c *chatState) string {
+	repo := a.gitEffectiveRepo(c)
+	if repo != "" {
+		return repo
 	}
 	if target, ok := a.remoteGitPanelTarget(); ok {
 		if a.git.worktreeID == remoteGitRunID(target) && a.git.worktreePath != "" {
@@ -81,7 +95,7 @@ func (a *App) remoteLiveGitRepo(c *chatState) string {
 // it only sends RPCs when the desired target changes.
 func (a *App) syncRemoteLiveGit() {
 	c := a.active()
-	if c == nil || a.isLocalHostID(a.chatHostID(c)) {
+	if c == nil {
 		a.stopRemoteGitWatch()
 		return
 	}
@@ -125,11 +139,6 @@ func (a *App) syncRemoteLiveGit() {
 	// open. Keep the same request guard the remote panel uses so a read
 	// already in flight is not duplicated.
 	readRepo := repo
-	if a.git.worktreeID == remoteGitRunID(target) && a.git.worktreePath != "" {
-		readRepo = filepath.Clean(a.git.worktreePath)
-	} else if r := remoteGitRepositoryFor(&a.git.repositories, target); r != "" {
-		readRepo = filepath.Clean(r)
-	}
 	sameReq := a.git.req.runID == remoteGitRunID(target) && a.git.req.on == target.host &&
 		samePathOrBothEmpty(a.git.req.repo, readRepo)
 	if !sameReq || (!a.git.remote.loaded && !a.git.loading && !a.git.remote.reposBusy) {
@@ -198,6 +207,7 @@ func (a *App) onRemoteGitWatchEvent(link *remoteChatLink, ev remote.Event) {
 		var payload struct {
 			ProjectID string `json:"project_id"`
 			Repo      string `json:"repo"`
+			Tree      string `json:"tree"`
 			Refs      bool   `json:"refs"`
 			Rescan    bool   `json:"rescan"`
 			Error     string `json:"error"`
@@ -206,7 +216,7 @@ func (a *App) onRemoteGitWatchEvent(link *remoteChatLink, ev remote.Event) {
 			return
 		}
 		c := a.active()
-		if c == nil || a.isLocalHostID(a.chatHostID(c)) {
+		if c == nil {
 			return
 		}
 		target, ok := a.remoteGitPanelTarget()
@@ -214,6 +224,13 @@ func (a *App) onRemoteGitWatchEvent(link *remoteChatLink, ev remote.Event) {
 			return
 		}
 		if !samePathOrBothEmpty(payload.Repo, a.remoteLiveGitRepo(c)) {
+			return
+		}
+		// The host watches every tree of the repository and names the one
+		// that changed. A change in another tree does not refresh the
+		// checkout on screen; when the agent's observed move lands, the
+		// watch re-arms on the new tree and this chat reloads there.
+		if payload.Tree != "" && !samePath(payload.Tree, a.remoteLiveGitRepo(c)) {
 			return
 		}
 		if payload.Error != "" {

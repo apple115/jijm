@@ -19,6 +19,11 @@ import (
 // changed (a commit, checkout, rebase, index write...); Path is the single
 // worktree-relative path when the batch touched exactly one ordinary file.
 type Change struct {
+	// Tree is the absolute checkout tree the batch changed in, when every
+	// changed path belonged to one watched tree. Empty for Git-metadata
+	// (refs) batches and batches spanning trees; consumers reload the
+	// checkout they currently show in those cases.
+	Tree   string
 	Refs   bool
 	Rescan bool
 	Path   string
@@ -126,16 +131,43 @@ func Watch(ctx context.Context, cwd string, publish func(Change)) (func(), error
 // Resolve. Hosts use it after validating the repository before claiming the
 // platform watcher is available.
 func WatchRoots(ctx context.Context, roots Roots, publish func(Change)) (func(), error) {
+	return WatchMany(ctx, []Roots{roots}, publish)
+}
+
+// WatchMany is WatchRoots over several checkouts of one repository (its
+// main tree and every linked worktree). All entries share the common Git
+// directory; each batch reports the single tree it touched, if any.
+func WatchMany(ctx context.Context, rootsList []Roots, publish func(Change)) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if len(rootsList) == 0 {
+		return nil, errors.New("gitwatch: no roots")
+	}
+	roots := rootsList[0]
+	classify := func(path string) (bool, bool, string) {
+		for _, entry := range rootsList {
+			changed, meta := entry.classify(path)
+			if !changed {
+				continue
+			}
+			tree := ""
+			if within(entry.Tree, path) && !within(entry.Dir, path) && !within(entry.Common, path) {
+				tree = entry.Tree
+			}
+			return changed, meta, tree
+		}
+		return false, false, ""
+	}
 	type batch struct {
 		first, last  time.Time
 		refs, rescan bool
 		changedPath  string
+		changedTree  string
+		treeMixed    bool
 		err          error
 	}
 	var mu sync.Mutex
@@ -152,22 +184,43 @@ func WatchRoots(ctx context.Context, roots Roots, publish func(Change)) (func(),
 			}
 		})
 	}
-	stopWatch, err := platform.WatchPaths(roots.watchPaths(), func(names []string, rescan bool, err error) {
+	var watchPaths []string
+	seenPath := map[string]bool{}
+	for _, entry := range rootsList {
+		for _, path := range entry.watchPaths() {
+			if !seenPath[path] {
+				seenPath[path] = true
+				watchPaths = append(watchPaths, path)
+			}
+		}
+	}
+	stopWatch, err := platform.WatchPaths(watchPaths, func(names []string, rescan bool, err error) {
 		dirty, refs := rescan || err != nil, rescan
-		var single string
+		var single, cbTree string
+		cbMixed := false
 		for _, path := range names {
-			changed, meta := roots.classify(path)
+			changed, meta, tree := classify(path)
 			if !changed {
 				continue
 			}
-			if !dirty && !meta && !within(roots.Dir, path) && !within(roots.Common, path) {
+			if !dirty && !meta && tree != "" {
 				single = path
 			}
 			if path != single {
 				single = ""
 			}
+			if !cbMixed {
+				if cbTree == "" && !dirty {
+					cbTree = tree
+				} else if cbTree != tree {
+					cbMixed = true
+				}
+			}
 			dirty = true
 			refs = refs || meta
+		}
+		if cbMixed {
+			cbTree = ""
 		}
 		if !dirty {
 			return
@@ -178,8 +231,15 @@ func WatchRoots(ctx context.Context, roots Roots, publish func(Change)) (func(),
 		if pending.first.IsZero() {
 			pending.first = pending.last
 			pending.changedPath = single
-		} else if pending.changedPath != single {
-			pending.changedPath = ""
+			pending.changedTree = cbTree
+			pending.treeMixed = cbMixed
+		} else {
+			if pending.changedPath != single {
+				pending.changedPath = ""
+			}
+			if pending.treeMixed || cbMixed || pending.changedTree != cbTree {
+				pending.changedTree, pending.treeMixed = "", true
+			}
 		}
 		pending.refs = pending.refs || refs
 		pending.rescan = pending.rescan || rescan
@@ -228,9 +288,14 @@ func WatchRoots(ctx context.Context, roots Roots, publish func(Change)) (func(),
 					publish(Change{Err: b.err, Rescan: true, At: time.Now()})
 					return
 				}
-				path := strings.TrimPrefix(b.changedPath, roots.Tree+"/")
+				path := b.changedPath
+				if b.changedTree != "" {
+					path = strings.TrimPrefix(path, b.changedTree+"/")
+				} else {
+					path = strings.TrimPrefix(path, roots.Tree+"/")
+				}
 				publish(Change{
-					Refs: b.refs, Rescan: b.rescan, Path: path, At: b.last,
+					Tree: b.changedTree, Refs: b.refs, Rescan: b.rescan, Path: path, At: b.last,
 				})
 			}
 		}

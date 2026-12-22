@@ -51,15 +51,22 @@ type SessionConfig struct {
 type chatSession = engine.Turn
 
 type runtimeSession struct {
-	meta           core.Chat
-	items          []core.ChatItem
-	streamItems    []core.ChatItem
-	rev            uint64
-	summaryOK      bool
-	preview        string
-	assistantTurns int
-	lastExecError  string
-	docIDs         map[string]string
+	meta        core.Chat
+	items       []core.ChatItem
+	streamItems []core.ChatItem
+	rev         uint64
+	// observedRepo/observedWorktree is the checkout the agent most
+	// recently wrote in (see workspace_observed.go); observedRev bumps
+	// on every change and observedScanRev indexes the last tool scan.
+	observedRepo     string
+	observedWorktree string
+	observedRev      uint64
+	observedScanRev  uint64
+	summaryOK        bool
+	preview          string
+	assistantTurns   int
+	lastExecError    string
+	docIDs           map[string]string
 	// toolDocIDs maps a live engine tool-call id to its persisted document
 	// item id. loadItems replaces runtime item IDs with "doc:<id>", so
 	// completion and change attribution must follow the stable DocID.
@@ -623,8 +630,10 @@ func (r *ChatRuntime) CaptureChat(chatID string) (remote.ChatSnapshot, func([]re
 			items = core.InsertTurnOrderedItem(items, s)
 		}
 	}
+	r.scanObservedCheckout(c, items)
 	origin := func() core.ChatFileOrigin { return r.fileOrigin(c.meta) }
 	snapshot, resolve := CaptureChat(c.rev, items, origin)
+	snapshot.ObservedRepo, snapshot.ObservedWorktree, snapshot.ObservedRev = c.observedRepo, c.observedWorktree, c.observedRev
 	if len(c.pending) > 0 {
 		// Direct sends already have a transcript row but do not use the
 		// document executor. Project their queue state from the live queue.

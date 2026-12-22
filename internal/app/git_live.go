@@ -35,10 +35,14 @@ type liveGitState struct {
 // from the transport before touching a project path on this machine.
 func (a *App) liveGitTarget() (string, bool) {
 	c := a.active()
+	// Every chat runs on a host (the embedded local one included) and
+	// the host watch + host Git reads are the one live path. The local
+	// stream below is only the fallback for a chat whose host has no
+	// link yet or predates git.watch.
+	if a.remoteGitLiveSupported(c) {
+		return "", false
+	}
 	if !a.isLocalHostID(a.chatHostID(c)) {
-		if a.remoteGitLiveSupported(c) {
-			return "", false
-		}
 		return "", true
 	}
 	p, ok := a.selectedProject()

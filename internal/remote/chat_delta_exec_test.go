@@ -86,3 +86,28 @@ func TestBuildChatDeltaSkipsUnchangedRows(t *testing.T) {
 		t.Fatalf("unchanged rows must not be resent: %+v", delta)
 	}
 }
+
+// TestBuildChatDeltaCarriesObservedCheckout pins the observed-workspace
+// projection: a delta in which only the host-decided checkout moved must
+// still carry the new pair and revision, or clients keep showing the
+// main checkout after the agent moved into a linked worktree.
+func TestBuildChatDeltaCarriesObservedCheckout(t *testing.T) {
+	prev := deviceChatSeen{
+		version:          4,
+		items:            []ChatItem{{ID: "row-1", Kind: "assistant", Text: "done"}},
+		observedRepo:     "/repo",
+		observedWorktree: "",
+		observedRev:      1,
+	}
+	chat := ChatSnapshot{
+		Version:          5,
+		Items:            []ChatItem{{ID: "row-1", Kind: "assistant", Text: "done"}},
+		ObservedRepo:     "/repo",
+		ObservedWorktree: "/repo/.worktrees/feat",
+		ObservedRev:      2,
+	}
+	delta := buildChatDelta("chat-1", prev, chat)
+	if delta.ObservedRepo != "/repo" || delta.ObservedWorktree != "/repo/.worktrees/feat" || delta.ObservedRev != 2 {
+		t.Fatalf("delta observed = (%q, %q, %d), want the feat worktree at rev 2", delta.ObservedRepo, delta.ObservedWorktree, delta.ObservedRev)
+	}
+}

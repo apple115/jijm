@@ -41,11 +41,28 @@ func (h *LocalHost) WatchGit(ctx context.Context, project ProjectRef, repo strin
 		}
 		return nil, fmt.Errorf("%w: %v", ErrGitRepoInvalid, err)
 	}
-	stop, err := gitwatch.WatchRoots(ctx, roots, func(change gitwatch.Change) {
+	// Watch every checkout of this repository, not only the resolved
+	// one: an agent moving into a linked worktree must be covered from
+	// the first edit there. Worktree listing is best effort -- on any
+	// failure the single resolved tree is watched exactly as before.
+	rootsList := []gitwatch.Roots{roots}
+	if res, werr := h.Git().Worktrees(ctx, project, repo); werr == nil && res.Error == "" {
+		seenTree := map[string]bool{roots.Tree: true}
+		for _, wt := range res.Worktrees {
+			if wt.Path == "" || wt.Bare || seenTree[wt.Path] {
+				continue
+			}
+			seenTree[wt.Path] = true
+			if other, rerr := gitwatch.Resolve(ctx, wt.Path); rerr == nil {
+				rootsList = append(rootsList, other)
+			}
+		}
+	}
+	stop, err := gitwatch.WatchMany(ctx, rootsList, func(change gitwatch.Change) {
 		if onChange == nil {
 			return
 		}
-		out := GitChange{Refs: change.Refs, Rescan: change.Rescan}
+		out := GitChange{Tree: change.Tree, Refs: change.Refs, Rescan: change.Rescan}
 		if change.Err != nil {
 			out.Error = change.Err.Error()
 		}

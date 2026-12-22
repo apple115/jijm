@@ -132,10 +132,11 @@ func (a *App) loadRemoteGit() {
 	}
 
 	repo := remoteGitRepositoryFor(&a.git.repositories, target)
-	if a.git.worktreePath != "" && a.git.worktreeID == remoteGitRunID(target) {
-		// The worktree selector names another checkout of the same host
-		// repository; its absolute path is the read target.
-		repo = a.git.worktreePath
+	if eff := a.gitEffectiveRepo(a.active()); eff != "" {
+		// The effective workspace (host-observed checkout, else the saved
+		// binding) is the read target; the worktree selector above it in
+		// gitEffectiveRepo still wins when the person picked one.
+		repo = eff
 	}
 	cwd := a.git.repositories.base.cwd
 	if repo != "" {

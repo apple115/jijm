@@ -784,6 +784,7 @@ func (r *ChatRuntime) applyMonitoredChanges(root string, changes []workspaceChan
 		if docID := c.items[idx].DocID; docID != "" && r.cfg.Docs != nil {
 			r.persistFields(c, docID, map[string]any{"files": localstore.ChatFilesFieldValue(c.items[idx].Files)})
 		}
+		r.noteObservedPath(c, root, ch.abs)
 		c.rev++
 		r.changed()
 	}

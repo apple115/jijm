@@ -1040,13 +1040,16 @@ type seenKey struct {
 // and ackSeen separates a device that has never acked (an older client, whose
 // send watermark remains the resume rule) from one whose ack is simply behind.
 type deviceChatSeen struct {
-	version   uint64
-	acked     uint64
-	ackSeen   bool
-	items     []ChatItem
-	truncated bool
-	delta     bool
-	touched   uint64
+	version          uint64
+	acked            uint64
+	ackSeen          bool
+	items            []ChatItem
+	truncated        bool
+	delta            bool
+	touched          uint64
+	observedRepo     string
+	observedWorktree string
+	observedRev      uint64
 }
 
 // New creates a server. Nothing is bound until Start.
@@ -3084,6 +3087,8 @@ func (s *Server) pushChatOpen(c *conn, chatID string, chat ChatSnapshot, haveVer
 	c.pushEvent("chat", chatEvent{
 		ChatID: chatID, Version: chat.Version,
 		Items: nonNilItems(chat.Items), Truncated: chat.Truncated,
+		ObservedRepo: chat.ObservedRepo, ObservedWorktree: chat.ObservedWorktree,
+		ObservedRev: chat.ObservedRev,
 	})
 	s.rememberChat(deviceID, chatID, chat, capable)
 }
@@ -3102,6 +3107,8 @@ func (s *Server) pushChatUpdate(c *conn, chatID string, chat ChatSnapshot) {
 	c.pushEvent("chat", chatEvent{
 		ChatID: chatID, Version: chat.Version,
 		Items: nonNilItems(chat.Items), Truncated: chat.Truncated,
+		ObservedRepo: chat.ObservedRepo, ObservedWorktree: chat.ObservedWorktree,
+		ObservedRev: chat.ObservedRev,
 	})
 	// The false capability is merged with the stored one, so a device that
 	// already proved it understands deltas stays eligible.
@@ -3128,10 +3135,13 @@ func (s *Server) pushChatDelta(c *conn, chatID string, prev deviceChatSeen, chat
 // they drop out of any snapshot they must be removed.
 func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatDeltaEvent {
 	delta := chatDeltaEvent{
-		ChatID:      chatID,
-		BaseVersion: prev.version,
-		Version:     chat.Version,
-		Upsert:      []ChatItem{},
+		ChatID:           chatID,
+		BaseVersion:      prev.version,
+		Version:          chat.Version,
+		Upsert:           []ChatItem{},
+		ObservedRepo:     chat.ObservedRepo,
+		ObservedWorktree: chat.ObservedWorktree,
+		ObservedRev:      chat.ObservedRev,
 	}
 	prevByID := make(map[string]ChatItem, len(prev.items))
 	for _, item := range prev.items {
@@ -3288,13 +3298,16 @@ func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta 
 	delta = delta || old.delta
 	s.seenSeq++
 	s.seen[key] = deviceChatSeen{
-		version:   chat.Version,
-		acked:     old.acked,
-		ackSeen:   old.ackSeen,
-		items:     items,
-		truncated: chat.Truncated,
-		delta:     delta,
-		touched:   s.seenSeq,
+		version:          chat.Version,
+		acked:            old.acked,
+		ackSeen:          old.ackSeen,
+		items:            items,
+		truncated:        chat.Truncated,
+		delta:            delta,
+		touched:          s.seenSeq,
+		observedRepo:     chat.ObservedRepo,
+		observedWorktree: chat.ObservedWorktree,
+		observedRev:      chat.ObservedRev,
 	}
 }
 
