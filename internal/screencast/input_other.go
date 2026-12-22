@@ -1,8 +1,11 @@
-//go:build !darwin
+//go:build !darwin || ios
 
 package screencast
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 func CanControl() bool                { return false }
 func NewController(uint32) Controller { return nil }
@@ -13,6 +16,6 @@ func FrontmostWindow() (Window, error) {
 	return Window{}, errors.New("window list is unavailable")
 }
 
-func Applications() ([]App, error) {
+func Applications(context.Context) ([]App, error) {
 	return nil, errors.New("application list is unavailable")
 }

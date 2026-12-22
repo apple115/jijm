@@ -6,11 +6,24 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 )
+
+var appDataDir atomic.Value
+
+// SetAppDataDir overrides the default platform configuration root (used on
+// mobile sandboxes where os.UserConfigDir does not point at the writable
+// Application Support directory).
+func SetAppDataDir(dir string) {
+	appDataDir.Store(strings.TrimSpace(dir))
+}
 
 func SettingsPath() string {
 	if p := os.Getenv("JIJM_SETTINGS"); p != "" {
 		return p
+	}
+	if v, ok := appDataDir.Load().(string); ok && v != "" {
+		return filepath.Join(v, "settings.json")
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -80,10 +93,14 @@ func workflowDirForDocs(dir string) (string, error) {
 }
 
 func LocalDocsHostKind() string {
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		return "macos"
+	case "ios":
+		return "ios"
+	default:
+		return "linux"
 	}
-	return "linux"
 }
 
 func LocalHostname() string {
