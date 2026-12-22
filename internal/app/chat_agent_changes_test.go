@@ -134,6 +134,42 @@ func TestAgentChangesPanelAggregation(t *testing.T) {
 	}
 }
 
+func TestAgentChangeSummaryTracksSnapshotChanges(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: t.TempDir()}}
+	a.projectsLoaded = true
+	chat := newChatState("work", "p1")
+	chat.items = []ChatItem{{
+		ID: "t1", Kind: ChatTool, ToolName: "Bash", ToolDone: true, ToolOK: true,
+		Files: []chatFileRef{{
+			Path: "main.go", Tool: true, Counted: true, Patch: "--- a/main.go\n+++ b/main.go\n",
+			BeforeSnapshot: "b1", AfterSnapshot: "a1",
+			BeforeText: "one\n", AfterText: "two\nthree\n",
+		}},
+	}}
+	a.chats = []*chatState{chat}
+	a.loadActiveMirror(chat)
+
+	sum := a.agentChangeSummary()
+	if sum.files != 1 || sum.added != 2 || sum.deleted != 1 {
+		t.Fatalf("summary = %+v, want 1 file +2 −1", sum)
+	}
+	if again := a.agentChangeSummary(); again != sum {
+		t.Fatalf("repeat summary = %+v, want %+v", again, sum)
+	}
+
+	// A newer snapshot of the same file must not reuse the cached counts.
+	chat.items[0].Files[0] = chatFileRef{
+		Path: "main.go", Tool: true, Counted: true, Patch: "--- a/main.go\n+++ b/main.go\n",
+		BeforeSnapshot: "b2", AfterSnapshot: "a2",
+		BeforeText: "one\ntwo\nthree\n", AfterText: "one\ntwo\nthree\nfour\n",
+	}
+	sum = a.agentChangeSummary()
+	if sum.files != 1 || sum.added != 1 || sum.deleted != 0 {
+		t.Fatalf("summary after snapshot change = %+v, want 1 file +1 −0", sum)
+	}
+}
+
 func TestAgentChangesPanelOpenAndExpand(t *testing.T) {
 	a, tt, _, original, posted := agentChangesFixture(t)
 	edited := strings.Replace(strings.Replace(original, "\tone()\n", "\ttwo()\n", 1), "func a()", "func b()", 1)

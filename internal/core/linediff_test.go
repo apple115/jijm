@@ -61,3 +61,22 @@ func TestUnifiedPatchAndLineDiffCounts(t *testing.T) {
 		t.Fatalf("trailing newline added = +%d -%d, want +1 -0", a, d)
 	}
 }
+
+func TestLineDiffCountsEmptySides(t *testing.T) {
+	cases := []struct {
+		oldText, newText string
+		added, deleted   int
+	}{
+		{"", "", 0, 0},
+		{"", "one\ntwo\n", 2, 0},
+		{"one\ntwo\n", "", 0, 2},
+		{"", "\n", 1, 0},
+		{"\n", "", 0, 1},
+	}
+	for _, c := range cases {
+		a, d := LineDiffCounts(c.oldText, c.newText)
+		if a != c.added || d != c.deleted {
+			t.Fatalf("LineDiffCounts(%q, %q) = +%d -%d, want +%d -%d", c.oldText, c.newText, a, d, c.added, c.deleted)
+		}
+	}
+}

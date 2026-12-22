@@ -106,12 +106,18 @@ func agentChangeFileSig(f agentChangeFile) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
+type agentChangeCachedCounts struct {
+	sig            string
+	added, deleted int
+}
+
 type agentChangesState struct {
 	files    map[string]agentChangeContent
 	seqs     map[string]int
 	seq      int
 	expanded map[string]bool
 	whole    map[string]bool
+	counts   map[string]agentChangeCachedCounts
 }
 
 func (st *agentChangesState) ensure() {
@@ -126,6 +132,9 @@ func (st *agentChangesState) ensure() {
 	}
 	if st.whole == nil {
 		st.whole = map[string]bool{}
+	}
+	if st.counts == nil {
+		st.counts = map[string]agentChangeCachedCounts{}
 	}
 }
 
@@ -267,18 +276,31 @@ func (a *App) agentChangeSummary() agentChangeSummary {
 	var sum agentChangeSummary
 	for _, f := range a.agentChangeFiles() {
 		sum.files++
-		added, deleted := agentChangeCounts(f)
+		added, deleted := a.agentChangeCounts(f)
 		sum.added += added
 		sum.deleted += deleted
 	}
 	return sum
 }
 
-func agentChangeCounts(f agentChangeFile) (added, deleted int) {
-	if f.HasSnapshot {
-		return core.LineDiffCounts(f.BeforeText, f.AfterText)
+// agentChangeCounts memoizes one file's line totals by its content signature.
+// The summary is selected on every UI publish (one per frame while an agent
+// streams), and diffing an unchanged snapshot again on each frame saturates
+// the UI thread.
+func (a *App) agentChangeCounts(f agentChangeFile) (added, deleted int) {
+	st := &a.agentChanges
+	st.ensure()
+	key, sig := f.key(), agentChangeFileSig(f)
+	if c, ok := st.counts[key]; ok && c.sig == sig {
+		return c.added, c.deleted
 	}
-	return agentOpsCounts(f.Ops)
+	if f.HasSnapshot {
+		added, deleted = core.LineDiffCounts(f.BeforeText, f.AfterText)
+	} else {
+		added, deleted = agentOpsCounts(f.Ops)
+	}
+	st.counts[key] = agentChangeCachedCounts{sig: sig, added: added, deleted: deleted}
+	return added, deleted
 }
 
 // agentOpsCounts totals an edit list's own line changes. A write counts
@@ -615,7 +637,7 @@ func (a *App) agentChangeRow(f agentChangeFile) {
 	st := &a.agentChanges
 	st.ensure()
 	open := st.expanded[key]
-	added, deleted := agentChangeCounts(f)
+	added, deleted := a.agentChangeCounts(f)
 	dir, name := splitChatChangePath(f.Path)
 	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, 8), s.Radius(6), s.Gap(6),
 		s.When(open, s.Background(s.Palette.SurfacePressed)),

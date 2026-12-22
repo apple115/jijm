@@ -128,7 +128,16 @@ func wholeReplacement(a, b []string) []LineEdit {
 
 // LineDiffCounts counts added and deleted lines between oldText and newText.
 func LineDiffCounts(oldText, newText string) (added, deleted int) {
-	for _, e := range LineEdits(SplitLines(oldText), SplitLines(newText)) {
+	oldLines, newLines := SplitLines(oldText), SplitLines(newText)
+	// A created or deleted file is all insertions or all deletions; Myers would
+	// still copy one map per edit distance step to rediscover that.
+	if len(oldLines) == 0 {
+		return len(newLines), 0
+	}
+	if len(newLines) == 0 {
+		return 0, len(oldLines)
+	}
+	for _, e := range LineEdits(oldLines, newLines) {
 		switch e.Kind {
 		case '+':
 			added++
