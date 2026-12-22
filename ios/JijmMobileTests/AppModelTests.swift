@@ -3236,6 +3236,33 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.chatRestartSupported(chatID: "chat-a"))
     }
 
+    func testChatScreenCastHostFollowsTheHelloCapability() {
+        // No capability yet: the chat menu leaves 投屏 out entirely.
+        XCTAssertNil(model.screenCastHostID(forChat: "chat-a"))
+
+        // Supported but unavailable (e.g. relay-only): the entry stays, so
+        // the cast page can explain why; the single-host id is "".
+        model.handle(.hello(HelloEventPayload(
+            screenCast: ScreenCastCapability(
+                available: false, canControl: false, virtualDisplay: nil, codecs: nil,
+                reason: "direct_connection_required"
+            )
+        )))
+        XCTAssertEqual(model.screenCastHostID(forChat: "chat-a"), "")
+
+        model.handle(.hello(HelloEventPayload(
+            screenCast: ScreenCastCapability(
+                available: true, canControl: true, virtualDisplay: true,
+                codecs: ["h264", "hevc"], reason: nil
+            )
+        )))
+        XCTAssertEqual(model.screenCastHostID(forChat: "chat-a"), "")
+
+        // A legacy hello without the capability removes the entry again.
+        model.handle(.hello(HelloEventPayload(syncEpoch: "epoch-2")))
+        XCTAssertNil(model.screenCastHostID(forChat: "chat-a"))
+    }
+
     func testRestartChatCallsTheHostForTheChat() async {
         model.handle(.state(.ready))
 

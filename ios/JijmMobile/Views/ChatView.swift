@@ -26,6 +26,10 @@ struct ChatView: View {
     /// inside another view's own stack (the bot list) passes nothing and its
     /// menu leaves the workspace item out.
     var onOpenWorkbench: (() -> Void)? = nil
+    /// The header menu's 投屏: the phone root presents the cast full-screen,
+    /// so a chat inside another stack (the iPad shell, which has its own
+    /// 投屏 module) passes nothing and its menu leaves the item out.
+    var onOpenScreenCast: ((String) -> Void)? = nil
     var onSwitchChat: ((String) -> Void)? = nil
 
     @State private var draft = ""
@@ -719,12 +723,41 @@ struct ChatView: View {
         .accessibilityLabel("更多")
     }
 
-    /// The header's 更多 menu: the workspace, then this conversation's own
-    /// lifecycle — archive (reversible, with an undo bar on the list) and
-    /// delete (confirmed). Archive is disabled with its reason while the chat
-    /// can still move, so the refusal shows before the tap, not after it.
+    /// The host this chat's 投屏 casts, nil when no host supports casting
+    /// (or the embedding stack cannot present a cast at all).
+    private var screenCastHostID: String? {
+        guard onOpenScreenCast != nil else { return nil }
+        return model.screenCastHostID(forChat: chatID)
+    }
+
+    /// A supported-but-unavailable host keeps its entry, with the reason in
+    /// the title (the list menu's detail, the archive item's pattern):
+    /// tapping still opens the cast page, which explains how to fix it.
+    private var screenCastLabel: String {
+        if let hostID = screenCastHostID,
+           let detail = model.screenCastUnavailableDetail(hostID: hostID) {
+            return "投屏（\(detail)）"
+        }
+        return "投屏"
+    }
+
+    /// The header's 更多 menu:投屏 first, then the workspace, then this
+    /// conversation's own lifecycle — archive (reversible, with an undo bar
+    /// on the list) and delete (confirmed). Archive is disabled with its
+    /// reason while the chat can still move, so the refusal shows before
+    /// the tap, not after it.
     @ViewBuilder
     private var chatMoreItems: some View {
+        if let onOpenScreenCast, let hostID = screenCastHostID {
+            Button {
+                showChatMore = false
+                onOpenScreenCast(hostID)
+            } label: {
+                Label(screenCastLabel, systemImage: "display")
+            }
+            .accessibilityIdentifier("chat.more.screenCast")
+            Divider()
+        }
         if let onOpenWorkbench {
             Button {
                 showChatMore = false

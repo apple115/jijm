@@ -106,7 +106,10 @@ struct PhoneRootView: View {
         case .chat(let chatID):
             ChatView(
                 chatID: chatID,
-                onOpenWorkbench: { path.append(.workbench(chatID: chatID)) }
+                onOpenWorkbench: { path.append(.workbench(chatID: chatID)) },
+                onOpenScreenCast: { hostID in
+                    screenCastTarget = ScreenCastTarget(id: hostID)
+                }
             ) { nextID in
                 if case .chat = path.last { path[path.count - 1] = .chat(nextID) }
             }

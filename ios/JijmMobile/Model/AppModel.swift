@@ -281,6 +281,17 @@ final class AppModel {
         preferredHostID(in: screenCastSupportedHosts)
     }
 
+    /// The host a chat's 投屏 entry casts: this chat's own Mac when it
+    /// supports casting, otherwise the preferred supported host (the list
+    /// menu's choice).
+    func screenCastHostID(forChat chatID: String) -> String? {
+        let hostID = chatHostID(for: chatID)
+        if screenCastSupportedHosts.contains(hostID) {
+            return hostID
+        }
+        return screenCastMenuHostID
+    }
+
     private func preferredHostID(in hosts: Set<String>) -> String? {
         if let pool {
             if let primary = pool.lastUsedID, hosts.contains(primary) {

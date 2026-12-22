@@ -523,6 +523,7 @@ The smoke test asserts these rather than relying on Chinese copy.
   `git.history.search.sheet`, `git.history.search.row.<hash>`,
   `git.stashes.sheet`, `git.stash.row.<ref>`
 - Screen Cast: `screenCast.playing`, `screenCast.connecting`,
+  `chat.more.screenCast` (the chat header's 更多 entry, iPhone only),
   `screenCast.unavailable`, `screenCast.controls`, `screenCast.virtualDisplay`,
   `screenCast.virtualTrackpad`, `screenCast.apps.open`, `screenCast.apps`,
   `screenCast.apps.loading`, `screenCast.apps.error`,
