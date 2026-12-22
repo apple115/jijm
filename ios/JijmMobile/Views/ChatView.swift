@@ -3908,6 +3908,8 @@ private struct ChatAgentStatusSheet: View {
             return "请调用 TaskStop 停止后台任务 \(stop.id)（\(activity.title)）。"
         case "CronDelete":
             return "请调用 CronDelete 取消定时循环 \(stop.id)。"
+        case "ScheduleWakeup":
+            return "请调用 ScheduleWakeup 并传入 stop: true 停止当前定时循环。"
         case "manage_task":
             return "请调用 manage_task 取消任务 \(stop.id)。"
         case "manage_subagents":

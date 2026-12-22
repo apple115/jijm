@@ -355,6 +355,8 @@ func activityStopInstruction(act chatAgentActivity) string {
 		return fmt.Sprintf("请调用 TaskStop 停止后台任务 %s（%s）。", act.Stop.ID, act.Title)
 	case "CronDelete":
 		return fmt.Sprintf("请调用 CronDelete 取消定时循环 %s。", act.Stop.ID)
+	case "ScheduleWakeup":
+		return "请调用 ScheduleWakeup 并传入 stop: true 停止当前定时循环。"
 	case "manage_task":
 		return fmt.Sprintf("请调用 manage_task 取消任务 %s。", act.Stop.ID)
 	case "manage_subagents":

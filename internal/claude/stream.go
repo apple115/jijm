@@ -29,6 +29,7 @@ const (
 	StreamToolEnd
 	StreamControlRequest
 	StreamResult
+	StreamTurnStart
 )
 
 type StreamFact struct {
@@ -157,6 +158,8 @@ type streamBlock struct {
 type streamFrame struct {
 	Type             string          `json:"type"`
 	UUID             string          `json:"uuid"`
+	State            string          `json:"state"`
+	WakeupSource     string          `json:"wakeup_source"`
 	IsError          bool            `json:"is_error"`
 	Result           string          `json:"result"`
 	ParentToolUseID  string          `json:"parent_tool_use_id"`
@@ -193,6 +196,13 @@ func (p *StreamParser) ParseEvent(raw json.RawMessage) []StreamFact {
 	}
 	parent := frame.ParentToolUseID
 	switch frame.Type {
+	case "command_lifecycle":
+		if strings.TrimSpace(frame.State) == "started" {
+			return []StreamFact{{
+				Kind:    StreamTurnStart,
+				Subtype: strings.TrimSpace(frame.WakeupSource),
+			}}
+		}
 	case "control_request":
 		if frame.Request == nil || frame.Request.Subtype != "can_use_tool" {
 			return nil

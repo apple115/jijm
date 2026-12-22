@@ -51,6 +51,18 @@ func (s *AgentStatusTracker) Snapshot(chatID string, now time.Time) remote.ChatA
 	return s.snapshot(chatID, now)
 }
 
+// bumpVersion advances the status version monotonically, seeding from the
+// wall clock so a restarted host never rolls back below a connected client's
+// cached version and gets its updates silently dropped.
+func (s *runtimeAgentStatus) bumpVersion() {
+	now := uint64(time.Now().UnixMilli())
+	if s.version < now {
+		s.version = now
+		return
+	}
+	s.version++
+}
+
 // SeedLoops installs loop activities recovered from the host's own store,
 // before the resumed engine has had a chance to call a tool again.
 func (s *AgentStatusTracker) SeedLoops(loops []remote.ChatActivity) {
@@ -58,7 +70,7 @@ func (s *AgentStatusTracker) SeedLoops(loops []remote.ChatActivity) {
 		return
 	}
 	s.loops = append([]remote.ChatActivity(nil), loops...)
-	s.version++
+	s.bumpVersion()
 }
 
 // Loops returns the active loops after dropping expired one-shot wakeups.
@@ -77,7 +89,7 @@ func (s *AgentStatusTracker) ClearLoops() bool {
 		return false
 	}
 	s.loops = nil
-	s.version++
+	s.bumpVersion()
 	return true
 }
 
@@ -89,7 +101,7 @@ func (s *runtimeAgentStatus) clear() bool {
 	s.tasks = nil
 	s.taskByTool = nil
 	if had {
-		s.version++
+		s.bumpVersion()
 	}
 	return had
 }
@@ -115,7 +127,7 @@ func (s *runtimeAgentStatus) onNewUserTurn() bool {
 		changed = true
 	}
 	if changed {
-		s.version++
+		s.bumpVersion()
 	}
 	return changed
 }
@@ -138,7 +150,7 @@ func (s *runtimeAgentStatus) pruneExpired(now time.Time) bool {
 	if len(kept) > 0 {
 		s.loops = kept
 	}
-	s.version++
+	s.bumpVersion()
 	return true
 }
 
@@ -188,7 +200,7 @@ func (s *runtimeAgentStatus) onEvent(engineID string, ev engine.Event, now time.
 		return s.onToolEnd(engineID, ev, now)
 	case engine.TaskUpdate:
 		if s.onTaskUpdate(ev) {
-			s.version++
+			s.bumpVersion()
 			return true
 		}
 		return false
@@ -245,7 +257,7 @@ func (s *runtimeAgentStatus) onToolStart(engineID string, ev engine.Event, now t
 		}
 	}
 	if changed {
-		s.version++
+		s.bumpVersion()
 	}
 	return changed
 }
@@ -346,7 +358,7 @@ func (s *runtimeAgentStatus) onToolEnd(engineID string, ev engine.Event, now tim
 		changed = s.startBackgroundTask(ev.ToolID, pend, ev, now)
 	}
 	if changed {
-		s.version++
+		s.bumpVersion()
 	}
 	return changed
 }
@@ -493,7 +505,7 @@ func (s *runtimeAgentStatus) setTaskStatus(id string, status string) bool {
 func (s *runtimeAgentStatus) upsertLoop(loop remote.ChatActivity) bool {
 	for i := range s.loops {
 		if s.loops[i].ID == loop.ID {
-			if s.loops[i] == loop {
+			if sameLoopActivity(s.loops[i], loop) {
 				return false
 			}
 			s.loops[i] = loop
@@ -512,7 +524,7 @@ func (s *runtimeAgentStatus) replaceWakeupLoop(loop remote.ChatActivity) bool {
 	} else {
 		s.loops = append(kept, loop)
 	}
-	return !slices.Equal(before, s.loops)
+	return !sameLoopActivities(before, s.loops)
 }
 
 func (s *runtimeAgentStatus) clearWakeupLoops() bool {
@@ -538,7 +550,7 @@ func wakeupStop(input json.RawMessage) bool {
 func (s *runtimeAgentStatus) reconcileCronLoops(jobs []remote.ChatActivity) bool {
 	next := filterActivities(s.loops, func(a remote.ChatActivity) bool { return a.Tool == "ScheduleWakeup" })
 	next = append(next, jobs...)
-	if slices.Equal(s.loops, next) {
+	if sameLoopActivities(s.loops, next) {
 		return false
 	}
 	if len(next) == 0 {
@@ -700,6 +712,7 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 	}
 	var meta struct {
 		MaxAgeMs int64 `json:"maxAgeMs"`
+		Durable  *bool `json:"durable"`
 	}
 	if len(structured) > 0 {
 		_ = json.Unmarshal(structured, &meta)
@@ -712,6 +725,12 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 	recurring := true
 	if in.Recurring != nil {
 		recurring = *in.Recurring
+	}
+	durable := in.Durable
+	if meta.Durable != nil {
+		durable = *meta.Durable
+	} else if !durable && strings.Contains(runtimeContentText(output), "Persisted to .claude/scheduled_tasks.json") {
+		durable = true
 	}
 	id := extractIDFromOutput(structured, output, "id", "jobId", "job_id")
 	if id == "" {
@@ -740,6 +759,7 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 		Detail:      cronExpr,
 		Schedule:    human,
 		Recurring:   recurring,
+		Durable:     durable,
 		CreatedAtMs: now.UnixMilli(),
 		ExpiresAtMs: expiresAt,
 		Stop:        &remote.ChatStop{Tool: "CronDelete", ID: id},
@@ -758,6 +778,7 @@ func parseClaudeCronList(engineID string, structured, output json.RawMessage, no
 				Prompt        string `json:"prompt"`
 				HumanSchedule string `json:"humanSchedule"`
 				Recurring     *bool  `json:"recurring"`
+				Durable       bool   `json:"durable"`
 			} `json:"jobs"`
 		}
 		if json.Unmarshal(raw, &payload) == nil && payload.Jobs != nil {
@@ -782,6 +803,7 @@ func parseClaudeCronList(engineID string, structured, output json.RawMessage, no
 					Detail:      strings.TrimSpace(job.Cron),
 					Schedule:    sched,
 					Recurring:   recurring,
+					Durable:     job.Durable,
 					CreatedAtMs: now.UnixMilli(),
 					Stop:        &remote.ChatStop{Tool: "CronDelete", ID: job.ID},
 				})
@@ -830,6 +852,7 @@ func parseClaudeWakeup(engineID, toolID string, input, structured json.RawMessag
 		Schedule:    formatDurationSchedule(in.DelaySeconds),
 		CreatedAtMs: now.UnixMilli(),
 		ExpiresAtMs: fireAt.UnixMilli(),
+		Stop:        &remote.ChatStop{Tool: "ScheduleWakeup", ID: toolID},
 	}, true
 }
 

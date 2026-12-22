@@ -97,6 +97,10 @@ func TestActivityStopInstructionNamesTheEngineTool(t *testing.T) {
 			want:     "请调用 CronDelete 取消定时循环 cron_1。",
 		},
 		{
+			activity: remote.ChatActivity{ID: "wake_1", Stop: &remote.ChatStop{Tool: "ScheduleWakeup", ID: "wake_1"}},
+			want:     "请调用 ScheduleWakeup 并传入 stop: true 停止当前定时循环。",
+		},
+		{
 			activity: remote.ChatActivity{ID: "task_99", Stop: &remote.ChatStop{Tool: "manage_task", ID: "task_99"}},
 			want:     "请调用 manage_task 取消任务 task_99。",
 		},

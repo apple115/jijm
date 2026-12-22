@@ -1335,6 +1335,7 @@ type ChatActivity struct {
 	Detail      string    `json:"detail,omitempty"`
 	Schedule    string    `json:"schedule,omitempty"`
 	Recurring   bool      `json:"recurring,omitempty"`
+	Durable     bool      `json:"durable,omitempty"`
 	CreatedAtMs int64     `json:"created_at_ms,omitempty"`
 	ExpiresAtMs int64     `json:"expires_at_ms,omitempty"`
 	Stop        *ChatStop `json:"stop,omitempty"`

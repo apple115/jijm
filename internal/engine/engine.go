@@ -32,6 +32,9 @@ type Kind uint8
 
 const (
 	Started Kind = iota + 1
+	// TurnStart signals an autonomous engine turn beginning on its own
+	// (e.g. a Claude Code /loop wakeup or CronCreate fire while idle).
+	TurnStart
 	TextDelta
 	TextFinal
 	ToolStart

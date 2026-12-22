@@ -55,10 +55,11 @@ func loadRuntimeLoops(path string) map[string][]remote.ChatActivity {
 		return out
 	}
 	for id, loops := range decoded.Chats {
-		if id == "" || len(loops) == 0 {
+		durable := durableLoopActivities(loops)
+		if id == "" || len(durable) == 0 {
 			continue
 		}
-		out[id] = loops
+		out[id] = durable
 	}
 	return out
 }
@@ -80,6 +81,10 @@ func saveRuntimeLoops(path string, chats map[string][]remote.ChatActivity) error
 	runtimeLoopStoreMu.Lock()
 	defer runtimeLoopStoreMu.Unlock()
 	return fsutil.WriteFileAtomic(path, raw, fsutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700, NoSync: true})
+}
+
+func durableLoopActivities(loops []remote.ChatActivity) []remote.ChatActivity {
+	return filterActivities(loops, func(a remote.ChatActivity) bool { return a.Durable })
 }
 
 func cloneLoopActivities(loops []remote.ChatActivity) []remote.ChatActivity {
@@ -111,13 +116,15 @@ func sameLoopActivities(x, y []remote.ChatActivity) bool {
 	return slices.EqualFunc(x, y, sameLoopActivity)
 }
 
-// persistLoops writes the chat's current loops, pruning expired one-shot
-// wakeups at the same time so the on-disk list matches the chip.
+// persistLoops writes the chat's durable loops (the ones Claude Code persists
+// to .claude/scheduled_tasks.json and restores on --resume), pruning expired
+// entries at the same time. Session-only CronCreate jobs and ScheduleWakeup
+// die when Claude exits, so they stay in memory only while the process lives.
 func (r *ChatRuntime) persistLoops(c *runtimeSession) {
 	if r == nil || c == nil || c.meta.ID == "" {
 		return
 	}
-	loops := c.agentStatus.Loops(time.Now())
+	loops := durableLoopActivities(c.agentStatus.Loops(time.Now()))
 	old := r.loopStore[c.meta.ID]
 	if len(loops) == 0 && len(old) == 0 {
 		return

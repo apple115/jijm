@@ -49,6 +49,13 @@ func TestStreamParserFacts(t *testing.T) {
 	if len(res) != 1 || res[0].Kind != StreamResult || res[0].Text != "boom" || !res[0].IsError {
 		t.Fatalf("result facts = %+v", res)
 	}
+	lc := read(`{"type":"command_lifecycle","command_uuid":"cmd-1","state":"started","wakeup_source":"loop_wakeup"}`)
+	if len(lc) != 1 || lc[0].Kind != StreamTurnStart || lc[0].Subtype != "loop_wakeup" {
+		t.Fatalf("command_lifecycle facts = %+v", lc)
+	}
+	if ignored := read(`{"type":"command_lifecycle","command_uuid":"cmd-1","state":"completed"}`); len(ignored) != 0 {
+		t.Fatalf("non-started command_lifecycle should be ignored: %+v", ignored)
+	}
 }
 
 func TestParseMessagePermissionAndTurnEnd(t *testing.T) {

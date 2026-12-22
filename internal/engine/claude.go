@@ -145,6 +145,8 @@ func (t *claudeTranslator) mapFacts(facts []claude.StreamFact) []Event {
 			if !fact.EngineSession {
 				events = append(events, Event{Kind: Started, SessionID: fact.SessionID})
 			}
+		case claude.StreamTurnStart:
+			events = append(events, Event{Kind: TurnStart, Subtype: fact.Subtype})
 		case claude.StreamTurnEnd:
 			event := endedEvent(fact)
 			event.Text = t.result

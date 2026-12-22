@@ -90,6 +90,8 @@ type runtimeSession struct {
 	// restartIdle clears it once the old engine is closed.
 	sessionReset    bool
 	gen             int
+	loopInitGen     int
+	autoTurnSeq     uint64
 	orch            chatSession
 	turnEngine      engine.ID
 	turn            *runtimeTurn
@@ -2149,12 +2151,20 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 				r.noteClaudeSession(c, ev.SessionID)
 			}
 		}
-		if c.cmdBusy && !c.cmdLoaded {
+		needLoopInit := runtimeEngine(c.meta) == engine.Claude &&
+			len(c.pending) == 0 && !c.busy() && c.loopInitGen != c.gen &&
+			len(c.agentStatus.Loops(time.Now())) > 0
+		if (c.cmdBusy && !c.cmdLoaded) || needLoopInit {
 			if refresher, ok := c.orch.(engine.CommandRefresher); ok {
+				if needLoopInit {
+					c.loopInitGen = c.gen
+				}
 				r.refreshSessionCommands(c, refresher)
 			}
 		}
 		r.flush(c)
+	case engine.TurnStart:
+		r.beginAutonomousTurn(c)
 	case engine.Commands:
 		c.commands = append([]engine.Command(nil), ev.Commands...)
 		c.cmdLoaded = true
@@ -2230,6 +2240,11 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	c.settingsPending = false
 	r.closeSSH(c)
 	c.agentStatus.clear()
+	if runtimeEngine(c.meta) == engine.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
+		if durable := filterExpiredLoops(durableLoopActivities(r.loopStore[c.meta.ID]), time.Now()); len(durable) > 0 {
+			c.agentStatus.SeedLoops(cloneLoopActivities(durable))
+		}
+	}
 	c.ready = false
 	c.starting = false
 	c.cmdRefreshing = false
@@ -2258,6 +2273,8 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 		}
 		r.chatTurnEnded(c, c.turn.pending.id, "error", c.turn.pending.sourceBotID)
 		c.turn = nil
+	} else {
+		r.flushStreamItems(c)
 	}
 	r.failPendingBot(c, errors.New("Claude 编排器已退出"))
 	c.streamItems = nil
@@ -2273,8 +2290,21 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	}
 }
 
+func (r *ChatRuntime) beginAutonomousTurn(c *runtimeSession) {
+	if c == nil || c.turn != nil || c.working || core.ChatRoleOf(c.meta) == core.ChatRoleBot {
+		return
+	}
+	c.working = true
+	c.rev++
+	r.changed()
+}
+
 func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
-	if c == nil || c.turn == nil {
+	if c == nil {
+		return
+	}
+	if c.turn == nil {
+		r.finishAutonomousTurn(c, ev)
 		return
 	}
 	r.flushStreamItems(c)
@@ -2319,6 +2349,51 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
 	r.markChatUnread(c.meta.ID)
 	if state == "done" {
 		r.queueAutoTitle(c)
+	}
+	r.changed()
+	r.syncSSH(c)
+	r.next(c)
+	r.pump(c.meta.ID)
+}
+
+func (r *ChatRuntime) finishAutonomousTurn(c *runtimeSession, ev engine.Event) {
+	state, errText := "done", ""
+	if ev.IsError {
+		state = "error"
+		errText = runtimeErrorText(runtimeEngine(c.meta), ev.Subtype, "", ev.Errors)
+	}
+	if state == "error" && r.runtimeSessionID(c) != "" && engine.SessionMissingText(errText) {
+		r.sessionGone(c)
+		if c.orch != nil {
+			_ = c.orch.Close()
+			c.orch = nil
+			c.ready = false
+			c.cmdRefreshing = false
+			c.gen++
+		}
+		c.streamItems = nil
+		c.working = false
+		c.sending = false
+		c.rev++
+		r.changed()
+		return
+	}
+	if !c.working && len(c.streamItems) == 0 && !ev.IsError {
+		return
+	}
+	r.flushStreamItems(c)
+	if state == "error" {
+		r.appendNotice(c, errText, true)
+	}
+	r.noteEngineTurn(c)
+	c.working = false
+	c.sending = false
+	c.rev++
+	r.markChatUnread(c.meta.ID)
+	if core.ChatRoleOf(c.meta) != core.ChatRoleBot {
+		c.autoTurnSeq++
+		autoID := fmt.Sprintf("auto:%d:%d", c.gen, c.autoTurnSeq)
+		r.turnCompleted(c, autoID, state, "")
 	}
 	r.changed()
 	r.syncSSH(c)
@@ -2520,7 +2595,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 		c.settingsPending = true
 		return
 	}
-	loops := c.agentStatus.Loops(time.Now())
+	loops := durableLoopActivities(c.agentStatus.Loops(time.Now()))
 	c.settingsPending = false
 	c.modelPending = false
 	if c.orch != nil {
@@ -2605,6 +2680,11 @@ func (r *ChatRuntime) restart(c *runtimeSession) {
 	}
 	r.closeSSH(c)
 	c.agentStatus.clear()
+	if runtimeEngine(c.meta) == engine.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
+		if durable := filterExpiredLoops(durableLoopActivities(r.loopStore[c.meta.ID]), time.Now()); len(durable) > 0 {
+			c.agentStatus.SeedLoops(cloneLoopActivities(durable))
+		}
+	}
 	c.ready = false
 	c.starting = false
 	c.sending = false
@@ -2784,6 +2864,7 @@ func (r *ChatRuntime) addPermission(c *runtimeSession, ev engine.Event) {
 	if ev.RequestID <= 0 {
 		return
 	}
+	r.beginAutonomousTurn(c)
 	tool := strings.TrimSpace(ev.ToolName)
 	if tool == "" {
 		tool = "tool"
@@ -3313,6 +3394,7 @@ func (r *ChatRuntime) applyTextDelta(c *runtimeSession, ev engine.Event) {
 	if c == nil || ev.Text == "" {
 		return
 	}
+	r.beginAutonomousTurn(c)
 	id := strings.TrimSpace(ev.ReplyID)
 	if id == "" {
 		id = "as:stream"
@@ -3376,6 +3458,7 @@ func (r *ChatRuntime) applyText(c *runtimeSession, ev engine.Event) {
 	if c == nil || r.cfg.Docs == nil {
 		return
 	}
+	r.beginAutonomousTurn(c)
 	id := strings.TrimSpace(ev.ReplyID)
 	dropID := id
 	if dropID == "" {
@@ -3404,6 +3487,7 @@ func (r *ChatRuntime) applyToolStart(c *runtimeSession, ev engine.Event) {
 	if c == nil || r.cfg.Docs == nil {
 		return
 	}
+	r.beginAutonomousTurn(c)
 	if c.turn != nil && !ev.Subagent {
 		c.turn.replyAttention = nil
 	}
