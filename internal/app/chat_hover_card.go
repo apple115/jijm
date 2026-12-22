@@ -72,16 +72,7 @@ func chatHoverCardStyle(t *ui.Theme) s.Attr {
 			s.BoxShadow{Y: 14, Blur: 34, Spread: -10, Color: high},
 			s.BoxShadow{Y: 3, Blur: 9, Color: low},
 		),
-		s.Origin(0, 0.5),
-		s.Enter(s.Opacity(0), s.X(-8), s.Scale(0.985)),
-		s.Exit(s.Opacity(0), s.X(-4), s.Scale(0.99)),
-		ui.Animate(&ui.Transition{
-			Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
-			Opacity:      true,
-			Pose:         true,
-			ExitDuration: 130 * time.Millisecond,
-			ExitEase:     ui.EaseIn,
-		}),
+		jui.HoverCardMotion(),
 	)
 }
 

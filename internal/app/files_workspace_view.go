@@ -29,7 +29,7 @@ func (a *App) filesNotices() {
 	w := &a.files.workspace
 	notice := sel(a, func() string { return a.files.notice })
 	ui.Show(func() bool { return notice.Get() != "" }, func() {
-		ui.Row().Style(s.Padding(5, 12), s.Gap(6), s.Align(s.Center)).Label("files notice").Children(func() {
+		ui.Row().Style(jui.BannerMotion(), s.Padding(5, 12), s.Gap(6), s.Align(s.Center)).Label("files notice").Children(func() {
 			ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			ui.Text(notice).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(notice)
 		})

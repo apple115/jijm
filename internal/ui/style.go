@@ -54,10 +54,12 @@ const (
 var ListRowExitTransition = s.Of(
 	s.Exit(s.Opacity(0), s.Height(0)),
 	ui.Animate(&ui.Transition{
-		Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
-		Height:    true,
-		Opacity:   true,
-		Position:  true,
+		Animation:    ui.Animation{Duration: scaled(Motion().ListDuration, Motion().Speed), Ease: FastOut()},
+		ExitDuration: scaled(150, Motion().Speed),
+		ExitEase:     FastOut(),
+		Height:       true,
+		Opacity:      true,
+		Position:     true,
 	}),
 )
 
@@ -65,11 +67,13 @@ var ListRowExitTransition = s.Of(
 var ChipExitTransition = s.Of(
 	s.Exit(s.Opacity(0), s.Height(0), s.Scale(0.9)),
 	ui.Animate(&ui.Transition{
-		Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut},
-		Height:    true,
-		Opacity:   true,
-		Pose:      true,
-		Position:  true,
+		Animation:    ui.Animation{Duration: scaled(160, Motion().Speed), Ease: FastOut()},
+		ExitDuration: scaled(140, Motion().Speed),
+		ExitEase:     FastOut(),
+		Height:       true,
+		Opacity:      true,
+		Pose:         true,
+		Position:     true,
 	}),
 )
 
@@ -318,29 +322,10 @@ func MarginAttr(vals []float32) s.Attr {
 	return s.Margin(vals[0], vals[1:]...)
 }
 
-var PopoverIn = s.Of(
-	s.Enter(s.Opacity(0), s.Scale(0.96)),
-	s.Exit(s.Opacity(0), s.Scale(0.96)),
-	ui.Animate(&ui.Transition{
-		Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
-		Opacity:      true,
-		Pose:         true,
-		ExitDuration: 100 * time.Millisecond,
-	}),
-)
+var PopoverIn = PopoverMotion()
 
 func ItemStagger(i int) s.Attr {
-	if i > 8 {
-		i = 8
-	}
-	return s.Of(
-		s.Enter(s.Opacity(0), s.Y(4)),
-		ui.Animate(&ui.Transition{
-			Animation: ui.Animation{Duration: 120 * time.Millisecond, Delay: time.Duration(i) * 20 * time.Millisecond, Ease: ui.EaseOut},
-			Opacity:   true,
-			Pose:      true,
-		}),
-	)
+	return MenuItemMotion(i)
 }
 
 func ItemColorMotion() s.Attr {

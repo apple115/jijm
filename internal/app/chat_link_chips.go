@@ -130,6 +130,7 @@ func (a *App) assistantLinkRows(item ChatItem) {
 				}
 			})
 			chip.ContextMenu(func(m *ui.Menu) {
+				m.Style(jui.MenuStyle())
 				if label, ok := a.chatPreviewLabel(chatID, ref.url); ok {
 					m.Item(label).OnClick(func() {
 						a.chatLinkTunnel(chatID, ref.url)

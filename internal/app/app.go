@@ -441,6 +441,8 @@ type App struct {
 	// cfg is the persisted settings loaded at Start; the settings modal
 	// edits it and queues the same patch to disk. UI thread only.
 	cfg          settingsState
+	motionTuner  motionTunerState
+	toastCtx     *ui.Context
 	settingsOpen bool
 	settingsForm settingsFormState
 	unread       map[string]bool

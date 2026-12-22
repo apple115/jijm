@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -15,6 +16,9 @@ type commandPaletteState struct {
 	open     bool
 	query    string
 	selected int
+	openedAt time.Time
+	decided  bool
+	slowOpen bool
 }
 
 type commandPaletteItem struct {
@@ -33,6 +37,9 @@ func (a *App) openCommandPalette() {
 	a.commandPalette.open = true
 	a.commandPalette.query = ""
 	a.commandPalette.selected = 0
+	a.commandPalette.openedAt = time.Now()
+	a.commandPalette.decided = false
+	a.commandPalette.slowOpen = false
 	a.publishUI()
 }
 
@@ -243,12 +250,20 @@ func (a *App) commandPaletteView() {
 			sz := size.Get()
 			width := min(float32(560), sz.Width-32)
 			maxH := min(float32(440), sz.Height-64)
-			panel.Style(
-				jui.DialogPanelIn,
+			if !a.commandPalette.decided {
+				a.commandPalette.decided = true
+				a.commandPalette.slowOpen = time.Since(a.commandPalette.openedAt) > 280*time.Millisecond
+			}
+			panelStyle := []s.Attr{}
+			if !a.commandPalette.slowOpen {
+				panelStyle = append(panelStyle, jui.DialogPanelIn)
+			}
+			panelStyle = append(panelStyle,
 				s.Width(width), s.MaxHeight(maxH), s.Padding(10), s.Gap(8),
 				s.Radius(12), s.Background(jui.RaisedSurface(t)),
 				s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-			).Label("command palette")
+			)
+			panel.Style(panelStyle...).Label("command palette")
 
 			items := a.commandPaletteItems()
 			if a.commandPalette.selected >= len(items) {

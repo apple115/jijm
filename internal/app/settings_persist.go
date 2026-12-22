@@ -70,6 +70,9 @@ type settingsState struct {
 	// matches the terminal belongs to a different one.
 	TerminalNames map[string]settingsTerminalName `json:"terminal_names,omitempty"`
 
+	// DeveloperMode reveals the floating motion tuning panel in Settings.
+	DeveloperMode bool `json:"developer_mode,omitempty"`
+
 	// Bark is the phone push configuration; nil means not configured.
 	Bark *bark.Config `json:"bark,omitempty"`
 }

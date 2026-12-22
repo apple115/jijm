@@ -258,6 +258,7 @@ func (a *App) newChatButton() {
 			ui.Icon(jui.IconChevronDown).Style(s.FontSize(10), s.TextColor(s.Palette.Background))
 		})
 		arrow.PopoverMenuButton(func(m *ui.Menu) {
+			m.Style(jui.MenuStyle())
 			current := a.newChatProjectID()
 			add := func(id, name string, icon *ui.SVG) {
 				m.Item(name).Icon(jui.MenuIcon(icon)).Checked(id == current).OnClick(func() {
@@ -567,8 +568,8 @@ func (a *App) chatHistory() {
 									}
 								})
 							}
-							for _, chat := range g.chats {
-								a.workbenchChatRow(chat, tr, historyHighlight)
+							for i, chat := range g.chats {
+								a.workbenchChatRow(chat, tr, historyHighlight, i)
 							}
 						}
 					}

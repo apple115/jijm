@@ -337,7 +337,13 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 		}
 		el.Children(func() {
 			for i, ch := range n.Children {
-				a.renderIUINode(key, origin, ch, fmt.Sprintf("%s.%d", ctrlPath, i), t)
+				wrapStyle := s.Of(jui.ListItemMotion(i))
+				if n.Direction != "row" {
+					wrapStyle = s.Of(wrapStyle, s.Width(s.Fill))
+				}
+				ui.Box().Style(wrapStyle).Children(func() {
+					a.renderIUINode(key, origin, ch, fmt.Sprintf("%s.%d", ctrlPath, i), t)
+				})
 			}
 		})
 
@@ -350,7 +356,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			s.Gap(iuiGap(n.Gap)),
 		).Children(func() {
 			for i, ch := range n.Children {
-				ui.Column().Style(s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+				ui.Column().Style(jui.ListItemMotion(i), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 					a.renderIUINode(key, origin, ch, fmt.Sprintf("%s.%d", ctrlPath, i), t)
 				})
 			}
@@ -378,7 +384,9 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 				})
 			}
 			for i, ch := range n.Children {
-				a.renderIUINode(key, origin, ch, fmt.Sprintf("%s.%d", ctrlPath, i), t)
+				ui.Box().Style(jui.ListItemMotion(i), s.Width(s.Fill)).Children(func() {
+					a.renderIUINode(key, origin, ch, fmt.Sprintf("%s.%d", ctrlPath, i), t)
+				})
 			}
 		})
 
@@ -428,7 +436,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 				tabCopy := tab
 				idx := i
 				panels[i] = func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(iuiGap(tabCopy.Gap))).Children(func() {
+					ui.Column().Style(jui.PageInMotion(), s.Width(s.Fill), s.Gap(iuiGap(tabCopy.Gap))).Children(func() {
 						for j, ch := range tabCopy.Children {
 							a.renderIUINode(key, origin, ch, fmt.Sprintf("%s.t%d.%d", ctrlPath, idx, j), t)
 						}
@@ -454,7 +462,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			title = "详情"
 		}
 		el := ui.Collapsible(title, openSig, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(iuiGap(n.Gap)), s.Padding(4, 0)).Children(func() {
+			ui.Column().Style(jui.AccordionContentMotion(), s.Width(s.Fill), s.Gap(iuiGap(n.Gap)), s.Padding(4, 0)).Children(func() {
 				for i, ch := range n.Children {
 					a.renderIUINode(key, origin, ch, fmt.Sprintf("%s.%d", ctrlPath, i), t)
 				}

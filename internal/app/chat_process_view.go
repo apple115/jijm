@@ -140,8 +140,8 @@ func processPresenceTransition(c *ui.Context, enter, exit time.Duration) *ui.Tra
 		}
 	}
 	return &ui.Transition{
-		Animation:    ui.Animation{Duration: enter, Ease: ui.EaseOut},
-		ExitDuration: exit,
+		Animation:    ui.Animation{Duration: jui.SpeedScale(enter), Ease: jui.FastOut()},
+		ExitDuration: jui.SpeedScale(exit),
 		Opacity:      true,
 	}
 }
@@ -154,8 +154,9 @@ func processNodeTransition(c *ui.Context, enter, exit time.Duration) *ui.Transit
 		}
 	}
 	return &ui.Transition{
-		Animation:    ui.Animation{Duration: enter, Ease: ui.EaseOut},
-		ExitDuration: exit,
+		Animation:    ui.Animation{Duration: jui.SpeedScale(enter), Ease: jui.FastOut()},
+		ExitDuration: jui.SpeedScale(exit),
+		ExitEase:     jui.EaseInLeave(),
 		Opacity:      true,
 		Pose:         true,
 	}
@@ -163,7 +164,7 @@ func processNodeTransition(c *ui.Context, enter, exit time.Duration) *ui.Transit
 
 func processPoseTransition(d time.Duration) *ui.Transition {
 	return &ui.Transition{
-		Animation: ui.Animation{Duration: d, Ease: ui.EaseOut},
+		Animation: ui.Animation{Duration: jui.SpeedScale(d), Ease: jui.FastOut()},
 		Pose:      true,
 	}
 }

@@ -17,6 +17,7 @@ const (
 	settingsSectionProjects
 	settingsSectionPaths
 	settingsSectionConnections
+	settingsSectionDeveloper
 	settingsSectionAbout
 )
 
@@ -26,6 +27,7 @@ var settingsSections = [...]settingsSection{
 	settingsSectionProjects,
 	settingsSectionPaths,
 	settingsSectionConnections,
+	settingsSectionDeveloper,
 	settingsSectionAbout,
 }
 
@@ -41,6 +43,8 @@ func (s settingsSection) title() string {
 		return i18n.T("Paths", "路径")
 	case settingsSectionConnections:
 		return i18n.T("Connections", "连接")
+	case settingsSectionDeveloper:
+		return i18n.T("Developer", "开发者")
 	default:
 		return i18n.T("About", "关于")
 	}
@@ -58,6 +62,8 @@ func (s settingsSection) navLabel() string {
 		return "paths"
 	case settingsSectionConnections:
 		return "connections"
+	case settingsSectionDeveloper:
+		return "developer"
 	default:
 		return "about"
 	}
@@ -75,6 +81,8 @@ func (s settingsSection) icon() *ui.SVG {
 		return iconRoute
 	case settingsSectionConnections:
 		return iconPlug
+	case settingsSectionDeveloper:
+		return iconGear
 	default:
 		return iconInfo
 	}
@@ -92,6 +100,8 @@ func (s settingsSection) description() string {
 		return "Leave program paths blank to auto-detect."
 	case settingsSectionConnections:
 		return "Mobile access and remote host connections."
+	case settingsSectionDeveloper:
+		return "Developer tools, including the live motion tuning panel."
 	default:
 		return "jijm's version and runtime information."
 	}
@@ -105,6 +115,8 @@ func (s settingsSection) group() string {
 		return "Workspace"
 	case settingsSectionConnections:
 		return "Devices"
+	case settingsSectionDeveloper:
+		return "Developer"
 	default:
 		return ""
 	}
@@ -313,7 +325,7 @@ func settingsCard(build func()) {
 }
 
 func (a *App) settingsSectionView(section settingsSection) {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(20)).Children(func() {
+	ui.Column().Key("settings-section-"+section.navLabel()).Style(jui.PageInMotion(), style.Width(style.Fill), style.Gap(20)).Children(func() {
 		switch section {
 		case settingsSectionAppearance:
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
@@ -349,6 +361,11 @@ func (a *App) settingsSectionView(section settingsSection) {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 				settingsGroupHeading(i18n.T("Remote hosts", "远端 host"))
 				settingsCard(func() { a.settingsRemoteHosts() })
+			})
+		case settingsSectionDeveloper:
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				settingsGroupHeading(i18n.T("Developer mode", "开发者模式"))
+				settingsCard(func() { a.settingsDeveloper() })
 			})
 		case settingsSectionAbout:
 			settingsCard(func() { a.settingsAbout() })

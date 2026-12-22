@@ -99,6 +99,7 @@ func (a *App) botHeaderAvatar(projectID, botID string) {
 		})
 	})
 	b.PopoverMenuButton(func(m *ui.Menu) {
+		m.Style(jui.MenuStyle())
 		m.Item(botAvatarPickLabel).OnClick(func() {
 			a.pickBotAvatar(projectID, botID)
 		})

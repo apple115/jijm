@@ -651,7 +651,7 @@ func (a *App) gitActionNotice() {
 	})
 	msg := sel(a, func() string { return a.gitActionErr() })
 	ui.Show(sel(a, func() bool { return a.gitActionErr() != "" }), func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(6, 12), s.Gap(8), s.Align(s.Start), s.Background(s.Palette.
+		ui.Row().Style(jui.BannerMotion(), s.Width(s.Fill), s.Padding(6, 12), s.Gap(8), s.Align(s.Start), s.Background(s.Palette.
 			Danger.Alpha(0.08)), s.BorderColor(s.Palette.
 			Border), s.BorderWidth(0, 0, 0.5, 0)).
 			Label("git action error").Children(func() {

@@ -33,6 +33,8 @@ type imagePreviewState struct {
 	dismiss      bool
 	origin       ui.Rect
 	hasOrigin    bool
+	point        ui.Point
+	hasPoint     bool
 	openedAt     time.Time
 }
 
@@ -42,13 +44,18 @@ func (a *App) openImagePreview(src ui.ImageSource, label string) {
 }
 
 func (a *App) openImagePreviewAt(src ui.ImageSource, label string, origin ui.Rect) {
+	a.openImagePreviewAtPoint(src, label, origin, ui.Point{}, false)
+}
+
+func (a *App) openImagePreviewAtPoint(src ui.ImageSource, label string, origin ui.Rect, point ui.Point, hasPoint bool) {
 	if src == nil {
 		return
 	}
 	a.imagePreview = imagePreviewState{
 		open: true, src: src, label: label, zoom: 1,
 		request: a.imagePreview.request + 1,
-		origin:  origin, hasOrigin: origin.W > 0 && origin.H > 0, openedAt: time.Now(),
+		origin:  origin, hasOrigin: origin.W > 0 && origin.H > 0,
+		point: point, hasPoint: hasPoint, openedAt: time.Now(),
 	}
 	a.bindBool(&a.imagePreview.open).Set(true)
 	a.publishUI()
@@ -120,7 +127,8 @@ func (a *App) imagePreviewView() {
 			sz := size.Get()
 			margin := min(t.Space(6), min(sz.Width, sz.Height)/4)
 			vw, vh := max(1, sz.Width-2*margin), max(1, sz.Height-2*margin)
-			panel.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(margin), s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, ExitDuration: 120 * time.Millisecond})).OnClick(func() { a.closeImagePreview() })
+			_ = sz
+			panel.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(margin), s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: jui.SpeedScale(110 * time.Millisecond), Ease: ui.EaseOut}, Opacity: true, ExitDuration: jui.SpeedScale(120 * time.Millisecond), ExitEase: jui.EaseInLeave()})).OnClick(func() { a.closeImagePreview() })
 			if loading.Get() {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { a.spinner("image link loading", s.Palette.TextMuted) })
 				return
@@ -159,6 +167,7 @@ func (a *App) imagePreviewView() {
 					p.y += ev.Y - p.lastY
 					p.lastX, p.lastY = ev.X, ev.Y
 					p.constrain(vw, vh)
+					_ = p.hasOrigin
 				case ui.PointerRelease:
 					if !p.drag {
 						return
@@ -200,18 +209,31 @@ func (a *App) imagePreviewView() {
 				fw, fh := p.fitted(r.W, r.H)
 				iw, ih := fw*p.zoom, fh*p.zoom
 				picture := ui.Rect{X: r.X + (r.W-iw)/2 + p.x, Y: r.Y + (r.H-ih)/2 + p.y, W: iw, H: ih}
-				if p.hasOrigin {
-					const grow = 320 * time.Millisecond
+				if p.hasOrigin || p.hasPoint {
 					elapsed := painter.Now().Sub(p.openedAt)
-					if elapsed < grow {
-						t := float32(elapsed) / float32(grow)
-						t = 1 - (1-t)*(1-t)*(1-t)
-						from := ui.Rect{X: p.origin.X - r.X, Y: p.origin.Y - r.Y, W: p.origin.W, H: p.origin.H}
-						picture = ui.Rect{
-							X: from.X + (picture.X-from.X)*t,
-							Y: from.Y + (picture.Y-from.Y)*t,
-							W: from.W + (picture.W-from.W)*t,
-							H: from.H + (picture.H-from.H)*t,
+					spring := jui.PreviewSpring(jui.Motion().PreviewDamping)
+					if elapsed < 700*time.Millisecond {
+						t := float32(spring.Progress(jui.SpeedScale(elapsed)))
+						target := picture
+						if p.hasOrigin {
+							from := ui.Rect{X: p.origin.X - r.X, Y: p.origin.Y - r.Y, W: p.origin.W, H: p.origin.H}
+							picture = ui.Rect{
+								X: from.X + (target.X-from.X)*t,
+								Y: from.Y + (target.Y-from.Y)*t,
+								W: from.W + (target.W-from.W)*t,
+								H: from.H + (target.H-from.H)*t,
+							}
+						} else {
+							start := float32(jui.Motion().PreviewScale)
+							scale := start + (1-start)*t
+							px := min(max(p.point.X-r.X, 0), r.W)
+							py := min(max(p.point.Y-r.Y, 0), r.H)
+							picture = ui.Rect{
+								X: px + (target.X-px)*scale,
+								Y: py + (target.Y-py)*scale,
+								W: target.W * scale,
+								H: target.H * scale,
+							}
 						}
 						painter.RepaintNext()
 					}
@@ -220,7 +242,13 @@ func (a *App) imagePreviewView() {
 			})
 		})
 		ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Right(8)).Children(func() {
-			jui.IconButton(jui.IconEsc, "close image preview", "关闭图片 (Esc)", false, a.closeImagePreview)
+			b := ui.ButtonBase().Label("close image preview").Tooltip("关闭图片 (Esc)").Style(
+				s.Padding(5), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)),
+			)
+			b.Children(func() {
+				ui.Icon(jui.IconEsc).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), jui.PreviewButtonMotion())
+			})
+			b.OnClick(a.closeImagePreview)
 		})
 	})
 }
@@ -235,6 +263,15 @@ func (a *App) previewableImage(src ui.ImageSource, label string, draw func()) ui
 
 	box := ui.Box().Style(s.Padding(2), s.Radius(6), s.AlignSelf(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	box.Children(draw)
-	box.OnClick(func() { a.openImagePreviewAt(src, label, box.Bounds()) })
+	var pressX, pressY float32
+	box.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 {
+			pressX, pressY = ev.X, ev.Y
+		}
+	})
+	box.OnClick(func() {
+		b := box.Bounds()
+		a.openImagePreviewAtPoint(src, label, b, ui.Point{X: b.X + pressX, Y: b.Y + pressY}, true)
+	})
 	return box
 }

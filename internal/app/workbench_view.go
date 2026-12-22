@@ -185,6 +185,7 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr, hl *slidingL
 		}
 	})
 	b.ContextMenu(func(m *ui.Menu) {
+		m.Style(jui.MenuStyle())
 		m.Item(i18n.T("Open", "打开")).Icon(jui.IconBotMenu).OnClick(func() {
 			a.openBot(projectID, bot.Key())
 			a.publishUI()
@@ -300,7 +301,7 @@ type chatRowBackdropKey struct {
 	deleting bool
 }
 
-func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighlight) {
+func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighlight, index int) {
 	c := ui.Current()
 	t := c.Theme()
 	deleting := sel(a, func() bool { return a.chatDeleting(chat.meta.ID) })
@@ -371,8 +372,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 			return 34
 		}),
 		s.Radius(8), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
-		s.Enter(s.Opacity(0)),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Height: true}),
+		jui.ListRowMotion(index),
 		ui.LiveOpacity(func() float32 {
 			if deleting.Get() {
 				return 0.55

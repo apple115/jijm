@@ -19,6 +19,7 @@ func (a *App) View() {
 	c := ui.Current()
 	a.uiCtx = c
 	a.applyTheme()
+	c.SetTooltipStyle(jui.TooltipMotion())
 	// Popup menus are the app's own, not the desktop's: every right-click in
 	// this window is a row of paper, in the same ink and at the same 32 DIP
 	// rhythm as the lists it acts on. A system menu beside the paper UI
@@ -76,7 +77,10 @@ func (a *App) View() {
 	})
 	a.startHousekeeping()
 	ui.Column().Label("window").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		a.workbenchView()
+		a.installMotionToasts(c)
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), jui.RecedeMotion(a.overlayRecede)).Children(func() {
+			a.workbenchView()
+		})
 		a.chatTurnMarkPreview()
 		a.templatesView()
 		a.botGoalsView()
@@ -91,6 +95,7 @@ func (a *App) View() {
 		a.diagramView()
 		a.imagePreviewView()
 		a.commandPaletteView()
+		a.motionTunerView()
 	})
 }
 

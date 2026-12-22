@@ -454,6 +454,7 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 			})
 		})
 		b.ContextMenu(func(m *ui.Menu) {
+			m.Style(jui.MenuStyle())
 			m.Item("编辑路径").Icon(jui.IconFolderMenu).OnClick(func() {
 				a.openProjectPathEdit(p)
 				a.publishUI()

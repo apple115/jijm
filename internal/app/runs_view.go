@@ -131,6 +131,7 @@ func (a *App) runActionRow(r Run) {
 				ui.Text("…").Style(s.FontSize(textSize(textInterface, 2)), s.TextColor(s.Palette.TextMuted))
 			})
 			more.Menu(func(m *ui.Menu) {
+				m.Style(jui.MenuStyle())
 				if cur, ok := a.runByID(r.ID); ok {
 					r = cur
 					live = cur.State == "live" && ops

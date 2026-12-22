@@ -3,6 +3,8 @@ package app
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 func chatToolStateColor(t *ui.Theme, item ChatItem) s.Color {
@@ -24,7 +26,7 @@ func chatParkedEventColor(t *ui.Theme, ev chatParkedEvent) s.Color {
 }
 
 func (a *App) chatRestartHint(chat *chatState, state remoteChatRestartState, hint string) {
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(4, 14), s.Gap(8), s.Align(s.Center), s.BorderColor(s.Palette.
+	ui.Row().Style(jui.BannerMotion(), s.Width(s.Fill), s.NoShrink(true), s.Padding(4, 14), s.Gap(8), s.Align(s.Center), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
 		ui.Text(hint).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.MinWidth(0), s.Grow(1))
 		if state == remoteChatRestartUnsupported {

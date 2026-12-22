@@ -398,6 +398,7 @@ var iconChatDiff = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24
 // chatFileContextMenu is the change row's actions: open the file, this
 // call's diff, or the workspace's own diff.
 func (a *App) chatFileContextMenu(m *ui.Menu, origin chatFileOrigin, ref chatFileRef) {
+	m.Style(jui.MenuStyle())
 	m.Item("打开文件").OnClick(func() {
 		a.openChatFile(origin, ref, nil)
 	})
