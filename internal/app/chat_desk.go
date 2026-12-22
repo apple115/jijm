@@ -393,10 +393,12 @@ func (a *App) historyGroups() []historyGroup {
 
 // Keep menus open while individual rows update their selection and activity.
 func sameHistoryGroups(x, y []historyGroup) bool {
-	return slices.EqualFunc(x, y, func(a, b historyGroup) bool {
-		return a.projectID == b.projectID && a.name == b.name && a.schedules == b.schedules &&
-			slices.Equal(a.chats, b.chats) && slices.EqualFunc(a.bots, b.bots, sameSidebarBot)
-	})
+	return slices.EqualFunc(x, y, sameHistoryGroup)
+}
+
+func sameHistoryGroup(a, b historyGroup) bool {
+	return a.projectID == b.projectID && a.name == b.name && a.schedules == b.schedules &&
+		slices.Equal(a.chats, b.chats) && slices.EqualFunc(a.bots, b.bots, sameSidebarBot)
 }
 
 func sameSidebarBot(a, b sidebarBotEntry) bool {
@@ -408,6 +410,14 @@ func sameSidebarBot(a, b sidebarBotEntry) bool {
 func (a *App) chatHistory() {
 	t := ui.Current().Theme()
 	groups := selFunc(a, a.historyGroups, sameHistoryGroups)
+	groupIDs := selFunc(a, func() []string {
+		groups := groups.Get()
+		ids := make([]string, len(groups))
+		for i := range groups {
+			ids[i] = groups[i].projectID
+		}
+		return ids
+	}, slices.Equal)
 	standalone := selFunc(a, a.standaloneBotEntries, func(x, y []sidebarBotEntry) bool {
 		return slices.EqualFunc(x, y, sameSidebarBot)
 	})
@@ -523,59 +533,94 @@ func (a *App) chatHistory() {
 			list := ui.Column().Style(s.Width(s.Fill), s.Gap(2))
 			historyHighlight.setContainer(list)
 			list.Children(func() {
-				ui.Dynamic(func() {
-					historyHighlight.begin()
-					for _, g := range groups.Get() {
-						collapsed := sel(a, func() bool { return a.sidebarView().collapsed[g.projectID] })
-						filtering := cleanName(a.sidebarFilter) != "" || cleanName(a.workbenchChatFilter) != ""
-						expanded := !collapsed.Get() || filtering
-						ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(26), s.Gap(2), s.Padding(2, 3, 0, 3), s.Align(s.Center)).Children(func() {
-							toggle := ui.ButtonBase().Label("project toggle "+g.projectID).
-								Tooltip(func() string {
-									if collapsed.Get() {
-										return i18n.Tf("Expand %s", "展开 %s", g.name)
-									}
-									return i18n.Tf("Collapse %s", "折叠 %s", g.name)
-								}).
-								Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 4), s.Gap(5), s.Radius(6), s.Align(s.Center), s.Justify(s.Start),
-									s.Hover(s.Background(s.Palette.SurfaceHover)))
-							toggle.Children(func() {
-								chevron := jui.IconChevronDown
-								if !expanded {
-									chevron = jui.IconChevronRight
-								}
-								ui.Icon(chevron).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-								ui.Text(g.name).Style(s.FontSize(11), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
-								if len(g.chats) > 0 {
-									ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-								}
-							})
-							toggle.OnClick(func() {
-								sv := a.sidebarView()
-								sv.collapsed[g.projectID] = !sv.collapsed[g.projectID]
-								a.publishUI()
-							})
-							if g.schedules {
-								a.projectSchedulesButton(g.projectID)
-							}
-							a.historyChatActions(g.projectID, g.name)
-						})
-						if expanded {
-							if len(g.bots) > 0 {
-								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Padding(0, 0, 3, 0)).Children(func() {
-									for _, entry := range g.bots {
-										a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))), historyHighlight)
-									}
-								})
-							}
-							for i, chat := range g.chats {
-								a.workbenchChatRow(chat, tr, historyHighlight, i)
-							}
-						}
-					}
+				ui.For(groupIDs, func(projectID string) string { return projectID }, func(projectID string) {
+					a.historyGroupView(projectID, tr, historyHighlight)
 				})
 				historyHighlight.box()
 			})
+		})
+	})
+}
+
+// historyGroupView is one project's header and its rows. The group, bot and
+// chat rows keep their elements as the list changes, so archiving a chat only
+// moves its siblings and never replays their entrance.
+func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *slidingListHighlight) {
+	t := ui.Current().Theme()
+	group := selFunc(a, func() historyGroup {
+		for _, g := range a.historyGroups() {
+			if g.projectID == projectID {
+				return g
+			}
+		}
+		return historyGroup{projectID: projectID}
+	}, sameHistoryGroup)
+	collapsed := sel(a, func() bool { return a.sidebarView().collapsed[projectID] })
+	expanded := sel(a, func() bool {
+		if cleanName(a.sidebarFilter) != "" || cleanName(a.workbenchChatFilter) != "" {
+			return true
+		}
+		return !a.sidebarView().collapsed[projectID]
+	})
+	name := sel(a, func() string { return group.Get().name })
+	chats := selFunc(a, func() []*chatState { return group.Get().chats }, slices.Equal)
+	bots := selFunc(a, func() []sidebarBotEntry { return group.Get().bots }, func(x, y []sidebarBotEntry) bool {
+		return slices.EqualFunc(x, y, sameSidebarBot)
+	})
+	ui.Dynamic(func() {
+		g := group.Get()
+		isCollapsed := collapsed.Get()
+		open := expanded.Get()
+		ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(26), s.Gap(2), s.Padding(2, 3, 0, 3), s.Align(s.Center)).Children(func() {
+			toggle := ui.ButtonBase().Label("project toggle "+g.projectID).
+				Tooltip(func() string {
+					if isCollapsed {
+						return i18n.Tf("Expand %s", "展开 %s", g.name)
+					}
+					return i18n.Tf("Collapse %s", "折叠 %s", g.name)
+				}).
+				Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 4), s.Gap(5), s.Radius(6), s.Align(s.Center), s.Justify(s.Start),
+					s.Hover(s.Background(s.Palette.SurfaceHover)))
+			toggle.Children(func() {
+				chevron := jui.IconChevronDown
+				if !open {
+					chevron = jui.IconChevronRight
+				}
+				ui.Icon(chevron).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+				ui.Text(g.name).Style(s.FontSize(11), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
+				if len(g.chats) > 0 {
+					ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+				}
+			})
+			toggle.OnClick(func() {
+				sv := a.sidebarView()
+				sv.collapsed[g.projectID] = !sv.collapsed[g.projectID]
+				a.publishUI()
+			})
+			if g.schedules {
+				a.projectSchedulesButton(g.projectID)
+			}
+			a.historyChatActions(g.projectID, func() string { return name.Get() })
+		})
+	})
+	ui.Show(expanded, func() {
+		ui.Dynamic(func() {
+			entries := bots.Get()
+			if len(entries) == 0 {
+				return
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Padding(0, 0, 3, 0)).Children(func() {
+				for _, entry := range entries {
+					a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))), historyHighlight)
+				}
+			})
+		})
+		ui.For(chats, func(chat *chatState) string { return chat.meta.ID }, func(chat *chatState) {
+			index := slices.Index(chats.Peek(), chat)
+			if index < 0 {
+				index = 0
+			}
+			a.workbenchChatRow(chat, tr, historyHighlight, index)
 		})
 	})
 }
@@ -634,8 +679,8 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 	})
 }
 
-func (a *App) historyChatActions(projectID, name string) {
-	button := func(label, tip string, icon *ui.SVG) ui.Element {
+func (a *App) historyChatActions(projectID string, name func() string) {
+	button := func(label string, tip func() string, icon *ui.SVG) ui.Element {
 		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
 		b.Children(func() {
 			ui.Icon(icon).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -646,7 +691,9 @@ func (a *App) historyChatActions(projectID, name string) {
 	if projectID == "" {
 		key = "general"
 	}
-	plus := button("history new chat "+key, i18n.Tf("New chat in %s", "在%s中新建对话", name), jui.IconPlus)
+	plus := button("history new chat "+key, func() string {
+		return i18n.Tf("New chat in %s", "在%s中新建对话", name())
+	}, jui.IconPlus)
 	plus.OnClick(func() {
 		a.newChatForProject(projectID)
 		a.publishUI()

@@ -1,10 +1,13 @@
 package app
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/remote"
 )
 
 func TestSidebarChatDeleteRespectsReduceMotion(t *testing.T) {
@@ -27,6 +30,113 @@ func TestSidebarChatDeleteRespectsReduceMotion(t *testing.T) {
 	gammaAfter, _ := tt.Find("chat row gamma")
 	if gammaAfter.Y != betaBefore.Y {
 		t.Fatalf("ReduceMotion gamma Y = %v, want immediate %v", gammaAfter.Y, betaBefore.Y)
+	}
+}
+
+// Archiving from the sidebar moves the remaining rows up in place: only the
+// archived row collapses, while the rows around it keep their elements and
+// glide to their new slots instead of replaying their entrance.
+func TestSidebarArchiveMovesSiblingsWithoutReentering(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	for i := 1; i <= 3; i++ {
+		c := newChatState(fmt.Sprintf("archive sidebar %d", i), "p1")
+		c.meta.ID = fmt.Sprintf("eeee000%d", i)
+		a.chats = append(a.chats, c)
+	}
+	a.publishUI()
+	openProjectRail(t, tt)
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	row := func(id string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find("chat row " + id)
+		if !ok {
+			t.Fatalf("missing chat row %s: %q", id, tt.Texts())
+		}
+		return r
+	}
+	target := a.chats[2]
+	keep := a.chats[3]
+	targetBefore := row(target.meta.ID)
+	keepBefore := row(keep.meta.ID)
+	if keepBefore.Y <= targetBefore.Y {
+		t.Fatalf("fixture order target=%v keep=%v", targetBefore, keepBefore)
+	}
+
+	a.archiveChatFromSidebar(target)
+	tt.Frame()
+	keepStart := row(keep.meta.ID)
+	if keepStart.Y != keepBefore.Y {
+		t.Fatalf("archiving re-entered the remaining row at Y=%v, want its old Y=%v", keepStart.Y, keepBefore.Y)
+	}
+
+	tt.Advance(80 * time.Millisecond)
+	tt.Frame()
+	keepMid := row(keep.meta.ID)
+	if keepMid.Y >= keepBefore.Y || keepMid.Y <= targetBefore.Y {
+		t.Fatalf("remaining row did not glide toward the gap: old=%v mid=%v target=%v",
+			keepBefore.Y, keepMid.Y, targetBefore.Y)
+	}
+
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if keepEnd := row(keep.meta.ID); keepEnd.Y != targetBefore.Y {
+		t.Fatalf("remaining row settled at Y=%v, want %v", keepEnd.Y, targetBefore.Y)
+	}
+}
+
+// A new chat pushes the existing rows down in place: only the new row enters,
+// while the rows already listed keep their elements and glide to their slots.
+func TestSidebarNewChatSlidesExistingRowsWithoutReentering(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
+	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "local-host"}
+	for i := 1; i <= 3; i++ {
+		c := newChatState(fmt.Sprintf("new chat sidebar %d", i), "p1")
+		c.meta.ID = fmt.Sprintf("eeee010%d", i)
+		c.meta.ProjectID = "p1"
+		a.chats = append(a.chats, c)
+	}
+	a.publishUI()
+	openProjectRail(t, tt)
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	row := func(id string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find("chat row " + id)
+		if !ok {
+			t.Fatalf("missing chat row %s: %q", id, tt.Texts())
+		}
+		return r
+	}
+	old := a.chats[2]
+	before := row(old.meta.ID)
+
+	a.newChat()
+	a.publishUI()
+	tt.Frame()
+	if got := row(old.meta.ID); got.Y != before.Y {
+		t.Fatalf("new chat re-entered the existing row at Y=%v, want its old Y=%v", got.Y, before.Y)
+	}
+
+	tt.Advance(80 * time.Millisecond)
+	tt.Frame()
+	mid := row(old.meta.ID)
+	if mid.Y <= before.Y {
+		t.Fatalf("existing row did not glide down: old=%v mid=%v", before.Y, mid.Y)
+	}
+
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	end := row(old.meta.ID)
+	if end.Y <= mid.Y {
+		t.Fatalf("existing row did not settle below: mid=%v end=%v", mid.Y, end.Y)
+	}
+	created := a.chats[len(a.chats)-1]
+	if fresh := row(created.meta.ID); fresh.Y >= before.Y {
+		t.Fatalf("new row %v is not above the pushed row %v", fresh, before)
 	}
 }
 

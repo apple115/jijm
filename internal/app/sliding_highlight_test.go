@@ -16,6 +16,10 @@ func TestSidebarSelectionHighlightSlidesBetweenChats(t *testing.T) {
 	a.chats = append(a.chats, other)
 	a.publishUI()
 	openProjectRail(t, tt)
+	// Let the rows' entrance and the pill's first placement settle before
+	// comparing settled positions.
+	tt.Advance(time.Second)
+	tt.Frame()
 
 	find := func(label string) ui.Rect {
 		t.Helper()

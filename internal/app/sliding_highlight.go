@@ -81,6 +81,14 @@ func (h *slidingListHighlight) register(key string, el ui.Element) {
 	h.rows[key] = slidingHighlightRow{el: el, gen: h.gen}
 }
 
+// unregister drops a row that left the list, keeping the highlight where it
+// last showed while the active row is hidden or moving away.
+func (h *slidingListHighlight) unregister(key string, el ui.Element) {
+	if row, ok := h.rows[key]; ok && row.el == el {
+		delete(h.rows, key)
+	}
+}
+
 func (h *slidingListHighlight) setContainer(el ui.Element) {
 	h.container = el
 }
@@ -108,6 +116,8 @@ func (h *slidingListHighlight) sync() {
 		key = h.activeKey()
 	}
 	if row, ok := h.rows[key]; ok && row.gen == h.gen && h.container.Bounds().W > 0 {
+		// Bounds is where the row shows: the pill covers the shown row while
+		// it slides, rather than jumping ahead to where it will settle.
 		c := h.container.Bounds()
 		r := row.el.Bounds()
 		if r.W > 0 && r.H > 0 && c.H > 0 {

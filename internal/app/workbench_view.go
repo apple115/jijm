@@ -221,7 +221,9 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr, hl *slidingL
 		})
 	})
 	if hl != nil && chat != nil {
-		hl.register(chatHighlightKey(chat.meta.ID), b)
+		key := chatHighlightKey(chat.meta.ID)
+		hl.register(key, b)
+		ui.OnCleanup(func() { hl.unregister(key, b) })
 	}
 	b.OnClick(func() {
 		a.openBot(projectID, bot.Key())
@@ -511,7 +513,9 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 	b.ContextMenu(func(m *ui.Menu) { a.sidebarChatMenuItems(m, chat) })
 	a.hostRebindPopover(b, hostRebindChat, chat.meta.ID)
 	if hl != nil {
-		hl.register(chatHighlightKey(chat.meta.ID), b)
+		key := chatHighlightKey(chat.meta.ID)
+		hl.register(key, b)
+		ui.OnCleanup(func() { hl.unregister(key, b) })
 	}
 	b.OnClick(func() {
 		if a.chatDeleting(chat.meta.ID) {
