@@ -2673,6 +2673,7 @@ func (r *ChatRuntime) appendAssistant(c *runtimeSession, id, text string, subage
 	if text == "" {
 		return
 	}
+	text = r.normalizeAssistantImages(c, text)
 	if id == "" {
 		id = fmt.Sprintf("as:%d", len(c.items)+1)
 	}
