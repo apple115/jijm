@@ -73,6 +73,15 @@ func sidebarActiveFill(t *ui.Theme) s.Color {
 	return s.Hex("#FFFFFF")
 }
 
+// sidebarBackdrop is the dock colour behind the history rail: what a
+// resting row shows through, and what a hover scrim must fade to.
+func sidebarBackdrop(t *ui.Theme) s.Color {
+	if t.Dark {
+		return s.Hex("#111110")
+	}
+	return s.Hex("#EFEEE9")
+}
+
 func sidebarActiveRow(t *ui.Theme) s.Attr {
 	shadow := s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(0, 0, 0, 0.06)}
 	if t.Dark {

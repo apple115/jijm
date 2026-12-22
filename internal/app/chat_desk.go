@@ -138,10 +138,7 @@ func (a *App) chatDesk(base *ui.Theme) {
 	compact := sel(a, func() bool { return a.historyHidden(size.Get().Width) })
 	tools := sel(a, a.chatToolsVisible)
 	a.inspector.toolsWidth = ui.NewSignal(chatToolsWidth)
-	dock := s.Hex("#EFEEE9")
-	if base.Dark {
-		dock = s.Hex("#111110")
-	}
+	dock := sidebarBackdrop(base)
 	card := s.Of(s.Background(base.Background), s.Radius(12), s.BorderWidth(.5), s.BorderColor(base.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(dock)).Children(func() {
 		ui.Show(compact, func() { a.chatDeskBar(true) })
@@ -418,6 +415,7 @@ func (a *App) chatHistory() {
 	chatsView := sel(a, func() bool { return !a.workbenchActivity })
 	activityNeeds := sel(a, a.workbenchActivityNeedCount)
 	filterSig := a.bindString(&a.workbenchChatFilter)
+	historyHighlight := newSlidingListHighlight("history", t, a.activeChatHighlightKey, true)
 	ui.Row().Label("workbench chat list header").DragWindow().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Padding(0, 6), s.Gap(5), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconClock).Label("history icon").Tooltip(i18n.T("Chat history", "历史对话")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 		ui.Text(func() string {
@@ -521,8 +519,11 @@ func (a *App) chatHistory() {
 	ui.Show(chatsView, func() {
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
 		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, historyScrollGutter, 0, 0)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+			list := ui.Column().Style(s.Width(s.Fill), s.Gap(2))
+			historyHighlight.setContainer(list)
+			list.Children(func() {
 				ui.Dynamic(func() {
+					historyHighlight.begin()
 					for _, g := range groups.Get() {
 						collapsed := sel(a, func() bool { return a.sidebarView().collapsed[g.projectID] })
 						filtering := cleanName(a.sidebarFilter) != "" || cleanName(a.workbenchChatFilter) != ""
@@ -562,16 +563,17 @@ func (a *App) chatHistory() {
 							if len(g.bots) > 0 {
 								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Padding(0, 0, 3, 0)).Children(func() {
 									for _, entry := range g.bots {
-										a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))))
+										a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))), historyHighlight)
 									}
 								})
 							}
 							for _, chat := range g.chats {
-								a.workbenchChatRow(chat, tr)
+								a.workbenchChatRow(chat, tr, historyHighlight)
 							}
 						}
 					}
 				})
+				historyHighlight.box()
 			})
 		})
 	})
@@ -580,8 +582,10 @@ func (a *App) chatHistory() {
 func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 	t := ui.Current().Theme()
 	collapsed := sel(a, func() bool { return a.sidebarView().collapsedBots["_standalone"] })
+	highlight := newSlidingListHighlight("bots-tray", t, a.activeChatHighlightKey, false)
 	ui.Column().Label("bots tray").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 0, 6, 0), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 		ui.Dynamic(func() {
+			highlight.begin()
 			entries := standalone.Get()
 			isCollapsed := collapsed.Get()
 			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, 4, 0, 8), s.Gap(5), s.Align(s.Center)).Label("bots section").Children(func() {
@@ -615,10 +619,13 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 			})
 			if !isCollapsed && len(entries) > 0 {
 				ui.ScrollView().Label("bots tray scroll").Style(s.Width(s.Fill), s.MaxHeight(160), s.MinHeight(0), s.Padding(2, 4, 0, 4)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+					list := ui.Column().Style(s.Width(s.Fill), s.Gap(2))
+					highlight.setContainer(list)
+					list.Children(func() {
 						for _, entry := range entries {
-							a.workbenchBotRow(entry, s.Width(s.Fill))
+							a.workbenchBotRow(entry, s.Width(s.Fill), highlight)
 						}
+						highlight.box()
 					})
 				})
 			}
@@ -676,7 +683,7 @@ func (a *App) compactBotPicker() {
 				return
 			}
 			for _, entry := range list {
-				a.workbenchBotRow(entry, s.Width(s.Fill))
+				a.workbenchBotRow(entry, s.Width(s.Fill), nil)
 			}
 		})
 	})

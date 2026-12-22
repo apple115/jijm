@@ -106,7 +106,7 @@ func (a *App) workbenchBandProjectSwitcher() {
 	workbenchPopover(b, a.bindBool(&state.projectPicker), func(ui.Element) { a.sidebarProjectPickerPanel() })
 }
 
-func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
+func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr, hl *slidingListHighlight) {
 	t := ui.Current().Theme()
 	projectID, bot, chat, name := entry.project.ID, entry.bot, entry.chat, entry.name
 	active := sel(a, func() bool { return chat != nil && chat.meta.ID == a.activeChatID })
@@ -129,10 +129,13 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 		return indicator{status, ink, false}
 	})
 	instr := botCapRunes(strings.Join(strings.Fields(bot.Instructions), " "), 36)
-	b := ui.ButtonBase().Key("wb-bot:"+projectID+":"+bot.Key()).Label("bot row "+name).
-		Style(layout, s.Height(sidebarRowHeight), s.NoShrink(true), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Justify(s.Start),
-			s.When(active, sidebarActiveRow(t)),
-			s.When(func() bool { return !active.Get() }, s.Hover(s.Background(t.Text.Alpha(.09))))).
+	rowStyle := s.Of(layout, s.Height(sidebarRowHeight), s.NoShrink(true), s.Radius(sidebarRowRadius), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Justify(s.Start))
+	if hl == nil {
+		rowStyle = s.Of(rowStyle, s.When(active, sidebarActiveRow(t)),
+			s.When(func() bool { return !active.Get() }, s.Hover(s.Background(t.Text.Alpha(.09)))))
+	}
+	b := ui.ButtonBase().Key("wb-bot:" + projectID + ":" + bot.Key()).Label("bot row " + name).
+		Style(rowStyle).
 		Tooltip(func() string {
 			tip := name + " · " + activity.Get().status
 			if entry.project.BotHome {
@@ -216,6 +219,9 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr) {
 			a.publishUI()
 		})
 	})
+	if hl != nil && chat != nil {
+		hl.register(chatHighlightKey(chat.meta.ID), b)
+	}
 	b.OnClick(func() {
 		a.openBot(projectID, bot.Key())
 		a.publishUI()
@@ -281,11 +287,23 @@ type workbenchChatRowKey struct {
 	statusColor s.Color
 }
 
-func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
+// chatRowBackdropKey is what a chat row's hover scrim must fade to: the
+// colour actually behind the row (selected pill, unread wash, or dock).
+type chatRowBackdropKey struct {
+	active   bool
+	fresh    bool
+	deleting bool
+}
+
+func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighlight) {
 	c := ui.Current()
 	t := c.Theme()
 	deleting := sel(a, func() bool { return a.chatDeleting(chat.meta.ID) })
 	active := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.active() == chat })
+	fresh := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.chatUnread(chat.meta.ID) })
+	backdrop := sel(a, func() chatRowBackdropKey {
+		return chatRowBackdropKey{active: active.Get(), fresh: fresh.Get() && !active.Get(), deleting: deleting.Get()}
+	})
 	label := sel(a, func() string {
 		if a.chatDeleting(chat.meta.ID) {
 			return "chat deleting " + chat.meta.ID
@@ -313,7 +331,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 			case a.remoteChatWorking(chat):
 				key.dot = s.Palette.Success
 			case a.chatUnread(chat.meta.ID):
-				key.dot = jui.InkTertiaryColor(t)
+				key.dot = t.Text
 				key.ring = true
 			default:
 				key.hibernated = a.remoteChatHibernated(chat)
@@ -329,10 +347,8 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		}
 		return key
 	})
-	b := ui.ButtonBase().Key("wb-chat:"+chat.meta.ID).Style(tr,
-		s.Width(s.Fill), s.Height(34), s.Radius(8), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
-		s.When(func() bool { return active.Get() }, sidebarActiveRow(t)),
-		s.When(func() bool { return !active.Get() && !deleting.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover))),
+	rowStyle := s.Of(tr,
+		s.Position(s.Relative), s.Width(s.Fill), s.Height(34), s.Radius(8), s.Padding(0, 8), s.Gap(8), s.Align(s.Center),
 		s.Enter(s.Opacity(0)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
 		ui.LiveOpacity(func() float32 {
@@ -340,7 +356,20 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 				return 0.55
 			}
 			return 1
-		})).Label(label)
+		}))
+	// A row with a new reply since last read gets one quiet warm wash and an
+	// ink rule beside its title; the selected row keeps its white pill instead.
+	rowStyle = s.Of(rowStyle, s.When(func() bool { return fresh.Get() && !active.Get() && !deleting.Get() }, s.Background(t.Text.Alpha(.055))))
+	// In a sliding-highlight list the one moving pill is the only row
+	// highlight: a per-row hover fill would ghost straight over it.
+	if hl == nil {
+		rowStyle = s.Of(rowStyle, s.When(func() bool { return active.Get() }, sidebarActiveRow(t)),
+			s.When(func() bool { return !active.Get() && !deleting.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover))))
+	}
+	b := ui.ButtonBase().Key("wb-chat:" + chat.meta.ID).Style(rowStyle).Label(label)
+	hovered := ui.NewSignal(false)
+	b.Group()
+	b.OnHover(func(in bool) { hovered.Set(in) })
 	b.Children(func() {
 		ui.DynamicOn(row.Get, func(row workbenchChatRowKey) {
 			titleColor := s.Palette.Text
@@ -350,12 +379,23 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 			case row.hibernated:
 				titleColor = jui.HibernatedInkColor(t)
 			}
-			// One scannable line: title, age, and — only for a state worth a
-			// glance (running, waiting on the person, unread) — the state dot
-			// trailing the age at the right edge, so all dots share one column
-			// and idle rows give the title the full width.
+			if row.ring {
+				ui.Box().Label("chat updated "+chat.meta.ID).Style(
+					s.Position(s.Absolute), s.Left(0), s.Top(9), s.Bottom(9), s.Width(2.5), s.Radius(2), s.Background(t.Text))
+			}
+			// One scannable line: unread leads with a solid ink dot and a
+			// heavier title so it is found before reading; age sits right, and
+			// only running/blocked states add a trailing colour dot.
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(400), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				if row.ring {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(t.Text)).
+						Label("chat status " + chat.meta.ID)
+				}
+				titleWeight := 400
+				if row.ring {
+					titleWeight = 600
+				}
+				ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(titleWeight), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				if row.botTag != "" && !row.deleting {
 					a.workbenchChatBotTag(chat, row.botTag)
 				}
@@ -364,19 +404,62 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 					ui.Text("Deleting…").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true), s.NoShrink(true))
 				} else if row.age != "" {
-					ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-				}
-				if row.dot != (s.Color{}) {
 					if row.ring {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-							s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot)).
-							Label("chat status " + chat.meta.ID)
+						ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.Text), s.FontWeight(600), s.SingleLine(true), s.NoShrink(true))
 					} else {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-							s.Background(row.dot)).
-							Label("chat status " + chat.meta.ID)
+						ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 					}
 				}
+				if row.dot != (s.Color{}) && !row.ring {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+						s.Background(row.dot)).
+						Label("chat status " + chat.meta.ID)
+				}
+			})
+		})
+		// Hover actions ride a scrim over the row's tail: transparent at
+		// its left edge, the colour behind the row at its right, so the
+		// title stays readable and only its end under the icons fades.
+		ui.DynamicOn(backdrop.Get, func(key chatRowBackdropKey) {
+			if key.deleting {
+				return
+			}
+			end := sidebarBackdrop(t)
+			switch {
+			case key.active:
+				end = sidebarActiveFill(t)
+			case hl == nil:
+				end = s.Palette.SurfaceHover
+			}
+			if key.fresh {
+				end = end.Mix(t.Text, .055)
+			}
+			fade := ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+				{Color: end.Alpha(0), At: 0},
+				{Color: end.Alpha(0), At: .35},
+				{Color: end, At: .7},
+				{Color: end, At: 1},
+			}}
+			reveal := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
+			ui.Box().Label("chat row scrim "+chat.meta.ID).Style(
+				s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0), s.Width(96), s.Radius(0, 8, 8, 0),
+				ui.GradientFill(fade), reveal,
+			).PassThrough(true).AccessHidden(true)
+			ui.Row().Label("chat row actions "+chat.meta.ID).Style(
+				s.Position(s.Absolute), s.Right(6), s.Top(0), s.Bottom(0),
+				s.Align(s.Center), s.Gap(2), reveal,
+			).Children(func() {
+				if ChatRoleOf(chat.meta) != ChatRoleBot {
+					a.chatRowAction(t, "chat archive "+chat.meta.ID, jui.IconArchive, i18n.T("Archive", "归档"), hovered, func() {
+						a.archiveChatFromSidebar(chat)
+						a.publishUI()
+					})
+				}
+				a.chatRowAction(t, "chat delete "+chat.meta.ID, jui.IconTrash, i18n.T("Delete", "删除"), hovered, func() {
+					a.requestDeleteChat(chat.meta.ID)
+					a.publishUI()
+				})
 			})
 		})
 	})
@@ -389,6 +472,9 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 	})
 	b.ContextMenu(func(m *ui.Menu) { a.sidebarChatMenuItems(m, chat) })
 	a.hostRebindPopover(b, hostRebindChat, chat.meta.ID)
+	if hl != nil {
+		hl.register(chatHighlightKey(chat.meta.ID), b)
+	}
 	b.OnClick(func() {
 		if a.chatDeleting(chat.meta.ID) {
 			return
@@ -396,6 +482,19 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr) {
 		a.selectChat(chat.meta.ID)
 		a.publishUI()
 	})
+}
+
+// chatRowAction is one icon button of a chat row's hover actions. It
+// stays disabled until the row is hovered, so an invisible button can
+// never take the click that should open the chat.
+func (a *App) chatRowAction(t *ui.Theme, label string, ic *ui.SVG, tip string, hovered *ui.Signal[bool], fn func()) {
+	b := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+		s.Hover(s.Background(t.Text.Alpha(.09)))).Label(label).Tooltip(tip).
+		Disabled(func() bool { return !hovered.Get() })
+	b.Children(func() {
+		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	})
+	b.OnClick(fn)
 }
 
 // workbenchChatPreview is the newest message shown by the hover card and

@@ -181,19 +181,24 @@ func activityRowsIn(rows []workbenchActivityRow, group chatActivityGroup) []work
 func (a *App) workbenchActivityView() {
 	t := ui.Current().Theme()
 	rows := selFunc(a, func() []workbenchActivityRow { return a.workbenchActivityFeed(t) }, sameWorkbenchActivityRows)
+	highlight := newSlidingListHighlight("activity", t, a.activeChatHighlightKey, false)
 	ui.ScrollView().Label("activity scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, historyScrollGutter, 0, 0)).Children(func() {
 		ui.Dynamic(func() {
+			highlight.begin()
 			all := rows.Get()
-			ui.Column().Label("activity feed").Style(s.Width(s.Fill), s.Gap(7), s.Padding(2, 4, 12, 4)).Children(func() {
-				a.workbenchActivityGroup("needs", i18n.T("Needs you", "待你处理"), activityRowsIn(all, activityNeedYou), activityNeedYou, t)
-				a.workbenchActivityGroup("updates", i18n.T("Updates", "新回复"), activityRowsIn(all, activityUpdates), activityUpdates, t)
-				a.workbenchActivityGroup("running", i18n.T("Running", "运行中"), activityRowsIn(all, activityRunning), activityRunning, t)
+			list := ui.Column().Label("activity feed").Style(s.Width(s.Fill), s.Gap(7), s.Padding(2, 4, 12, 4))
+			highlight.setContainer(list)
+			list.Children(func() {
+				a.workbenchActivityGroup("needs", i18n.T("Needs you", "待你处理"), activityRowsIn(all, activityNeedYou), activityNeedYou, t, highlight)
+				a.workbenchActivityGroup("updates", i18n.T("Updates", "新回复"), activityRowsIn(all, activityUpdates), activityUpdates, t, highlight)
+				a.workbenchActivityGroup("running", i18n.T("Running", "运行中"), activityRowsIn(all, activityRunning), activityRunning, t, highlight)
+				highlight.box()
 			})
 		})
 	})
 }
 
-func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivityRow, group chatActivityGroup, t *ui.Theme) {
+func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivityRow, group chatActivityGroup, t *ui.Theme, hl *slidingListHighlight) {
 	ui.Column().Label("activity group " + key).Style(s.Width(s.Fill)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(25), s.Padding(3, 7, 0, 7), s.Gap(5), s.Align(s.Center)).Children(func() {
 			ui.Text(title).Style(s.FontSize(textSize(textInterface, -1.5)), s.FontWeight(550), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -216,7 +221,7 @@ func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivity
 			return
 		}
 		for _, row := range rows {
-			a.drawWorkbenchActivityRow(row, t)
+			a.drawWorkbenchActivityRow(row, t, hl)
 		}
 	})
 }
@@ -245,11 +250,11 @@ func (a *App) markWorkbenchActivitySeen() {
 	}
 }
 
-func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme) {
+func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme, hl *slidingListHighlight) {
 	rowStyle := s.Of(s.Width(s.Fill), s.Radius(8), s.Padding(7, 8, 8, 8), s.Align(s.Start))
-	if row.active {
+	if hl == nil && row.active {
 		rowStyle = s.Of(rowStyle, sidebarActiveRow(t))
-	} else {
+	} else if hl == nil && !row.active {
 		rowStyle = s.Of(rowStyle, s.Hover(s.Background(s.Palette.SurfaceHover)))
 	}
 	b := ui.ButtonBase().Key("wb-activity:" + row.chatID).Label("activity row " + row.chatID).Style(rowStyle)
@@ -277,6 +282,9 @@ func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme) {
 				s.SingleLine(true), s.Width(s.Fill), s.MinWidth(0))
 		})
 	})
+	if hl != nil {
+		hl.register(chatHighlightKey(row.chatID), b)
+	}
 	b.OnClick(func() {
 		a.selectChat(row.chatID)
 		a.workbenchActivity = false
