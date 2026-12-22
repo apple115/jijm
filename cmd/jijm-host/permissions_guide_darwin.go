@@ -91,3 +91,13 @@ func startPermissionGuide(p permissionflow.Permission) error {
 	}
 	return cmd.Process.Release()
 }
+
+// The headless host passes its plain permission kind through these seams so
+// only this guide helper file imports the GUI permissionflow package.
+func runPermissionGuideForKind(kind screenPermission, stdout, stderr io.Writer) int {
+	return runPermissionGuideCommand(permissionflow.Permission(kind), stdout, stderr)
+}
+
+func startPermissionGuideForKind(kind screenPermission) error {
+	return startPermissionGuide(permissionflow.Permission(kind))
+}

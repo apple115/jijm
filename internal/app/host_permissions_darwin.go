@@ -4,13 +4,12 @@ package app
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
-	"syscall"
 
 	"github.com/egoist/mygo"
 
 	"jijm/internal/i18n"
+	"jijm/internal/platform"
 )
 
 // hostPermissionGuideExecutable is the bundled jijm-host app whose TCC
@@ -23,7 +22,7 @@ func hostPermissionGuideExecutable() string {
 			return path
 		}
 	}
-	if path, err := exec.LookPath("jijm-host"); err == nil {
+	if path, err := platform.LookPath("jijm-host"); err == nil {
 		return path
 	}
 	return ""
@@ -38,15 +37,7 @@ func (a *App) openHostPermissionGuide(permission string) {
 		a.notify(i18n.T("jijm-host was not found; reinstall jijm to grant screen permissions.", "找不到 jijm-host，请重新安装 jijm 后再授权。"), true)
 		return
 	}
-	cmd := exec.Command(exe, "permissions", "guide", permission)
-	cmd.Env = os.Environ()
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	if err := platform.StartDetached(exe, "permissions", "guide", permission); err != nil {
 		a.notify(i18n.Tf("Cannot open the permission guide: %v", "无法打开权限引导：%v", err), true)
-		return
 	}
-	_ = cmd.Process.Release()
 }

@@ -3,11 +3,11 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"jijm/internal/core"
+	"jijm/internal/git"
 )
 
 // observedWorkspaceState is the working checkout the active chat's agent
@@ -136,7 +136,7 @@ func (a *App) detectObservedWorkspace(c *chatState, p Project) (repo, worktree s
 		candidates := observedToolCandidates(it.ToolInput)
 		fallback := ""
 		for _, raw := range candidates {
-			r, wt, ok := observedCheckoutForToolPath(projectRoot, engineCwd, raw)
+			r, wt, ok := git.ObservedCheckout(projectRoot, engineCwd, raw)
 			if !ok {
 				continue
 			}
@@ -298,67 +298,4 @@ func observedShellWords(cmd string) []string {
 	}
 	flush()
 	return words
-}
-
-func observedCheckoutForToolPath(projectRoot, engineCwd, raw string) (repo, worktree string, ok bool) {
-	raw = strings.TrimSpace(raw)
-	raw = strings.Trim(raw, "\"'`")
-	if i := strings.IndexByte(raw, '='); i > 0 && strings.HasPrefix(raw, "-") {
-		raw = raw[i+1:]
-	}
-	raw = strings.TrimSuffix(raw, ":")
-	if raw == "" || raw == "." || raw == ".." || strings.HasPrefix(raw, "-") ||
-		strings.ContainsAny(raw, "\x00\r\n\t*?[]") || strings.Contains(raw, "://") {
-		return "", "", false
-	}
-	p := raw
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(engineCwd, filepath.FromSlash(p))
-	}
-	p = filepath.Clean(p)
-	dir := p
-	if info, err := os.Stat(p); err == nil && !info.IsDir() {
-		dir = filepath.Dir(p)
-	} else if err != nil {
-		dir = filepath.Dir(p)
-	}
-	for {
-		gitEntry := filepath.Join(dir, ".git")
-		if info, err := os.Stat(gitEntry); err == nil {
-			if info.IsDir() {
-				if pathWithin(projectRoot, dir) {
-					return dir, "", true
-				}
-				return "", "", false
-			}
-			if main, mainOK := linkedWorktreeMain(dir); mainOK {
-				if pathWithin(projectRoot, main) || observedPathSame(projectRoot, main) {
-					return filepath.Clean(main), dir, true
-				}
-			}
-			return "", "", false
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", "", false
-		}
-		dir = parent
-	}
-}
-
-// observedPathSame also matches a root and its symlink-resolved form, as
-// macOS temp directories and user paths can disagree on /var vs /private.
-func observedPathSame(root, path string) bool {
-	if samePath(root, path) {
-		return true
-	}
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return false
-	}
-	realPath, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	return samePath(realRoot, realPath)
 }

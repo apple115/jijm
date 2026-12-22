@@ -34,6 +34,12 @@ func OpenPath(path string) error {
 	return exec.Command("xdg-open", path).Start()
 }
 
+// LookPath resolves one executable name through PATH for delivery packages
+// that must not import os/exec directly.
+func LookPath(name string) (string, error) {
+	return exec.LookPath(name)
+}
+
 // RunCommandOutput runs one bounded external helper command and returns its
 // standard output.
 func RunCommandOutput(ctx context.Context, name string, args ...string) ([]byte, error) {

@@ -220,7 +220,7 @@ func saveChatImageCache(dir string, data []byte, mediaType string) (string, erro
 	}
 	sum := sha256.Sum256(data)
 	path := filepath.Join(dir, hex.EncodeToString(sum[:8])+ext)
-	if _, err := os.Stat(path); err == nil {
+	if fsutil.FileExists(path) {
 		return path, nil
 	}
 	if err := fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{DirPerm: 0o700}); err != nil {

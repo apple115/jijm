@@ -97,9 +97,9 @@ func (r *ChatRuntime) localTurnCwd(meta core.Chat) (string, bool) {
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return "", false
 	}
-	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-		return "", false
-	}
+	// Existence is validated when the monitor asks the platform watcher to
+	// watch the root; resolving the configured path here stays pure so tool
+	// events posted to the runtime loop do not stat the disk.
 	return filepath.Clean(cwd), true
 }
 

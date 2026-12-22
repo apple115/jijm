@@ -9,7 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/hostcore"
+	"jijm/internal/core"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -143,7 +143,7 @@ func (a *App) workbenchActivityPreview(chat *chatState, group chatActivityGroup)
 			}
 		}
 	}
-	if text := activityPreviewText(hostcore.ChatPreview(chat.items)); text != "" {
+	if text := activityPreviewText(core.ChatPreview(chat.items)); text != "" {
 		return text
 	}
 	switch group {

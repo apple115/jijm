@@ -12,7 +12,6 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
-	"github.com/egoist/mygo/plugins/permissionflow"
 )
 
 const (
@@ -239,12 +238,11 @@ func (o *captureOutput) close() {
 // Available checks whether this process has a permitted display to capture.
 func Available() bool {
 	api, err := loadCapture()
-	return err == nil && api.mainDisplayID() != 0 && permissionflow.Allowed(permissionflow.ScreenRecording)
+	return err == nil && api.mainDisplayID() != 0 && screenRecordingAllowed()
 }
 
 func RequestRecording() bool {
-	st, _ := permissionflow.Request(context.Background(), permissionflow.ScreenRecording)
-	return st == permissionflow.Granted
+	return requestScreenRecordingAccess()
 }
 
 func capture(ctx context.Context, config Config, deliver func(context.Context, Frame) error) error {
@@ -255,7 +253,7 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 	if err != nil {
 		return err
 	}
-	if !permissionflow.Allowed(permissionflow.ScreenRecording) {
+	if !screenRecordingAllowed() {
 		return errors.New("Mac GUI requires Screen Recording permission")
 	}
 	if _, err := videoToolboxAPI(); err != nil {

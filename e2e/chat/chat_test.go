@@ -502,6 +502,12 @@ func readInvocations(t *testing.T, stateDir string) []claudeInvocation {
 		if err := json.Unmarshal([]byte(line), &inv); err != nil {
 			t.Fatalf("parse fake claude invocation %q: %v", line, err)
 		}
+		// One-shot helper calls (such as sidebar title generation) share the
+		// configured claude binary but are not chat processes; callers of
+		// readInvocations assert conversation process reuse.
+		if !isChatInvocation(inv.Args) {
+			continue
+		}
 		out = append(out, inv)
 	}
 	return out

@@ -15,3 +15,9 @@ func runPermissionGuideCommand(p permissionflow.Permission, _ io.Writer, stderr 
 }
 
 func startPermissionGuide(permissionflow.Permission) error { return nil }
+
+func runPermissionGuideForKind(kind screenPermission, stdout, stderr io.Writer) int {
+	return runPermissionGuideCommand(permissionflow.Permission(kind), stdout, stderr)
+}
+
+func startPermissionGuideForKind(screenPermission) error { return nil }

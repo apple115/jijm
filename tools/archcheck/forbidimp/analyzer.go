@@ -41,7 +41,7 @@ func run(pass *analysis.Pass) (any, error) {
 
 		for _, spec := range f.Imports {
 			imp := rules.ImportPath(spec)
-			reason := forbiddenReason(pkgPath, layer, hasMyGoUI, imp)
+			reason := forbiddenReason(pkgPath, layer, base, hasMyGoUI, imp)
 			if reason == "" {
 				continue
 			}
@@ -86,7 +86,17 @@ var uiStorageForbidden = map[string]string{
 	"io/fs":                    "UI file importing mygo/ui must not walk the filesystem; read it in the background and cache it",
 }
 
-func forbiddenReason(pkgPath string, layer rules.Layer, hasMyGoUI bool, imp string) string {
+// The permission guide panel deliberately ships inside the same jijm-host
+// executable so macOS TCC keeps the grant on the existing signed app
+// identity (the host bundle is nested in jijm.app). Only those guide helper
+// files may import mygo/permissionflow; the rest of the headless entrypoint
+// stays free of the GUI framework.
+var headlessMyGoAllowedFiles = map[string]bool{
+	"permissions_guide_darwin.go": true,
+	"permissions_guide_other.go":  true,
+}
+
+func forbiddenReason(pkgPath string, layer rules.Layer, base string, hasMyGoUI bool, imp string) string {
 	// L0 Domain & L1 UseCase: zero subprocess, network, FFI, or unsafe imports.
 	if layer == rules.LayerDomain || layer == rules.LayerUseCase {
 		switch {
@@ -127,8 +137,9 @@ func forbiddenReason(pkgPath string, layer rules.Layer, hasMyGoUI bool, imp stri
 		}
 	}
 
-	// Headless host entrypoint must not depend on mygo.
-	if pkgPath == "jijm/cmd/jijm-host" && rules.IsMyGoImport(imp) {
+	// Headless host entrypoint must not depend on mygo, except the permission
+	// guide subcommand that must keep the same TCC identity as the host.
+	if pkgPath == "jijm/cmd/jijm-host" && rules.IsMyGoImport(imp) && !headlessMyGoAllowedFiles[base] {
 		return "headless entrypoint cmd/jijm-host must not import mygo"
 	}
 

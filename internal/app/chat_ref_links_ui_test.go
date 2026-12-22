@@ -23,6 +23,9 @@ func chatRefFixture(t *testing.T, text string) (*App, *ui.Tester) {
 	}
 	a.appendAssistant("as:refs", text)
 	a.post = func(func()) {}
+	// Keep the sidebar's reply subtitle from duplicating the message text the
+	// link helpers locate with tt.Find/Texts; this fixture tests the chat pane.
+	a.sidebarCollapsed = true
 	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 	return a, tt
@@ -176,6 +179,7 @@ func TestChatRefHoverShowsChatTitle(t *testing.T) {
 	a.chats = append(a.chats, hidden)
 	a.appendAssistant("as:refs", "`8dea3ed6`")
 	a.post = func(func()) {}
+	a.sidebarCollapsed = true
 	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 	p, ok := linkPoint(t, tt, "8dea3ed6", "隐藏的标题")

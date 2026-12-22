@@ -37,6 +37,9 @@ func processMotionTester(t *testing.T, n int, running bool) (*App, *ui.Tester) {
 	c.items = processToolsItems(n, running)
 	c.touchItems()
 	a.mirrorActive(c)
+	// Keep the sidebar's reply subtitle from duplicating the chat text these
+	// motion assertions measure with tt.Find.
+	a.sidebarCollapsed = true
 	tt := ui.NewTester(a.View, float32(1100), float32(800))
 	tt.Frame()
 	tt.Advance(time.Second)
@@ -280,6 +283,7 @@ func TestTurnProcessReduceMotionJumpsHeightWithBriefFade(t *testing.T) {
 	c.items = append(processToolsItems(7, false), ChatItem{ID: "reply", Kind: ChatAssistant, Text: "最终结论在这里"})
 	c.touchItems()
 	a.mirrorActive(c)
+	a.sidebarCollapsed = true
 	tt := ui.NewTester(a.View, float32(1100), float32(800))
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()

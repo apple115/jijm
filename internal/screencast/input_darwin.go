@@ -3,14 +3,11 @@
 package screencast
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"time"
 	"unicode/utf16"
 	"unsafe"
-
-	"github.com/egoist/mygo/plugins/permissionflow"
 )
 
 type screenPoint struct{ X, Y float64 }
@@ -59,12 +56,11 @@ var loadInput = sync.OnceValues(func() (*inputAPI, error) {
 })
 
 func CanControl() bool {
-	return permissionflow.Allowed(permissionflow.Accessibility)
+	return accessibilityAllowed()
 }
 
 func RequestControl() bool {
-	st, _ := permissionflow.Request(context.Background(), permissionflow.Accessibility)
-	return st == permissionflow.Granted
+	return requestAccessibilityAccess()
 }
 
 // NewController scopes pointer state and drag cleanup to one viewing session.

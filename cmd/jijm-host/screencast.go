@@ -9,8 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/plugins/permissionflow"
-
+	"jijm/internal/platform"
 	"jijm/internal/remote"
 	"jijm/internal/screencast"
 )
@@ -22,6 +21,17 @@ const (
 )
 
 var screenRecordingAvailable = screencast.Available
+
+// screenPermission is the CLI/helper name for the two macOS TCC permissions
+// the screencast uses. It stays plain data so the headless host entrypoint
+// does not import the GUI permissionflow package; only the guide helper files
+// touch that panel.
+type screenPermission string
+
+const (
+	permScreenRecording screenPermission = "screen-recording"
+	permAccessibility   screenPermission = "accessibility"
+)
 
 var _ remote.ScreenCastBackend = (*hostRuntime)(nil)
 
@@ -50,14 +60,13 @@ func (r *hostRuntime) awaitScreenRecordingPermission() {
 	// the managed host, and show the guide panel so the app can also be
 	// dragged into the list.
 	go func() {
-		st, err := permissionflow.Request(r.ctx, permissionflow.ScreenRecording)
+		if screencast.RequestRecording() {
+			return
+		}
 		if r.ctx.Err() != nil {
 			return
 		}
-		if err == nil && st == permissionflow.Granted {
-			return
-		}
-		if err := startPermissionGuide(permissionflow.ScreenRecording); err != nil {
+		if err := startPermissionGuideForKind(permScreenRecording); err != nil {
 			r.logInfo("cannot show screen recording guide: "+err.Error(), nil)
 		}
 	}()
@@ -80,14 +89,13 @@ func (r *hostRuntime) RequestScreenControlPermission() {
 				return
 			}
 			r.logInfo("requesting input control permission", nil)
-			st, err := permissionflow.Request(r.ctx, permissionflow.Accessibility)
+			if screencast.RequestControl() {
+				return
+			}
 			if r.ctx.Err() != nil {
 				return
 			}
-			if err == nil && st == permissionflow.Granted {
-				return
-			}
-			if err := startPermissionGuide(permissionflow.Accessibility); err != nil {
+			if err := startPermissionGuideForKind(permAccessibility); err != nil {
 				r.logInfo("cannot show input control guide: "+err.Error(), nil)
 			}
 		}()
@@ -412,22 +420,22 @@ func permissionsCommand(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "jijm-host: unknown permission %q\n", fs.Arg(1))
 			return 2
 		}
-		st, err := permissionflow.Request(context.Background(), p)
-		if err != nil {
-			fmt.Fprintf(stderr, "jijm-host: permissions request: %v\n", err)
-			return 1
-		}
 		name := "screen recording"
-		if p == permissionflow.Accessibility {
+		granted := screencast.RequestRecording()
+		if p == permAccessibility {
 			name = "input control"
+			granted = screencast.RequestControl()
 		}
-		granted := st == permissionflow.Granted
 		fmt.Fprintf(stdout, "%s: %t\n", name, granted)
 		if !granted {
-			if openErr := permissionflow.OpenSettings(p); openErr != nil {
+			settingsURL := "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+			if p == permAccessibility {
+				settingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+			}
+			if openErr := platform.OpenPath(settingsURL); openErr != nil {
 				fmt.Fprintf(stderr, "jijm-host: open System Settings: %v\n", openErr)
 			}
-			if p == permissionflow.ScreenRecording {
+			if p == permScreenRecording {
 				fmt.Fprintln(stderr, "jijm-host: approve Screen Recording for this executable, then restart the Mac app")
 			} else {
 				fmt.Fprintln(stderr, "jijm-host: allow jijm-host under Accessibility to control the Mac")
@@ -445,20 +453,20 @@ func permissionsCommand(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "jijm-host: unknown permission %q\n", fs.Arg(1))
 			return 2
 		}
-		return runPermissionGuideCommand(p, stdout, stderr)
+		return runPermissionGuideForKind(p, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "jijm-host: unknown permissions action %q\n", fs.Arg(0))
 		return 2
 	}
 }
 
-func permissionArgument(arg string) (permissionflow.Permission, bool) {
+func permissionArgument(arg string) (screenPermission, bool) {
 	switch arg {
 	case "", "screen-recording", "recording", "screen":
-		return permissionflow.ScreenRecording, true
+		return permScreenRecording, true
 	case "control", "accessibility", "access":
-		return permissionflow.Accessibility, true
+		return permAccessibility, true
 	default:
-		return permissionflow.ScreenRecording, false
+		return permScreenRecording, false
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"jijm/internal/fsutil"
 )
 
 // workspaceWriteScope is the set of files a shell command is actually
@@ -735,8 +737,7 @@ func (st *workspaceShellState) pathIsDir(raw, root string) bool {
 	if !ok {
 		return false
 	}
-	info, err := os.Stat(abs)
-	return err == nil && info.IsDir()
+	return fsutil.IsDir(abs)
 }
 
 func hasInPlace(args []string) bool {

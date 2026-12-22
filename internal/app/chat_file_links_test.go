@@ -79,6 +79,7 @@ func TestChatFileLocalHomeAndMarkdownAnchor(t *testing.T) {
 	a.files.rpc = &fakeFilesRPC{execRes: okExec(filesMarkdownReply(md, "rev-1"))}
 	posted := make(chan func(), 16)
 	a.post = func(fn func()) { posted <- fn }
+	a.sidebarCollapsed = true // the sidebar subtitle repeats "spec"
 	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 
@@ -134,6 +135,9 @@ func chatFileFixture(t *testing.T, text string) (*App, *ui.Tester, chan func()) 
 	a.files.rpc = &fakeFilesRPC{execRes: okExec(`{"text":"one\n世界\nthree\n","revision":"rev","size":20}`)}
 	posted := make(chan func(), 16)
 	a.post = func(fn func()) { posted <- fn }
+	// The sidebar's recent-reply subtitle can repeat the message text these
+	// link tests locate with tt.Find, so keep this fixture on the chat pane.
+	a.sidebarCollapsed = true
 	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 	return a, tt, posted

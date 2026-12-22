@@ -100,12 +100,7 @@ func runFakeClaude(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 2
 	}
 
-	isChat := false
-	for _, arg := range args {
-		if arg == "-p" || arg == "--input-format" {
-			isChat = true
-		}
-	}
+	isChat := isChatInvocation(args)
 	resume := ""
 	for i := 0; i < len(args); i++ {
 		switch {
@@ -131,7 +126,11 @@ func runFakeClaude(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 1
 	}
 	if !isChat {
-		fmt.Fprintln(stdout, "jijm-e2e-fake-claude")
+		// The host also runs lightweight one-shot calls (for example the
+		// sidebar title suggestion) through the same configured CLI. Answer
+		// them with the JSON envelope those callers parse; they are not chat
+		// processes and chat assertions must not count them.
+		fmt.Fprintln(stdout, `{"result":"{\"title\":\"\",\"changed\":false}","is_error":false}`)
 		return 0
 	}
 
@@ -185,6 +184,21 @@ func runFakeClaude(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	turns.Wait()
 	return 0
+}
+
+// isChatInvocation reports whether args start the long-lived stream-json
+// chat process, as opposed to a one-shot `claude -p --output-format json`
+// helper call such as title generation.
+func isChatInvocation(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--input-format" && i+1 < len(args):
+			return args[i+1] == "stream-json"
+		case strings.HasPrefix(args[i], "--input-format="):
+			return strings.TrimPrefix(args[i], "--input-format=") == "stream-json"
+		}
+	}
+	return false
 }
 
 func appendInvocation(stateDir string, invocation claudeInvocation) error {

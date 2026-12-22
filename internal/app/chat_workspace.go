@@ -65,60 +65,6 @@ func (a *App) agentHarnessRun(c *chatState) (Run, bool) {
 	return found, have
 }
 
-// linkedWorktreeMain reads a linked worktree's .git pointer and returns the
-// main checkout it names.
-func linkedWorktreeMain(worktree string) (string, bool) {
-	info, err := os.Stat(filepath.Join(worktree, ".git"))
-	if err != nil || info.IsDir() {
-		return "", false
-	}
-	data, err := os.ReadFile(filepath.Join(worktree, ".git"))
-	if err != nil {
-		return "", false
-	}
-	line := strings.TrimSpace(string(data))
-	rest, ok := strings.CutPrefix(line, "gitdir:")
-	if !ok {
-		return "", false
-	}
-	gitDir := strings.TrimSpace(rest)
-	if gitDir == "" {
-		return "", false
-	}
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(worktree, gitDir)
-	}
-	gitDir = filepath.Clean(gitDir)
-	if filepath.Base(filepath.Dir(gitDir)) != "worktrees" || filepath.Base(filepath.Dir(filepath.Dir(gitDir))) != ".git" {
-		return "", false
-	}
-	main := filepath.Dir(filepath.Dir(filepath.Dir(gitDir)))
-	if main == "" || samePath(main, worktree) {
-		return "", false
-	}
-	return main, true
-}
-
-// localHarnessCheckout finds the checkout root containing runCwd on this
-// machine by walking up to the nearest .git entry.
-func localHarnessCheckout(root, runCwd string) (checkout string, linked bool, ok bool) {
-	dir := filepath.Clean(runCwd)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			info, statErr := os.Stat(filepath.Join(dir, ".git"))
-			return dir, statErr == nil && !info.IsDir(), true
-		}
-		if samePath(dir, root) {
-			return "", false, false
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir || !pathWithin(root, parent) {
-			return "", false, false
-		}
-		dir = parent
-	}
-}
-
 // workspaceForHarnessCwd maps an agent harness working directory onto the
 // deepest discovered checkout that contains it. A linked worktree resolves
 // back to its main repository when the worktree list, the local .git
@@ -136,10 +82,10 @@ func (a *App) workspaceForHarnessCwd(root, on, runCwd string, paths []string) (r
 	local := strings.TrimSpace(on) == "" || strings.TrimSpace(on) == "local"
 	checkout := ""
 	if local {
-		if found, linked, foundOK := localHarnessCheckout(root, runCwd); foundOK {
+		if found, linked, foundOK := git.LocalCheckout(root, runCwd); foundOK {
 			checkout = found
 			if linked {
-				if main, mainOK := linkedWorktreeMain(found); mainOK && pathWithin(root, main) {
+				if main, mainOK := git.LinkedWorktreeMain(found); mainOK && pathWithin(root, main) {
 					return filepath.Clean(main), filepath.Clean(found), true
 				}
 				return filepath.Clean(found), "", true
@@ -181,7 +127,7 @@ func (a *App) workspaceForHarnessCwd(root, on, runCwd string, paths []string) (r
 		}
 	}
 	if local {
-		if main, mainOK := linkedWorktreeMain(match); mainOK && pathWithin(root, main) {
+		if main, mainOK := git.LinkedWorktreeMain(match); mainOK && pathWithin(root, main) {
 			return filepath.Clean(main), filepath.Clean(match), true
 		}
 	}
