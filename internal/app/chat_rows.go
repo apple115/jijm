@@ -277,6 +277,9 @@ func chatFoldKeys(items []ChatItem) map[string]bool {
 		if !item.Subagent && (item.Kind == ChatTool || isContextSummary(item.Text, false)) {
 			keys[item.ID] = true
 		}
+		if !item.Subagent && item.Kind == ChatUser && item.Text != "" {
+			keys[chatUserFoldKey(item)] = true
+		}
 	}
 	rows, _ := chatRowsAndKeys(items)
 	for _, row := range rows {

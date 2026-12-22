@@ -195,13 +195,14 @@ func (a *App) botOutgoingRow(item ChatItem) {
 	c := ui.Current()
 	t := c.Theme()
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Align(s.Start)).Children(func() {
-		ui.Column().Style(s.Align(s.End), s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() })).Children(func() {
+		ui.Column().Style(s.Align(s.End), s.Shrink(1), s.MinWidth(0), s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() })).Children(func() {
+			foldID, open := a.userMessageFold(item)
+			var cut ui.Reader[bool]
 			bubble := ui.Column().Label("bot bubble outgoing "+item.ID).
 				Style(s.Padding(8, 11), s.Radius(10), s.Background(s.Palette.Accent), s.Gap(6))
 			bubble.Children(func() {
 				if item.Text != "" {
-					ui.Text(item.Text).Style(s.Font(a.fontFamily(fontBody)), s.FontSize(textSize(textBody, 0)), s.FontWeight(400), s.TextColor(s.Palette.
-						AccentText)).Selectable()
+					cut = a.userMessagePartialText(item, s.Palette.AccentText, open)
 				}
 				if len(item.Images) > 0 {
 					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(6)).Children(func() {
@@ -212,6 +213,7 @@ func (a *App) botOutgoingRow(item ChatItem) {
 				}
 				a.userMessageAttachments(item, 1)
 			})
+			a.userMessageFoldControl(foldID, open, cut)
 			if !item.Time.IsZero() {
 				ui.Text(item.Time.Local().Format("15:04")).Label("bot time "+item.ID).
 					Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(item.Time))

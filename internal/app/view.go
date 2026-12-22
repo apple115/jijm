@@ -629,6 +629,7 @@ const (
 	toolFoldFailure
 	toolFoldSummary
 	toolFoldError
+	toolFoldMessage
 )
 
 // toolFoldRef is the fold Escape closes: its row state key and the kind of
@@ -702,6 +703,8 @@ func toolFoldFooterLabel(key string, kind toolFoldKind) string {
 		name = "context summary"
 	case toolFoldError:
 		name = "error detail"
+	case toolFoldMessage:
+		name = "message"
 	}
 	return "collapse " + name + " " + key
 }
@@ -882,9 +885,15 @@ func (a *App) noticeMessage(item ChatItem) {
 	})
 }
 
+const (
+	userMessageMaxWidth       float32 = 600
+	userMessageCollapsedLines         = 8
+)
+
 // userMessage is a turn divider: the person's words start a full-width
 // section under a hairline, with the turn's one timestamp on the right.
-// Pictures and delivery state sit below the text. Parked waits are worker events.
+// Pictures and delivery state sit below the text. Long text folds to a few
+// lines so a pasted log cannot take over the transcript. Parked waits are worker events.
 func (a *App) userMessage(item ChatItem) {
 	c := ui.Current()
 	if ev, ok := chatParkedEventOf(item.Text); ok {
@@ -902,22 +911,27 @@ func (a *App) userMessage(item ChatItem) {
 	if waiting {
 		ink, imageOpacity = t.Background.Alpha(0.75), 0.65
 	}
+	foldID, open := a.userMessageFold(item)
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-		ui.Column().Style(s.Align(s.End), s.MaxWidth(600), s.Gap(3)).Children(func() {
+		ui.Column().Style(s.Align(s.End), s.Shrink(1), s.MinWidth(0), s.MaxWidth(func() float32 {
+			return min(userMessageMaxWidth, a.chatColumnWidth())
+		}), s.Gap(3)).Children(func() {
 			row := ui.Row().Style(s.MinHeight(30), s.Radius(15), s.Background(s.Palette.Text), s.Gap(10), s.Padding(6, 13), s.Align(s.Center)).Label("user turn")
 			if waiting {
 				row.Tooltip(i18n.T("Waiting for the model", "等待模型读取"))
 			}
 
+			var cut ui.Reader[bool]
 			row.Children(func() {
 				if item.Text != "" {
-					ui.Text(item.Text).Style(s.Font(func() string { return a.fontFamily(fontBody) }), s.FontSize(textSize(textBody, 0)), s.FontWeight(400), s.TextColor(ink), s.Shrink(1), s.MinWidth(0)).Selectable()
+					cut = a.userMessagePartialText(item, ink, open)
 				}
 				ui.Spacer()
 				if age := chatHeaderAge(item.Time, time.Now()); age != "" {
 					ui.Text(age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(t.Background.Alpha(0.72)), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(item.Time))
 				}
 			})
+			a.userMessageFoldControl(foldID, open, cut)
 			if len(item.Images) > 0 {
 				ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(6), s.Padding(8, 0, 0, 0), s.Opacity(imageOpacity)).Children(func() {
 					for i := range item.Images {
@@ -927,6 +941,88 @@ func (a *App) userMessage(item ChatItem) {
 			}
 			a.userMessageAttachments(item, imageOpacity)
 			a.userMessageStateRows(item, s.End)
+		})
+	})
+}
+
+// chatUserFoldKey names one person's message fold; the item id keeps the
+// state stable across re-renders and chat switches.
+func chatUserFoldKey(item ChatItem) string {
+	id := item.ID
+	if id == "" {
+		id = item.Text
+	}
+	return "msg:" + id
+}
+
+// userMessageFold resolves the shared fold state of one person's message.
+func (a *App) userMessageFold(item ChatItem) (string, *ui.Signal[bool]) {
+	id := item.ID
+	if id == "" {
+		id = item.Text
+	}
+	return id, a.foldSignal(chatUserFoldKey(item), toolFoldMessage)
+}
+
+// userMessagePartialText draws the person's words at the transcript's
+// reading width: long text is cut to a few lines until its fold opens, and
+// breaks between any graphemes so a pasted stack trace cannot widen the bubble.
+func (a *App) userMessagePartialText(item ChatItem, ink s.Color, open *ui.Signal[bool]) ui.Reader[bool] {
+	text := ui.Text(item.Text).Style(
+		s.Font(func() string { return a.fontFamily(fontBody) }),
+		s.FontSize(textSize(textBody, 0)), s.FontWeight(400),
+		s.TextColor(ink), s.BreakAll(true),
+		s.MaxLines(func() int {
+			if open.Get() {
+				return 0
+			}
+			return userMessageCollapsedLines
+		}),
+		s.Shrink(1), s.MinWidth(0),
+	).Selectable()
+	return text.Truncated()
+}
+
+// userMessageFoldControl is the quiet expand/collapse row under a long
+// person's message: hidden while the whole message fits.
+func (a *App) userMessageFoldControl(foldID string, open *ui.Signal[bool], cut ui.Reader[bool]) {
+	if foldID == "" && cut == nil {
+		return
+	}
+	t := ui.Current().Theme()
+	ui.Dynamic(func() {
+		isOpen := open.Get()
+		if !isOpen && (cut == nil || !cut.Get()) {
+			return
+		}
+		ui.Row().Label("user message fold " + foldID).Style(s.Justify(s.End)).Children(func() {
+			toggle := ui.ButtonBase().Key("user-fold:"+foldID).Label("toggle user message "+foldID).Style(
+				s.Gap(3), s.Padding(2, 6), s.Radius(5), s.Align(s.Center),
+				s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
+			).Tooltip(func() string {
+				if isOpen {
+					return "收起消息"
+				}
+				return "展开完整消息"
+			})
+			toggle.Children(func() {
+				label := "展开全文"
+				if isOpen {
+					label = "收起"
+				}
+				ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Icon(jui.IconDown).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true),
+					s.Rotate(func() float32 { return chatDisclosureAngle(isOpen) }))
+			})
+			toggle.OnClick(func() {
+				next := !open.Peek()
+				open.Set(next)
+				a.toolFoldChanged("msg:"+foldID, toolFoldMessage, next)
+				if !next {
+					a.holdChatList = true
+				}
+				a.publishUI()
+			})
 		})
 	})
 }
