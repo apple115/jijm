@@ -106,7 +106,6 @@ func (p *imagePreviewState) zoomAt(w, h, x, y, factor float32) {
 // picture closes, as do the margin and the X.
 func (a *App) imagePreviewView() {
 	c := ui.Current()
-	t := c.Theme()
 	p := &a.imagePreview
 	open := a.bindBool(&p.open)
 	loading := sel(a, func() bool { return a.imagePreview.loading })
@@ -124,6 +123,7 @@ func (a *App) imagePreviewView() {
 	ui.DialogBase(open, func(back, panel ui.Element) {
 		back.Style(s.Background(s.RGBA(0, 0, 0, 0.6)))
 		ui.Dynamic(func() {
+			t := c.Theme()
 			sz := size.Get()
 			margin := min(t.Space(6), min(sz.Width, sz.Height)/4)
 			vw, vh := max(1, sz.Width-2*margin), max(1, sz.Height-2*margin)

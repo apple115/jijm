@@ -103,6 +103,9 @@ func (a *App) View() {
 // window's frame clock: deleted rows settle, pending references scroll into
 // view, notices become toasts, and widget signals and app fields meet.
 func (a *App) startHousekeeping() {
+	if a.mobileMode {
+		return
+	}
 	ui.OnFrame(func(ui.Frame) bool {
 		a.applyThemeIfChanged()
 		a.syncBindings()
@@ -136,7 +139,10 @@ func (a *App) toggleSidebar() {
 // drainNotices shows queued outcomes once, after the frame that queued
 // them. Toasts are the only chrome with sentences: they report a failure.
 func (a *App) drainNotices() {
-	c := ui.Current()
+	c := a.uiCtx
+	if c == nil {
+		c = ui.Current()
+	}
 	for _, n := range a.notices {
 		if n.action != "" && n.onAction != nil {
 			c.AddToast(ui.Toast{
@@ -245,7 +251,9 @@ func (a *App) chatColumnContent() {
 			a.conversationColumn()
 		})
 	}, func() {
-		a.conversationColumn()
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			a.conversationColumn()
+		})
 	})
 }
 
@@ -355,7 +363,7 @@ func (a *App) conversationColumn() {
 			a.botLaunchRow(a.active())
 			a.botComposer()
 		}, func() {
-			if a.chatDeskVisible() {
+			if !a.mobileMode && a.chatDeskVisible() {
 				// One quiet status line above the composer: workspace and changes
 				// on the left, the panel and terminal actions on the right. Its
 				// 8px inset is the composer's own, so the branch glyph and the
@@ -1643,9 +1651,14 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 		return false
 	})
 	in.Style(s.MinHeight(minHeight), s.Grow(1), s.Padding(padY, 0), s.BorderWidth(0), s.Background(s.Transparent), s.FontSize(textSize(textBody, 0)), s.PlaceholderColor(jui.InkTertiaryColor(c.Theme())))
-	in.Label("message").AutoFocus()
-	if chat := a.active(); chat != nil {
-		focusComposer(in, &chat.composer, draft)
+	in.Label("message")
+	if !a.mobileMode {
+		in.AutoFocus()
+	}
+	if !a.mobileMode {
+		if chat := a.active(); chat != nil {
+			focusComposer(in, &chat.composer, draft)
+		}
 	}
 	// Closing the find bar returns the keyboard here, where a person goes
 	// back to typing their turn.

@@ -176,7 +176,11 @@ func (a *App) newRemoteChatLink(record remoteHostRecord) *remoteChatLink {
 func (a *App) remoteChatLinkForHost(hostID string) *remoteChatLink {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" || hostID == a.localDeviceID() {
-		hostID = a.localExecutionHostID()
+		if a.mobileMode {
+			hostID = a.mobilePrimaryHostID()
+		} else {
+			hostID = a.localExecutionHostID()
+		}
 	}
 	if a.remoteChats == nil {
 		return nil

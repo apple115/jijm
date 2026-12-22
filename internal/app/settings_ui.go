@@ -62,7 +62,10 @@ func settingsFrameTick() *ui.Signal[int] {
 // applyTheme installs the saved light or dark theme. With no choice the
 // frame keeps mygo's system theme.
 func (a *App) applyTheme() {
-	c := ui.Current()
+	c := a.uiCtx
+	if c == nil {
+		c = ui.Current()
+	}
 	setTextSizePreferences(a.cfg.Sizes)
 	light, dark := *jui.LightAppearance, *jui.DarkAppearance
 	for _, theme := range []*ui.Theme{&light, &dark} {

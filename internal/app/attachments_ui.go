@@ -110,5 +110,56 @@ func (a *App) composerAttachButtons(disabled bool) {
 				}
 			})
 		}
+		if a.mobileMode {
+			dictActive := sel(a, func() bool { return a.mobileUI.dictating })
+			for _, item := range []struct {
+				label string
+				tip   string
+				icon  *ui.SVG
+				click func()
+			}{
+				{"composer camera", "拍照", jui.IconEye, a.pickCameraPhoto},
+				{"composer paste image", "粘贴图片", jui.IconClipboard, a.pasteClipboardImage},
+				{"composer sketch", "草图", jui.IconPencil, func() {
+					a.mobileUI.sketchOpen = true
+					a.publishUI()
+				}},
+			} {
+				entry := item
+				b := ui.ButtonBase().Style(s.Width(30), s.Height(30), s.Radius(15), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+					Label(entry.label).Tooltip(entry.tip).Disabled(disabled)
+				b.Children(func() {
+					ui.Icon(entry.icon).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+				})
+				b.OnClick(func() {
+					if !disabled {
+						entry.click()
+					}
+				})
+			}
+			dictBtn := ui.ButtonBase().Style(
+				s.Width(30), s.Height(30), s.Radius(15), s.Align(s.Center), s.Justify(s.Center),
+				s.Background(func() s.Color {
+					if dictActive.Get() {
+						return s.Palette.Danger
+					}
+					return s.Transparent
+				}),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+			).Label("composer dictation").Tooltip("语音输入").Disabled(disabled)
+			dictBtn.Children(func() {
+				ui.Icon(jui.IconPrompt).Style(s.FontSize(15), s.TextColor(func() s.Color {
+					if dictActive.Get() {
+						return s.Palette.Background
+					}
+					return s.Palette.TextMuted
+				}))
+			})
+			dictBtn.OnClick(func() {
+				if !disabled {
+					a.toggleMobileDictation()
+				}
+			})
+		}
 	})
 }

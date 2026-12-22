@@ -729,7 +729,9 @@ func (a *App) selectChat(id string) {
 	a.loadActiveMirror(c)
 	// A switch is how a person arrives to type: the composer takes the
 	// keyboard on the next frame rather than leaving it nowhere.
-	c.composer.restoreFocus = true
+	if !a.mobileMode {
+		c.composer.restoreFocus = true
+	}
 	activeID := c.meta.ID
 	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 	a.persistActiveProject()
@@ -858,7 +860,9 @@ func (a *App) openNewChat(c *chatState) {
 		a.lastNewChatHostID = c.meta.HostID
 	}
 	// A new chat exists to be typed into; hand it the keyboard directly.
-	c.composer.restoreFocus = true
+	if !a.mobileMode {
+		c.composer.restoreFocus = true
+	}
 	a.sidebarFilter = ""
 	a.restoreChatID = ""
 	if a.localDocs != nil {
@@ -1071,6 +1075,9 @@ func (a *App) defaultChatHostID() string {
 	}
 	if id := a.lastNewChatHostID; id != "" && id != a.localDeviceID() {
 		return id
+	}
+	if a.mobileMode {
+		return a.mobilePrimaryHostID()
 	}
 	return a.localExecutionHostID()
 }

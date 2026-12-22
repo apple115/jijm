@@ -1,3 +1,5 @@
+//go:build !ios
+
 package app
 
 import (
@@ -83,3 +85,6 @@ func newRemoteTerminalEmulator(conn io.ReadWriteCloser) (terminalScreen, error) 
 	}
 	return termScreen{term}, nil
 }
+
+func (a *App) sendActiveTerminalActionKey(string) {}
+func (a *App) focusActiveTerminal()               {}

@@ -428,7 +428,7 @@ func (a *App) startRemoteHosts() {
 	_ = mgr.start(a.runCtx)
 	a.remoteHosts = mgr
 	a.installRemoteHostsDocHook()
-	if a.localHostEndpoint == nil && a.runCtx != nil {
+	if !a.mobileMode && a.localHostEndpoint == nil && a.runCtx != nil {
 		go a.watchLocalHost(a.runCtx, mgr)
 	}
 	// A restored active chat bound to a paired host opens its live link

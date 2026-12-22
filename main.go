@@ -1,3 +1,5 @@
+//go:build !ios
+
 // jijm is a Chat-first native MyGo GUI over herdr-core (hc).
 //
 //	go run .

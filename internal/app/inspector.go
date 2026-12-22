@@ -242,6 +242,17 @@ func (a *App) chatPaneWidth() float32 {
 
 func (a *App) chatPaneWidthAt(c *ui.Context) float32 {
 	width := c.Size().Get().Width
+	if a.mobileMode {
+		if width >= mobileWideBreakpoint {
+			if a.mobileUI.ipadSidebarOpen {
+				width -= mobileIPadSidebarWidth
+			}
+			if a.mobileUI.ipadShowTools && a.mobileUI.activeMod == mobileModChat && c.Size().Get().Width >= 1000 {
+				width -= 340
+			}
+		}
+		return max(200, width)
+	}
 	if a.chatDeskVisible() {
 		room := a.deskCardWidth(width)
 		if a.chatToolsVisible() {
@@ -257,6 +268,9 @@ func (a *App) chatPaneWidthAt(c *ui.Context) float32 {
 }
 
 func (a *App) chatColumnWidth() float32 {
+	if a.mobileMode && a.chatPaneWidth() < mobileWideBreakpoint {
+		return max(0, a.chatPaneWidth()-24)
+	}
 	if chat := a.activeBotChat(); chat != nil && !a.botMemoryVisible(chat) {
 		return max(0, a.chatPaneWidth()-2*jui.ChatMessagePadding)
 	}

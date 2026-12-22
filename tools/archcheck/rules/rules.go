@@ -73,7 +73,11 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/i18n":              LayerDelivery,
 	"jijm/internal/ui":                LayerDelivery,
 	"jijm/internal/ui/pages/settings": LayerDelivery,
-	"jijm/cmd/jijm-host":              LayerDelivery,
+	"jijm/internal/iosnative/ioscast":   LayerDelivery,
+	"jijm/internal/iosnative/iosterm":   LayerDelivery,
+	"jijm/internal/iosnative/iosspeech": LayerDelivery,
+	"jijm/internal/iosnative/iossketch": LayerDelivery,
+	"jijm/cmd/jijm-host":                LayerDelivery,
 	"jijm/cmd/jijm-remote-fixture":    LayerDelivery,
 }
 

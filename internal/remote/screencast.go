@@ -61,6 +61,10 @@ type screenCastStats struct {
 	keyframeRequests atomic.Int64
 }
 
+type ScreenCastHello = screenCastHello
+type ScreenCastCapability = screenCastCapability
+type ScreenCastFrameHeader = screenCastFrameHeader
+
 type screenCastHello struct {
 	WindowID uint32                         `json:"window_id"`
 	Virtual  *screencast.VirtualDisplaySpec `json:"virtual,omitempty"`

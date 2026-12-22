@@ -117,11 +117,11 @@ func DialogRule() {
 // handling, but fits its contents instead of reserving a two-pane workspace.
 func ManagementDialog(open *ui.Signal[bool], label string, body func(width, height float32, panel ui.Element)) {
 	c := ui.Current()
-	t := c.Theme()
 	ui.DialogBase(open, func(back, panel ui.Element) {
-		back.Style(s.Background(DialogScrim(t)))
+		back.Style(s.Background(func() s.Color { return DialogScrim(c.Theme()) }))
 		size := c.Size()
 		ui.Dynamic(func() {
+			t := c.Theme()
 			sz := size.Get()
 			width, height := min(float32(560), sz.Width-32), sz.Height-32
 			panel.Style(

@@ -455,8 +455,13 @@ type App struct {
 	// in a.chats and the stamp lives in their metadata.
 	archive archiveUIState
 
-	mobile        mobileSettings
-	mobilePairing mobilePairingState
+	mobile          mobileSettings
+	mobilePairing   mobilePairingState
+	mobileMode      bool
+	mobileUI        mobileUIState
+	castClient      mobileCastState
+	mobileSketch    mobileSketchState
+	mobileDictation mobileDictationState
 	// Notification permission, delivery and turn tracking stay UI-owned.
 	notifications notificationState
 	windowActive  func() bool // fake foreground state in notification tests
@@ -735,6 +740,15 @@ func (a *App) Stop() {
 		a.updateUnwatch = nil
 	}
 	a.detachChatTerminal()
+	a.stopScreenCastSession()
+	if a.mobileSketch.canvas != nil {
+		_ = a.mobileSketch.canvas.Close()
+		a.mobileSketch.canvas = nil
+	}
+	if a.mobileDictation.svc != nil {
+		a.mobileDictation.svc.Cancel()
+		a.mobileDictation.svc = nil
+	}
 	a.stopDiagrams()
 	a.stopUIBlocks()
 	if a.chatsSaveTimer != nil {
@@ -783,19 +797,28 @@ func (a *App) runOnUI(fn func()) {
 // submit runs fn on the UI thread. The background side only ever holds
 // plain data, never *ui.Context or ui.Element (docs/architecture.md 10.3).
 func (a *App) submit(fn func()) {
+	wrap := fn
+	if a.mobileMode && fn != nil {
+		wrap = func() {
+			fn()
+			if !a.stopping {
+				a.mobileHousekeepingPass()
+			}
+		}
+	}
 	if a.post != nil {
-		a.post(fn)
+		a.post(wrap)
 		return
 	}
 	if a.frames != nil {
-		a.frames.post(fn)
+		a.frames.post(wrap)
 		return
 	}
 	win := a.win
 	if win == nil {
 		return
 	}
-	win.Update(fn)
+	win.Update(wrap)
 }
 
 func (a *App) runAsync(fn func()) {

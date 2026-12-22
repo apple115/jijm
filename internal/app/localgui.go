@@ -97,6 +97,12 @@ func (a *App) chatHostID(c *chatState) string {
 		return ""
 	}
 	hostID := strings.TrimSpace(c.meta.HostID)
+	if a.mobileMode {
+		if hostID == "" || hostID == a.localDeviceID() {
+			return a.mobilePrimaryHostID()
+		}
+		return hostID
+	}
 	if hostID == "" || hostID == a.localDeviceID() {
 		return a.localExecutionHostID()
 	}

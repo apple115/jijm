@@ -14,10 +14,14 @@ import (
 func (a *App) botHostLink(hostID string) (*remoteChatLink, error) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
-		hostID = strings.TrimSpace(a.localExecutionHostID())
+		if a.mobileMode {
+			hostID = strings.TrimSpace(a.mobilePrimaryHostID())
+		} else {
+			hostID = strings.TrimSpace(a.localExecutionHostID())
+		}
 	}
 	if hostID == "" {
-		return nil, errors.New("本机 host 未连接")
+		return nil, errors.New("host 未连接")
 	}
 	link := a.remoteChatLinkForHost(hostID)
 	if link == nil {

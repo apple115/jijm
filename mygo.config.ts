@@ -21,6 +21,25 @@ const config = {
   version,
   out: "build",
   icon: "design/jijm-app-icon.png",
+  urlSchemes: ["jijm"],
+  ios: {
+    identifier: "dev.jijm.mobile",
+    minimumSystemVersion: "18.0",
+    multipleWindows: true,
+    backgroundModes: ["audio"],
+    infoPlist: {
+      CFBundleDisplayName: "jijm",
+      NSLocalNetworkUsageDescription: "jijm 连接同一局域网内的 Mac，用来读取聊天、运行状态和终端输出。",
+      NSCameraUsageDescription: "扫描桌面 jijm 的配对二维码。",
+      NSPhotoLibraryUsageDescription: "在聊天里选择照片发送给编排器。",
+      NSMicrophoneUsageDescription: "在聊天里使用麦克风进行语音输入。",
+      NSSpeechRecognitionUsageDescription: "使用 Apple 语音识别，把你说的话转成聊天草稿。",
+      NSAppTransportSecurity: {
+        NSAllowsArbitraryLoadsInWebContent: true,
+        NSAllowsLocalNetworking: true,
+      },
+    },
+  },
   macOS: {
     infoPlist: {
       NSAppTransportSecurity: {
