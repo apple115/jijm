@@ -15,7 +15,7 @@ type ChatListState struct {
 	Items          []core.ChatItem
 	Working        bool
 	TurnRunning    bool
-	// Hibernated marks a chat whose engine the idle sweep reclaimed.
+	// Hibernated marks a chat with no engine process resident.
 	Hibernated      bool
 	PendingApproval bool
 	PendingQuestion bool

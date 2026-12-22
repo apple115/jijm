@@ -214,7 +214,7 @@ type ChatSummary struct {
 	// on any client. The host owns this bit so reading on one device clears
 	// the dot everywhere.
 	Unread bool `json:"unread,omitempty"`
-	// Hibernated marks a chat whose engine the host reclaimed while it sat
+	// Hibernated marks a chat with no engine process resident while it sat
 	// idle: the process is gone and the next turn starts it again. It is
 	// additive, so an older client ignores it and an older host omits it,
 	// which reads as a warm engine.

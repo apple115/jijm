@@ -102,7 +102,7 @@ func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 		c := r2.chat(meta.ID)
 		c.lastActivity = time.Now().Add(-runtimeIdleHibernate - time.Minute)
 		r2.sweepIdleSessions(time.Now())
-		if c.hibernated || c.orch == nil {
+		if c.hibernated() || c.orch == nil {
 			t.Fatal("a resumed chat with a live loop was hibernated")
 		}
 	})
@@ -125,7 +125,7 @@ func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 		c := r2.chat(meta.ID)
 		c.lastActivity = time.Now().Add(-runtimeIdleHibernate - time.Minute)
 		r2.sweepIdleSessions(time.Now())
-		if !c.hibernated || c.orch != nil {
+		if !c.hibernated() || c.orch != nil {
 			t.Fatal("chat without loops was not hibernated")
 		}
 	})

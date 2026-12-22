@@ -1464,11 +1464,11 @@ func (a *App) remoteChatUnread(c *chatState) bool {
 	return ok && summary.Unread
 }
 
-// remoteChatHibernated reports a chat whose engine the host reclaimed for
-// being idle: the process is gone and the next turn starts it again. The
-// row draws only its resting state quieter for it, so a chat that still has
-// something to say stays loud. A host that predates the field never says so,
-// and an offline link says nothing at all.
+// remoteChatHibernated reports a chat with no engine process resident: it
+// was reclaimed for being idle, exited, or never started on this host. The
+// next turn starts it again. The row draws only its resting state quieter
+// for it, so a chat that still has something to say stays loud. A host that
+// predates the field never says so, and an offline link says nothing at all.
 func (a *App) remoteChatHibernated(c *chatState) bool {
 	if c == nil || chatArchived(c) {
 		return false

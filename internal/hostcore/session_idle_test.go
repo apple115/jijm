@@ -44,11 +44,11 @@ func TestIdleSweepClosesAndResumesEachEngine(t *testing.T) {
 				c := r.chat(chatID)
 				due := c.lastActivity.Add(5 * time.Minute)
 				r.sweepIdleSessions(due.Add(-time.Second))
-				if c.hibernated || c.orch == nil {
+				if c.hibernated() || c.orch == nil {
 					t.Error("engine reclaimed too early")
 				}
 				r.sweepIdleSessions(due)
-				if !c.hibernated || c.orch != nil {
+				if !c.hibernated() || c.orch != nil {
 					t.Error("engine still attached after five idle minutes")
 				}
 			})
@@ -118,7 +118,7 @@ func TestIdleSweepKeepsBusyRuntimeSession(t *testing.T) {
 			if closed {
 				t.Fatal("the session process was closed")
 			}
-			if c := r.chat(chatID); c.hibernated {
+			if c := r.chat(chatID); c.hibernated() {
 				t.Fatal("a session that is not idle was reported as hibernated")
 			}
 		})
@@ -145,7 +145,7 @@ func TestHibernatedEngineShowsInEveryProjection(t *testing.T) {
 		if err := r.Send(chatID, "again", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
-		if c := r.chat(chatID); c.hibernated {
+		if c := r.chat(chatID); c.hibernated() {
 			t.Fatal("the resumed engine still reports hibernated")
 		}
 		for _, states := range [][]ChatListState{r.ListState(), r.SummaryListState()} {
@@ -155,4 +155,46 @@ func TestHibernatedEngineShowsInEveryProjection(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestChatWithoutResidentEngineReportsHibernated(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "chat-cold")
+	loop := newSessionLoop()
+	t.Cleanup(loop.stop)
+	r, fakes, _ := newFakeSessionRuntime(t, svc, loop)
+	t.Cleanup(func() { loop.do(t, r.Stop) })
+	loop.do(t, r.Start)
+
+	check := func(want bool) {
+		t.Helper()
+		loop.do(t, func() {
+			for _, states := range [][]ChatListState{r.ListState(), r.SummaryListState()} {
+				snap := WorkspaceSnapshot(1, nil, nil, states)
+				if len(snap.Chats) != 1 || snap.Chats[0].Hibernated != want {
+					t.Fatalf("chat summary = %+v, want hibernated=%v", snap.Chats, want)
+				}
+			}
+		})
+	}
+	// A chat this host has never started has no engine process resident.
+	check(true)
+
+	loop.do(t, func() {
+		if err := r.Send(meta.ID, "hello", "", nil, nil); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "the cold chat to start", func() bool {
+		c := r.chat(meta.ID)
+		return c != nil && len(*fakes) == 1 && c.ready && !c.busy()
+	})
+	check(false)
+
+	loop.do(t, func() {
+		c := r.chat(meta.ID)
+		c.lastActivity = time.Now().Add(-runtimeIdleHibernate - time.Minute)
+		r.sweepIdleSessions(time.Now())
+	})
+	check(true)
 }
