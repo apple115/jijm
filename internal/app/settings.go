@@ -189,14 +189,14 @@ func modelFromForm(choice, custom string) string {
 // with whitespace in it, or one carrying a control character.
 func validateModelID(id string) error {
 	if strings.TrimSpace(id) == "" {
-		return errors.New("模型 id 不能为空")
+		return errors.New(i18n.T("Model ID cannot be empty", "模型 id 不能为空"))
 	}
 	for _, r := range id {
 		switch {
 		case unicode.IsControl(r):
-			return errors.New("模型 id 不能包含控制字符")
+			return errors.New(i18n.T("Model ID cannot contain control characters", "模型 id 不能包含控制字符"))
 		case unicode.IsSpace(r):
-			return errors.New("模型 id 不能包含空格")
+			return errors.New(i18n.T("Model ID cannot contain spaces", "模型 id 不能包含空格"))
 		}
 	}
 	return nil
@@ -363,7 +363,7 @@ func (a *App) applyMobilePort() {
 	}
 	port, err := strconv.Atoi(strings.TrimSpace(f.mobilePort))
 	if err != nil {
-		f.mobileErr = "端口必须是数字"
+		f.mobileErr = i18n.T("Port must be a number", "端口必须是数字")
 		return
 	}
 	if err := a.setMobilePort(port); err != nil {
@@ -409,10 +409,10 @@ func validatePathTarget(target, path string) error {
 func validateGitHubReposPath(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("GitHub 仓库文件夹不可用：%v", err)
+		return fmt.Errorf(i18n.T("GitHub repositories folder unavailable: %v", "GitHub 仓库文件夹不可用：%v"), err)
 	}
 	if !info.IsDir() {
-		return errors.New("GitHub 仓库路径不是文件夹")
+		return errors.New(i18n.T("GitHub repositories path is not a folder", "GitHub 仓库路径不是文件夹"))
 	}
 	return nil
 }
@@ -509,7 +509,7 @@ func (a *App) applyFilePickerListing(seq uint64, entries []pathEntry, err error)
 	p.loading = false
 	if err != nil {
 		p.entries = nil
-		p.err = fmt.Sprintf("读取目录失败：%v", err)
+		p.err = fmt.Sprintf(i18n.T("Failed to read directory: %v", "读取目录失败：%v"), err)
 		return
 	}
 	p.err = ""
@@ -637,11 +637,11 @@ func pathName(target string) string {
 	case pathTargetGitHub:
 		return "gh"
 	case pathTargetGitHubRepos:
-		return "GitHub 仓库文件夹"
+		return i18n.T("GitHub repositories folder", "GitHub 仓库文件夹")
 	case "gh":
 		return "gh"
 	case "repos":
-		return "仓库"
+		return i18n.T("Repositories", "仓库")
 	default:
 		return "hc"
 	}
@@ -676,13 +676,13 @@ func defaultGitHubReposDir() string {
 func validateExecutablePath(name, path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("%s 路径不可用：%v", name, err)
+		return fmt.Errorf(i18n.T("%s path unavailable: %v", "%s 路径不可用：%v"), name, err)
 	}
 	if info.IsDir() {
-		return fmt.Errorf("%s 路径是目录，需要可执行文件", name)
+		return fmt.Errorf(i18n.T("%s path is a directory; an executable file is required", "%s 路径是目录，需要可执行文件"), name)
 	}
 	if info.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("%s 路径不可执行：%s", name, path)
+		return fmt.Errorf(i18n.T("%s path is not executable: %s", "%s 路径不可执行：%s"), name, path)
 	}
 	return nil
 }
@@ -711,7 +711,7 @@ func (a *App) applyPath(target, path string) bool {
 		}
 		a.cfg.ClaudePath = path
 		queueSettings(func(s *settingsState) { s.ClaudePath = path })
-		a.notify("claude 路径已保存，重启 jijm 后生效", false)
+		a.notify(i18n.T("claude path saved; restart jijm to take effect", "claude 路径已保存，重启 jijm 后生效"), false)
 		return true
 	case pathTargetGitHub:
 		if err := validateExecutablePath("gh", path); err != nil {
@@ -761,7 +761,7 @@ func (a *App) detectHCPath() { a.detectPath(pathTargetHC) }
 func (a *App) detectPath(target string) {
 	path := autodetectPath(target)
 	if path == "" {
-		a.notify(fmt.Sprintf("未找到 %s：已搜索 JIJM_%s、PATH 与常见安装目录；请在设置里指定 %s 路径",
+		a.notify(fmt.Sprintf(i18n.T("%s not found: searched JIJM_%s, PATH and common install locations; set the %s path in Settings", "未找到 %s：已搜索 JIJM_%s、PATH 与常见安装目录；请在设置里指定 %s 路径"),
 			pathName(target), strings.ToUpper(pathName(target)), pathName(target)), true)
 		return
 	}
@@ -777,12 +777,12 @@ func (a *App) resetPath(target string) {
 	switch target {
 	case pathTargetClaude:
 		queueSettings(func(s *settingsState) { s.ClaudePath = "" })
-		a.notify("claude 路径已重置为自动检测，重启 jijm 后生效", false)
+		a.notify(i18n.T("claude path reset to auto-detect; restart jijm to take effect", "claude 路径已重置为自动检测，重启 jijm 后生效"), false)
 	case pathTargetGitHub:
 		queueSettings(func(s *settingsState) { s.GitHubPath = "" })
 		a.github.ghErr = ""
 		a.github.cache = nil
-		a.notify("gh 路径已重置为自动检测", false)
+		a.notify(i18n.T("gh path reset to auto-detect", "gh 路径已重置为自动检测"), false)
 		if a.inspector.tab == inspectorGitHub {
 			a.loadGitHub(true)
 		}
@@ -791,7 +791,7 @@ func (a *App) resetPath(target string) {
 		a.github.reposLoaded = false
 		a.github.selected = githubpkg.Repo{}
 		a.github.data = githubData{}
-		a.notify("GitHub 仓库文件夹已重置为 ~/Develop", false)
+		a.notify(i18n.T("GitHub repositories folder reset to ~/Develop", "GitHub 仓库文件夹已重置为 ~/Develop"), false)
 		if a.inspector.tab == inspectorGitHub {
 			a.loadGitHubRepos()
 		}
@@ -813,19 +813,19 @@ func (a *App) resetPath(target string) {
 // from attaching a shell or terminal to the client being closed.
 func (a *App) reconnectHC() {
 	if a.runCtx == nil || a.stopping {
-		a.notify("hc 路径已保存，重启 jijm 后生效", false)
+		a.notify(i18n.T("hc path saved; restart jijm to take effect", "hc 路径已保存，重启 jijm 后生效"), false)
 		return
 	}
 	if a.hcReconnecting {
 		// The switch in flight starts the new client from the current
 		// a.hcPath, so it already carries this change.
-		a.notify("hc 路径已更新，正在重连", false)
+		a.notify(i18n.T("hc path updated; reconnecting", "hc 路径已更新，正在重连"), false)
 		return
 	}
 	a.hcReconnecting = true
 	a.detachChatTerminal()
 	old, ctx := a.hc, a.runCtx
-	a.notify("hc 路径已更新，正在重连", false)
+	a.notify(i18n.T("hc path updated; reconnecting", "hc 路径已更新，正在重连"), false)
 	a.installHCReconnect(old, ctx)
 }
 

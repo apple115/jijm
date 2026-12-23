@@ -314,7 +314,7 @@ func TestClaudePathSavesAndRendersReadOnly(t *testing.T) {
 	if a.cfg.ClaudePath != claudeBin {
 		t.Fatalf("cfg claude=%q", a.cfg.ClaudePath)
 	}
-	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "重启 jijm 后生效") {
+	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "restart jijm to take effect") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 
@@ -415,7 +415,7 @@ func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
 	if a.applySettingsModel() {
 		t.Fatal("an id with a space was accepted")
 	}
-	if a.settingsForm.modelErr != "模型 id 不能包含空格" {
+	if a.settingsForm.modelErr != "Model ID cannot contain spaces" {
 		t.Fatalf("inline error = %q", a.settingsForm.modelErr)
 	}
 }

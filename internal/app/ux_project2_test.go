@@ -242,7 +242,7 @@ func TestUxProject2SettingsFileRefusalStaysInPlace(t *testing.T) {
 	if !a.pathPicker.open {
 		t.Fatal("a refused file closed the picker")
 	}
-	if !strings.Contains(a.pathPicker.fieldErr, "不可执行") {
+	if !strings.Contains(a.pathPicker.fieldErr, "not executable") {
 		t.Fatalf("field error = %q", a.pathPicker.fieldErr)
 	}
 	if a.cfg.HCPath != bad {
