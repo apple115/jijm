@@ -109,6 +109,8 @@ func readImagePathWithin(path string, maxBytes int) imageLoad {
 	ext := ".jpg"
 	if load.mime == "image/png" {
 		ext = ".png"
+	} else if load.mime == "image/webp" {
+		ext = ".webp"
 	}
 	load.name = strings.TrimSuffix(load.name, filepath.Ext(load.name)) + ext
 	return load

@@ -73,8 +73,8 @@ func TestPasteImageAddsChipAndTakesPaste(t *testing.T) {
 		t.Fatalf("draft images %d, chat mirror %d", len(a.draftImages), len(c.images))
 	}
 	img := a.draftImages[0]
-	if img.Name != "剪贴板图片" || img.MediaType != "image/png" ||
-		len(img.Data) != len(data) || img.Source == nil {
+	if img.Name != "剪贴板图片" || img.MediaType != "image/webp" ||
+		img.Source == nil {
 		t.Fatalf("pasted image %+v", img)
 	}
 	if a.draft != "" {
@@ -111,8 +111,8 @@ func TestPastedScreenshotsShareTheUploadBudget(t *testing.T) {
 		t.Fatalf("pasted total = %d bytes, host accepts at most %d", total, remote.MaxChatUploadBytes)
 	}
 	for i, img := range a.draftImages {
-		if img.MediaType != "image/jpeg" {
-			t.Errorf("pasted image %d = %q, want image/jpeg", i, img.MediaType)
+		if img.MediaType != "image/webp" {
+			t.Errorf("pasted image %d = %q, want image/webp", i, img.MediaType)
 		}
 		if img.Source == nil {
 			t.Errorf("pasted image %d has no preview source", i)
@@ -253,8 +253,8 @@ func TestPasteFallsBackToOSAScript(t *testing.T) {
 		t.Fatalf("draft images %d, chat mirror %d", len(a.draftImages), len(c.images))
 	}
 	img := a.draftImages[0]
-	if img.Name != "剪贴板图片" || img.MediaType != "image/png" ||
-		len(img.Data) != len(data) || img.Source == nil {
+	if img.Name != "剪贴板图片" || img.MediaType != "image/webp" ||
+		img.Source == nil {
 		t.Fatalf("pasted image %+v", img)
 	}
 	if a.draft != "" || len(a.notices) != 0 {

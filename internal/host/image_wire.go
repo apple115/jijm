@@ -8,7 +8,9 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"math"
+	"sync"
 
+	moegowebp "github.com/MoeForge/moego/webp"
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
@@ -26,7 +28,8 @@ const (
 var errWireImageUnsupported = errors.New("unsupported wire image")
 
 // NormalizeWireImage validates and, if larger than maxBytes, downscales and
-// re-encodes an image into a JPEG that fits within maxBytes.
+// re-encodes an image to fit within maxBytes: lossless WebP (moego) first,
+// then the JPEG quality ladder.
 func NormalizeWireImage(raw []byte, maxBytes int) (mediaType string, width, height int, data []byte, err error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
@@ -48,6 +51,11 @@ func NormalizeWireImage(raw []byte, maxBytes int) (mediaType string, width, heig
 	}
 	w, h := fitWireImageEdge(src.Bounds().Dx(), src.Bounds().Dy(), wireImageMaxEdge)
 	scaled := scaleWireImage(src, w, h)
+	if data, ok, err := encodeWireLosslessWebP(scaled, maxBytes); err != nil {
+		return "", 0, 0, nil, errWireImageUnsupported
+	} else if ok {
+		return "image/webp", w, h, data, nil
+	}
 	quality := wireImageQuality
 	for {
 		var buf bytes.Buffer
@@ -72,6 +80,39 @@ func NormalizeWireImage(raw []byte, maxBytes int) (mediaType string, width, heig
 		scaled = scaleWireImage(src, w, h)
 		quality = wireImageQuality
 	}
+}
+
+// wireWebPBufferPool reuses moego encoder buffers across encodes; this
+// process normalizes many images over its lifetime.
+var wireWebPBufferPool = sync.Pool{
+	New: func() any { return new(moegowebp.EncoderBuffer) },
+}
+
+type wireWebPPool struct{}
+
+func (wireWebPPool) Get() *moegowebp.EncoderBuffer {
+	return wireWebPBufferPool.Get().(*moegowebp.EncoderBuffer)
+}
+
+func (wireWebPPool) Put(buf *moegowebp.EncoderBuffer) {
+	wireWebPBufferPool.Put(buf)
+}
+
+// encodeWireLosslessWebP encodes picture as lossless WebP via moego; ok is
+// false when the encoded bytes exceed maxBytes.
+func encodeWireLosslessWebP(picture image.Image, maxBytes int) ([]byte, bool, error) {
+	var output bytes.Buffer
+	enc := &moegowebp.Encoder{
+		CompressionLevel: moegowebp.DefaultCompression,
+		BufferPool:       wireWebPPool{},
+	}
+	if err := enc.Encode(&output, picture); err != nil {
+		return nil, false, err
+	}
+	if output.Len() > maxBytes {
+		return nil, false, nil
+	}
+	return output.Bytes(), true, nil
 }
 
 func wireImageMediaType(format string) (string, bool) {

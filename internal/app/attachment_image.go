@@ -7,8 +7,10 @@ import (
 	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
-	"image/png"
+	_ "image/png"
+	"sync"
 
+	moegowebp "github.com/MoeForge/moego/webp"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
 	_ "golang.org/x/image/webp"
@@ -33,12 +35,15 @@ const (
 
 // normalizeAttachmentImage writes a fresh image from pixels so no source
 // metadata survives into the chat blob or model request, and fits the encoded
-// bytes into maxBytes. Opaque pictures become JPEG: the long edge stays within
-// 2048..3072 where the source allows, quality drops to 60 before dimensions
-// shrink, and only a picture that still cannot fit trades below 2048 down to
-// the 1568 fallback floor (with quality down to 45). Transparent pictures keep
-// their alpha as PNG when that fits; otherwise they are flattened onto white
-// and follow the same JPEG path.
+// bytes into maxBytes. Pictures first try lossless WebP (moego): screenshots
+// and flat graphics fit pixel-perfect at the largest preferred edge, and
+// transparent pictures keep their alpha losslessly down the whole edge plan.
+// Anything lossless cannot fit (typically photos) falls back to JPEG: the
+// long edge stays within 2048..3072 where the source allows, quality drops
+// to 60 before dimensions shrink, and only a picture that still cannot fit
+// trades below 2048 down to the 1568 fallback floor (with quality down to
+// 45). Transparency that no lossless size can keep is flattened onto white
+// and follows the same JPEG path.
 func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime string, err error) {
 	if len(raw) > maxImageBytes {
 		return nil, "", errImageLarge
@@ -67,23 +72,43 @@ func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime strin
 	if o, ok := src.(interface{ Opaque() bool }); ok {
 		opaque = o.Opaque()
 	}
-	if !opaque && (format == "png" || format == "gif" || format == "webp") {
-		data, ok, err := encodeAttachmentPNG(src, maxBytes)
-		if err != nil || ok {
-			if ok {
-				return data, "image/png", nil
-			}
-			return nil, "", err
-		}
-		// Transparency cannot survive a byte budget that even the fallback
-		// PNG exceeds: put the picture on white for the readable JPEG path.
-		src = flattenAttachmentImage(src)
-	}
 	orientation := 1
 	if format == "jpeg" {
 		orientation = attachmentJPEGOrientation(raw)
 	}
 	preferred, fallback := attachmentEdgePlan(max(src.Bounds().Dx(), src.Bounds().Dy()))
+	if !opaque && (format == "png" || format == "gif" || format == "webp") {
+		// Alpha is worth resolution: walk the whole edge plan losslessly
+		// before giving it up.
+		edges := make([]int, 0, len(preferred)+len(fallback))
+		edges = append(edges, preferred...)
+		edges = append(edges, fallback...)
+		for _, edge := range edges {
+			oriented := orientAttachmentImage(fitAttachmentImage(src, edge), orientation)
+			data, ok, err := encodeAttachmentLosslessWebP(oriented, maxBytes)
+			if err != nil {
+				return nil, "", err
+			}
+			if ok {
+				return data, "image/webp", nil
+			}
+		}
+		// Transparency cannot survive a byte budget that even the smallest
+		// lossless size exceeds: put the picture on white for the readable
+		// JPEG path.
+		src = flattenAttachmentImage(src)
+	} else {
+		// One lossless attempt at the largest preferred edge. Screenshots
+		// fit pixel-perfect here; photos fall through to the JPEG ladder.
+		first := orientAttachmentImage(fitAttachmentImage(src, preferred[0]), orientation)
+		data, ok, err := encodeAttachmentLosslessWebP(first, maxBytes)
+		if err != nil {
+			return nil, "", err
+		}
+		if ok {
+			return data, "image/webp", nil
+		}
+	}
 	// Pass 1: keep the long edge in 2048..3072 while quality is at least 60.
 	for _, edge := range preferred {
 		oriented := orientAttachmentImage(fitAttachmentImage(src, edge), orientation)
@@ -174,27 +199,39 @@ func encodeAttachmentJPEG(picture image.Image, maxBytes, fromQuality, minQuality
 	}
 }
 
-func encodeAttachmentPNG(src image.Image, maxBytes int) ([]byte, bool, error) {
-	long := max(src.Bounds().Dx(), src.Bounds().Dy())
-	edge := min(long, attachmentMaxEdge)
-	floor := min(long, attachmentFallbackMinEdge)
-	for {
-		var output bytes.Buffer
-		if err := png.Encode(&output, fitAttachmentImage(src, edge)); err != nil {
-			return nil, false, err
-		}
-		if output.Len() <= maxBytes {
-			return output.Bytes(), true, nil
-		}
-		if edge <= floor {
-			return nil, false, nil
-		}
-		next := max(floor, edge*3/4)
-		if next >= edge {
-			return nil, false, nil
-		}
-		edge = next
+// attachmentWebPBufferPool reuses moego encoder buffers across encodes;
+// a cold lossless encode of a large picture allocates heavily, and this
+// process prepares many attachments over its lifetime.
+var attachmentWebPBufferPool = sync.Pool{
+	New: func() any { return new(moegowebp.EncoderBuffer) },
+}
+
+type attachmentWebPPool struct{}
+
+func (attachmentWebPPool) Get() *moegowebp.EncoderBuffer {
+	return attachmentWebPBufferPool.Get().(*moegowebp.EncoderBuffer)
+}
+
+func (attachmentWebPPool) Put(buf *moegowebp.EncoderBuffer) {
+	attachmentWebPBufferPool.Put(buf)
+}
+
+// encodeAttachmentLosslessWebP encodes picture as lossless WebP via moego.
+// ok is false when the encoded bytes exceed maxBytes. WebP stores 8 bits
+// per channel, matching the JPEG fallback's depth.
+func encodeAttachmentLosslessWebP(picture image.Image, maxBytes int) ([]byte, bool, error) {
+	var output bytes.Buffer
+	enc := &moegowebp.Encoder{
+		CompressionLevel: moegowebp.DefaultCompression,
+		BufferPool:       attachmentWebPPool{},
 	}
+	if err := enc.Encode(&output, picture); err != nil {
+		return nil, false, err
+	}
+	if output.Len() > maxBytes {
+		return nil, false, nil
+	}
+	return output.Bytes(), true, nil
 }
 
 // flattenAttachmentImage composites transparent pixels onto white so a last

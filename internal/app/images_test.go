@@ -67,7 +67,7 @@ func TestAddImagePathsLoadsAndRendersChips(t *testing.T) {
 		t.Fatalf("draft images %+v", a.draftImages)
 	}
 	img := a.draftImages[0]
-	if img.Name != "shot.png" || img.MediaType != "image/png" || img.Source == nil {
+	if img.Name != "shot.webp" || img.MediaType != "image/webp" || img.Source == nil {
 		t.Fatalf("loaded %+v", img)
 	}
 	if len(c.images) != 1 {
@@ -75,10 +75,10 @@ func TestAddImagePathsLoadsAndRendersChips(t *testing.T) {
 	}
 
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	if !tt.HasText("remove image attachment 1 shot.png") {
+	if !tt.HasText("remove image attachment 1 shot.webp") {
 		t.Fatalf("chip delete button missing: %q", tt.Texts())
 	}
-	if err := tt.Click("remove image attachment 1 shot.png"); err != nil {
+	if err := tt.Click("remove image attachment 1 shot.webp"); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.draftImages) != 0 || len(c.images) != 0 {
@@ -117,13 +117,13 @@ func TestPickedPhotoStoresNormalizedAttachment(t *testing.T) {
 		t.Fatalf("stored blob differs from attachment: missing = %t, err = %v", missing, err)
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(stored))
-	if err != nil || format != "jpeg" || cfg.Width != 800 || cfg.Height != 2000 {
+	if err != nil || format != "webp" || cfg.Width != 800 || cfg.Height != 2000 {
 		t.Fatalf("stored photo = %dx%d %s, err = %v", cfg.Width, cfg.Height, format, err)
 	}
 	if bytes.Contains(stored, []byte("Exif\x00\x00")) {
 		t.Fatal("stored photo still contains the original EXIF segment")
 	}
-	photo, err := jpeg.Decode(bytes.NewReader(stored))
+	photo, _, err := image.Decode(bytes.NewReader(stored))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,10 +143,10 @@ func TestClipboardAttachmentScalesAndPreservesTransparency(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, supported := decodeClipboardImage(raw.Bytes(), remote.MaxChatUploadBytes)
-	if !supported || res.err != nil || res.mime != "image/png" {
+	if !supported || res.err != nil || res.mime != "image/webp" {
 		t.Fatalf("clipboard image supported = %t, MIME = %s, err = %v", supported, res.mime, res.err)
 	}
-	decoded, err := png.Decode(bytes.NewReader(res.data))
+	decoded, _, err := image.Decode(bytes.NewReader(res.data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,12 +354,12 @@ func TestAttachmentsFitHostUploadBudget(t *testing.T) {
 		t.Fatalf("attachment total = %d bytes, host accepts at most %d", total, remote.MaxChatUploadBytes)
 	}
 	for i, img := range a.draftImages {
-		if img.MediaType != "image/jpeg" {
-			t.Errorf("image %d media type = %q, want compressed image/jpeg", i, img.MediaType)
+		if img.MediaType != "image/webp" {
+			t.Errorf("image %d media type = %q, want lossless image/webp", i, img.MediaType)
 		}
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(img.Data))
-		if err != nil || format != "jpeg" {
-			t.Errorf("image %d is not decodable JPEG: format=%q err=%v", i, format, err)
+		if err != nil || format != "webp" {
+			t.Errorf("image %d is not decodable WebP: format=%q err=%v", i, format, err)
 		}
 		if long := max(cfg.Width, cfg.Height); long < attachmentPreferredMinEdge || long > attachmentMaxEdge {
 			t.Errorf("image %d long edge = %d, want within %d..%d", i, long, attachmentPreferredMinEdge, attachmentMaxEdge)
@@ -393,8 +393,8 @@ func TestSelectedScreenshotsFitHostUploadBudget(t *testing.T) {
 	}
 	for i, img := range a.draftImages {
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(img.Data))
-		if err != nil || format != "jpeg" {
-			t.Errorf("image %d = %s, err %v; want JPEG", i, format, err)
+		if err != nil || format != "webp" {
+			t.Errorf("image %d = %s, err %v; want WebP", i, format, err)
 			continue
 		}
 		if long := max(cfg.Width, cfg.Height); long < attachmentPreferredMinEdge || long > attachmentMaxEdge {
@@ -414,11 +414,11 @@ func TestAttachmentLongEdgePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mime != "image/jpeg" || len(data) > remote.MaxChatUploadBytes {
-		t.Fatalf("normalized = %s %d bytes, want JPEG within %d", mime, len(data), remote.MaxChatUploadBytes)
+	if mime != "image/webp" || len(data) > remote.MaxChatUploadBytes {
+		t.Fatalf("normalized = %s %d bytes, want WebP within %d", mime, len(data), remote.MaxChatUploadBytes)
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || format != "jpeg" {
+	if err != nil || format != "webp" {
 		t.Fatalf("saved image format = %q, err = %v", format, err)
 	}
 	if cfg.Width != attachmentMaxEdge || cfg.Height != 1728 {
@@ -543,7 +543,7 @@ func TestRenderUserMessageWithImages(t *testing.T) {
 		t.Fatalf("the file entry point did not decode: %+v", a.draftImages)
 	}
 	tt.Frame()
-	if !tt.HasText("remove image attachment 1 decoded.png") {
+	if !tt.HasText("remove image attachment 1 decoded.webp") {
 		t.Fatalf("decoded chip missing: %q", tt.Texts())
 	}
 }

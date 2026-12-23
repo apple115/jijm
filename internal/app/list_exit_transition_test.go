@@ -202,11 +202,11 @@ func TestDraftImageChipRemoveAnimatesSiblingSlide(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
-	firstBefore, ok := tt.Find("attachment 1 first.png")
+	firstBefore, ok := tt.Find("attachment 1 first.webp")
 	if !ok {
 		t.Fatalf("first chip missing: %q", tt.Texts())
 	}
-	secondBefore, ok := tt.Find("attachment 2 second.png")
+	secondBefore, ok := tt.Find("attachment 2 second.webp")
 	if !ok {
 		t.Fatalf("second chip missing: %q", tt.Texts())
 	}
@@ -214,13 +214,13 @@ func TestDraftImageChipRemoveAnimatesSiblingSlide(t *testing.T) {
 		t.Fatalf("second chip %+v is not right of first %+v", secondBefore, firstBefore)
 	}
 
-	if err := tt.Click("remove image attachment 1 first.png"); err != nil {
+	if err := tt.Click("remove image attachment 1 first.webp"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 
-	// Note: after removal, index 0 is second.png so its label becomes "attachment 1 second.png".
-	secondStart, ok := tt.Find("attachment 1 second.png")
+	// Note: after removal, index 0 is second.webp so its label becomes "attachment 1 second.webp".
+	secondStart, ok := tt.Find("attachment 1 second.webp")
 	if !ok {
 		t.Fatalf("remaining chip missing: %q", tt.Texts())
 	}
@@ -230,7 +230,7 @@ func TestDraftImageChipRemoveAnimatesSiblingSlide(t *testing.T) {
 
 	tt.Advance(80 * time.Millisecond)
 	tt.Frame()
-	secondMid, _ := tt.Find("attachment 1 second.png")
+	secondMid, _ := tt.Find("attachment 1 second.webp")
 	if secondMid.X <= firstBefore.X || secondMid.X >= secondBefore.X {
 		t.Fatalf("mid-exit chip X = %v, want strictly between %v and %v",
 			secondMid.X, firstBefore.X, secondBefore.X)
@@ -238,7 +238,7 @@ func TestDraftImageChipRemoveAnimatesSiblingSlide(t *testing.T) {
 
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
-	secondEnd, _ := tt.Find("attachment 1 second.png")
+	secondEnd, _ := tt.Find("attachment 1 second.webp")
 	if secondEnd.X != firstBefore.X {
 		t.Fatalf("settled chip X = %v, want %v", secondEnd.X, firstBefore.X)
 	}
