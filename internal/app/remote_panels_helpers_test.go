@@ -15,7 +15,7 @@ import (
 func connectedShell() remote.ShellTextResult {
 	return remote.ShellTextResult{
 		ShellStatusResult: remote.ShellStatusResult{
-			State: "connected", Status: "已连接", Host: "studio", Cwd: "/work", Running: true,
+			State: "connected", Status: "Connected", Host: "studio", Cwd: "/work", Running: true,
 		},
 		Text: "shell boot", AtMS: 1,
 	}

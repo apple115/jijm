@@ -506,7 +506,7 @@ func TestProjectPathSaveRequiresAnAbsolutePath(t *testing.T) {
 	if a.projectSaving {
 		t.Fatal("an invalid path must not start a save")
 	}
-	if a.projectPathEdit.err != "项目路径必须是绝对路径" {
+	if a.projectPathEdit.err != "Project path must be absolute" {
 		t.Fatalf("err = %q", a.projectPathEdit.err)
 	}
 	if exec.calls != 0 || len(store.sets) != 0 {
@@ -551,7 +551,7 @@ func TestProjectPathSaveRefusedWhenThePathIsNotADirectory(t *testing.T) {
 	if !a.projectPathEdit.open {
 		t.Fatal("a failed check must keep the editor open")
 	}
-	if !strings.Contains(a.projectPathEdit.err, "路径验证失败") {
+	if !strings.Contains(a.projectPathEdit.err, "Path validation failed") {
 		t.Fatalf("err = %q", a.projectPathEdit.err)
 	}
 	if len(store.sets) != 0 {
@@ -612,7 +612,7 @@ func TestProjectPathSaveUsesTheBaselineAndMerges(t *testing.T) {
 	}
 	found := false
 	for _, n := range a.notices {
-		if strings.Contains(n.text, "项目路径已更新") {
+		if strings.Contains(n.text, "Project path updated") {
 			found = true
 		}
 	}
@@ -644,7 +644,7 @@ func TestProjectPathSaveWarnsThatRunningWorkersKeepTheOldDirectory(t *testing.T)
 
 	found := false
 	for _, n := range a.notices {
-		if n.text == "已运行的 worker 仍使用旧目录" {
+		if n.text == "Running workers still use the old directory" {
 			found = true
 		}
 	}

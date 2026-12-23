@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 
 	"jijm/internal/remote"
+
+	"jijm/internal/i18n"
 )
 
 // The project page's host link. Project management needs the host's own
@@ -202,14 +204,14 @@ func (a *App) projectHostActionReason(hostID string) string {
 		return ""
 	}
 	if l.hostID == hostID && l.state == projectHostLinkDialing {
-		return "正在连接 host"
+		return i18n.T("Connecting to host", "正在连接 host")
 	}
 	if l.hostID == hostID && l.state == projectHostLinkOffline {
 		if err := strings.TrimSpace(l.err); err != "" {
-			return "host 离线：" + err
+			return i18n.T("Host offline: ", "host 离线：") + err
 		}
 	}
-	return "host 离线"
+	return i18n.T("Host offline", "host 离线")
 }
 
 // remoteHostStateFor is one paired host's state, if hosts.json has it.

@@ -9,6 +9,8 @@ import (
 
 	"jijm/internal/core"
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
 // The project and multi-chat workflow: filtering the sidebar, renaming a
@@ -375,10 +377,10 @@ func (a *App) confirmRename() {
 	limit := a.renameLimit()
 	switch {
 	case name == "":
-		d.err = "名称不能为空"
+		d.err = i18n.T("Name cannot be empty", "名称不能为空")
 		return
 	case len([]rune(name)) > limit:
-		d.err = fmt.Sprintf("名称最多 %d 个字符", limit)
+		d.err = fmt.Sprintf(i18n.T("Name is at most %d characters", "名称最多 %d 个字符"), limit)
 		return
 	}
 	d.err = ""

@@ -188,7 +188,7 @@ func (b *remotePanelTestBackend) ShellStart() error {
 	b.mu.Lock()
 	b.starts++
 	if b.shell.State == "none" || b.shell.State == "exited" {
-		b.shell.State, b.shell.Status, b.shell.Running = "starting", "连接中", false
+		b.shell.State, b.shell.Status, b.shell.Running = "starting", "Connecting", false
 	}
 	b.mu.Unlock()
 	return nil
@@ -197,7 +197,7 @@ func (b *remotePanelTestBackend) ShellStart() error {
 func (b *remotePanelTestBackend) ShellRestart() error {
 	b.mu.Lock()
 	b.restarts++
-	b.shell.State, b.shell.Status, b.shell.Running = "starting", "连接中", false
+	b.shell.State, b.shell.Status, b.shell.Running = "starting", "Connecting", false
 	b.mu.Unlock()
 	return nil
 }

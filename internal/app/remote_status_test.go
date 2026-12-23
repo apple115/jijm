@@ -58,7 +58,7 @@ func TestRemoteChatHealthRule(t *testing.T) {
 		if got.State != tc.state || got.Err != tc.err {
 			t.Fatalf("%s: got %+v, want state %q err %q", tc.name, got, tc.state, tc.err)
 		}
-		if got.Connecting() && strings.Contains(got.Word(), "离线") {
+		if got.Connecting() && strings.Contains(got.Word(), "Offline") {
 			t.Fatalf("%s: a connecting host reads offline: %q", tc.name, got.Word())
 		}
 		if tc.err != "" && !strings.Contains(got.Tip(), tc.err) {

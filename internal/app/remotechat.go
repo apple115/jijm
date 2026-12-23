@@ -15,6 +15,8 @@ import (
 	"jijm/internal/host"
 	"jijm/internal/hostcore"
 	"jijm/internal/remote"
+
+	"jijm/internal/i18n"
 )
 
 // The live chat links (spec 11.2). A chat bound to a remote host has no local
@@ -2245,11 +2247,11 @@ func (h remoteChatHealth) Connecting() bool { return h.State == remoteChatConnec
 func (h remoteChatHealth) Word() string {
 	switch h.State {
 	case remoteChatOnline:
-		return "host 已连接"
+		return i18n.T("Host connected", "host 已连接")
 	case remoteChatConnecting:
-		return "正在连接 host"
+		return i18n.T("Connecting to host", "正在连接 host")
 	default:
-		return "host 离线"
+		return i18n.T("Host offline", "host 离线")
 	}
 }
 
@@ -2258,17 +2260,17 @@ func (h remoteChatHealth) Word() string {
 func (h remoteChatHealth) Tip() string {
 	switch h.State {
 	case remoteChatOnline:
-		return "host 已连接"
+		return i18n.T("Host connected", "host 已连接")
 	case remoteChatConnecting:
 		if h.Err != "" {
-			return "正在连接 host\n上次错误：" + h.Err
+			return i18n.T("Connecting to host\nLast error: ", "正在连接 host\n上次错误：") + h.Err
 		}
-		return "正在连接 host"
+		return i18n.T("Connecting to host", "正在连接 host")
 	default:
 		if h.Err != "" {
-			return "host 离线：" + h.Err
+			return i18n.T("Host offline: ", "host 离线：") + h.Err
 		}
-		return "host 离线"
+		return i18n.T("Host offline", "host 离线")
 	}
 }
 

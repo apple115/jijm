@@ -460,7 +460,7 @@ func TestMobileGitHubSnapshotRemoteToolMissing(t *testing.T) {
 	if snap.ErrCode != "gh_missing" {
 		t.Fatalf("error code = %q, want gh_missing", snap.ErrCode)
 	}
-	if !strings.Contains(snap.Error, "workspace") || strings.Contains(snap.Error, "本机") {
+	if !strings.Contains(snap.Error, "workspace") || strings.Contains(snap.Error, "This Mac") {
 		t.Fatalf("error = %q, want the host named and never this Mac", snap.Error)
 	}
 	if snap.Repo.Remote != "o/repoA" {
@@ -497,7 +497,7 @@ func TestMobileGitHubSnapshotRemoteGitMissing(t *testing.T) {
 	if snap.ErrCode != "git_missing" {
 		t.Fatalf("error code = %q, want git_missing", snap.ErrCode)
 	}
-	if !strings.Contains(snap.Error, "workspace") || strings.Contains(snap.Error, "本机") {
+	if !strings.Contains(snap.Error, "workspace") || strings.Contains(snap.Error, "This Mac") {
 		t.Fatalf("error = %q, want the host named and never this Mac", snap.Error)
 	}
 }
@@ -521,7 +521,7 @@ func TestMobileGitHubSnapshotLocalGitMissing(t *testing.T) {
 		if snap.ErrCode != "git_missing" {
 			t.Fatalf("repo %q error code = %q, want git_missing", repo, snap.ErrCode)
 		}
-		if !strings.Contains(snap.Error, "主机") || strings.Contains(snap.Error, "本机") {
+		if !strings.Contains(snap.Error, "主机") || strings.Contains(snap.Error, "This Mac") {
 			t.Fatalf("repo %q error = %q, want the host named and never this Mac", repo, snap.Error)
 		}
 	}
@@ -556,7 +556,7 @@ func TestMobileGitHubSnapshotProjectUnreadable(t *testing.T) {
 		t.Fatalf("error code = %q, want project_missing", snap.ErrCode)
 	}
 	if !strings.Contains(snap.Error, "/work") || !strings.Contains(snap.Error, "主机") ||
-		strings.Contains(snap.Error, "本机") {
+		strings.Contains(snap.Error, "This Mac") {
 		t.Fatalf("error = %q, want the path and the host named, never this Mac", snap.Error)
 	}
 }
@@ -586,7 +586,7 @@ func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
 			t.Fatal(err)
 		}
 		if snap.ErrCode != "gh_missing" || !strings.Contains(snap.Error, "主机") ||
-			strings.Contains(snap.Error, "本机") {
+			strings.Contains(snap.Error, "This Mac") {
 			t.Fatalf("state = %q %q, want the host named and never this Mac", snap.ErrCode, snap.Error)
 		}
 	})
@@ -613,7 +613,7 @@ func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
 			t.Fatal(err)
 		}
 		if snap.ErrCode != "not_logged_in" || !strings.Contains(snap.Error, "主机") ||
-			strings.Contains(snap.Error, "本机") {
+			strings.Contains(snap.Error, "This Mac") {
 			t.Fatalf("state = %q %q, want the host named and never this Mac", snap.ErrCode, snap.Error)
 		}
 	})
@@ -640,7 +640,7 @@ func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
 			t.Fatal(err)
 		}
 		if snap.ErrCode != "no_remote" || !strings.Contains(snap.Error, "主机") ||
-			strings.Contains(snap.Error, "本机") {
+			strings.Contains(snap.Error, "This Mac") {
 			t.Fatalf("state = %q %q, want the host named and never this Mac", snap.ErrCode, snap.Error)
 		}
 	})

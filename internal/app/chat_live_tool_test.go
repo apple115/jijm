@@ -36,19 +36,19 @@ func TestChatLiveToolID(t *testing.T) {
 
 func TestChatToolStateLabelNeedsLiveness(t *testing.T) {
 	open := ChatItem{ID: "tool:1", Kind: ChatTool, ToolName: "Bash", ToolDetail: "grpcurl"}
-	if got := chatToolStateLabel(open, true); got != "运行中" {
+	if got := chatToolStateLabel(open, true); got != "Running" {
 		t.Fatalf("live label = %q", got)
 	}
-	if got := chatToolStateLabel(open, false); got != "状态未知" {
+	if got := chatToolStateLabel(open, false); got != "Unknown status" {
 		t.Fatalf("ended label = %q", got)
 	}
-	if got := chatToolStateLabel(ChatItem{Kind: ChatTool, ToolUnknown: true}, false); got != "状态未知" {
+	if got := chatToolStateLabel(ChatItem{Kind: ChatTool, ToolUnknown: true}, false); got != "Unknown status" {
 		t.Fatalf("replayed label = %q", got)
 	}
 	if got := chatToolStateLabel(ChatItem{Kind: ChatTool, ToolDone: true, ToolOK: true}, true); got != "" {
 		t.Fatalf("success label = %q", got)
 	}
-	if got := chatToolStateLabel(ChatItem{Kind: ChatTool, ToolDone: true}, true); got != "失败" {
+	if got := chatToolStateLabel(ChatItem{Kind: ChatTool, ToolDone: true}, true); got != "Failed" {
 		t.Fatalf("failure label = %q", got)
 	}
 }

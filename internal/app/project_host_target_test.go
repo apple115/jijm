@@ -102,9 +102,9 @@ func TestProjectHostSummaryStates(t *testing.T) {
 	}{
 		{name: "local binding", hostID: localID},
 		{name: "empty binding", hostID: ""},
-		{name: "paired online", hostID: "cccccccccccccccc", want: "workspace · 在线", ok: true},
-		{name: "paired offline", hostID: "dddddddddddddddd", want: "build · 离线", ok: true, tip: "dial timeout"},
-		{name: "unpaired", hostID: "eeeeeeeeeeeeeeee", want: "gone · 未配对", ok: true, tip: projectHostUnpairedModalTip},
+		{name: "paired online", hostID: "cccccccccccccccc", want: "workspace · Online", ok: true},
+		{name: "paired offline", hostID: "dddddddddddddddd", want: "build · Offline", ok: true, tip: "dial timeout"},
+		{name: "unpaired", hostID: "eeeeeeeeeeeeeeee", want: "gone · Not paired", ok: true, tip: projectHostUnpairedModalTip},
 	} {
 		label, tip, ok := projectHostSummary(tc.hostID, localID, nameOf, states)
 		if ok != tc.ok || label != tc.want {
@@ -119,10 +119,10 @@ func TestProjectHostSummaryStates(t *testing.T) {
 func TestProjectTargetSummaryKeepsLocalAndMachineCopy(t *testing.T) {
 	a := New("")
 	a.machines = []Machine{{Name: "box", State: "connected"}}
-	if got, _ := a.projectTargetSummary("", ""); got != "local · 本机" {
+	if got, _ := a.projectTargetSummary("", ""); got != "local · This Mac" {
 		t.Fatalf("local summary = %q", got)
 	}
-	if got, _ := a.projectTargetSummary("box", ""); got != "box · 已连接" {
+	if got, _ := a.projectTargetSummary("box", ""); got != "box · Connected" {
 		t.Fatalf("machine summary = %q", got)
 	}
 }
@@ -148,7 +148,7 @@ func TestProjectTargetOptionsCarryBothIdentities(t *testing.T) {
 	if !slices.Equal(keys, wantKeys) {
 		t.Fatalf("keys = %q, want %q", keys, wantKeys)
 	}
-	wantLabels := []string{"本机", "build", "workspace", "gpu-one", "legacy-box"}
+	wantLabels := []string{"This Mac", "build", "workspace", "gpu-one", "legacy-box"}
 	if !slices.Equal(labels, wantLabels) {
 		t.Fatalf("labels = %q, want %q", labels, wantLabels)
 	}
@@ -196,7 +196,7 @@ func TestCreateFormOffersPairedHost(t *testing.T) {
 
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if !tt.HasText("本机") {
+	if !tt.HasText("This Mac") {
 		t.Fatalf("the create form does not offer 本机: %q", tt.Texts())
 	}
 	if err := tt.Click("machine"); err != nil {
@@ -256,7 +256,7 @@ func TestCreateProjectPairedHostRefusesAnUnreadablePath(t *testing.T) {
 	a.createProject()
 	waitPosted(t, posted, func() bool { return !a.projectSaving })
 
-	if !strings.Contains(a.projectPathEdit.createErr, "路径验证失败") ||
+	if !strings.Contains(a.projectPathEdit.createErr, "Path validation failed") ||
 		!strings.Contains(a.projectPathEdit.createErr, "permission denied") {
 		t.Fatalf("create error = %q", a.projectPathEdit.createErr)
 	}
@@ -362,7 +362,7 @@ func TestHostPathPickerRefusesToFallBackToHc(t *testing.T) {
 	a.openHostPathPicker(pathPickerProjectPath, remoteHostTestID)
 	waitPosted(t, posted, func() bool { return !a.pathPicker.loading })
 
-	if a.pathPicker.err == "" || !strings.Contains(a.pathPicker.err, "host 离线") {
+	if a.pathPicker.err == "" || !strings.Contains(a.pathPicker.err, "Host offline") {
 		t.Fatalf("offline picker error = %q", a.pathPicker.err)
 	}
 	if a.pathPicker.on != "" || a.pathPicker.hostID != remoteHostTestID {

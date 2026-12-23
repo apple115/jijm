@@ -36,10 +36,10 @@ func TestRenameValidatesInPlaceWithoutTruncating(t *testing.T) {
 	if err := tt.Click("confirm rename"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.renameDialog.open || a.renameDialog.err != "名称不能为空" {
+	if !a.renameDialog.open || a.renameDialog.err != "Name cannot be empty" {
 		t.Fatalf("empty name: open=%v err=%q", a.renameDialog.open, a.renameDialog.err)
 	}
-	if !tt.HasText("名称不能为空") || len(a.notices) != 0 {
+	if !tt.HasText("Name cannot be empty") || len(a.notices) != 0 {
 		t.Fatalf("inline error missing or a toast was used: %q notices=%+v", tt.Texts(), a.notices)
 	}
 
@@ -55,7 +55,7 @@ func TestRenameValidatesInPlaceWithoutTruncating(t *testing.T) {
 	if !a.renameDialog.open || c.meta.Title != "chat 1" {
 		t.Fatalf("long name changed the title: open=%v title=%q", a.renameDialog.open, c.meta.Title)
 	}
-	if !tt.HasText("名称最多 64 个字符") {
+	if !tt.HasText("Name is at most 64 characters") {
 		t.Fatalf("limit missing: %q", tt.Texts())
 	}
 }

@@ -81,7 +81,7 @@ func TestProjectListFailureToastsOnceAndStaysRetryable(t *testing.T) {
 	a.loadProjects()
 	wait()
 	if len(a.notices) != 1 || !a.notices[0].isErr ||
-		!strings.Contains(a.notices[0].text, "读取项目列表失败") {
+		!strings.Contains(a.notices[0].text, "Failed to read project list") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 	if a.projectsLoaded {

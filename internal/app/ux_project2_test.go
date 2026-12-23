@@ -35,17 +35,17 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1000), float32(760))
 	tt.Frame()
 
-	if !tt.HasText("名称不能为空") {
+	if !tt.HasText("Name cannot be empty") {
 		t.Fatalf("name error missing: %q", tt.Texts())
 	}
-	if !tt.HasText("路径不能为空") {
+	if !tt.HasText("Path cannot be empty") {
 		t.Fatalf("path error missing: %q", tt.Texts())
 	}
 	info, ok := tt.AccessNamed("create project")
 	if !ok || !info.Disabled {
 		t.Fatalf("create action = %+v, ok=%v; want disabled", info, ok)
 	}
-	if !tt.HasText("名称不能为空") {
+	if !tt.HasText("Name cannot be empty") {
 		t.Fatal("the disabled action has no reason beside it")
 	}
 
@@ -54,7 +54,7 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	a.projectForm.Name = "jijm"
 	a.projectPathEdit.createNameTouched = true
 	tt.Frame()
-	if !tt.HasText("项目名称已存在") {
+	if !tt.HasText("A project with this name already exists") {
 		t.Fatalf("duplicate error missing: %q", tt.Texts())
 	}
 	if info, _ := tt.AccessNamed("create project"); !info.Disabled {
@@ -71,7 +71,7 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	// A relative path is field-level, not a toast.
 	a.projectForm.Path = "relative/dir"
 	tt.Frame()
-	if !tt.HasText("路径必须是绝对路径") {
+	if !tt.HasText("Path must be absolute") {
 		t.Fatalf("relative path error missing: %q", tt.Texts())
 	}
 	if info, _ := tt.AccessNamed("create project"); !info.Disabled {
@@ -105,7 +105,7 @@ func TestUxProject2RenameValidationIsInline(t *testing.T) {
 	tt.Frame()
 	a.projectPathEdit.renameName = "docs"
 	tt.Frame()
-	if !tt.HasText("项目名称已存在") {
+	if !tt.HasText("A project with this name already exists") {
 		t.Fatalf("duplicate rename error missing: %q", tt.Texts())
 	}
 	if info, ok := tt.AccessNamed("save project rename"); !ok || !info.Disabled {
@@ -114,7 +114,7 @@ func TestUxProject2RenameValidationIsInline(t *testing.T) {
 
 	a.projectPathEdit.renameName = "  "
 	tt.Frame()
-	if !tt.HasText("名称不能为空") {
+	if !tt.HasText("Name cannot be empty") {
 		t.Fatalf("empty rename error missing: %q", tt.Texts())
 	}
 
@@ -160,13 +160,13 @@ func TestUxProject2PathPickerRecentsAndMachineStatus(t *testing.T) {
 	if !tt.HasText("recent location /srv/app") {
 		t.Fatalf("recent project directory missing: %q", tt.Texts())
 	}
-	if !tt.HasText("box · 已连接") {
+	if !tt.HasText("box · Connected") {
 		t.Fatalf("picker machine status missing: %q", tt.Texts())
 	}
-	if got := a.machineSummary("box"); got != "box · 已连接" {
+	if got := a.machineSummary("box"); got != "box · Connected" {
 		t.Fatalf("machineSummary(box) = %q", got)
 	}
-	if got := a.machineSummary(""); got != "local · 本机" {
+	if got := a.machineSummary(""); got != "local · This Mac" {
 		t.Fatalf("machineSummary(local) = %q", got)
 	}
 

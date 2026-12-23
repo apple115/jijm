@@ -299,7 +299,7 @@ func TestNewChatHostOptionsOrderAndState(t *testing.T) {
 		online bool
 	}{
 		{studioID, "Studio", false, true},
-		{localID, "本机", true, true},
+		{localID, "This Mac", true, true},
 		{vpsID, "VPS", false, false},
 	}
 
@@ -404,8 +404,8 @@ func TestRemoteChatUserRowExecState(t *testing.T) {
 		t.Fatalf("offline done = %q", label)
 	}
 	// A connecting host waits without claiming 离线.
-	if label, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "queued"}, connecting); label != "连接中" ||
-		strings.Contains(tip, "离线") {
+	if label, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "queued"}, connecting); label != "Connecting" ||
+		strings.Contains(tip, "Offline") {
 		t.Fatalf("connecting queued = %q tip %q", label, tip)
 	}
 	// Only person's rows carry execution state.

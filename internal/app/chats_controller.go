@@ -12,6 +12,8 @@ import (
 
 	"jijm/internal/blobstore"
 	"jijm/internal/core"
+
+	"jijm/internal/i18n"
 )
 
 // mirrorActive copies one chat's runtime into the App-level fields the
@@ -1313,10 +1315,10 @@ func chatUserExecLabel(item ChatItem, health remoteChatHealth) (label, tip strin
 			// A recorded result stays true even while the host is away.
 		default:
 			if health.Connecting() {
-				label = "连接中"
-				tip = "正在连接 host，连接后消息会送到"
+				label = i18n.T("Connecting", "连接中")
+				tip = i18n.T("Connecting to host; messages deliver once connected", "正在连接 host，连接后消息会送到")
 				if health.Err != "" {
-					tip += "\n上次错误：" + health.Err
+					tip += i18n.T("\nLast error: ", "\n上次错误：") + health.Err
 				}
 				return label, tip
 			}
@@ -1385,12 +1387,12 @@ func chatUserRetryable(item ChatItem) bool {
 // is not offline, and an offline one carries its last error when it has one.
 func chatUserRetryBlockedTip(health remoteChatHealth) string {
 	if health.Connecting() {
-		return "正在连接 host，连上后才能重试"
+		return i18n.T("Connecting to host; retry once connected", "正在连接 host，连上后才能重试")
 	}
 	if health.Err != "" {
-		return "host 离线，无法重试：" + health.Err
+		return i18n.T("Host offline; cannot retry: ", "host 离线，无法重试：") + health.Err
 	}
-	return "host 离线，无法重试"
+	return i18n.T("Host offline; cannot retry", "host 离线，无法重试")
 }
 
 // retryRemoteUserItem queues one failed or interrupted row again by writing
@@ -1915,11 +1917,11 @@ func (a *App) liveToolID() string {
 func chatToolStateLabel(item ChatItem, live bool) string {
 	switch {
 	case !item.ToolDone && (item.ToolUnknown || !live):
-		return "状态未知"
+		return i18n.T("Unknown status", "状态未知")
 	case !item.ToolDone:
-		return "运行中"
+		return i18n.T("Running", "运行中")
 	case !item.ToolOK:
-		return "失败"
+		return i18n.T("Failed", "失败")
 	default:
 		return ""
 	}
@@ -2000,7 +2002,7 @@ func chatParkedStateLabel(state string) (string, bool) {
 	case "done", "finished", "complete", "completed", "success", "succeeded", "ok":
 		return "完成", false
 	case "error", "failed", "failure", "interrupted":
-		return "失败", true
+		return i18n.T("Failed", "失败"), true
 	case "lost":
 		return "已丢失", true
 	case "removed":
@@ -2008,7 +2010,7 @@ func chatParkedStateLabel(state string) (string, bool) {
 	case "blocked", "waiting", "needs_input":
 		return "等待", false
 	case "working", "running":
-		return "运行中", false
+		return i18n.T("Running", "运行中"), false
 	case "":
 		return "已结束", false
 	default:
@@ -2031,13 +2033,13 @@ func chatRunStateLabel(r Run) string {
 	}
 	switch r.Status {
 	case "working":
-		return "运行中"
+		return i18n.T("Running", "运行中")
 	case "done":
 		return "完成"
 	case "finished":
 		return "已结束"
 	case "error":
-		return "失败"
+		return i18n.T("Failed", "失败")
 	case "lost":
 		return "已丢失"
 	case "removed":

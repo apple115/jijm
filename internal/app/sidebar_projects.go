@@ -258,7 +258,7 @@ type chatHostOption struct {
 func chatHostOptions(defaultID, localID string, states []RemoteHostState) []chatHostOption {
 	options := make([]chatHostOption, 0, len(states)+1)
 	options = append(options, chatHostOption{
-		HostID: localID, Name: "本机", Local: true, Online: true,
+		HostID: localID, Name: i18n.T("This Mac", "本机"), Local: true, Online: true,
 	})
 	seen := map[string]bool{localID: true}
 	for _, state := range states {

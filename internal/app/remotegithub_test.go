@@ -496,7 +496,7 @@ func TestRemoteGitHubPanelSurfacesDiscoveryFailure(t *testing.T) {
 }
 
 // TestRemoteGitHubPanelNoRemoteNamesHost pins the no_remote copy: the client
-// names the host that read the checkout, never "本机".
+// names the host that read the checkout, never "This Mac".
 func TestRemoteGitHubPanelNoRemoteNamesHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -519,7 +519,7 @@ func TestRemoteGitHubPanelNoRemoteNamesHost(t *testing.T) {
 	if !tt.HasText("No GitHub remote") || !tt.HasText("host") {
 		t.Fatalf("no_remote state = %q, want the host named", tt.Texts())
 	}
-	if tt.HasText("本机") {
+	if tt.HasText("This Mac") {
 		t.Fatalf("no_remote state names this Mac: %q", tt.Texts())
 	}
 }
@@ -547,7 +547,7 @@ func TestRemoteGitHubPanelGenericErrorNamesHost(t *testing.T) {
 	if !tt.HasText("host") || !tt.HasText("主机上未找到 git") {
 		t.Fatalf("generic state = %q, want the host and its error", tt.Texts())
 	}
-	if tt.HasText("本机") || tt.HasText("No GitHub remote") {
+	if tt.HasText("This Mac") || tt.HasText("No GitHub remote") {
 		t.Fatalf("generic state = %q, want no this-Mac or no-remote claim", tt.Texts())
 	}
 }
@@ -575,7 +575,7 @@ func TestRemoteGitHubPanelNotLoggedInNamesHost(t *testing.T) {
 	if !tt.HasText("host") || !tt.HasText("gh auth login") {
 		t.Fatalf("login state = %q, want the host named", tt.Texts())
 	}
-	if tt.HasText("本机") {
+	if tt.HasText("This Mac") {
 		t.Fatalf("login state names this Mac: %q", tt.Texts())
 	}
 }

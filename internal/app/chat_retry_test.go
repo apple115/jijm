@@ -202,7 +202,7 @@ func TestRemoteChatHidesNormalStateWords(t *testing.T) {
 			if _, found := tt.Find("message state " + docRowPrefix + itemID); found {
 				t.Fatalf("%s row still draws a state line: %q", state, tt.Texts())
 			}
-			for _, word := range []string{"完成", "排队中", "运行中", "等待附件", "待同步", "等待 host", "连接中"} {
+			for _, word := range []string{"完成", "排队中", "运行中", "等待附件", "待同步", "等待 host", "Connecting"} {
 				if tt.HasText(word) {
 					t.Fatalf("%s row still shows %q: %q", state, word, tt.Texts())
 				}
