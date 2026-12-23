@@ -250,10 +250,61 @@ func TestDeleteChatAsksFirstAndNamesItsWorkers(t *testing.T) {
 func TestDeleteChatWithNoWorkersHasNoImpactSentence(t *testing.T) {
 	a := New("")
 	chats := loadedChats(a, "chat 1", "chat 2")
+	chats[1].items = []ChatItem{{ID: "u1", Kind: ChatUser, Text: "hello"}}
 
 	a.requestDeleteChat(chats[1].meta.ID)
 	if a.confirmDialog.impact != "" {
 		t.Fatalf("impact %q, want none when nothing is running", a.confirmDialog.impact)
+	}
+}
+
+// A chat nothing was ever sent in deletes at once, with no confirmation;
+// anything sent, drafted, attached or session-backed still asks first.
+func TestDeleteNeverSentChatSkipsConfirmation(t *testing.T) {
+	setup := func(mutate func(c *chatState)) (*App, *chatState) {
+		a := New("")
+		a.deleteDwell = 0
+		chats := loadedChats(a, "chat 1", "chat 2")
+		if mutate != nil {
+			mutate(chats[1])
+		}
+		return a, chats[1]
+	}
+
+	a, c := setup(nil)
+	if !a.chatNeverSent(c) {
+		t.Fatal("an untouched default chat must count as never sent")
+	}
+	a.requestDeleteChat(c.meta.ID)
+	if a.confirmDialog.open {
+		t.Fatalf("never-sent chat asked first: %+v", a.confirmDialog)
+	}
+	if !a.chatDeleting(c.meta.ID) {
+		t.Fatalf("never-sent chat did not begin deleting: %+v", a.deleting)
+	}
+	finishPendingChatDeletes(a)
+	if len(a.chats) != 1 || a.chats[0].meta.Title != "chat 1" {
+		t.Fatalf("chats after delete %+v", a.chats)
+	}
+
+	for name, mutate := range map[string]func(c *chatState){
+		"sent":      func(c *chatState) { c.items = []ChatItem{{ID: "u1", Kind: ChatUser, Text: "hello"}} },
+		"draft":     func(c *chatState) { c.draft = "half typed" },
+		"session":   func(c *chatState) { c.meta.SessionID = "session-1" },
+		"renamed":   func(c *chatState) { c.meta.Title = "mine"; c.meta.TitleLocked = true },
+		"attaching": func(c *chatState) { c.images = []ChatImage{{}} },
+	} {
+		a, c := setup(mutate)
+		if a.chatNeverSent(c) {
+			t.Fatalf("%s: chat must not count as never sent", name)
+		}
+		a.requestDeleteChat(c.meta.ID)
+		if !a.confirmDialog.open {
+			t.Fatalf("%s: delete did not ask first", name)
+		}
+		if a.chatDeleting(c.meta.ID) {
+			t.Fatalf("%s: delete began before confirmation", name)
+		}
 	}
 }
 

@@ -571,11 +571,35 @@ func deleteImpact(workers int, what string) string {
 		workers, what)
 }
 
+// chatNeverSent reports whether nothing was ever sent in this chat: it
+// still carries the default title every send replaces, has no rows, no
+// session, no send or draft in flight, nothing attached and no live
+// worker. Deleting it loses nothing, so it needs no confirmation.
+func (a *App) chatNeverSent(c *chatState) bool {
+	if c == nil || c.meta.TitleLocked || !isDefaultChatTitle(c.meta.Title) {
+		return false
+	}
+	if len(c.items) > 0 || c.meta.SessionID != "" || c.historyPending ||
+		c.seq != 0 || c.sending || len(c.images) > 0 || len(c.attachments) > 0 {
+		return false
+	}
+	if strings.TrimSpace(c.draft) != "" {
+		return false
+	}
+	return a.liveWorkersForChat(c.meta.ID) == 0
+}
+
 // requestDeleteChat opens the confirmation for a chat. Deletion is reached
 // from the row's context menu, so the confirmation is the centered modal.
+// A chat nothing was ever sent in has nothing to lose, so it is deleted
+// at once instead.
 func (a *App) requestDeleteChat(id string) {
 	c := a.chatByID(id)
 	if c == nil {
+		return
+	}
+	if a.chatNeverSent(c) {
+		a.beginDeleteChat(id)
 		return
 	}
 	impact := deleteImpact(a.liveWorkersForChat(id), "聊天")
