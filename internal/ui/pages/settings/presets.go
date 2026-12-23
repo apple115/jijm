@@ -52,7 +52,7 @@ func terminalPresetsSection(m Model, dispatch func(Command)) {
 					editBtn.OnClick(func() {
 						dispatch(EditTerminalPreset{ID: pr.ID})
 					})
-					iconButton(jui.IconTrash, "delete terminal preset "+pr.ID, "删除此预设", false, func() {
+					jui.IconButton(jui.IconTrash, "delete terminal preset "+pr.ID, "删除此预设", false, func() {
 						dispatch(DeleteTerminalPreset{ID: pr.ID})
 					})
 				})
@@ -69,16 +69,14 @@ func terminalPresetsSection(m Model, dispatch func(Command)) {
 				ui.Text(title).Style(s.FontSize(16), s.FontWeight(600), s.TextColor(pageTextPrimary(t)))
 
 				name := ui.NewSignal(ed.Name)
-				ui.TextInputBase(name).
-					Placeholder("名称（例如 agy）").Label("terminal preset name").
+				jui.TextField(name, "名称（例如 agy）", false).Label("terminal preset name").
 					OnChange(func() { dispatch(SetTerminalPresetName{Value: name.Peek()}) }).
-					Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.Width(s.Fill), s.Height(36))
+					Style(s.Width(s.Fill))
 
 				command := ui.NewSignal(ed.Command)
-				ui.TextInputBase(command).
-					Placeholder("默认命令（例如 agy）").Label("terminal preset command").
+				jui.TextField(command, "默认命令（例如 agy）", true).Label("terminal preset command").
 					OnChange(func() { dispatch(SetTerminalPresetCommand{Value: command.Peek()}) }).
-					Style(s.Font("monospace"), s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.Width(s.Fill), s.Height(36))
+					Style(s.Width(s.Fill))
 
 				for _, h := range ed.Hosts {
 					hostID := h.ID
@@ -88,10 +86,8 @@ func terminalPresetsSection(m Model, dispatch func(Command)) {
 					value := ui.NewSignal(h.Value)
 					ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 						ui.Text(h.Name).Style(s.FontSize(14), s.TextColor(pageTextSecondary(t)), s.Width(96), s.SingleLine(true))
-						ui.TextInputBase(value).
-							Placeholder("留空使用默认命令").Label("terminal preset host override "+hostID).
-							OnChange(func() { dispatch(SetTerminalPresetHostCommand{HostID: hostID, Value: value.Peek()}) }).
-							Style(s.Font("monospace"), s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
+						jui.TextField(value, "留空使用默认命令", true).Label("terminal preset host override " + hostID).
+							OnChange(func() { dispatch(SetTerminalPresetHostCommand{HostID: hostID, Value: value.Peek()}) })
 					})
 				}
 
@@ -101,17 +97,10 @@ func terminalPresetsSection(m Model, dispatch func(Command)) {
 
 				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					ui.Spacer()
-					cancelBtn := ui.ButtonBase().Style(s.Height(36), s.Padding(0, jui.Space16), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Hover(s.Background(pageSurfaceHover(t)))).
-						Label("cancel terminal preset").Children(func() {
-						ui.Text("取消").Style(s.FontSize(14), s.TextColor(pageTextSecondary(t)))
-					})
-					cancelBtn.OnClick(func() {
+					jui.Button(jui.ButtonGhost, "取消", "cancel terminal preset", "", false, func() {
 						dispatch(CancelTerminalPreset{})
 					})
-					saveBtn := ui.ButtonBase().Style(s.Height(36), s.Padding(0, jui.Space16), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Background(pageAccent(t))).Label("save terminal preset").Children(func() {
-						ui.Text("保存").Style(s.FontSize(14), s.FontWeight(500), s.TextColor(s.Hex("#FFFFFF")))
-					})
-					saveBtn.OnClick(func() {
+					jui.Button(jui.ButtonPrimary, "保存", "save terminal preset", "", false, func() {
 						dispatch(SaveTerminalPreset{})
 					})
 				})

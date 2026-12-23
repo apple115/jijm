@@ -71,13 +71,13 @@ func pathRow(m Model, ic *ui.SVG, name string, target PathTarget, fieldLabel, br
 				field.Tooltip(path)
 			}
 			revealActions(func() {
-				iconButton(jui.IconFolder, "browse "+name, browseTip, false, func() {
+				jui.IconButton(jui.IconFolder, "browse "+name, browseTip, false, func() {
 					dispatch(BrowsePath{Target: target})
 				})
-				iconButton(jui.IconRefresh, "detect "+name, "自动检测 "+pathName(name), false, func() {
+				jui.IconButton(jui.IconRefresh, "detect "+name, "自动检测 "+pathName(name), false, func() {
 					dispatch(DetectPath{Target: target})
 				})
-				iconButton(jui.IconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, func() {
+				jui.IconButton(jui.IconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, func() {
 					dispatch(ResetPath{Target: target})
 				})
 			})

@@ -64,7 +64,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 					if !m.Mobile.Listening {
 						pairTip = "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
 					}
-					iconButton(jui.IconKey, "pair devices", pairTip, false, func() {
+					jui.IconButton(jui.IconKey, "pair devices", pairTip, false, func() {
 						dispatch(OpenMobilePairing{})
 					})
 				})
@@ -106,7 +106,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 					}
 					in.Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 					revealActions(func() {
-						iconButton(jui.IconCheck, "apply mobile port", "应用端口", m.Mobile.PortLocked, func() {
+						jui.IconButton(jui.IconCheck, "apply mobile port", "应用端口", m.Mobile.PortLocked, func() {
 							dispatch(ApplyMobilePort{})
 						})
 					})
@@ -158,7 +158,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 						}).
 						Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 					revealActions(func() {
-						iconButton(jui.IconCheck, "apply relay url", "应用中转地址", false, func() {
+						jui.IconButton(jui.IconCheck, "apply relay url", "应用中转地址", false, func() {
 							dispatch(ApplyRelayURL{})
 						})
 					})
@@ -172,11 +172,11 @@ func mobileSection(m Model, dispatch func(Command)) {
 						ui.TextInputBase(roomSig).Label("relay room").ReadOnly(true).
 							Style(s.FontSize(14), s.Font("monospace"), s.TextColor(pageTextSecondary(t)), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 						revealActions(func() {
-							iconButton(jui.IconClipboard, "copy relay room", "复制房间号", false, func() {
+							jui.IconButton(jui.IconClipboard, "copy relay room", "复制房间号", false, func() {
 								c.WriteClipboard(room)
 								c.Toast("已复制房间号")
 							})
-							iconButton(jui.IconRefresh, "regenerate relay room", "重新生成房间", false, func() {
+							jui.IconButton(jui.IconRefresh, "regenerate relay room", "重新生成房间", false, func() {
 								dispatch(RequestRelayReset{})
 							})
 						})
@@ -204,19 +204,14 @@ func mobileSection(m Model, dispatch func(Command)) {
 const HostRoleOffWarning = "关闭后，绑定本机的会话会显示 host 离线；它们仍可读写，消息会排队，重新开启后继续执行。v1 不提供迁移。"
 
 func screenCastSection(m Model, dispatch func(Command)) {
-	t := ui.Current().Theme()
 	formRow(m, "screen cast permissions", "投屏", func() {
 		ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
-			ui.Button("录屏权限").Label("screen cast recording permission").
-				Style(s.Height(36), s.Padding(0, jui.Space16), s.Radius(jui.RadiusSM), s.FontSize(14), s.Background(pageSurface(t)), s.Hover(s.Background(pageSurfaceHover(t)))).
-				OnClick(func() {
-					dispatch(RequestScreenRecording{})
-				})
-			ui.Button("操控权限").Label("screen cast control permission").
-				Style(s.Height(36), s.Padding(0, jui.Space16), s.Radius(jui.RadiusSM), s.FontSize(14), s.Background(pageSurface(t)), s.Hover(s.Background(pageSurfaceHover(t)))).
-				OnClick(func() {
-					dispatch(RequestScreenControl{})
-				})
+			jui.Button(jui.ButtonSecondary, "录屏权限", "screen cast recording permission", "", false, func() {
+				dispatch(RequestScreenRecording{})
+			})
+			jui.Button(jui.ButtonSecondary, "操控权限", "screen cast control permission", "", false, func() {
+				dispatch(RequestScreenControl{})
+			})
 		})
 	})
 }
@@ -240,7 +235,7 @@ func remoteHostsSection(m Model, dispatch func(Command)) {
 }
 
 func addRemoteHostButton(m Model, dispatch func(Command)) {
-	actionButton(m, actionNeutral, "添加 host…", "add remote host",
+	jui.Button(jui.ButtonSecondary, "添加 host…", "add remote host",
 		"粘贴 host 生成的配对链接", false, func() {
 			dispatch(OpenAddRemoteHost{})
 		})
@@ -282,11 +277,11 @@ func remoteHostRow(m Model, host RemoteHost, dispatch func(Command)) {
 				s.GroupFocusWithin(s.Opacity(1)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})).
 				Children(func() {
-					iconButton(jui.IconRefresh, "sync remote host "+host.ID, "立即同步", false, func() {
+					jui.IconButton(jui.IconRefresh, "sync remote host "+host.ID, "立即同步", false, func() {
 						dispatch(SyncRemoteHost{HostID: host.ID})
 					})
 					if !host.Local {
-						iconButton(jui.IconTrash, "remove remote host "+host.ID, "移除配对", false, func() {
+						jui.IconButton(jui.IconTrash, "remove remote host "+host.ID, "移除配对", false, func() {
 							dispatch(RequestRemoveRemoteHost{HostID: host.ID})
 						})
 					}

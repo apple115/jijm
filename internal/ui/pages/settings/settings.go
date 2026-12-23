@@ -141,7 +141,7 @@ func Render(m Model, dispatch func(Command)) {
 func frameHeader(m Model, dispatch func(Command)) {
 	t := ui.Current().Theme()
 	ui.Row().Label("settings header").Style(style.Height(48), style.NoShrink(true), style.Width(style.Fill), style.Gap(jui.Space12), style.Padding(0, jui.Space16), style.Align(style.Center), style.Background(style.Palette.Background)).Children(func() {
-		iconButton(jui.IconArrowLeft, "close settings", "返回", false, func() {
+		jui.IconButton(jui.IconArrowLeft, "close settings", "返回", false, func() {
 			dispatch(Close{})
 		})
 		pageIconBox(jui.IconGear, pageTextSecondary(t))
@@ -265,74 +265,6 @@ func formHelp(_ Model, text string) {
 	ui.Text(text).Style(style.FontSize(14), style.TextColor(pageTextSecondary(t)), style.Width(style.Fill))
 }
 
-func iconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
-	t := ui.Current().Theme()
-	attrs := []style.Attr{
-		style.Padding(jui.Space4),
-		style.Radius(jui.RadiusSM),
-		style.Hover(style.Background(pageSurfaceHover(t))),
-	}
-	if disabled {
-		attrs = append(attrs, ui.LiveOpacity(0.35))
-	}
-	b := ui.ButtonBase().Style(attrs...).Label(label).Disabled(disabled)
-	if tip != "" {
-		b.Tooltip(tip)
-	}
-	b.Children(func() {
-		pageIconBox(ic, jui.ActionInk(t, false))
-	})
-	b.OnClick(func() {
-		fn()
-	})
-	return b
-}
-
-type actionKind int
-
-const (
-	actionNeutral actionKind = iota
-	actionPrimary
-	actionDanger
-)
-
-func actionButton(_ Model, kind actionKind, text, label, tip string, disabled bool, fn func()) ui.Element {
-	t := ui.Current().Theme()
-	attrs := []style.Attr{style.Height(36), style.Padding(0, jui.Space16), style.Radius(jui.RadiusSM)}
-	textColor := pageTextPrimary(t)
-	switch kind {
-	case actionPrimary:
-		textColor = style.Hex("#FFFFFF")
-		attrs = append(attrs, style.Background(pageAccent(t)))
-		if disabled {
-			attrs = append(attrs, ui.LiveOpacity(0.4))
-		}
-	case actionDanger:
-		textColor = style.Hex("#FFFFFF")
-		attrs = append(attrs, style.Background(style.Palette.Danger))
-		if disabled {
-			attrs = append(attrs, ui.LiveOpacity(0.4))
-		} else {
-			attrs = append(attrs, style.Hover(style.Background(t.Danger.Mix(t.Text, 0.15))))
-		}
-	default:
-		attrs = append(attrs, style.Background(pageSurface(t)), style.Hover(style.Background(pageSurfaceHover(t))))
-	}
-	b := ui.ButtonBase().Style(attrs...).Label(label).Disabled(disabled)
-	if tip != "" {
-		b.Tooltip(tip)
-	}
-	b.Children(func() {
-		ui.Text(text).Style(style.FontSize(14), style.FontWeight(500), style.TextColor(textColor), style.SingleLine(true))
-	})
-	b.OnClick(func() {
-		if !disabled {
-			fn()
-		}
-	})
-	return b
-}
-
 func destructiveFooter(m Model, cancelLabel, actionText, actionLabel, actionTip, reason string, disabled bool, cancel, confirm func()) {
 	if reason != "" {
 		ui.Text(reason).Style(style.FontSize(14), style.TextColor(style.Palette.Danger), style.Width(style.Fill))
@@ -340,8 +272,8 @@ func destructiveFooter(m Model, cancelLabel, actionText, actionLabel, actionTip,
 	ui.Row().Style(style.Width(style.Fill), style.Height(48), style.MinHeight(0), style.Align(style.Center)).Children(func() {
 		ui.Spacer()
 		ui.Row().Style(style.Gap(jui.Space8), style.Justify(style.End)).Children(func() {
-			actionButton(m, actionNeutral, "取消", cancelLabel, "", false, cancel).AutoFocus()
-			actionButton(m, actionDanger, actionText, actionLabel, actionTip, disabled, confirm)
+			jui.Button(jui.ButtonSecondary, "取消", cancelLabel, "", false, cancel).AutoFocus()
+			jui.Button(jui.ButtonDanger, actionText, actionLabel, actionTip, disabled, confirm)
 		})
 	})
 }

@@ -89,14 +89,14 @@ func choices(m Model, dispatch func(Command)) {
 				color = pageTextSecondary(t)
 			}
 			ui.Select(label, modelLabels).Label("model").Tooltip("模型").
-				Style(s.FontSize(14), s.TextColor(color), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36)).
+				Style(jui.FormFieldStyle(color)...).
 				OnChange(func() { dispatch(SetModelChoice{Value: modelValue(label.Peek())}) })
 		})
 		if m.ModelChoice == "custom" {
 			formRow(m, "model id row", "模型 id", func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					draft := ui.NewSignal(m.ModelCustom)
-					ui.TextInput(draft).
+					jui.TextField(draft, "", false).
 						OnChange(func() { dispatch(SetModelCustom{Value: draft.Peek()}) }).
 						OnSubmit(func() { dispatch(ApplyModel{}) }).
 						Label("model id").
@@ -107,10 +107,9 @@ func choices(m Model, dispatch func(Command)) {
 							if focused != m.ModelFocused {
 								dispatch(SetModelFocus{Focused: focused})
 							}
-						}).
-						Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
+						})
 					revealActions(func() {
-						iconButton(jui.IconCheck, "apply model", "应用模型", m.ModelApplied, func() {
+						jui.IconButton(jui.IconCheck, "apply model", "应用模型", m.ModelApplied, func() {
 							dispatch(ApplyModel{})
 						})
 					})
@@ -123,7 +122,7 @@ func choices(m Model, dispatch func(Command)) {
 		formRow(m, "theme", "外观", func() {
 			label := ui.NewSignal(themeLabel(m.Theme))
 			ui.Select(label, themeLabels).Label("theme").Tooltip("外观").
-				Style(s.FontSize(14), s.TextColor(pageTextPrimary(t)), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36)).
+				Style(jui.FormFieldStyle(pageTextPrimary(t))...).
 				OnChange(func() { dispatch(SetTheme{Value: themeValue(label.Peek())}) })
 		})
 	})
@@ -158,9 +157,9 @@ func fontRow(m Model, target FontTarget, title, label string, dispatch func(Comm
 			value := ui.NewSignal(initial)
 			ui.Combobox(value, m.Fonts.options(target)).Label(label).Tooltip(title).
 				OnChange(func() { dispatch(SetFont{Target: target, Choice: value.Peek()}) }).
-				Style(s.FontSize(14), s.TextColor(color), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
+				Style(jui.FormFieldStyle(color)...)
 			revealActions(func() {
-				iconButton(jui.IconRefresh, "reset "+label, "恢复系统默认", choice.Default, func() {
+				jui.IconButton(jui.IconRefresh, "reset "+label, "恢复系统默认", choice.Default, func() {
 					dispatch(ResetFont{Target: target})
 				})
 			})

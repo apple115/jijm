@@ -141,3 +141,93 @@ func ManagementDialog(open *ui.Signal[bool], label string, body func(width, heig
 }
 
 var DialogPanelIn = DialogMotion()
+
+// ButtonKind is the shared button vocabulary (shadcn-style variants on
+// the mygo base). Secondary is the form's resting face, Primary the one
+// ink action, Danger the destructive confirm, Ghost borderless chrome.
+type ButtonKind int
+
+const (
+	ButtonSecondary ButtonKind = iota
+	ButtonPrimary
+	ButtonDanger
+	ButtonGhost
+)
+
+// Button is a labelled form button at the large control height. Colour
+// roles come from the theme, so both appearances follow automatically.
+func Button(kind ButtonKind, text, label, tip string, disabled bool, fn func()) ui.Element {
+	t := ui.Current().Theme()
+	attrs := []s.Attr{
+		s.Height(ControlHeightLarge),
+		s.Padding(0, Space16),
+		s.Radius(RadiusSM),
+		s.Align(s.Center),
+	}
+	textColor := t.Text
+	switch kind {
+	case ButtonPrimary:
+		textColor = t.AccentText
+		attrs = append(attrs, s.Background(t.Accent))
+		if disabled {
+			attrs = append(attrs, ui.LiveOpacity(0.4))
+		}
+	case ButtonDanger:
+		textColor = s.Hex("#FFFFFF")
+		attrs = append(attrs, s.Background(s.Palette.Danger))
+		if disabled {
+			attrs = append(attrs, ui.LiveOpacity(0.4))
+		} else {
+			attrs = append(attrs, s.Hover(s.Background(t.Danger.Mix(t.Text, 0.15))))
+		}
+	case ButtonGhost:
+		attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
+	default: // ButtonSecondary
+		attrs = append(attrs,
+			s.Background(GroupSurface(t)),
+			s.Hover(s.Background(ControlSurface(t))),
+		)
+	}
+	b := ui.ButtonBase().Style(attrs...).Label(label).Disabled(disabled)
+	if tip != "" {
+		b.Tooltip(tip)
+	}
+	b.Children(func() {
+		ui.Text(text).Style(s.FontSize(14), s.FontWeight(500), s.TextColor(textColor), s.SingleLine(true))
+	})
+	b.OnClick(func() {
+		if !disabled {
+			fn()
+		}
+	})
+	return b
+}
+
+// FormFieldStyle is the one form-control face shared by text fields,
+// selects and comboboxes: borderless, raised one step, large height.
+func FormFieldStyle(textColor s.Color) []s.Attr {
+	t := ui.Current().Theme()
+	return []s.Attr{
+		s.FontSize(14),
+		s.TextColor(textColor),
+		s.BorderWidth(0),
+		s.Background(GroupSurface(t)),
+		s.Radius(RadiusSM),
+		s.Padding(0, Space12),
+		s.MinWidth(0),
+		s.Grow(1),
+		s.Height(ControlHeightLarge),
+	}
+}
+
+// TextField is a form text input on FormFieldStyle. Mono switches the
+// typeface only; text colour stays the theme ink.
+func TextField(value *ui.Signal[string], placeholder string, mono bool) *ui.TextInputElement {
+	field := ui.TextInputBase(value).Placeholder(placeholder)
+	attrs := FormFieldStyle(ui.Current().Theme().Text)
+	if mono {
+		attrs = append(attrs, s.Font("monospace"))
+	}
+	field.Style(attrs...)
+	return field
+}
