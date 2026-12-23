@@ -11,7 +11,12 @@ func (a *App) applyTerminalFont(screen terminalScreen, applied *terminalFontStat
 	if screen == nil {
 		return
 	}
-	font := terminal.Font{Family: a.fontFamily(fontTerminal), Size: textSize(textTerminal, 0), LineHeight: 0.94}
+	// The emulator rounds cell widths up to whole display pixels. At 1x
+	// scale that turns a 7.2px advance (JetBrains Mono at 12pt) into an
+	// 8px cell, leaving a blank pixel column between every pair of
+	// glyphs. CellWidth 0.95 cancels most of that rounding bias at 1x
+	// and stays within a few percent of the advance at 2x.
+	font := terminal.Font{Family: a.fontFamily(fontTerminal), Size: textSize(textTerminal, 0), LineHeight: 0.94, CellWidth: 0.95}
 	if *applied == (terminalFontState{family: font.Family, size: font.Size}) {
 		return
 	}
