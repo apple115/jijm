@@ -336,7 +336,7 @@ func TestWorkbenchActivityChipGroupsChatsAndNeedsCount(t *testing.T) {
 	}
 }
 
-func TestWorkbenchActivityClickOpensChatAndClearsUpdate(t *testing.T) {
+func TestWorkbenchActivityClickDefersReadUntilInboxCloses(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
 	other := newChatState("Fix the login retry", "p1")
@@ -355,14 +355,28 @@ func TestWorkbenchActivityClickOpensChatAndClearsUpdate(t *testing.T) {
 	if a.active() != other || a.activeChatID != other.meta.ID {
 		t.Fatalf("clicking an Activity row opened %q, want %q", a.activeChatID, other.meta.ID)
 	}
+	if !a.workbenchActivity {
+		t.Fatal("clicking an Activity row left the Activity inbox")
+	}
+	// While the inbox is still on screen the looked-at row keeps its
+	// unread state and its place: marking it read here would make the
+	// row vanish from Updates and jump the list under the reader.
+	if !a.chatUnread(other.meta.ID) {
+		t.Fatal("opening the update from Activity marked it read while the inbox was still open")
+	}
+	if _, ok := tt.Find("activity row " + other.meta.ID); !ok {
+		t.Fatalf("the opened update left the inbox while it was still open: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat row " + other.meta.ID); ok {
+		t.Fatalf("clicking an Activity row replaced the inbox with the chat list: %q", tt.Texts())
+	}
+	// Leaving the inbox is the finish: the deferred read mark lands then.
+	clickActivityChip(t, tt)
 	if a.workbenchActivity {
-		t.Fatal("clicking an Activity row kept the inbox on screen")
+		t.Fatal("clicking the chip did not close the Activity inbox")
 	}
 	if a.chatUnread(other.meta.ID) {
-		t.Fatal("opening the update from Activity left it unread")
-	}
-	if _, ok := tt.Find("chat row " + other.meta.ID); !ok {
-		t.Fatalf("opening an Activity row did not show the chat list: %q", tt.Texts())
+		t.Fatal("closing the Activity inbox did not apply the deferred read mark")
 	}
 }
 

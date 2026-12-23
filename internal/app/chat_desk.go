@@ -462,7 +462,7 @@ func (a *App) chatHistory() {
 		})
 		filter.OnClick(func() {
 			if !a.workbenchChatFilterOpen {
-				a.workbenchActivity = false
+				a.setWorkbenchActivity(false)
 			}
 			a.workbenchChatFilterOpen = !a.workbenchChatFilterOpen
 			if !a.workbenchChatFilterOpen {
@@ -491,7 +491,7 @@ func (a *App) chatHistory() {
 			})
 		})
 		chip.OnClick(func() {
-			a.workbenchActivity = !a.workbenchActivity
+			a.setWorkbenchActivity(!a.workbenchActivity)
 			if a.workbenchActivity && a.workbenchChatFilterOpen {
 				a.workbenchChatFilterOpen = false
 				a.workbenchChatFilter = ""

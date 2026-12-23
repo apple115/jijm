@@ -239,13 +239,38 @@ func (a *App) workbenchActivitySeenButton() {
 	})
 }
 
+// setWorkbenchActivity opens or closes the Activity inbox. Closing it is
+// the moment deferred read marks land: while the inbox is on screen a
+// looked-at row keeps its state and its place; once the person leaves,
+// the rows they opened settle to read all at once, off-screen.
+func (a *App) setWorkbenchActivity(open bool) {
+	was := a.workbenchActivity
+	a.workbenchActivity = open
+	if was && !open {
+		a.flushActivityPendingRead()
+	}
+}
+
+func (a *App) flushActivityPendingRead() {
+	if len(a.activityPendingRead) == 0 {
+		return
+	}
+	pending := a.activityPendingRead
+	a.activityPendingRead = nil
+	for id := range pending {
+		a.clearChatUnreadNow(id)
+	}
+}
+
 func (a *App) markWorkbenchActivitySeen() {
 	for _, chat := range a.chats {
 		if chat == nil || chatArchived(chat) || a.chatDeleting(chat.meta.ID) {
 			continue
 		}
 		if group, _, _ := a.workbenchActivityGroupFor(chat); group == activityUpdates {
-			a.clearChatUnread(chat.meta.ID)
+			// "Mark all seen" is the explicit finish: apply now, not deferred.
+			delete(a.activityPendingRead, chat.meta.ID)
+			a.clearChatUnreadNow(chat.meta.ID)
 		}
 	}
 }
@@ -285,9 +310,12 @@ func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme, hl
 	if hl != nil {
 		hl.register(chatHighlightKey(row.chatID), b)
 	}
+	// Selecting the chat moves the sidebar highlight to this row (the
+	// sliding highlight is keyed to the active chat) but stays in the
+	// Activity inbox: clicking through Needs you should not bounce the
+	// person back to the ordinary chat list on every row.
 	b.OnClick(func() {
 		a.selectChat(row.chatID)
-		a.workbenchActivity = false
 		a.publishUI()
 	})
 }

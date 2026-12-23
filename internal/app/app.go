@@ -152,6 +152,10 @@ type App struct {
 	workbenchChatFilter     string
 	workbenchChatFilterOpen bool
 	workbenchActivity       bool
+	// activityPendingRead holds chats opened from the Activity inbox whose
+	// unread mark is deferred until the inbox closes, so the row the
+	// person is looking at does not change state (and jump away) mid-look.
+	activityPendingRead map[string]bool
 	// sidebarCollapsed hides the sidebar for a full-width conversation; the
 	// width it had is kept for the next reveal.
 	sidebarCollapsed    bool

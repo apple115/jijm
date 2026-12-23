@@ -40,7 +40,26 @@ func (a *App) markChatUnread(id string) {
 	a.setChatUnread(id, true)
 }
 
+// clearChatUnread marks a chat read. While the Activity inbox is open the
+// mark is deferred (see setWorkbenchActivity): the person is still looking
+// at that list, and clearing the unread flag there would move the row out
+// from under them. flushActivityPendingRead applies the deferred marks
+// when the inbox closes.
 func (a *App) clearChatUnread(id string) {
+	if id == "" {
+		return
+	}
+	if a.workbenchActivity {
+		if a.activityPendingRead == nil {
+			a.activityPendingRead = make(map[string]bool)
+		}
+		a.activityPendingRead[id] = true
+		return
+	}
+	a.clearChatUnreadNow(id)
+}
+
+func (a *App) clearChatUnreadNow(id string) {
 	if c := a.chatByID(id); c != nil && a.chatIsRemote(c) {
 		a.markRemoteChatRead(c)
 		return
