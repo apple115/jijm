@@ -11,6 +11,8 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/memory"
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
 // The project bot's Memory page reads the same curated files the bot writes
@@ -41,15 +43,17 @@ const (
 
 // botMemoryFilterDefs is the chip row's order. 全部 leads because it is the
 // page's default view.
-var botMemoryFilterDefs = []struct{ key, label string }{
-	{botMemoryFilterAll, "全部"},
-	{botMemoryFilterShared, "项目共享"},
-	{botMemoryFilterCore, "核心"},
-	{botMemoryFilterFact, "事实"},
-	{botMemoryFilterDecision, "决策"},
-	{botMemoryFilterGoal, "目标"},
-	{botMemoryFilterPending, "待确认"},
-	{botMemoryFilterDeleted, "已删除"},
+func botMemoryFilterDefs() []struct{ key, label string } {
+	return []struct{ key, label string }{
+		{botMemoryFilterAll, i18n.T("All", "全部")},
+		{botMemoryFilterShared, i18n.T("Project shared", "项目共享")},
+		{botMemoryFilterCore, i18n.T("Core", "核心")},
+		{botMemoryFilterFact, i18n.T("Fact", "事实")},
+		{botMemoryFilterDecision, i18n.T("Decision", "决策")},
+		{botMemoryFilterGoal, i18n.T("Goal", "目标")},
+		{botMemoryFilterPending, i18n.T("Pending", "待确认")},
+		{botMemoryFilterDeleted, i18n.T("Deleted", "已删除")},
+	}
 }
 
 // botMemoryVisible reports whether the Memory page owns the active bot chat's
@@ -93,15 +97,17 @@ func (a *App) closeBotMemory() {
 	a.publishUI()
 }
 
-var botMemoryEditKinds = []string{"指令", "事实", "决策", "目标"}
+func botMemoryEditKinds() []string {
+	return []string{i18n.T("Instruction", "指令"), i18n.T("Fact", "事实"), i18n.T("Decision", "决策"), i18n.T("Goal", "目标")}
+}
 
 func (a *App) botMemoryKindForEditLabel(label string) (memory.Kind, bool) {
 	switch label {
-	case "指令":
+	case i18n.T("Instruction", "指令"), "Instruction", "指令":
 		return memory.KindInstruction, false
-	case "决策":
+	case i18n.T("Decision", "决策"), "Decision", "决策":
 		return memory.KindDecision, false
-	case "目标":
+	case i18n.T("Goal", "目标"), "Goal", "目标":
 		return memory.KindGoal, false
 	}
 	return memory.KindNote, true
@@ -109,7 +115,7 @@ func (a *App) botMemoryKindForEditLabel(label string) (memory.Kind, bool) {
 
 func botMemoryFormKindLabel(e memory.Entry) string {
 	if e.Kind == memory.KindNote {
-		return "事实"
+		return i18n.T("Fact", "事实")
 	}
 	return botMemoryKindLabel(e.Kind)
 }
@@ -190,7 +196,7 @@ func (a *App) botMemoryStartNew() {
 	} else {
 		s.memoryEditScope = memory.ScopeProject
 	}
-	s.memoryEditKindLabel = "指令"
+	s.memoryEditKindLabel = i18n.T("Instruction", "指令")
 	s.memoryEditTitle = ""
 	s.memoryEditBody = ""
 	s.memoryEditErr = ""
@@ -230,7 +236,7 @@ func (a *App) botMemorySaveEdit() {
 	s := &a.botSurface
 	title := strings.TrimSpace(s.memoryEditTitle)
 	if title == "" {
-		s.memoryEditErr = "标题不能为空"
+		s.memoryEditErr = i18n.T("Title cannot be empty", "标题不能为空")
 		a.publishUI()
 		return
 	}
@@ -258,7 +264,7 @@ func (a *App) botMemorySaveEdit() {
 		}
 		existing, ok := a.botMemoryEntryByID(s.memoryEditID)
 		if !ok || !a.botMemoryEntryEditable(existing) {
-			s.memoryEditErr = "找不到要编辑的记忆"
+			s.memoryEditErr = i18n.T("Memory to edit not found", "找不到要编辑的记忆")
 			a.publishUI()
 			return
 		}
@@ -291,7 +297,7 @@ func (a *App) botMemorySaveEdit() {
 	} else {
 		existing, ok := a.botMemoryEntryByID(s.memoryEditID)
 		if !ok || !a.botMemoryEntryEditable(existing) {
-			s.memoryEditErr = "找不到要编辑的记忆"
+			s.memoryEditErr = i18n.T("Memory to edit not found", "找不到要编辑的记忆")
 			a.publishUI()
 			return
 		}
@@ -339,7 +345,7 @@ func (a *App) botMemoryConfirmDelete() {
 	s := &a.botSurface
 	e, ok := a.botMemoryEntryByID(s.memoryDeleteID)
 	if !ok || !a.botMemoryEntryEditable(e) {
-		s.memoryDeleteErr = "找不到要删除的记忆"
+		s.memoryDeleteErr = i18n.T("Memory to delete not found", "找不到要删除的记忆")
 		a.publishUI()
 		return
 	}
@@ -353,7 +359,7 @@ func (a *App) botMemoryConfirmDelete() {
 		a.publishUI()
 		return
 	}
-	if err := store.DeleteWithReason(e.ID, "手动删除"); err != nil {
+	if err := store.DeleteWithReason(e.ID, i18n.T("Manual delete", "手动删除")); err != nil {
 		s.memoryDeleteErr = err.Error()
 		a.publishUI()
 		return
@@ -382,7 +388,7 @@ func (a *App) loadBotMemory(projectID, botID string) {
 	s.memoryTruncated = false
 	s.memorySaving = false
 	if projectID == "" {
-		s.memoryErr = "没有项目"
+		s.memoryErr = i18n.T("No project", "没有项目")
 		return
 	}
 	if a.hostedBot(projectID) {
@@ -527,7 +533,7 @@ func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry,
 				addEntry(e)
 			}
 		}
-		return botMemoryGroupsOf(botMemoryGroup{title: "项目共享记忆", rows: sharedRows})
+		return botMemoryGroupsOf(botMemoryGroup{title: i18n.T("Project-shared memory", "项目共享记忆"), rows: sharedRows})
 	case botMemoryFilterCore:
 		for _, e := range entries {
 			if e.IsBehavior() {
@@ -547,9 +553,9 @@ func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry,
 			}
 		}
 	case botMemoryFilterGoal:
-		return botMemoryGroupsOf(botMemoryGroup{title: "目标", rows: botMemoryGoalRows(goals)})
+		return botMemoryGroupsOf(botMemoryGroup{title: i18n.T("Goal", "目标"), rows: botMemoryGoalRows(goals)})
 	case botMemoryFilterPending:
-		return botMemoryGroupsOf(botMemoryGroup{title: "待确认", rows: botMemoryPendingRows(pending)})
+		return botMemoryGroupsOf(botMemoryGroup{title: i18n.T("Pending", "待确认"), rows: botMemoryPendingRows(pending)})
 	case botMemoryFilterDeleted:
 		rows := make([]botMemoryRow, 0, len(tombstones))
 		for _, tomb := range tombstones {
@@ -558,16 +564,16 @@ func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry,
 			}
 			rows = append(rows, botMemoryTombstoneRow(tomb))
 		}
-		return botMemoryGroupsOf(botMemoryGroup{title: "已删除", rows: rows})
+		return botMemoryGroupsOf(botMemoryGroup{title: i18n.T("Deleted", "已删除"), rows: rows})
 	}
 	groups := []botMemoryGroup{
-		{title: "Bot 记忆", rows: botRows},
-		{title: "项目记忆", rows: projectRows},
-		{title: "项目共享记忆", rows: sharedRows},
-		{title: "全局记忆", rows: globalRows},
+		{title: i18n.T("Bot memory", "Bot 记忆"), rows: botRows},
+		{title: i18n.T("Project memory", "项目记忆"), rows: projectRows},
+		{title: i18n.T("Project-shared memory", "项目共享记忆"), rows: sharedRows},
+		{title: i18n.T("Global memory", "全局记忆"), rows: globalRows},
 	}
 	if filter == botMemoryFilterAll {
-		groups = append(groups, botMemoryGroup{title: "目标", rows: botMemoryGoalRows(goals)})
+		groups = append(groups, botMemoryGroup{title: i18n.T("Goal", "目标"), rows: botMemoryGoalRows(goals)})
 	}
 	return botMemoryGroupsOf(groups...)
 }
@@ -584,7 +590,7 @@ func botMemoryGroupsOf(groups ...botMemoryGroup) []botMemoryGroup {
 }
 
 func botMemoryFilterKnown(filter string) bool {
-	for _, def := range botMemoryFilterDefs {
+	for _, def := range botMemoryFilterDefs() {
 		if def.key == filter {
 			return true
 		}
@@ -663,7 +669,7 @@ func botMemoryGoalRows(goals []memory.Goal) []botMemoryRow {
 			key:    "goal:" + goal.ID,
 			kind:   botMemoryRowGoal,
 			title:  goal.Title,
-			tag:    "目标",
+			tag:    i18n.T("Goal", "目标"),
 			source: goal.Source,
 			goal:   goal,
 		})
@@ -678,7 +684,7 @@ func botMemoryPendingRows(pending []memory.Candidate) []botMemoryRow {
 			key:     "pending:" + strconv.Itoa(i),
 			kind:    botMemoryRowPending,
 			title:   botMemoryOneLine(candidate.Body, 80),
-			tag:     "待确认",
+			tag:     i18n.T("Pending", "待确认"),
 			source:  candidate.Source,
 			pending: candidate,
 		})
@@ -695,7 +701,7 @@ func botMemoryTombstoneRow(tomb memory.Tombstone) botMemoryRow {
 		key:    "tombstone:" + tomb.ID,
 		kind:   botMemoryRowTombstone,
 		title:  tomb.ID,
-		tag:    "已删除",
+		tag:    i18n.T("Deleted", "已删除"),
 		source: source,
 		tomb:   tomb,
 	}
@@ -713,7 +719,7 @@ func botMemoryEntryTitle(e memory.Entry) string {
 // when it carries the fact tag; the rest keeps its kind's name.
 func botMemoryEntryTag(e memory.Entry) string {
 	if e.Kind == memory.KindNote && e.HasTag(memory.TagFact) {
-		return "事实"
+		return i18n.T("Fact", "事实")
 	}
 	return botMemoryKindLabel(e.Kind)
 }
@@ -721,13 +727,13 @@ func botMemoryEntryTag(e memory.Entry) string {
 func botMemoryKindLabel(kind memory.Kind) string {
 	switch kind {
 	case memory.KindInstruction:
-		return "指令"
+		return i18n.T("Instruction", "指令")
 	case memory.KindNote:
-		return "笔记"
+		return i18n.T("Note", "笔记")
 	case memory.KindDecision:
-		return "决策"
+		return i18n.T("Decision", "决策")
 	case memory.KindGoal:
-		return "目标"
+		return i18n.T("Goal", "目标")
 	}
 	return strings.TrimSpace(string(kind))
 }
@@ -735,9 +741,9 @@ func botMemoryKindLabel(kind memory.Kind) string {
 func botMemoryConfidenceLabel(confidence memory.Confidence) string {
 	switch confidence {
 	case memory.ConfidenceExplicit:
-		return "明确"
+		return i18n.T("Explicit", "明确")
 	case memory.ConfidenceExtracted:
-		return "提炼"
+		return i18n.T("Extracted", "提炼")
 	}
 	return strings.TrimSpace(string(confidence))
 }
@@ -749,7 +755,7 @@ func botMemoryOneLine(text string, limit int) string {
 
 func botMemoryTime(at time.Time) string {
 	if at.IsZero() {
-		return "未知"
+		return i18n.T("Unknown", "未知")
 	}
 	return at.Local().Format("2006-01-02 15:04")
 }
@@ -790,7 +796,7 @@ func (a *App) botMemoryPage() {
 				ui.Icon(jui.IconAlert).Style(style.FontSize(20), style.TextColor(style.Palette.Danger))
 				ui.Text(errText).Label("memory error").
 					Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.Width(style.Fill)).Tooltip(errText)
-				actionButton(actionNeutral, "重试", "retry memory", "重新读取记忆", false, func() {
+				actionButton(actionNeutral, i18n.T("Retry", "重试"), "retry memory", i18n.T("Reload memory", "重新读取记忆"), false, func() {
 					a.loadBotMemory(s.memoryProjectID, s.memoryBotID)
 					a.publishUI()
 				})
@@ -884,22 +890,22 @@ func (a *App) botMemoryEditForm() {
 	})
 	ui.Dynamic(func() {
 		st := sig.Get()
-		title := "新建记忆"
+		title := i18n.T("New memory", "新建记忆")
 		if st.id != "" {
-			title = "编辑记忆"
+			title = i18n.T("Edit memory", "编辑记忆")
 		}
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(jui.Space12)).Label("memory edit form").Children(func() {
 			ui.Text(title).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(600), style.TextColor(style.Palette.Text))
 			ui.Show(st.id == "", func() {
-				botMemoryFormRow("范围", func() {
+				botMemoryFormRow(i18n.T("Scope", "范围"), func() {
 					ui.Row().Style(style.Padding(jui.SpaceTight), style.Radius(jui.RadiusSM), style.Background(style.Palette.SurfaceHover), style.Gap(jui.SpaceTight), style.NoShrink(true)).
 						Children(func() {
 							for _, opt := range []struct {
 								scope memory.Scope
 								label string
 							}{
-								{memory.ScopeProject, "本 Bot 私有"},
-								{memory.ScopeProjectShared, "项目共享"},
+								{memory.ScopeProject, i18n.T("Private to this Bot", "本 Bot 私有")},
+								{memory.ScopeProjectShared, i18n.T("Project shared", "项目共享")},
 							} {
 								opt := opt
 								active := st.scope == opt.scope || (opt.scope == memory.ScopeProject && (st.scope == "" || st.scope == memory.ScopeBot))
@@ -922,10 +928,10 @@ func (a *App) botMemoryEditForm() {
 						})
 				})
 			})
-			botMemoryFormRow("类型", func() {
+			botMemoryFormRow(i18n.T("Type", "类型"), func() {
 				ui.Row().Style(style.Padding(jui.SpaceTight), style.Radius(jui.RadiusSM), style.Background(style.Palette.SurfaceHover), style.Gap(jui.SpaceTight), style.NoShrink(true)).
 					Children(func() {
-						for _, label := range botMemoryEditKinds {
+						for _, label := range botMemoryEditKinds() {
 							label := label
 							active := st.kind == label
 							var b ui.Element
@@ -946,20 +952,20 @@ func (a *App) botMemoryEditForm() {
 						}
 					})
 			})
-			botMemoryFormRow("标题", func() {
+			botMemoryFormRow(i18n.T("Title", "标题"), func() {
 				ui.TextInput(a.bindString(&s.memoryEditTitle)).
-					Placeholder("一句话标题").Label("memory edit title").
+					Placeholder(i18n.T("One-line title", "一句话标题")).Label("memory edit title").
 					Style(style.FontSize(textSize(textInterface, 0)), style.BorderWidth(0.5), style.Grow(1), style.MinWidth(0), style.Height(34)).AutoFocus()
 			})
-			botMemoryFormRow("内容", func() {
+			botMemoryFormRow(i18n.T("Content", "内容"), func() {
 				ui.TextArea(a.bindString(&s.memoryEditBody)).Label("memory edit body").
 					Style(style.FontSize(textSize(textBody, 0)), style.Grow(1), style.MinWidth(0), style.Height(168), style.MinHeight(0))
 			})
-			ui.Text("标题会作为列表里的第一行；保存后立即写入 memory/。").
+			ui.Text(i18n.T("The title becomes the list's first line; saving writes to memory/ immediately.", "标题会作为列表里的第一行；保存后立即写入 memory/。")).
 				Style(style.FontSize(textSize(textInterface, -2)), style.TextColor(style.Palette.TextMuted), style.Padding(0, 0, 0, jui.Space64))
 			if e, ok := a.botMemoryEntryByID(st.id); ok && st.id != "" {
-				botMemoryMetaLine("来源 " + e.Source)
-				botMemoryMetaLine("置信 · " + botMemoryConfidenceLabel(e.Confidence))
+				botMemoryMetaLine(i18n.T("Source ", "来源 ") + e.Source)
+				botMemoryMetaLine(i18n.T("Confidence · ", "置信 · ") + botMemoryConfidenceLabel(e.Confidence))
 			}
 			ui.Show(st.err != "", func() {
 				ui.Text(st.err).Label("memory edit error").Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
@@ -968,13 +974,13 @@ func (a *App) botMemoryEditForm() {
 			ui.Spacer()
 			ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 				ui.Show(st.id != "", func() {
-					actionButton(actionDanger, "删除", "memory delete", "", false, a.botMemoryRequestDelete)
+					actionButton(actionDanger, i18n.T("Delete", "删除"), "memory delete", "", false, a.botMemoryRequestDelete)
 				})
 				ui.Spacer()
-				actionButton(actionNeutral, "取消", "memory edit cancel",
+				actionButton(actionNeutral, i18n.T("Cancel", "取消"), "memory edit cancel",
 					"", false, a.botMemoryCancelEdit)
 				ui.DynamicOn(func() bool { return strings.TrimSpace(titleSig.Get()) == "" }, func(empty bool) {
-					actionButton(actionPrimary, "保存", "memory edit save",
+					actionButton(actionPrimary, i18n.T("Save", "保存"), "memory edit save",
 						"", empty, a.botMemorySaveEdit)
 				})
 			})
@@ -1012,22 +1018,22 @@ func (a *App) botMemoryDeleteDialog() {
 		panel.Children(func() {
 			ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 				ui.Icon(jui.IconAlert).Style(style.FontSize(14), style.TextColor(style.Palette.Warning))
-				ui.Text("删除这条记忆？").Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(600), style.TextColor(style.Palette.
+				ui.Text(i18n.T("Delete this memory?", "删除这条记忆？")).Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(600), style.TextColor(style.Palette.
 					Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			})
 			ui.Text(botMemoryEntryTitle(e)).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
 				Text), style.SingleLine(true)).Tooltip(botMemoryEntryTitle(e))
-			ui.Text("删除后会写入「已删除」，正文不再出现在列表里。").Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
+			ui.Text(i18n.T("Deleting writes a tombstone; the body no longer appears in the list.", "删除后会写入「已删除」，正文不再出现在列表里。")).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
 				TextMuted))
 			ui.Show(func() bool { return errText.Get() != "" }, func() {
 				ui.Text(errText).Label("memory delete error").Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
 					Danger), style.Width(style.Fill))
 			})
-			dialogActions("esc 关闭", func() {
-				actionButton(actionNeutral, "取消", "cancel memory delete",
+			dialogActions(i18n.T("esc to close", "esc 关闭"), func() {
+				actionButton(actionNeutral, i18n.T("Cancel", "取消"), "cancel memory delete",
 					"", false, a.botMemoryCloseDelete).AutoFocus()
-				actionButton(actionDanger, "删除", "memory delete confirm",
-					"删除并写入记录", false, a.botMemoryConfirmDelete)
+				actionButton(actionDanger, i18n.T("Delete", "删除"), "memory delete confirm",
+					i18n.T("Delete and record tombstone", "删除并写入记录"), false, a.botMemoryConfirmDelete)
 			})
 		})
 	})
@@ -1042,8 +1048,8 @@ func (a *App) botMemoryTabControl() {
 		ui.Dynamic(func() {
 			tab := active.Get()
 			for _, def := range []struct{ key, label string }{
-				{"bot", "Bot 记忆"},
-				{"project", "项目记忆"},
+				{"bot", i18n.T("Bot memory", "Bot 记忆")},
+				{"project", i18n.T("Project memory", "项目记忆")},
 			} {
 				def := def
 				var b ui.Element
@@ -1073,13 +1079,13 @@ func (a *App) botMemoryFilterRow() {
 		ui.Row().Style(style.Gap(jui.Space4), style.Align(style.Center)).Children(func() {
 			ui.Dynamic(func() {
 				filter := active.Get()
-				for _, def := range botMemoryFilterDefs {
+				for _, def := range botMemoryFilterDefs() {
 					a.botMemoryFilterChip(filter, def.key, def.label)
 				}
 			})
 		})
 		ui.Spacer()
-		actionButton(actionNeutral, "+ 新建", "memory new", "", false, a.botMemoryStartNew)
+		actionButton(actionNeutral, i18n.T("+ New", "+ 新建"), "memory new", "", false, a.botMemoryStartNew)
 	})
 }
 
@@ -1217,7 +1223,7 @@ func botMemorySourceLine(source string) {
 	}
 
 	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Start)).Children(func() {
-		ui.Text("来源").Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		ui.Text(i18n.T("Source", "来源")).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		ui.Text(source).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.
 			TextMuted), style.Width(style.Fill), style.MinWidth(0)).Tooltip(source)
 	})
@@ -1234,7 +1240,7 @@ func (a *App) botMemoryEntryDetail(row botMemoryRow) {
 				Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).Tooltip(botMemoryEntryTitle(e))
 			if a.botMemoryEntryEditable(e) {
 				actionButton(actionNeutral, "编辑", "memory edit", "", false, a.botMemoryStartEdit)
-				jui.IconButton(jui.IconTrash, "memory delete", "删除这条记忆", false, a.botMemoryRequestDelete)
+				jui.IconButton(jui.IconTrash, "memory delete", i18n.T("Delete this memory", "删除这条记忆"), false, a.botMemoryRequestDelete)
 			}
 		})
 		ui.Show(botMemoryEntryRest(e.Body) != "", func() {
@@ -1243,10 +1249,10 @@ func (a *App) botMemoryEntryDetail(row botMemoryRow) {
 		})
 		ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Padding(jui.Space12, 0, 0, 0), style.BorderColor(style.Palette.
 			Border), style.BorderWidth(0.5, 0, 0, 0)).Children(func() {
-			botMemoryMetaRow("来源", e.Source)
-			botMemoryMetaRow("置信", botMemoryConfidenceLabel(e.Confidence))
-			botMemoryMetaRow("创建", botMemoryTime(e.Created))
-			botMemoryMetaRow("更新", botMemoryTime(e.Updated))
+			botMemoryMetaRow(i18n.T("Source", "来源"), e.Source)
+			botMemoryMetaRow(i18n.T("Confidence", "置信"), botMemoryConfidenceLabel(e.Confidence))
+			botMemoryMetaRow(i18n.T("Created", "创建"), botMemoryTime(e.Created))
+			botMemoryMetaRow(i18n.T("Updated", "更新"), botMemoryTime(e.Updated))
 		})
 	})
 }
@@ -1260,18 +1266,18 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 	done, total := goalPlanCounts(goal.Plan)
 	open := len(goal.OpenSteps())
 	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Label("memory detail " + row.key).Children(func() {
-		botMemoryDetailHeader(goal.Title, "目标")
+		botMemoryDetailHeader(goal.Title, i18n.T("Goal", "目标"))
 		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
-			ui.Text("状态 "+goalStatusLabel(goal.Status)).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(goalStatusColor(t, goal.Status)), style.SingleLine(true), style.NoShrink(true))
+			ui.Text(i18n.T("Status ", "状态 ")+goalStatusLabel(goal.Status)).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(goalStatusColor(t, goal.Status)), style.SingleLine(true), style.NoShrink(true))
 			ui.Show(total > 0, func() {
-				ui.Textf("计划 %d/%d", done, total).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.
+				ui.Textf(i18n.T("Plan %d/%d", "计划 %d/%d"), done, total).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.
 					TextMuted), style.SingleLine(true), style.NoShrink(true))
 			})
-			ui.Textf("未完成 %d", open).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.
+			ui.Textf(i18n.T("%d open", "未完成 %d"), open).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.
 				TextMuted), style.SingleLine(true), style.NoShrink(true))
 		})
 		if len(goal.Plan) > 0 {
-			ui.Text("计划").Style(style.FontSize(textSize(textInterface, 0)), style.FontWeight(600), style.TextColor(style.Palette.
+			ui.Text(i18n.T("Plan", "计划")).Style(style.FontSize(textSize(textInterface, 0)), style.FontWeight(600), style.TextColor(style.Palette.
 				TextMuted), style.SingleLine(true))
 			for _, step := range goal.Plan {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
@@ -1292,12 +1298,12 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 			}
 		}
 		if len(goal.Progress) > 0 {
-			ui.Text("进度").Style(style.FontSize(textSize(textInterface, 0)), style.FontWeight(600), style.TextColor(style.Palette.
+			ui.Text(i18n.T("Progress", "进度")).Style(style.FontSize(textSize(textInterface, 0)), style.FontWeight(600), style.TextColor(style.Palette.
 				TextMuted), style.SingleLine(true))
 			for _, progress := range goal.Progress {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Start)).Children(func() {
 					at := botMemoryTime(progress.At)
-					ui.Show(at != "未知", func() {
+					ui.Show(at != i18n.T("Unknown", "未知"), func() {
 						ui.Text(at).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -2)), style.TextColor(style.Palette.
 							TextMuted), style.SingleLine(true), style.NoShrink(true))
 					})
@@ -1308,7 +1314,7 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 		}
 		botMemorySourceLine(goal.Source)
 		if !goal.Updated.IsZero() {
-			botMemoryMetaLine("更新 " + botMemoryTime(goal.Updated))
+			botMemoryMetaLine(i18n.T("Updated ", "更新 ") + botMemoryTime(goal.Updated))
 		}
 	})
 }
@@ -1317,12 +1323,12 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 func (a *App) botMemoryPendingDetail(row botMemoryRow) {
 	candidate := row.pending
 	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Label("memory detail " + row.key).Children(func() {
-		botMemoryDetailHeader(botMemoryOneLine(candidate.Body, 80), "待确认")
+		botMemoryDetailHeader(botMemoryOneLine(candidate.Body, 80), i18n.T("Pending", "待确认"))
 		ui.Text(candidate.Body).Style(style.FontSize(textSize(textBody, 0)), style.TextColor(style.Palette.
 			Text), style.Width(style.Fill))
-		botMemoryMetaLine("类型 " + botMemoryKindLabel(candidate.Kind))
+		botMemoryMetaLine(i18n.T("Type ", "类型 ") + botMemoryKindLabel(candidate.Kind))
 		botMemorySourceLine(candidate.Source)
-		botMemoryMetaLine("创建 " + botMemoryTime(candidate.Created))
+		botMemoryMetaLine(i18n.T("Created ", "创建 ") + botMemoryTime(candidate.Created))
 	})
 }
 
@@ -1331,14 +1337,14 @@ func (a *App) botMemoryTombstoneDetail(row botMemoryRow) {
 	tomb := row.tomb
 
 	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Label("memory detail " + row.key).Children(func() {
-		botMemoryDetailHeader(tomb.ID, "已删除")
+		botMemoryDetailHeader(tomb.ID, i18n.T("Deleted", "已删除"))
 		reason := strings.TrimSpace(tomb.Reason)
 		if reason == "" {
-			reason = "未记录原因"
+			reason = i18n.T("No reason recorded", "未记录原因")
 		}
 		ui.Text(reason).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
 			Text), style.Width(style.Fill))
-		botMemoryMetaLine("删除于 " + botMemoryTime(tomb.DeletedAt))
+		botMemoryMetaLine(i18n.T("Deleted at ", "删除于 ") + botMemoryTime(tomb.DeletedAt))
 		botMemorySourceLine(tomb.Source)
 	})
 }
@@ -1358,17 +1364,17 @@ func (a *App) botMemoryEmpty() {
 func botMemoryEmptyCopy(filter string) (title, detail string) {
 	switch filter {
 	case botMemoryFilterCore:
-		return "还没有行为记忆", "指令与偏好会出现在这里"
+		return i18n.T("No behavioral memory yet", "还没有行为记忆"), i18n.T("Instructions and preferences will appear here", "指令与偏好会出现在这里")
 	case botMemoryFilterFact:
-		return "还没有事实", "确认过的项目事实会出现在这里"
+		return i18n.T("No facts yet", "还没有事实"), i18n.T("Confirmed project facts will appear here", "确认过的项目事实会出现在这里")
 	case botMemoryFilterDecision:
-		return "还没有决策", "已定的决策会出现在这里"
+		return i18n.T("No decisions yet", "还没有决策"), i18n.T("Decisions you make will appear here", "已定的决策会出现在这里")
 	case botMemoryFilterGoal:
-		return "还没有目标", "bot 拆出目标后会出现在这里"
+		return i18n.T("No goals yet", "还没有目标"), i18n.T("Goals the bot breaks down will appear here", "bot 拆出目标后会出现在这里")
 	case botMemoryFilterPending:
-		return "没有待确认的记忆", "提炼出的候选会先放在这里"
+		return i18n.T("No pending memory", "没有待确认的记忆"), i18n.T("Extracted candidates land here first", "提炼出的候选会先放在这里")
 	case botMemoryFilterDeleted:
-		return "没有已删除的记忆", "删除的记忆会留下记录"
+		return i18n.T("No deleted memory", "没有已删除的记忆"), i18n.T("Deleted memory leaves a record", "删除的记忆会留下记录")
 	}
-	return "还没有记忆", "bot 记下的内容会出现在这里"
+	return i18n.T("No memory yet", "还没有记忆"), i18n.T("What the bot remembers will appear here", "bot 记下的内容会出现在这里")
 }

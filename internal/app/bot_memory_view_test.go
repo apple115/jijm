@@ -171,13 +171,13 @@ func TestBotMemoryFiltersGroupTheRightRows(t *testing.T) {
 		return out
 	}
 	want := map[string]map[string]int{
-		botMemoryFilterAll:      {"项目记忆": 4, "全局记忆": 1, "目标": 1},
-		botMemoryFilterCore:     {"项目记忆": 2, "全局记忆": 1},
-		botMemoryFilterFact:     {"项目记忆": 2},
-		botMemoryFilterDecision: {"项目记忆": 1},
-		botMemoryFilterGoal:     {"目标": 1},
-		botMemoryFilterPending:  {"待确认": 1},
-		botMemoryFilterDeleted:  {"已删除": 1},
+		botMemoryFilterAll:      {"Project memory": 4, "Global memory": 1, "Goal": 1},
+		botMemoryFilterCore:     {"Project memory": 2, "Global memory": 1},
+		botMemoryFilterFact:     {"Project memory": 2},
+		botMemoryFilterDecision: {"Project memory": 1},
+		botMemoryFilterGoal:     {"Goal": 1},
+		botMemoryFilterPending:  {"Pending": 1},
+		botMemoryFilterDeleted:  {"Deleted": 1},
 	}
 	for filter, wantGroups := range want {
 		got := groups(filter)
@@ -212,19 +212,19 @@ func TestBotMemoryPageShowsListAndSelectedDetail(t *testing.T) {
 			t.Fatalf("filter chip %q missing: %q", label, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find("memory group 项目记忆 4"); !ok {
-		t.Fatalf("the 全部 list has no 项目记忆 group with 4 rows: %q", tt.Texts())
+	if _, ok := tt.Find("memory group Project memory 4"); !ok {
+		t.Fatalf("the All list has no Project memory group with 4 rows: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("memory group 全局记忆 1"); !ok {
-		t.Fatalf("the 全部 list has no 全局记忆 group: %q", tt.Texts())
+	if _, ok := tt.Find("memory group Global memory 1"); !ok {
+		t.Fatalf("the All list has no Global memory group: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("memory group 目标 1"); !ok {
-		t.Fatalf("the 全部 list has no 目标 group: %q", tt.Texts())
+	if _, ok := tt.Find("memory group Goal 1"); !ok {
+		t.Fatalf("the All list has no Goal group: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("memory detail entry:" + f.instruction.ID); !ok {
-		t.Fatalf("the default detail is not the first 全部 row: %q", tt.Texts())
+		t.Fatalf("the default detail is not the first All row: %q", tt.Texts())
 	}
-	for _, want := range []string{f.instruction.Body, f.instruction.Source, "明确", "创建"} {
+	for _, want := range []string{f.instruction.Body, f.instruction.Source, "Explicit", "Created"} {
 		if !tt.HasText(want) {
 			t.Fatalf("the entry detail is missing %q: %q", want, tt.Texts())
 		}
@@ -261,7 +261,7 @@ func TestBotMemoryPageShowsListAndSelectedDetail(t *testing.T) {
 	if _, ok := tt.Find("memory detail goal:" + f.goal.ID); !ok {
 		t.Fatalf("the goal detail did not open: %q", tt.Texts())
 	}
-	for _, want := range []string{f.goal.Title, "进行中", "Bot 独立页", "左侧看板已上线", "未完成 1"} {
+	for _, want := range []string{f.goal.Title, "In progress", "Bot 独立页", "左侧看板已上线", "1 open"} {
 		if !tt.HasText(want) {
 			t.Fatalf("the goal detail is missing %q: %q", want, tt.Texts())
 		}
@@ -275,7 +275,7 @@ func TestBotMemoryPageShowsListAndSelectedDetail(t *testing.T) {
 	if _, ok := tt.Find("memory detail tombstone:" + f.deleted.ID); !ok {
 		t.Fatalf("the tombstone detail did not open: %q", tt.Texts())
 	}
-	for _, want := range []string{f.deleted.ID, "已被新结论取代", "删除于"} {
+	for _, want := range []string{f.deleted.ID, "已被新结论取代", "Deleted at"} {
 		if !tt.HasText(want) {
 			t.Fatalf("the tombstone detail is missing %q: %q", want, tt.Texts())
 		}
@@ -286,7 +286,7 @@ func TestBotMemoryPageShowsListAndSelectedDetail(t *testing.T) {
 	if _, ok := tt.Find("memory detail pending:0"); !ok {
 		t.Fatalf("the pending detail did not open: %q", tt.Texts())
 	}
-	for _, want := range []string{"候选：用 FTS5 建历史索引", "待确认", "chat/a turn 7"} {
+	for _, want := range []string{"候选：用 FTS5 建历史索引", "Pending", "chat/a turn 7"} {
 		if !tt.HasText(want) {
 			t.Fatalf("the pending detail is missing %q: %q", want, tt.Texts())
 		}

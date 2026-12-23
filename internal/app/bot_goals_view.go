@@ -12,6 +12,8 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/memory"
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
 // botSurfaceState is the bot page's transient state. The board reads live
@@ -461,13 +463,13 @@ func goalPlanCounts(plan []memory.PlanStep) (done, total int) {
 func goalStatusLabel(status memory.GoalStatus) string {
 	switch status {
 	case memory.GoalActive:
-		return "进行中"
+		return i18n.T("In progress", "进行中")
 	case memory.GoalPaused:
-		return "暂停"
+		return i18n.T("Paused", "暂停")
 	case memory.GoalDone:
-		return "完成"
+		return i18n.T("Done", "完成")
 	case memory.GoalDropped:
-		return "放弃"
+		return i18n.T("Dropped", "放弃")
 	}
 	return strings.TrimSpace(string(status))
 }

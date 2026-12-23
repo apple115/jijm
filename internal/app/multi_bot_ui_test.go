@@ -26,7 +26,7 @@ func TestBotMemoryPageShowsAndWritesProjectSharedMemory(t *testing.T) {
 	a.openBotMemory("p1", "bot-be")
 	a.botMemorySetFilter(botMemoryFilterShared)
 	groups := a.botMemoryGroups()
-	if len(groups) != 1 || groups[0].title != "项目共享记忆" || len(groups[0].rows) != 1 {
+	if len(groups) != 1 || groups[0].title != "Project-shared memory" || len(groups[0].rows) != 1 {
 		t.Fatalf("shared memory groups for peer bot = %+v", groups)
 	}
 	if !a.botMemoryEntryEditable(groups[0].rows[0].entry) {

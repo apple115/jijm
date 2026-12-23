@@ -242,10 +242,10 @@ func TestBotBoardHelpers(t *testing.T) {
 	if got := botBoardActivityLabel(0, now); got != "" {
 		t.Fatalf("unknown activity = %q, want empty", got)
 	}
-	row := BoardRow{ChatID: "c1", Title: "修登录", Status: "进行中",
+	row := BoardRow{ChatID: "c1", Title: "修登录", Status: "In progress",
 		LastActivity: now.Add(-2 * time.Hour).UnixMilli()}
 	tip := botBoardRowTip(row, now)
-	for _, want := range []string{"修登录", "进行中", "最近活动", "点击打开会话"} {
+	for _, want := range []string{"修登录", "In progress", "最近活动", "点击打开会话"} {
 		if !strings.Contains(tip, want) {
 			t.Fatalf("row tip %q is missing %q", tip, want)
 		}
@@ -310,10 +310,10 @@ func TestBotGoalHelpers(t *testing.T) {
 		t.Fatalf("empty plan counts = %d/%d, want 0/0", done, total)
 	}
 	for status, want := range map[memory.GoalStatus]string{
-		memory.GoalActive:  "进行中",
-		memory.GoalPaused:  "暂停",
-		memory.GoalDone:    "完成",
-		memory.GoalDropped: "放弃",
+		memory.GoalActive:  "In progress",
+		memory.GoalPaused:  "Paused",
+		memory.GoalDone:    "Done",
+		memory.GoalDropped: "Dropped",
 	} {
 		if got := goalStatusLabel(status); got != want {
 			t.Fatalf("status %q label = %q, want %q", status, got, want)
@@ -406,7 +406,7 @@ func TestBotGoalsViewShowsPlanProgressAndLinks(t *testing.T) {
 	tt.Frame()
 	for _, label := range []string{
 		"goal title g-1 Ship bot v1",
-		"goal status g-1 进行中",
+		"goal status g-1 In progress",
 		"goal plan progress g-1 1/2",
 		"goal progress g-1 Goals 视图已加上",
 		"goal progress count g-1 2",
