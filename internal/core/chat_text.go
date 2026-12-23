@@ -31,11 +31,18 @@ func ChatPreview(items []ChatItem) string {
 
 // ChatBoardSummary computes the lightweight conversation summary fields used by
 // snapshots and workspace boards without retaining the full item slice.
-func ChatBoardSummary(items []ChatItem) (preview string, assistantTurns int, lastExecError string) {
+// execRunning is the durable half of "is this chat running": a user item a
+// host (this one or the one the chat is bound to) marked running. It is the
+// only running signal that survives a host restart or lives on another host,
+// so boards union it with the local live state instead of replacing it.
+func ChatBoardSummary(items []ChatItem) (preview string, assistantTurns int, lastExecError string, execRunning bool) {
 	preview = ChatPreview(items)
 	for _, item := range items {
 		if item.Kind == ChatAssistant && !item.Subagent {
 			assistantTurns++
+		}
+		if item.Kind == ChatUser && item.ExecState == "running" {
+			execRunning = true
 		}
 		if item.ExecError != "" {
 			lastExecError = item.ExecError
@@ -43,5 +50,5 @@ func ChatBoardSummary(items []ChatItem) (preview string, assistantTurns int, las
 			lastExecError = ""
 		}
 	}
-	return preview, assistantTurns, lastExecError
+	return preview, assistantTurns, lastExecError, execRunning
 }

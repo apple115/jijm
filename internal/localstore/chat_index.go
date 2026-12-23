@@ -555,7 +555,10 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 		sort.Strings(pendingAuthors)
 	}
 	items := chatItemsFromDoc(chat)
-	preview, assistantTurns, lastExecError := core.ChatBoardSummary(items)
+	// HasRunningExec above is computed from the raw doc items; the summary's
+	// own exec-running is the same fact over converted items and is not
+	// needed here.
+	preview, assistantTurns, lastExecError, _ := core.ChatBoardSummary(items)
 	blobs := chat.ReferencedBlobIDs()
 	sort.Strings(blobs)
 	return ChatIndexEntry{

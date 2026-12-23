@@ -15,6 +15,27 @@ func TestLastAssistantTextUsesTheLatestReplyOfTheCurrentTurn(t *testing.T) {
 	}
 }
 
+func TestChatBoardSummaryReportsExecRunning(t *testing.T) {
+	items := []ChatItem{
+		{Kind: ChatUser, Text: "first", ExecState: "running"},
+		{Kind: ChatAssistant, Text: "reply"},
+	}
+	if _, _, _, running := ChatBoardSummary(items); !running {
+		t.Fatal("a user item marked running must report execRunning")
+	}
+	settled := []ChatItem{
+		{Kind: ChatUser, Text: "first", ExecState: "done"},
+		{Kind: ChatAssistant, Text: "reply"},
+	}
+	if _, _, _, running := ChatBoardSummary(settled); running {
+		t.Fatal("a settled exec must not report execRunning")
+	}
+	otherKind := []ChatItem{{Kind: ChatAssistant, Text: "note", ExecState: "running"}}
+	if _, _, _, running := ChatBoardSummary(otherKind); running {
+		t.Fatal("exec-running on a non-user item is not a running chat")
+	}
+}
+
 func TestLastAssistantTextIgnoresAnEmptyTurn(t *testing.T) {
 	items := []ChatItem{
 		{Kind: ChatUser, Text: "question"},

@@ -66,6 +66,7 @@ type runtimeSession struct {
 	preview          string
 	assistantTurns   int
 	lastExecError    string
+	execRunning      bool
 	docIDs           map[string]string
 	// toolDocIDs maps a live engine tool-call id to its persisted document
 	// item id. loadItems replaces runtime item IDs with "doc:<id>", so
@@ -510,6 +511,7 @@ func (r *ChatRuntime) ensureSummary(c *runtimeSession) {
 		c.preview = summary.Preview
 		c.assistantTurns = summary.AssistantTurns
 		c.lastExecError = summary.LastExecError
+		c.execRunning = summary.ExecRunning
 		c.summaryOK = true
 	}
 }
@@ -553,11 +555,12 @@ func (r *ChatRuntime) listState(full bool) []ChatListState {
 			state.Items = append([]core.ChatItem(nil), c.items...)
 			state.PendingApproval = pendingPermission(c.items)
 			state.PendingQuestion = pendingQuestion(c.items)
+			state.ExecRunning = c.execRunning
 		case c.loaded:
 			if c.dirty {
 				r.loadItems(c)
 			}
-			state.Preview, state.AssistantTurns, state.LastExecError = core.ChatBoardSummary(c.items)
+			state.Preview, state.AssistantTurns, state.LastExecError, state.ExecRunning = core.ChatBoardSummary(c.items)
 			state.PendingApproval = pendingPermission(c.items)
 			state.PendingQuestion = pendingQuestion(c.items)
 			if state.PendingApproval || state.PendingQuestion {
@@ -570,6 +573,13 @@ func (r *ChatRuntime) listState(full bool) []ChatListState {
 		default:
 			r.ensureSummary(c)
 			state.Preview, state.AssistantTurns, state.LastExecError = c.preview, c.assistantTurns, c.lastExecError
+			state.ExecRunning = c.execRunning
+		}
+		// The durable exec marker is a running fact even where this host has
+		// no live session for the chat, so it joins Working rather than
+		// being replaced by the local session's idleness.
+		if state.ExecRunning {
+			state.Working = true
 		}
 		out = append(out, state)
 	}
@@ -1680,7 +1690,7 @@ func (r *ChatRuntime) loadItems(c *runtimeSession) {
 	}
 	c.loaded = true
 	c.dirty = false
-	c.preview, c.assistantTurns, c.lastExecError = core.ChatBoardSummary(items)
+	c.preview, c.assistantTurns, c.lastExecError, c.execRunning = core.ChatBoardSummary(items)
 	c.summaryOK = true
 }
 

@@ -280,6 +280,30 @@ func TestBotToolsWorkChatStateOverridesStoredState(t *testing.T) {
 	}
 }
 
+// TestBotToolsWorkChatStateDoesNotClobberStoredRunning pins the union rule:
+// a live local session that reports idle (a lazy stub for a chat executing
+// on another host, or a session not yet restarted after a host restart)
+// must not erase the durable exec-running marker already on the board row.
+func TestBotToolsWorkChatStateDoesNotClobberStoredRunning(t *testing.T) {
+	meta := core.Chat{ID: botToolsWorkChatID, Role: core.ChatRoleWork}
+	stored := core.BoardChat{ID: botToolsWorkChatID, Role: core.ChatRoleWork, Running: true, Waiting: true, WaitKind: "permission"}
+
+	idle := &BotTools{cfg: BotToolConfig{WorkChatState: func(string) (BotToolChatState, bool) {
+		return BotToolChatState{Running: false, Waiting: false}, true
+	}}}
+	if got := idle.applyWorkChatState(meta, stored); !got.Running || !got.Waiting || got.WaitKind != "permission" {
+		t.Fatalf("idle live state clobbered stored state: %+v", got)
+	}
+
+	busy := &BotTools{cfg: BotToolConfig{WorkChatState: func(string) (BotToolChatState, bool) {
+		return BotToolChatState{Running: true, Waiting: true, WaitKind: "question"}, true
+	}}}
+	quiet := core.BoardChat{ID: botToolsWorkChatID, Role: core.ChatRoleWork}
+	if got := busy.applyWorkChatState(meta, quiet); !got.Running || !got.Waiting || got.WaitKind != "question" {
+		t.Fatalf("busy live state lost: %+v", got)
+	}
+}
+
 func TestBotToolsChatNewWritesWorkRowAndBrief(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
 	raw, err := f.handle(bottools.OpChatNew, map[string]any{"title": "  Fix   auth ", "brief": "state the goal"})

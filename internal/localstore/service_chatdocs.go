@@ -23,6 +23,10 @@ type ChatSummary struct {
 	Preview        string
 	AssistantTurns int
 	LastExecError  string
+	// ExecRunning is the durable running marker on a user item (the
+	// executing host wrote it; it survives restarts and syncs with the
+	// chat document to whichever host is looking).
+	ExecRunning bool
 }
 
 // ChatSummary returns the compact preview, non-subagent assistant turn count,
@@ -37,9 +41,9 @@ func (s *Service) ChatSummary(chatID string) (ChatSummary, bool) {
 		return ChatSummary{}, false
 	}
 	if chat := s.chats[chatID]; chat != nil {
-		preview, turns, lastErr := core.ChatBoardSummary(chatItemsFromDoc(chat))
+		preview, turns, lastErr, execRunning := core.ChatBoardSummary(chatItemsFromDoc(chat))
 		s.mu.Unlock()
-		return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr}, true
+		return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr, ExecRunning: execRunning}, true
 	}
 	idx, store := s.index, s.store
 	s.mu.Unlock()
@@ -50,6 +54,7 @@ func (s *Service) ChatSummary(chatID string) (ChatSummary, bool) {
 				Preview:        entry.Preview,
 				AssistantTurns: entry.AssistantTurns,
 				LastExecError:  entry.LastExecError,
+				ExecRunning:    entry.HasRunningExec,
 			}, true
 		}
 	}
@@ -64,10 +69,10 @@ func (s *Service) ChatSummary(chatID string) (ChatSummary, bool) {
 		s.mu.Unlock()
 		return ChatSummary{}, false
 	}
-	preview, turns, lastErr := core.ChatBoardSummary(chatItemsFromDoc(chat))
+	preview, turns, lastErr, execRunning := core.ChatBoardSummary(chatItemsFromDoc(chat))
 	s.mu.Unlock()
 	s.scheduleIndexSave()
-	return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr}, true
+	return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr, ExecRunning: execRunning}, true
 }
 
 // LoadChatItems rebuilds the conversation from one chat document. Items are
