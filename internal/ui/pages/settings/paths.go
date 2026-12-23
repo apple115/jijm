@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
 func pathName(name string) string {
@@ -16,7 +18,7 @@ func pathName(name string) string {
 	case "gh":
 		return "gh"
 	case "repos":
-		return "仓库"
+		return i18n.T("Repositories", "仓库")
 	default:
 		return "hc"
 	}
@@ -25,7 +27,7 @@ func pathName(name string) string {
 func pathsSection(m Model, dispatch func(Command)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space24)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
-			groupHeading(m, "程序位置")
+			groupHeading(m, i18n.T("Binary locations", "程序位置"))
 			programPaths(m, dispatch)
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
@@ -37,28 +39,28 @@ func pathsSection(m Model, dispatch func(Command)) {
 
 func programPaths(m Model, dispatch func(Command)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("program paths").Children(func() {
-		pathRow(m, jui.IconServer, "hc", PathHC, "hc path", "选择 hc 可执行文件", m.Paths.HC, m.Paths.HCRestart, dispatch)
-		pathRow(m, jui.IconTerminal, "claude", PathClaude, "claude path", "选择 claude 可执行文件", m.Paths.Claude, true, dispatch)
+		pathRow(m, jui.IconServer, "hc", PathHC, "hc path", i18n.T("Choose the hc executable", "选择 hc 可执行文件"), m.Paths.HC, m.Paths.HCRestart, dispatch)
+		pathRow(m, jui.IconTerminal, "claude", PathClaude, "claude path", i18n.T("Choose the claude executable", "选择 claude 可执行文件"), m.Paths.Claude, true, dispatch)
 		terminalPresetsSection(m, dispatch)
 	})
 }
 
 func githubPaths(m Model, dispatch func(Command)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("github paths").Children(func() {
-		pathRow(m, jui.IconGithub, "gh", PathGitHub, "gh path", "选择 gh 可执行文件", m.Paths.GitHub, false, dispatch)
-		pathRow(m, jui.IconRepo, "repos", PathRepos, "github repos path", "选择仓库文件夹", m.Paths.Repos, false, dispatch)
+		pathRow(m, jui.IconGithub, "gh", PathGitHub, "gh path", i18n.T("Choose the gh executable", "选择 gh 可执行文件"), m.Paths.GitHub, false, dispatch)
+		pathRow(m, jui.IconRepo, "repos", PathRepos, "github repos path", i18n.T("Choose the repositories folder", "选择仓库文件夹"), m.Paths.Repos, false, dispatch)
 	})
 }
 
 func pathRow(m Model, ic *ui.SVG, name string, target PathTarget, fieldLabel, browseTip, value string, _ bool, dispatch func(Command)) {
 	t := ui.Current().Theme()
 	configured := strings.TrimSpace(value) != ""
-	formRow(m, name+" path row", pathName(name)+" 路径", func() {
+	formRow(m, name+" path row", pathName(name)+i18n.T(" path", " 路径"), func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			pageIconBox(ic, pageTextSecondary(t)).Tooltip(fieldLabel)
-			placeholder := "自动检测"
+			placeholder := i18n.T("Auto-detect", "自动检测")
 			if target == PathRepos {
-				placeholder = "默认 ~/Develop"
+				placeholder = i18n.T("Default ~/Develop", "默认 ~/Develop")
 			}
 			color := pageTextSecondary(t)
 			if configured {
@@ -74,10 +76,10 @@ func pathRow(m Model, ic *ui.SVG, name string, target PathTarget, fieldLabel, br
 				jui.IconButton(jui.IconFolder, "browse "+name, browseTip, false, func() {
 					dispatch(BrowsePath{Target: target})
 				})
-				jui.IconButton(jui.IconRefresh, "detect "+name, "自动检测 "+pathName(name), false, func() {
+				jui.IconButton(jui.IconRefresh, "detect "+name, i18n.T("Auto-detect ", "自动检测 ")+pathName(name), false, func() {
 					dispatch(DetectPath{Target: target})
 				})
-				jui.IconButton(jui.IconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, func() {
+				jui.IconButton(jui.IconTrash, "reset "+name, i18n.T("Reset ", "重置 ")+pathName(name)+i18n.T(" to auto-detect", " 为自动检测"), !configured, func() {
 					dispatch(ResetPath{Target: target})
 				})
 			})

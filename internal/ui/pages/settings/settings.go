@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
 func pageTextPrimary(t *ui.Theme) style.Color {
@@ -47,17 +49,17 @@ func revealActions(build func()) {
 func (s Section) Title() string {
 	switch s {
 	case SectionAppearance:
-		return "外观"
+		return i18n.T("Appearance", "外观")
 	case SectionNotifications:
-		return "通知"
+		return i18n.T("Notifications", "通知")
 	case SectionProjects:
-		return "项目"
+		return i18n.T("Projects", "项目")
 	case SectionPaths:
-		return "路径"
+		return i18n.T("Paths", "路径")
 	case SectionConnections:
-		return "连接"
+		return i18n.T("Connections", "连接")
 	default:
-		return "关于"
+		return i18n.T("About", "关于")
 	}
 }
 
@@ -98,17 +100,17 @@ func (s Section) Icon() *ui.SVG {
 func (s Section) Description() string {
 	switch s {
 	case SectionAppearance:
-		return "管理默认模型、窗口主题、字体与文字大小。"
+		return i18n.T("Default model, window theme, fonts and text size.", "管理默认模型、窗口主题、字体与文字大小。")
 	case SectionNotifications:
-		return "jijm 在后台时通知 turn 完成和 worker 状态变化。"
+		return i18n.T("Notify when turns finish and worker status changes while jijm is in the background.", "jijm 在后台时通知 turn 完成和 worker 状态变化。")
 	case SectionProjects:
-		return "管理项目、所在机器与目录；新建和编辑都在这里完成。"
+		return i18n.T("Projects, their machines and directories; create and edit them here.", "管理项目、所在机器与目录；新建和编辑都在这里完成。")
 	case SectionPaths:
-		return "程序、GitHub 与仓库路径；留空会自动检测。"
+		return i18n.T("Paths for binaries, GitHub and repositories; empty means auto-detect.", "程序、GitHub 与仓库路径；留空会自动检测。")
 	case SectionConnections:
-		return "移动端访问与远端 host 连接。"
+		return i18n.T("Mobile access and remote host connections.", "移动端访问与远端 host 连接。")
 	default:
-		return "jijm 的版本与运行信息。"
+		return i18n.T("Version and runtime information for jijm.", "jijm 的版本与运行信息。")
 	}
 }
 
@@ -141,11 +143,11 @@ func Render(m Model, dispatch func(Command)) {
 func frameHeader(m Model, dispatch func(Command)) {
 	t := ui.Current().Theme()
 	ui.Row().Label("settings header").Style(style.Height(48), style.NoShrink(true), style.Width(style.Fill), style.Gap(jui.Space12), style.Padding(0, jui.Space16), style.Align(style.Center), style.Background(style.Palette.Background)).Children(func() {
-		jui.IconButton(jui.IconArrowLeft, "close settings", "返回", false, func() {
+		jui.IconButton(jui.IconArrowLeft, "close settings", i18n.T("Back", "返回"), false, func() {
 			dispatch(Close{})
 		})
 		pageIconBox(jui.IconGear, pageTextSecondary(t))
-		ui.Text("设置").Style(style.FontSize(18), style.FontWeight(700), style.TextColor(pageTextPrimary(t)))
+		ui.Text(i18n.T("Settings", "设置")).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(pageTextPrimary(t)))
 		ui.Spacer()
 	})
 }
@@ -272,7 +274,7 @@ func destructiveFooter(m Model, cancelLabel, actionText, actionLabel, actionTip,
 	ui.Row().Style(style.Width(style.Fill), style.Height(48), style.MinHeight(0), style.Align(style.Center)).Children(func() {
 		ui.Spacer()
 		ui.Row().Style(style.Gap(jui.Space8), style.Justify(style.End)).Children(func() {
-			jui.Button(jui.ButtonSecondary, "取消", cancelLabel, "", false, cancel).AutoFocus()
+			jui.Button(jui.ButtonSecondary, i18n.T("Cancel", "取消"), cancelLabel, "", false, cancel).AutoFocus()
 			jui.Button(jui.ButtonDanger, actionText, actionLabel, actionTip, disabled, confirm)
 		})
 	})

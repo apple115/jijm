@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	"jijm/internal/remote"
 )
 
@@ -258,9 +259,12 @@ func TestSettingsHostSectionRendersHostRow(t *testing.T) {
 }
 
 func TestHostRoleWarningText(t *testing.T) {
-	const want = "关闭后，绑定本机的会话会显示 host 离线；它们仍可读写，消息会排队，重新开启后继续执行。v1 不提供迁移。"
-	if hostRoleOffWarning != want {
-		t.Fatalf("warning = %q, want %q", hostRoleOffWarning, want)
+	prev := i18n.Current()
+	t.Cleanup(func() { i18n.Set(prev) })
+	i18n.Set(i18n.LangEN)
+	const want = "Sessions bound to this Mac will show the host as offline; they stay readable and writable and messages queue until it is back on. Migration is not available in v1."
+	if got := hostRoleOffWarning(); got != want {
+		t.Fatalf("warning = %q, want %q", got, want)
 	}
 }
 

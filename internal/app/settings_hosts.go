@@ -76,7 +76,9 @@ func remoteHostVersionLabel(version string) string {
 // hostRoleOffWarning is the exact consequence of disabling the local host
 // (spec 11.2): bound chats keep their data and queue, and v1 has no
 // migration to another host.
-const hostRoleOffWarning = settingspage.HostRoleOffWarning
+func hostRoleOffWarning() string {
+	return settingspage.HostRoleOffWarning()
+}
 
 // remoteHostErrorLineMax is how much of a failure the row's second line
 // shows. The whole message stays in its tooltip.
@@ -200,7 +202,7 @@ func (a *App) settingsRemoteHosts() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("remote hosts settings").Children(func() {
 			if len(states) == 0 {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
-					ui.Text(i18n.T("No remote hosts yet", "还没有添加远端 host")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(ui.Current().Theme())), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+					ui.Text(i18n.T("No remote hosts yet", i18n.T("No remote hosts yet", "还没有添加远端 host"))).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(ui.Current().Theme())), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 					a.addRemoteHostButton()
 				})
 				return
@@ -221,8 +223,8 @@ func (a *App) settingsRemoteHosts() {
 }
 
 func (a *App) addRemoteHostButton() {
-	actionButton(actionNeutral, i18n.T("Add host…", "添加 host…"), "add remote host",
-		i18n.T("Paste the pairing link from the host", "粘贴 host 生成的配对链接"), false, a.openAddRemoteHost)
+	actionButton(actionNeutral, i18n.T("Add host…", i18n.T("Add host…", "添加 host…")), "add remote host",
+		i18n.T("Paste the pairing link from the host", i18n.T("Paste a pairing link from a host", "粘贴 host 生成的配对链接")), false, a.openAddRemoteHost)
 }
 
 // settingsRemoteHostRow is one host: status, name, kind and the two
@@ -235,12 +237,12 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 		name = state.HostID
 	}
 	status := remoteHostStatusFor(state)
-	color, statusTip := s.Palette.TextMuted, "离线"
+	color, statusTip := s.Palette.TextMuted, i18n.T("Offline", "离线")
 	switch status {
 	case remoteHostConnected:
-		color, statusTip = s.Palette.Success, "已连接"
+		color, statusTip = s.Palette.Success, i18n.T("Connected", "已连接")
 	case remoteHostFailed:
-		color, statusTip = s.Palette.Danger, "连接出错"
+		color, statusTip = s.Palette.Danger, i18n.T("Connection error", "连接出错")
 	}
 	t := ui.Current().Theme()
 	row := ui.Column().Key("remote host "+state.HostID).Style(tr).
@@ -265,10 +267,10 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 				s.GroupFocusWithin(s.Opacity(1)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 			actions.Children(func() {
-				settingsIconButton(iconRefresh, "sync remote host "+state.HostID, "立即同步", false,
+				settingsIconButton(iconRefresh, "sync remote host "+state.HostID, i18n.T("Sync now", "立即同步"), false,
 					func() { a.syncRemoteHostNow(state.HostID) })
 				if !state.Local {
-					settingsIconButton(iconTrash, "remove remote host "+state.HostID, "移除配对", false,
+					settingsIconButton(iconTrash, "remove remote host "+state.HostID, i18n.T("Remove pairing", "移除配对"), false,
 						func() { a.requestRemoveRemoteHost(state.HostID) })
 				}
 			})
@@ -282,11 +284,11 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space16, 0, jui.Space8, 0)).Children(func() {
-			ui.Text("移除这台 host？").Style(s.FontSize(textSize(textInterface, 0.5)), s.FontWeight(600), s.TextColor(settingsTextPrimary(t)), s.Width(s.Fill))
-			ui.Text("只删除本机的配对记录，host 上的文档和会话不受影响。").
+			ui.Text(i18n.T("Remove this host?", "移除这台 host？")).Style(s.FontSize(textSize(textInterface, 0.5)), s.FontWeight(600), s.TextColor(settingsTextPrimary(t)), s.Width(s.Fill))
+			ui.Text(i18n.T("Only this Mac's pairing record is deleted; documents and sessions on the host are unaffected.", "只删除本机的配对记录，host 上的文档和会话不受影响。")).
 				Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.Width(s.Fill))
-			destructiveFooter("cancel remove remote host", "移除", "confirm remove remote host",
-				"从本机移除配对记录", "", false,
+			destructiveFooter("cancel remove remote host", i18n.T("Remove", "移除"), "confirm remove remote host",
+				i18n.T("Remove the pairing record from this Mac", "从本机移除配对记录"), "", false,
 				a.cancelRemoveRemoteHost, a.confirmRemoveRemoteHost)
 		})
 	})
@@ -438,7 +440,7 @@ func (a *App) addRemoteHostView() {
 				})
 			})
 			dialogActions("esc 关闭", func() {
-				actionButton(actionNeutral, "取消", "cancel add remote host",
+				actionButton(actionNeutral, i18n.T("Cancel", "取消"), "cancel add remote host",
 					"", false, closeDialog)
 				btn := actionButton(actionPrimary, "添加", "confirm add remote host",
 					"添加配对记录", false, submit)

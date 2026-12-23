@@ -5,40 +5,45 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
-var (
-	modelLabels = []string{"默认（CLI 默认模型）", "Haiku", "Sonnet", "Opus", "自定义"}
-	themeLabels = []string{"跟随系统", "浅色", "深色"}
-)
+func modelLabels() []string {
+	return []string{i18n.T("Default (CLI default)", "默认（CLI 默认模型）"), "Haiku", "Sonnet", "Opus", i18n.T("Custom", "自定义")}
+}
+
+func themeLabels() []string {
+	return []string{i18n.T("Follow system", "跟随系统"), i18n.T("Light", "浅色"), i18n.T("Dark", "深色")}
+}
 
 func modelLabel(value string) string {
 	switch value {
 	case "default":
-		return modelLabels[0]
+		return modelLabels()[0]
 	case "custom":
-		return modelLabels[4]
+		return modelLabels()[4]
 	case "haiku":
-		return modelLabels[1]
+		return modelLabels()[1]
 	case "sonnet":
-		return modelLabels[2]
+		return modelLabels()[2]
 	case "opus":
-		return modelLabels[3]
+		return modelLabels()[3]
 	}
 	return value
 }
 
 func modelValue(label string) string {
 	switch label {
-	case modelLabels[0]:
+	case modelLabels()[0], "Default (CLI default)", "默认（CLI 默认模型）":
 		return "default"
-	case modelLabels[4]:
+	case modelLabels()[4], "Custom", "自定义":
 		return "custom"
-	case modelLabels[1]:
+	case modelLabels()[1]:
 		return "haiku"
-	case modelLabels[2]:
+	case modelLabels()[2]:
 		return "sonnet"
-	case modelLabels[3]:
+	case modelLabels()[3]:
 		return "opus"
 	}
 	return label
@@ -47,22 +52,22 @@ func modelValue(label string) string {
 func themeLabel(value string) string {
 	switch value {
 	case "system":
-		return themeLabels[0]
+		return themeLabels()[0]
 	case "light":
-		return themeLabels[1]
+		return themeLabels()[1]
 	case "dark":
-		return themeLabels[2]
+		return themeLabels()[2]
 	}
 	return value
 }
 
 func themeValue(label string) string {
 	switch label {
-	case themeLabels[0]:
+	case themeLabels()[0], "Follow system", "跟随系统":
 		return "system"
-	case themeLabels[1]:
+	case themeLabels()[1], "Light", "浅色":
 		return "light"
-	case themeLabels[2]:
+	case themeLabels()[2], "Dark", "深色":
 		return "dark"
 	}
 	return label
@@ -71,7 +76,7 @@ func themeValue(label string) string {
 func appearanceSection(m Model, dispatch func(Command)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space24)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
-			groupHeading(m, "模型与主题")
+			groupHeading(m, i18n.T("Model & Theme", "模型与主题"))
 			choices(m, dispatch)
 		})
 		fontsSection(m, dispatch)
@@ -82,18 +87,18 @@ func appearanceSection(m Model, dispatch func(Command)) {
 func choices(m Model, dispatch func(Command)) {
 	t := ui.Current().Theme()
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
-		formRow(m, "model", "模型", func() {
+		formRow(m, "model", i18n.T("Model", "模型"), func() {
 			label := ui.NewSignal(modelLabel(m.ModelChoice))
 			color := pageTextPrimary(t)
 			if m.ModelChoice == "default" {
 				color = pageTextSecondary(t)
 			}
-			ui.Select(label, modelLabels).Label("model").Tooltip("模型").
+			ui.Select(label, modelLabels()).Label("model").Tooltip(i18n.T("Model", "模型")).
 				Style(jui.FormFieldStyle(color)...).
 				OnChange(func() { dispatch(SetModelChoice{Value: modelValue(label.Peek())}) })
 		})
 		if m.ModelChoice == "custom" {
-			formRow(m, "model id row", "模型 id", func() {
+			formRow(m, "model id row", i18n.T("Model ID", "模型 id"), func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					draft := ui.NewSignal(m.ModelCustom)
 					jui.TextField(draft, "", false).
@@ -109,7 +114,7 @@ func choices(m Model, dispatch func(Command)) {
 							}
 						})
 					revealActions(func() {
-						jui.IconButton(jui.IconCheck, "apply model", "应用模型", m.ModelApplied, func() {
+						jui.IconButton(jui.IconCheck, "apply model", i18n.T("Apply model", "应用模型"), m.ModelApplied, func() {
 							dispatch(ApplyModel{})
 						})
 					})
@@ -119,9 +124,9 @@ func choices(m Model, dispatch func(Command)) {
 				}
 			})
 		}
-		formRow(m, "theme", "外观", func() {
+		formRow(m, "theme", i18n.T("Appearance", "外观"), func() {
 			label := ui.NewSignal(themeLabel(m.Theme))
-			ui.Select(label, themeLabels).Label("theme").Tooltip("外观").
+			ui.Select(label, themeLabels()).Label("theme").Tooltip(i18n.T("Appearance", "外观")).
 				Style(jui.FormFieldStyle(pageTextPrimary(t))...).
 				OnChange(func() { dispatch(SetTheme{Value: themeValue(label.Peek())}) })
 		})
@@ -134,10 +139,10 @@ func RenderFonts(m Model, dispatch func(Command)) {
 
 func fontsSection(m Model, dispatch func(Command)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("font settings").Children(func() {
-		groupHeading(m, "字体")
-		fontRow(m, FontInterface, "界面字体", "interface font", dispatch)
-		fontRow(m, FontBody, "正文字体", "body font", dispatch)
-		fontRow(m, FontTerminal, "终端字体", "terminal font", dispatch)
+		groupHeading(m, i18n.T("Fonts", "字体"))
+		fontRow(m, FontInterface, i18n.T("Interface font", "界面字体"), "interface font", dispatch)
+		fontRow(m, FontBody, i18n.T("Body font", "正文字体"), "body font", dispatch)
+		fontRow(m, FontTerminal, i18n.T("Terminal font", "终端字体"), "terminal font", dispatch)
 	})
 }
 
@@ -159,7 +164,7 @@ func fontRow(m Model, target FontTarget, title, label string, dispatch func(Comm
 				OnChange(func() { dispatch(SetFont{Target: target, Choice: value.Peek()}) }).
 				Style(jui.FormFieldStyle(color)...)
 			revealActions(func() {
-				jui.IconButton(jui.IconRefresh, "reset "+label, "恢复系统默认", choice.Default, func() {
+				jui.IconButton(jui.IconRefresh, "reset "+label, i18n.T("Restore system default", "恢复系统默认"), choice.Default, func() {
 					dispatch(ResetFont{Target: target})
 				})
 			})
@@ -184,23 +189,25 @@ func firstOption(options []string) string {
 func fontSample(target FontTarget) string {
 	switch target {
 	case FontInterface:
-		return "Aa 0123 · 界面"
+		return i18n.T("Aa 0123 · Interface", "Aa 0123 · 界面")
 	case FontBody:
-		return "正文预览：让聊天成为主角"
+		return i18n.T("Body preview: let the chat take the stage", "正文预览：让聊天成为主角")
 	default:
 		return "$ hc server start · ok"
 	}
 }
 
-var textSizeLabels = [...]string{"小", "标准", "大", "特大"}
+func textSizeLabels() []string {
+	return []string{i18n.T("Small", "小"), i18n.T("Standard", "标准"), i18n.T("Large", "大"), i18n.T("Extra large", "特大")}
+}
 
 func textSizesSection(m Model, dispatch func(Command)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("text size settings").Children(func() {
-		groupHeading(m, "文字大小")
-		textSizeRow(m, TextInterface, "界面", "interface", dispatch)
-		textSizeRow(m, TextBody, "正文", "body", dispatch)
-		textSizeRow(m, TextCode, "代码", "code", dispatch)
-		textSizeRow(m, TextTerminal, "终端", "terminal", dispatch)
+		groupHeading(m, i18n.T("Text size", "文字大小"))
+		textSizeRow(m, TextInterface, i18n.T("Interface", "界面"), "interface", dispatch)
+		textSizeRow(m, TextBody, i18n.T("Body", "正文"), "body", dispatch)
+		textSizeRow(m, TextCode, i18n.T("Code", "代码"), "code", dispatch)
+		textSizeRow(m, TextTerminal, i18n.T("Terminal", "终端"), "terminal", dispatch)
 	})
 }
 
@@ -209,7 +216,7 @@ func textSizeRow(m Model, category TextCategory, title, label string, dispatch f
 	selected := m.textSelected(category)
 	formRow(m, label+" text size", title, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
-			for preset, name := range textSizeLabels {
+			for preset, name := range textSizeLabels() {
 				attrs := []s.Attr{s.Height(32), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM)}
 				color := pageTextSecondary(t)
 				weight := s.Weight(400)
@@ -237,9 +244,9 @@ func textSizeRow(m Model, category TextCategory, title, label string, dispatch f
 func textSizeSample(category TextCategory) string {
 	switch category {
 	case TextInterface:
-		return "界面 Aa 0123"
+		return i18n.T("Interface Aa 0123", "界面 Aa 0123")
 	case TextBody:
-		return "正文预览：让聊天成为主角"
+		return i18n.T("Body preview: let the chat take the stage", "正文预览：让聊天成为主角")
 	case TextCode:
 		return "func main() { return 42 }"
 	default:
