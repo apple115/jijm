@@ -2,6 +2,7 @@ package settings
 
 import (
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -63,10 +64,8 @@ func mobileSection(m Model, dispatch func(Command)) {
 					if !m.Mobile.Listening {
 						pairTip = "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
 					}
-					revealActions(func() {
-						iconButton(jui.IconKey, "pair devices", pairTip, false, func() {
-							dispatch(OpenMobilePairing{})
-						})
+					iconButton(jui.IconKey, "pair devices", pairTip, false, func() {
+						dispatch(OpenMobilePairing{})
 					})
 				})
 				if m.Mobile.OffConfirm {
@@ -277,16 +276,21 @@ func remoteHostRow(m Model, host RemoteHost, dispatch func(Command)) {
 				}
 			}
 			ui.Text(host.Kind).Style(s.FontSize(14), s.TextColor(pageTextSecondary(t)), s.SingleLine(true), s.NoShrink(true))
-			revealActions(func() {
-				iconButton(jui.IconRefresh, "sync remote host "+host.ID, "立即同步", false, func() {
-					dispatch(SyncRemoteHost{HostID: host.ID})
-				})
-				if !host.Local {
-					iconButton(jui.IconTrash, "remove remote host "+host.ID, "移除配对", false, func() {
-						dispatch(RequestRemoveRemoteHost{HostID: host.ID})
+			ui.Row().Style(s.Gap(4), s.NoShrink(true),
+				s.Opacity(0.55),
+				s.GroupHover(s.Opacity(1)),
+				s.GroupFocusWithin(s.Opacity(1)),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})).
+				Children(func() {
+					iconButton(jui.IconRefresh, "sync remote host "+host.ID, "立即同步", false, func() {
+						dispatch(SyncRemoteHost{HostID: host.ID})
 					})
-				}
-			})
+					if !host.Local {
+						iconButton(jui.IconTrash, "remove remote host "+host.ID, "移除配对", false, func() {
+							dispatch(RequestRemoveRemoteHost{HostID: host.ID})
+						})
+					}
+				})
 		})
 		line, lineColor, tip := host.SyncLine, pageTextSecondary(t), ""
 		if host.ErrorLine != "" {

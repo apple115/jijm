@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -11,14 +12,47 @@ import (
 	jui "jijm/internal/ui"
 )
 
-type mobileCastGesture struct {
-	dragging bool
-	moved    bool
-	downX    float64
-	downY    float64
-	lastTap  time.Time
-	lastX    float64
-	lastY    float64
+type castTouchPoint struct {
+	id           uint64
+	x, y         float64
+	startX       float64
+	startY       float64
+	lastX, lastY float64
+}
+
+type castPadState struct {
+	touches       map[uint64]*castTouchPoint
+	lastTouchAt   time.Time
+	active        bool
+	dragging      bool
+	moved         bool
+	longDrag      bool
+	scrollZone    bool
+	scrollAccum   float64
+	downAt        time.Time
+	downX, downY  float64
+	lastX, lastY  float64
+	lastMoveAt    time.Time
+	lastTapAt     time.Time
+	lastTapX      float64
+	lastTapY      float64
+	pendingTap    bool
+	multiTouch    bool
+	multiMoved    bool
+	twoFingerDist float64
+	twoFingerMidX float64
+	twoFingerMidY float64
+	twoFingerAt   time.Time
+	lastSendAt    time.Time
+	panStartX     float64
+	panStartY     float64
+	panDragging   bool
+}
+
+func newCastPadState() *castPadState {
+	return &castPadState{
+		touches: make(map[uint64]*castTouchPoint),
+	}
 }
 
 func (a *App) mobileScreenCastView() {
@@ -32,135 +66,305 @@ func (a *App) mobileScreenCastView() {
 }
 
 func (a *App) mobileScreenCastBody() {
+	c := ui.Current()
 	st := &a.castClient
+	if st.sourceAspect <= 0 {
+		st.sourceAspect = 1.6
+	}
+	if st.camera.zoom <= 0 {
+		st.camera = newCastCamera()
+	}
+
 	phase := sel(a, func() castPhase { return st.phase })
 	errMsg := sel(a, func() string { return st.errMsg })
 	appsOpen := sel(a, func() bool { return st.appsOpen })
 	pipActive := sel(a, func() bool { return st.pipActive })
+	lockedSig := sel(a, func() bool { return st.locked })
+	kbOpenSig := sel(a, func() bool { return st.keyboardOpen })
+	selectedAppSig := sel(a, func() string { return st.selectedAppName })
 	keySig := a.bindString(&st.keyInput)
-	gesture := &mobileCastGesture{}
+	searchSig := a.bindString(&st.appsQuery)
 
-	ui.Column().Label("mobile.screencast").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
-		// Top bar.
-		ui.Row().Style(
-			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-			s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			a.mobileIconButton(jui.IconClose, "cast.close", i18n.T("Close", "关闭"), nil, a.closeScreenCast)
-			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
-				switch phase.Get() {
-				case castPlaying:
-					return s.Hex("#16a34a")
-				case castConnecting:
-					return s.Hex("#d97706")
-				default:
-					return s.Palette.Danger
-				}
-			}))
-			ui.Text(func() string {
-				switch phase.Get() {
-				case castPlaying:
-					return i18n.T("Live Screen Cast", "正在投屏")
-				case castConnecting:
-					return i18n.T("Connecting…", "正在连接投屏…")
-				case castUnavailable:
-					return i18n.T("Screen Cast unavailable", "投屏不可用")
-				case castError:
-					return i18n.T("Disconnected", "已断开")
-				default:
-					return i18n.T("Screen Cast", "投屏")
-				}
-			}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
-			a.mobilePillButton(i18n.T("Apps", "窗口"), "cast.apps", false, a.loadScreenCastApps).Style(s.Height(30), s.Padding(0, 10))
-			if st.pipSupported {
-				a.mobilePillButtonDyn(func() string {
-					if pipActive.Get() {
-						return i18n.T("Exit PiP", "退出画中画")
-					}
-					return "PiP"
-				}, "cast.pip", false, func() {
+	// High-frequency local signals so cursor moves & pinches avoid rebuilding the tree.
+	ptrRev := ui.NewSignal(0)
+	camRev := ui.NewSignal(0)
+	bumpPtr := func() { ptrRev.Update(func(v int) int { return v + 1 }) }
+	bumpCam := func() { camRev.Update(func(v int) int { return v + 1 }) }
+
+	canControl := func() bool { return !st.locked && st.phase == castPlaying }
+	isSplitPortrait := sel(a, func() bool {
+		sz := c.Size().Get()
+		return sz.Width < mobileWideBreakpoint && sz.Height > sz.Width
+	})
+
+	pad := newCastPadState()
+	stagePad := newCastPadState()
+
+	computeStageSize := func(split bool) (float64, float64) {
+		sz := c.Size().Get()
+		w, h := float64(sz.Width), float64(sz.Height)
+		if !split {
+			return max(1, w), max(1, h)
+		}
+		reserve := castPortraitBottomReserve(h)
+		if st.keyboardOpen {
+			reserve = 104
+		}
+		return max(1, w-12), max(180, h-reserve-56)
+	}
+
+	sendViewport := func(stageW, stageH float64) {
+		if st.phase != castPlaying {
+			return
+		}
+		vp := st.camera.viewport(st.sourceAspect, stageW, stageH, 2)
+		a.castSendViewport(vp)
+	}
+
+	updateDetachedPointer := func(dx, dy, padW, stageW, stageH, speed float64) {
+		pic := st.camera.image(st.sourceAspect, stageW, stageH)
+		if pic.isEmpty() {
+			return
+		}
+		nx, ny := castDetachedDelta(dx, dy, padW, stageW, pic.W, pic.H, 1.35, speed)
+		px := clamp01(st.pointerX + nx)
+		py := clamp01(st.pointerY + ny)
+		if vis := pic.intersect(stageW, stageH); !vis.isEmpty() {
+			minX := (vis.X - pic.X) / pic.W
+			maxX := (vis.X + vis.W - pic.X) / pic.W
+			minY := (vis.Y - pic.Y) / pic.H
+			maxY := (vis.Y + vis.H - pic.Y) / pic.H
+			px = min(max(px, minX), maxX)
+			py = min(max(py, minY), maxY)
+		}
+		st.pointerX = px
+		st.pointerY = py
+		bumpPtr()
+	}
+
+	// Detached/direct video stage + cursor.
+	renderStage := func(split bool) {
+		var stageBox ui.Element
+		stageStyle := s.Of(s.Width(s.Fill), s.Background(s.Hex("#09090b")), s.Overflow(s.Clip))
+		if split {
+			stageStyle = s.Of(stageStyle, s.Grow(1), s.MinHeight(180), s.Radius(16))
+		} else {
+			stageStyle = s.Of(stageStyle, s.Grow(1), s.MinHeight(0))
+		}
+		stageBox = ui.Box().Label("cast.stage").Style(stageStyle)
+		stageBox.Children(func() {
+			videoBox := ui.Box().Style(
+				s.Position(s.Absolute),
+				s.Left(func() float32 {
+					camRev.Get()
+					sw, sh := computeStageSize(split)
+					return float32(st.camera.image(st.sourceAspect, sw, sh).X)
+				}),
+				s.Top(func() float32 {
+					camRev.Get()
+					sw, sh := computeStageSize(split)
+					return float32(st.camera.image(st.sourceAspect, sw, sh).Y)
+				}),
+				s.Width(func() float32 {
+					camRev.Get()
+					sw, sh := computeStageSize(split)
+					return float32(st.camera.image(st.sourceAspect, sw, sh).W)
+				}),
+				s.Height(func() float32 {
+					camRev.Get()
+					sw, sh := computeStageSize(split)
+					return float32(st.camera.image(st.sourceAspect, sw, sh).H)
+				}),
+			)
+			videoBox.Children(func() {
+				ui.DynamicOn(sel(a, func() int { return st.gen }).Get, func(int) {
 					if st.view != nil {
-						st.view.TogglePiP()
+						ui.NativeView(st.view).Style(s.Width(s.Fill), s.Height(s.Fill))
 					}
-				}).Style(s.Height(30), s.Padding(0, 10))
-			}
-			a.mobileIconButton(jui.IconRefresh, "cast.reconnect", i18n.T("Reconnect", "重连"), nil, func() {
-				a.startScreenCastSession(st.hostID)
-				a.publishUI()
+				})
 			})
-		})
 
-		// Video stage + pointer overlay.
-		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(s.Hex("#09090b")), s.Overflow(s.Clip)).Children(func() {
-			ui.DynamicOn(sel(a, func() int { return st.gen }).Get, func(int) {
-				if st.view != nil {
-					ui.NativeView(st.view).Style(s.Width(s.Fill), s.Height(s.Fill))
-				}
-			})
+			// Touch / pointer overlay on the video itself.
 			var overlay ui.Element
-			overlay = ui.Box().Label("cast.touchOverlay").Style(
+			overlay = ui.Box().Label("cast.stageOverlay").Style(
 				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 			)
-			overlay.OnPointer(func(ev ui.PointerEvent) {
+			directPoint := func(lx, ly float64) (float64, float64) {
 				b := overlay.Bounds()
-				if b.W <= 0 || b.H <= 0 {
+				sw, sh := float64(b.W), float64(b.H)
+				pic := st.camera.image(st.sourceAspect, sw, sh)
+				if pic.isEmpty() {
+					return st.pointerX, st.pointerY
+				}
+				return clamp01((lx - pic.X) / pic.W), clamp01((ly - pic.Y) / pic.H)
+			}
+			overlay.OnTouch(func(ev ui.Touch) {
+				stagePad.lastTouchAt = time.Now()
+				b := overlay.Bounds()
+				sw, sh := float64(b.W), float64(b.H)
+				if sw <= 0 || sh <= 0 {
 					return
 				}
-				nx := clamp01(float64(ev.X / b.W))
-				ny := clamp01(float64(ev.Y / b.H))
+				switch ev.Phase {
+				case ui.TouchBegan:
+					stagePad.touches[ev.ID] = &castTouchPoint{
+						id: ev.ID, x: float64(ev.X), y: float64(ev.Y),
+						startX: float64(ev.StartX), startY: float64(ev.StartY),
+						lastX: float64(ev.X), lastY: float64(ev.Y),
+					}
+					if len(stagePad.touches) == 2 {
+						stagePad.multiTouch = true
+						stagePad.twoFingerDist, stagePad.twoFingerMidX, stagePad.twoFingerMidY = castTwoFingerMetrics(stagePad.touches)
+					} else if len(stagePad.touches) == 1 {
+						stagePad.multiTouch = false
+						stagePad.moved = false
+						stagePad.downAt = time.Now()
+						stagePad.downX = float64(ev.X)
+						stagePad.downY = float64(ev.Y)
+					}
+				case ui.TouchMoved:
+					tp := stagePad.touches[ev.ID]
+					if tp == nil {
+						return
+					}
+					dx, dy := float64(ev.X)-tp.lastX, float64(ev.Y)-tp.lastY
+					tp.lastX, tp.lastY = float64(ev.X), float64(ev.Y)
+					tp.x, tp.y = float64(ev.X), float64(ev.Y)
+					if len(stagePad.touches) >= 2 {
+						dist, mx, my := castTwoFingerMetrics(stagePad.touches)
+						if stagePad.twoFingerDist > 8 && dist > 8 {
+							scale := dist / stagePad.twoFingerDist
+							st.camera.pinch(scale, stagePad.twoFingerMidX, stagePad.twoFingerMidY, mx, my, st.sourceAspect, sw, sh)
+							bumpCam()
+						}
+						stagePad.twoFingerDist, stagePad.twoFingerMidX, stagePad.twoFingerMidY = dist, mx, my
+						return
+					}
+					if math.Hypot(tp.x-stagePad.downX, tp.y-stagePad.downY) > 6 {
+						stagePad.moved = true
+					}
+					if !split && canControl() {
+						nx, ny := directPoint(tp.x, tp.y)
+						st.pointerX, st.pointerY = nx, ny
+						bumpPtr()
+						if now := time.Now(); now.Sub(stagePad.lastSendAt) >= 13*time.Millisecond {
+							stagePad.lastSendAt = now
+							a.castMove(nx, ny)
+						}
+					} else if st.camera.zoom > 1 {
+						st.camera.pan(dx, dy, st.sourceAspect, sw, sh)
+						bumpCam()
+					}
+				case ui.TouchEnded, ui.TouchCanceled:
+					wasSingle := len(stagePad.touches) == 1 && !stagePad.multiTouch
+					tp := stagePad.touches[ev.ID]
+					delete(stagePad.touches, ev.ID)
+					if stagePad.multiTouch && len(stagePad.touches) == 0 {
+						stagePad.multiTouch = false
+						sendViewport(sw, sh)
+						return
+					}
+					if ev.Phase == ui.TouchCanceled || tp == nil || !wasSingle {
+						return
+					}
+					if !split && canControl() && !stagePad.moved {
+						nx, ny := directPoint(tp.x, tp.y)
+						st.pointerX, st.pointerY = nx, ny
+						bumpPtr()
+						now := time.Now()
+						isDouble := stagePad.pendingTap && now.Sub(stagePad.lastTapAt) <= 380*time.Millisecond &&
+							math.Hypot(tp.x-stagePad.lastTapX, tp.y-stagePad.lastTapY) <= 32
+						stagePad.pendingTap = !isDouble
+						stagePad.lastTapAt = now
+						stagePad.lastTapX, stagePad.lastTapY = tp.x, tp.y
+						a.castClick(nx, ny, isDouble)
+					} else if st.camera.zoom > 1 {
+						sendViewport(sw, sh)
+					}
+				}
+			})
+			overlay.OnPointer(func(ev ui.PointerEvent) {
+				if time.Since(stagePad.lastTouchAt) < 500*time.Millisecond {
+					return
+				}
+				b := overlay.Bounds()
+				sw, sh := float64(b.W), float64(b.H)
+				if sw <= 0 || sh <= 0 {
+					return
+				}
+				lx, ly := float64(ev.X), float64(ev.Y)
 				switch ev.Kind {
 				case ui.PointerPress:
-					if ev.Button == 1 {
+					if !split && canControl() && ev.Button == 1 {
+						nx, ny := directPoint(lx, ly)
+						st.pointerX, st.pointerY = nx, ny
+						bumpPtr()
 						a.castRightClick(nx, ny)
 						return
 					}
-					gesture.dragging = true
-					gesture.moved = false
-					gesture.downX = nx
-					gesture.downY = ny
-					a.castPointer("down", nx, ny)
+					stagePad.dragging = true
+					stagePad.moved = false
+					stagePad.downX, stagePad.downY = lx, ly
+					stagePad.lastX, stagePad.lastY = lx, ly
 				case ui.PointerMove:
-					if !gesture.dragging {
+					if !stagePad.dragging {
 						return
 					}
-					if math.Abs(nx-gesture.downX) > 0.015 || math.Abs(ny-gesture.downY) > 0.015 {
-						gesture.moved = true
+					dx, dy := lx-stagePad.lastX, ly-stagePad.lastY
+					stagePad.lastX, stagePad.lastY = lx, ly
+					if math.Hypot(lx-stagePad.downX, ly-stagePad.downY) > 6 {
+						stagePad.moved = true
 					}
-					a.castPointer("drag", nx, ny)
+					if !split && canControl() {
+						nx, ny := directPoint(lx, ly)
+						st.pointerX, st.pointerY = nx, ny
+						bumpPtr()
+						a.castMove(nx, ny)
+					} else if st.camera.zoom > 1 {
+						st.camera.pan(dx, dy, st.sourceAspect, sw, sh)
+						bumpCam()
+					}
 				case ui.PointerRelease:
-					if !gesture.dragging {
+					if !stagePad.dragging {
 						return
 					}
-					gesture.dragging = false
-					a.castPointer("up", nx, ny)
-					if !gesture.moved {
-						now := time.Now()
-						isDouble := now.Sub(gesture.lastTap) < 320*time.Millisecond &&
-							math.Abs(nx-gesture.lastX) < 0.04 && math.Abs(ny-gesture.lastY) < 0.04
-						gesture.lastTap = now
-						gesture.lastX = nx
-						gesture.lastY = ny
-						a.castTap(nx, ny, isDouble)
+					stagePad.dragging = false
+					if !split && canControl() && !stagePad.moved {
+						nx, ny := directPoint(lx, ly)
+						st.pointerX, st.pointerY = nx, ny
+						bumpPtr()
+						a.castClick(nx, ny, ev.Clicks >= 2)
 					}
 				case ui.PointerCancel:
-					if gesture.dragging {
-						gesture.dragging = false
-						a.castPointer("up", nx, ny)
-					}
+					stagePad.dragging = false
 				}
-			})
-			overlay.OnScroll(func(ev ui.ScrollEvent) bool {
-				b := overlay.Bounds()
-				if b.W <= 0 || b.H <= 0 {
-					return false
-				}
-				dx, dy := ev.Distance()
-				a.castScroll(float64(ev.X/b.W), float64(ev.Y/b.H), float64(dx), float64(dy))
-				return true
 			})
 
+			// Virtual cursor overlay.
+			ui.Show(sel(a, func() bool { return phase.Get() == castPlaying && !lockedSig.Get() }), func() {
+				ui.Box().Label("cast.cursor").Style(
+					s.Position(s.Absolute),
+					s.Left(func() float32 {
+						ptrRev.Get()
+						camRev.Get()
+						sw, sh := computeStageSize(split)
+						pic := st.camera.image(st.sourceAspect, sw, sh)
+						return float32(pic.X + st.pointerX*pic.W - 5)
+					}),
+					s.Top(func() float32 {
+						ptrRev.Get()
+						camRev.Get()
+						sw, sh := computeStageSize(split)
+						pic := st.camera.image(st.sourceAspect, sw, sh)
+						return float32(pic.Y + st.pointerY*pic.H - 5)
+					}),
+					s.Width(10), s.Height(10), s.Radius(5),
+					s.Background(s.Hex("#ffffff")),
+					s.BorderWidth(1.5), s.BorderColor(s.Hex("#111110")),
+				)
+			})
+
+			// Connecting / error overlay.
 			ui.Show(sel(a, func() bool { return phase.Get() != castPlaying }), func() {
 				ui.Column().Style(
 					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
@@ -180,90 +384,39 @@ func (a *App) mobileScreenCastBody() {
 					})
 				})
 			})
-
-			// App / window picker overlay.
-			ui.Show(appsOpen, func() {
-				ui.Column().Label("cast.appPicker").Style(
-					s.Position(s.Absolute), s.Top(12), s.Left(12), s.Right(12), s.MaxHeight(360),
-					s.Radius(12), s.Padding(12), s.Gap(8),
-					s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-				).Children(func() {
-					ui.Row().Style(s.Align(s.Center)).Children(func() {
-						ui.Text(i18n.T("Choose window", "选择窗口")).Style(s.Grow(1), s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text))
-						a.mobileIconButton(jui.IconClose, "cast.apps.close", i18n.T("Close", "关闭"), nil, func() {
-							st.appsOpen = false
-							a.publishUI()
-						})
-					})
-					rev := a.mobileUIRev()
-					ui.Dynamic(func() {
-						rev.Get()
-						if st.appsLoading {
-							ui.Text(i18n.T("Loading…", "加载中…")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-							return
-						}
-						if st.appsErr != "" {
-							ui.Text(st.appsErr).Style(s.FontSize(13), s.TextColor(s.Palette.Danger))
-							return
-						}
-						if len(st.apps) == 0 {
-							ui.Text(i18n.T("No shareable windows", "暂无可切换窗口")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-							return
-						}
-						ui.ScrollView().Style(s.Grow(1), s.MaxHeight(260)).Children(func() {
-							for _, appItem := range st.apps {
-								item := appItem
-								b := ui.ButtonBase().Label("cast.app."+item.AppName).Style(
-									s.Width(s.Fill), s.Padding(10, 12), s.Radius(8), s.Margin(0, 0, 4, 0),
-									s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-								)
-								b.Children(func() {
-									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-										ui.Text(item.AppName).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
-										if item.Title != "" {
-											ui.Text(item.Title).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-										}
-									})
-								})
-								b.OnClick(func() { a.showWindowOnCast(item.WindowID) })
-							}
-						})
-					})
-				})
-			})
 		})
+	}
 
-		// Quick keys + text bar.
-		ui.Column().Style(
+	// Quick keyboard strip + stadium input row (shown when keyboardOpen is active).
+	renderKeyboardStrip := func() {
+		ui.Column().Label("cast.keyboardBar").Style(
 			s.Width(s.Fill), s.NoShrink(true),
 			s.Background(s.Palette.Surface),
-			s.BorderWidth(0.5, 0, 0, 0), s.BorderColor(s.Palette.Border),
 		).Children(func() {
-			quickKeys := []struct{ label, key string }{
-				{"Esc", "esc"}, {"Tab", "tab"}, {"Enter", "enter"}, {"⌫", "backspace"},
-				{"←", "left"}, {"→", "right"}, {"↑", "up"}, {"↓", "down"},
-				{"⌘C", "cmd+c"}, {"⌘V", "cmd+v"}, {"⌘A", "cmd+a"}, {"⌘Z", "cmd+z"},
+			mobileHairline(0)
+			clusters := [][]struct{ label, key string }{
+				{{"Esc", "esc"}, {"Tab", "tab"}, {"Enter", "enter"}, {"⌫", "backspace"}},
+				{{"←", "left"}, {"→", "right"}, {"↑", "up"}, {"↓", "down"}},
+				{{"⌘C", "cmd+c"}, {"⌘V", "cmd+v"}, {"⌘A", "cmd+a"}, {"⌘Z", "cmd+z"}},
 			}
 			ui.ScrollView().Style(
-				s.Width(s.Fill), s.Height(38), s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
-				s.Padding(4, 8), s.Gap(6), s.Align(s.Center),
+				s.Width(s.Fill), s.Height(40), s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
+				s.Padding(5, 10), s.Gap(14), s.Align(s.Center),
 			).Children(func() {
-				for _, qk := range quickKeys {
-					entry := qk
-					b := ui.ButtonBase().Label("cast.key."+entry.key).Style(
-						s.Height(28), s.Padding(0, 10), s.Radius(6),
-						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-						s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-					)
-					b.Children(func() {
-						ui.Text(entry.label).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.Text))
+				for _, group := range clusters {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						for _, qk := range group {
+							entry := qk
+							mobileKeyChip(entry.label, "cast.key."+entry.key, true, func() {
+								a.castSendKey(entry.key)
+							})
+						}
 					})
-					b.OnClick(func() { a.castSendKey(entry.key) })
 				}
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.TextInput(keySig).Label("cast.textInput").Placeholder(i18n.T("Type text to send…", "输入要发送到 Mac 的文字…")).
-					Style(s.Grow(1), s.MinWidth(0), s.Height(34), s.Padding(0, 10), s.Radius(8),
+					Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, 12), s.Radius(18),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						s.FontSize(13))
 				a.mobilePillButton(i18n.T("Send", "发送"), "cast.sendText", true, func() {
@@ -271,8 +424,613 @@ func (a *App) mobileScreenCastBody() {
 					st.keyInput = ""
 					a.castSendText(text)
 					a.publishUI()
-				}).Style(s.Height(34), s.Padding(0, 12))
+				}).Style(s.Height(36), s.Padding(0, 14), s.Radius(18))
+				a.mobileIconButton(jui.IconChevronDown, "cast.keyboardHide", i18n.T("Hide keyboard", "收起键盘"), nil, func() {
+					st.keyboardOpen = false
+					a.publishUI()
+				})
+			})
+		})
+	}
+
+	// Shared toolbar chips/buttons for middle action strip (portrait) or top floating bar (landscape/iPad).
+	renderAppsButton := func() {
+		b := ui.ButtonBase().Label("cast.apps").Tooltip(i18n.T("Switch App", "切换 App")).Style(
+			s.Height(34), s.Padding(0, 11), s.Radius(17), s.Gap(5), s.Align(s.Center), s.NoShrink(true),
+			s.Background(func() s.Color { return jui.ControlSurface(c.Theme()) }),
+			s.Hover(s.Background(s.Palette.SurfacePressed)),
+		)
+		b.Children(func() {
+			ui.Icon(jui.IconBoard).Style(s.FontSize(13), s.TextColor(s.Palette.Text), s.NoShrink(true))
+			ui.Text(func() string {
+				if name := selectedAppSig.Get(); name != "" {
+					return name
+				}
+				return i18n.T("Apps", "切换 App")
+			}).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(84))
+		})
+		b.OnClick(a.loadScreenCastApps)
+	}
+
+	renderCircleToggle := func(label, tip string, ic *ui.SVG, active bool, fn func()) {
+		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(
+			s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.Background(func() s.Color {
+				if active {
+					return s.Palette.Text
+				}
+				return jui.ControlSurface(c.Theme())
+			}),
+			s.When(active, s.Hover(s.Opacity(0.88))),
+			s.When(!active, s.Hover(s.Background(s.Palette.SurfacePressed))),
+		)
+		fg := s.Palette.Text
+		if active {
+			fg = s.Palette.Background
+		}
+		b.Children(func() {
+			ui.Icon(ic).Style(s.FontSize(15), s.TextColor(fg))
+		})
+		b.OnClick(fn)
+	}
+
+	renderCloseButton := func() {
+		b := ui.ButtonBase().Label("cast.close").Tooltip(i18n.T("Close", "结束投屏")).Style(
+			s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.Background(func() s.Color { return jui.ControlSurface(c.Theme()) }),
+			s.Hover(s.Background(s.Palette.SurfacePressed)),
+		)
+		b.Children(func() {
+			ui.Icon(jui.IconClose).Style(s.FontSize(15), s.TextColor(s.Palette.Text))
+		})
+		b.OnClick(a.closeScreenCast)
+	}
+
+	renderActionControls := func(split bool) {
+		ui.Dynamic(func() {
+			kbOn := kbOpenSig.Get()
+			locked := lockedSig.Get()
+			camRev.Get()
+			pipOn := pipActive.Get()
+			renderCircleToggle("cast.keyboardToggle", i18n.T("Keyboard", "键盘"), jui.IconCode, kbOn, func() {
+				st.keyboardOpen = !st.keyboardOpen
+				a.publishUI()
+			})
+			lockTip := i18n.T("Lock input (watch only)", "只看模式")
+			if locked {
+				lockTip = i18n.T("Unlock control", "开始操控")
+			}
+			renderCircleToggle("cast.lockToggle", lockTip, jui.IconLock, !locked, func() {
+				if !st.locked {
+					a.castRelease()
+				}
+				st.locked = !st.locked
+				a.publishUI()
+			})
+			mobileKeyChip("⌘C", "cast.cmdC", true, func() { a.castSendKeyMods("c", 8) })
+			mobileKeyChip("⌘V", "cast.cmdV", true, func() { a.castSendKeyMods("v", 8) })
+			mobileKeyChip("Esc", "cast.esc", true, func() { a.castSendKey("esc") })
+			mobileKeyChip(i18n.T("Right", "右键"), "cast.rightClick", false, func() {
+				if canControl() {
+					a.castRightClick(st.pointerX, st.pointerY)
+				}
+			})
+			if st.camera.zoom > 1 {
+				mobileKeyChip("1×", "cast.resetZoom", true, func() {
+					st.camera.reset()
+					bumpCam()
+					sw, sh := computeStageSize(split)
+					sendViewport(sw, sh)
+				})
+			}
+			if st.pipSupported {
+				label := "PiP"
+				if pipOn {
+					label = i18n.T("Exit PiP", "退出 PiP")
+				}
+				mobileKeyChip(label, "cast.pip", false, func() {
+					if st.view != nil {
+						st.view.TogglePiP()
+					}
+				})
+			}
+			a.mobileIconButton(jui.IconRefresh, "cast.reconnect", i18n.T("Reconnect", "重连"), nil, func() {
+				a.startScreenCastSession(st.hostID)
+				a.publishUI()
+			})
+		})
+	}
+
+	// Detached trackpad slab (portrait iPhone).
+	renderDetachedTrackpad := func() {
+		sz := c.Size().Get()
+		reserve := castPortraitBottomReserve(float64(sz.Height))
+		slab := ui.Box().Label("cast.trackpad").Style(
+			s.Width(s.Fill), s.Height(float32(reserve)), s.NoShrink(true),
+			s.Radius(22, 22, 0, 0), s.Overflow(s.Clip),
+			s.Background(func() s.Color { return jui.GroupSurface(c.Theme()) }),
+			s.Align(s.Center), s.Justify(s.Center),
+		)
+
+		var touchArea ui.Element
+		slab.Children(func() {
+			// Centered status watermark.
+			ui.Text(func() string {
+				if phase.Get() != castPlaying {
+					return i18n.T("Waiting for video", "等待画面")
+				}
+				if lockedSig.Get() {
+					return i18n.T("Watch only", "只看模式")
+				}
+				return i18n.T("Trackpad", "触控板")
+			}).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+
+			// Right-edge 10% one-finger scroll zone.
+			ui.Row().Style(
+				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0),
+				s.Width(func() float32 {
+					b := slab.Bounds()
+					return float32(castScrollZoneWidth(float64(b.W)))
+				}),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(func() s.Color { return c.Theme().Text.Alpha(0.03) }),
+			).Children(func() {
+				ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(1)).Draw(func(p *ui.Painter, r ui.Rect) {
+					var path ui.Path
+					path.MoveTo(r.X+0.5, r.Y).LineTo(r.X+0.5, r.Y+r.H)
+					p.StrokePath(&path, 0.5, c.Theme().Border)
+				})
+				ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			})
+
+			// Interactive trackpad hit layer.
+			touchArea = ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+			inScrollZone := func(x, padW float64) bool {
+				return x >= padW-castScrollZoneWidth(padW)
+			}
+			touchArea.OnTouch(func(ev ui.Touch) {
+				pad.lastTouchAt = time.Now()
+				b := touchArea.Bounds()
+				padW := float64(b.W)
+				sw, sh := computeStageSize(true)
+				if padW <= 0 || sw <= 0 || sh <= 0 {
+					return
+				}
+				switch ev.Phase {
+				case ui.TouchBegan:
+					lx, ly := float64(ev.X), float64(ev.Y)
+					pad.touches[ev.ID] = &castTouchPoint{
+						id: ev.ID, x: lx, y: ly,
+						startX: float64(ev.StartX), startY: float64(ev.StartY),
+						lastX: lx, lastY: ly,
+					}
+					if len(pad.touches) == 2 {
+						pad.multiTouch = true
+						pad.multiMoved = false
+						pad.twoFingerAt = time.Now()
+						pad.twoFingerDist, pad.twoFingerMidX, pad.twoFingerMidY = castTwoFingerMetrics(pad.touches)
+						if pad.longDrag {
+							pad.longDrag = false
+							a.castPointer("up", st.pointerX, st.pointerY)
+						}
+					} else if len(pad.touches) == 1 {
+						pad.multiTouch = false
+						pad.moved = false
+						pad.longDrag = false
+						pad.scrollAccum = 0
+						pad.scrollZone = inScrollZone(lx, padW)
+						pad.downAt = time.Now()
+						pad.downX, pad.downY = lx, ly
+						pad.lastMoveAt = pad.downAt
+					}
+				case ui.TouchMoved:
+					tp := pad.touches[ev.ID]
+					if tp == nil {
+						return
+					}
+					lx, ly := float64(ev.X), float64(ev.Y)
+					dx, dy := lx-tp.lastX, ly-tp.lastY
+					tp.lastX, tp.lastY = lx, ly
+					tp.x, tp.y = lx, ly
+					now := time.Now()
+					if len(pad.touches) >= 2 {
+						dist, mx, my := castTwoFingerMetrics(pad.touches)
+						mdx, mdy := mx-pad.twoFingerMidX, my-pad.twoFingerMidY
+						if math.Hypot(mdx, mdy) > 3 || math.Abs(dist-pad.twoFingerDist) > 6 {
+							pad.multiMoved = true
+						}
+						if pad.twoFingerDist > 12 && dist > 12 && math.Abs(dist-pad.twoFingerDist) > 4 {
+							scale := dist / pad.twoFingerDist
+							st.camera.pinch(scale, sw/2, sh/2, sw/2, sh/2, st.sourceAspect, sw, sh)
+							bumpCam()
+						} else if canControl() && (math.Abs(mdx) > 0.5 || math.Abs(mdy) > 0.5) {
+							a.castScroll(st.pointerX, st.pointerY, mdx, mdy)
+						}
+						pad.twoFingerDist, pad.twoFingerMidX, pad.twoFingerMidY = dist, mx, my
+						return
+					}
+					if pad.scrollZone {
+						if canControl() {
+							pad.scrollAccum += dy * 3.0
+							if math.Abs(pad.scrollAccum) >= 1.5 && now.Sub(pad.lastSendAt) >= 13*time.Millisecond {
+								a.castScroll(st.pointerX, st.pointerY, 0, pad.scrollAccum)
+								pad.scrollAccum = 0
+								pad.lastSendAt = now
+							}
+						}
+						return
+					}
+					if !pad.moved && math.Hypot(lx-pad.downX, ly-pad.downY) > 4 {
+						pad.moved = true
+						if canControl() && now.Sub(pad.downAt) >= 350*time.Millisecond {
+							pad.longDrag = true
+							a.castPointer("down", st.pointerX, st.pointerY)
+						}
+					}
+					if !canControl() {
+						st.camera.pan(dx, dy, st.sourceAspect, sw, sh)
+						bumpCam()
+						return
+					}
+					dt := max(1.0/240, min(0.06, now.Sub(pad.lastMoveAt).Seconds()))
+					pad.lastMoveAt = now
+					speed := math.Hypot(dx, dy) / dt
+					updateDetachedPointer(dx, dy, padW, sw, sh, speed)
+					if now.Sub(pad.lastSendAt) >= 13*time.Millisecond {
+						pad.lastSendAt = now
+						if pad.longDrag {
+							a.castPointer("drag", st.pointerX, st.pointerY)
+						} else {
+							a.castMove(st.pointerX, st.pointerY)
+						}
+					}
+				case ui.TouchEnded, ui.TouchCanceled:
+					wasTwo := pad.multiTouch && len(pad.touches) == 2
+					wasSingle := len(pad.touches) == 1 && !pad.multiTouch
+					tp := pad.touches[ev.ID]
+					delete(pad.touches, ev.ID)
+					if pad.multiTouch {
+						if wasTwo && !pad.multiMoved && ev.Phase == ui.TouchEnded && canControl() {
+							a.castRightClick(st.pointerX, st.pointerY)
+						}
+						if len(pad.touches) == 0 {
+							pad.multiTouch = false
+							if st.camera.zoom > 1 {
+								sendViewport(sw, sh)
+							}
+						}
+						return
+					}
+					if pad.longDrag {
+						pad.longDrag = false
+						a.castPointer("up", st.pointerX, st.pointerY)
+						return
+					}
+					if ev.Phase == ui.TouchCanceled || tp == nil || !wasSingle {
+						return
+					}
+					if pad.scrollZone {
+						if math.Abs(pad.scrollAccum) >= 0.5 && canControl() {
+							a.castScroll(st.pointerX, st.pointerY, 0, pad.scrollAccum)
+						}
+						pad.scrollAccum = 0
+						pad.scrollZone = false
+						return
+					}
+					if !pad.moved && canControl() {
+						now := time.Now()
+						isDouble := pad.pendingTap && now.Sub(pad.lastTapAt) <= 380*time.Millisecond &&
+							math.Hypot(tp.x-pad.lastTapX, tp.y-pad.lastTapY) <= 32
+						pad.pendingTap = !isDouble
+						pad.lastTapAt = now
+						pad.lastTapX, pad.lastTapY = tp.x, tp.y
+						a.castClick(st.pointerX, st.pointerY, isDouble)
+					}
+				}
+			})
+			touchArea.OnPointer(func(ev ui.PointerEvent) {
+				if time.Since(pad.lastTouchAt) < 500*time.Millisecond {
+					return
+				}
+				b := touchArea.Bounds()
+				padW := float64(b.W)
+				sw, sh := computeStageSize(true)
+				if padW <= 0 || sw <= 0 || sh <= 0 {
+					return
+				}
+				lx, ly := float64(ev.X), float64(ev.Y)
+				switch ev.Kind {
+				case ui.PointerPress:
+					if ev.Button == 1 && canControl() {
+						a.castRightClick(st.pointerX, st.pointerY)
+						return
+					}
+					pad.dragging = true
+					pad.moved = false
+					pad.scrollZone = inScrollZone(lx, padW)
+					pad.downX, pad.downY = lx, ly
+					pad.lastTapX, pad.lastTapY = lx, ly
+					pad.lastMoveAt = time.Now()
+				case ui.PointerMove:
+					if !pad.dragging {
+						return
+					}
+					dx, dy := lx-pad.lastTapX, ly-pad.lastTapY
+					pad.lastTapX, pad.lastTapY = lx, ly
+					if math.Hypot(lx-pad.downX, ly-pad.downY) > 4 {
+						pad.moved = true
+					}
+					if pad.scrollZone {
+						if canControl() {
+							a.castScroll(st.pointerX, st.pointerY, 0, dy*3.0)
+						}
+						return
+					}
+					if !canControl() {
+						st.camera.pan(dx, dy, st.sourceAspect, sw, sh)
+						bumpCam()
+						return
+					}
+					now := time.Now()
+					dt := max(1.0/240, min(0.06, now.Sub(pad.lastMoveAt).Seconds()))
+					pad.lastMoveAt = now
+					updateDetachedPointer(dx, dy, padW, sw, sh, math.Hypot(dx, dy)/dt)
+					a.castMove(st.pointerX, st.pointerY)
+				case ui.PointerRelease:
+					if !pad.dragging {
+						return
+					}
+					pad.dragging = false
+					if !pad.moved && !pad.scrollZone && canControl() {
+						a.castClick(st.pointerX, st.pointerY, ev.Clicks >= 2)
+					}
+					pad.scrollZone = false
+				case ui.PointerCancel:
+					pad.dragging = false
+					pad.scrollZone = false
+				}
+			})
+
+			// Top-right Zoom / Pan handle (offset left of the scroll zone).
+			panBtn := ui.Box().Label("cast.panHandle").Tooltip(i18n.T("Tap to zoom 2×, drag to pan", "点按 2× 缩放，拖动平移")).Style(
+				s.Position(s.Absolute), s.Top(8),
+				s.Right(func() float32 {
+					b := slab.Bounds()
+					return float32(castScrollZoneWidth(float64(b.W)) + 8)
+				}),
+				s.Width(36), s.Height(36), s.Radius(18),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(func() s.Color {
+					camRev.Get()
+					if st.camera.zoom > 1 {
+						return s.Palette.Text
+					}
+					return jui.ControlSurface(c.Theme())
+				}),
+			)
+			panBtn.Children(func() {
+				ui.Icon(jui.IconExpand).Style(s.FontSize(14), s.TextColor(func() s.Color {
+					camRev.Get()
+					if st.camera.zoom > 1 {
+						return s.Palette.Background
+					}
+					return s.Palette.Text
+				}))
+			})
+			panBtn.OnPointer(func(ev ui.PointerEvent) {
+				sw, sh := computeStageSize(true)
+				switch ev.Kind {
+				case ui.PointerPress:
+					pad.panDragging = true
+					pad.panStartX, pad.panStartY = float64(ev.Window.X), float64(ev.Window.Y)
+					pad.moved = false
+				case ui.PointerMove:
+					if !pad.panDragging {
+						return
+					}
+					dx, dy := float64(ev.Window.X)-pad.panStartX, float64(ev.Window.Y)-pad.panStartY
+					pad.panStartX, pad.panStartY = float64(ev.Window.X), float64(ev.Window.Y)
+					if math.Hypot(dx, dy) > 2 {
+						pad.moved = true
+					}
+					if st.camera.zoom > 1 {
+						st.camera.pan(-dx, -dy, st.sourceAspect, sw, sh)
+						bumpCam()
+					}
+				case ui.PointerRelease:
+					if !pad.panDragging {
+						return
+					}
+					pad.panDragging = false
+					if !pad.moved {
+						if st.camera.zoom > 1 {
+							st.camera.reset()
+						} else {
+							st.camera.zoomTo(2, st.sourceAspect, sw, sh)
+						}
+						bumpCam()
+					}
+					sendViewport(sw, sh)
+				case ui.PointerCancel:
+					pad.panDragging = false
+				}
+			})
+		})
+	}
+
+	// Window & App switcher overlay (shared between portrait and landscape).
+	renderAppPicker := func() {
+		ui.Show(appsOpen, func() {
+			ui.Column().Label("cast.appPicker").Style(
+				s.Position(s.Absolute), s.Top(12), s.Left(12), s.Right(12), s.MaxHeight(420),
+				s.Radius(14), s.Padding(12), s.Gap(8),
+				s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text(i18n.T("Switch App", "切换 App")).Style(s.Grow(1), s.FontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text))
+					a.mobileIconButton(jui.IconRefresh, "cast.apps.refresh", i18n.T("Refresh", "刷新"), nil, a.loadScreenCastApps)
+					a.mobileIconButton(jui.IconClose, "cast.apps.close", i18n.T("Close", "关闭"), nil, func() {
+						st.appsOpen = false
+						a.publishUI()
+					})
+				})
+				ui.TextInput(searchSig).Label("cast.apps.search").Placeholder(i18n.T("Search apps or windows…", "搜索 App 或窗口…")).
+					Style(s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(9),
+						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+						s.FontSize(13)).
+					OnChange(a.publishUI)
+
+				rev := a.mobileUIRev()
+				ui.Dynamic(func() {
+					rev.Get()
+					if st.appsLoading {
+						ui.Text(i18n.T("Loading…", "加载中…")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						return
+					}
+					if st.appsErr != "" {
+						ui.Text(st.appsErr).Style(s.FontSize(13), s.TextColor(s.Palette.Danger))
+						return
+					}
+					needle := strings.ToLower(strings.TrimSpace(st.appsQuery))
+					var wins []struct {
+						idx   int
+						owner string
+						title string
+					}
+					for i, w := range st.windows {
+						if needle == "" || strings.Contains(strings.ToLower(w.Owner), needle) || strings.Contains(strings.ToLower(w.Title), needle) {
+							wins = append(wins, struct {
+								idx   int
+								owner string
+								title string
+							}{i, w.Owner, w.Title})
+						}
+					}
+					var apps []int
+					for i, app := range st.installedApps {
+						if needle == "" || strings.Contains(strings.ToLower(app.Name), needle) || strings.Contains(strings.ToLower(app.BundleID), needle) {
+							apps = append(apps, i)
+						}
+					}
+					if len(wins) == 0 && len(apps) == 0 {
+						ui.Text(i18n.T("No matching windows or apps", "没有匹配的窗口或应用")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						return
+					}
+					ui.ScrollView().Style(s.Grow(1), s.MaxHeight(300)).Children(func() {
+						if len(wins) > 0 {
+							ui.Text(i18n.T("Open windows", "当前窗口")).Style(s.Padding(4, 4, 2, 4), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+							for i, item := range wins {
+								if i > 0 {
+									mobileHairline(0)
+								}
+								win := st.windows[item.idx]
+								b := ui.ButtonBase().Label("cast.window."+win.Owner).Style(
+									s.Width(s.Fill), s.Padding(9, 6), s.Radius(6),
+									s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
+								)
+								b.Children(func() {
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+										ui.Text(win.Owner).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
+										if win.Title != "" {
+											ui.Text(win.Title).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+										}
+									})
+								})
+								b.OnClick(func() { a.showWindowOnCast(win) })
+							}
+						}
+						if len(apps) > 0 {
+							ui.Text(i18n.T("Mac apps", "Mac 应用")).Style(s.Padding(10, 4, 2, 4), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+							for pos, idx := range apps {
+								if pos > 0 {
+									mobileHairline(0)
+								}
+								app := st.installedApps[idx]
+								b := ui.ButtonBase().Label("cast.app."+app.Name).Style(
+									s.Width(s.Fill), s.Padding(9, 6), s.Radius(6), s.Gap(8), s.Align(s.Center),
+									s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
+								)
+								b.Children(func() {
+									dot := s.Transparent
+									if app.Running {
+										dot = s.Palette.Success
+									}
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(dot))
+									ui.Text(app.Name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+								})
+								b.OnClick(func() { a.openAppOnCast(app) })
+							}
+						}
+					})
+				})
+			})
+		})
+	}
+
+	ui.Column().Label("mobile.screencast").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+		ui.DynamicOn(isSplitPortrait.Get, func(split bool) {
+			if split {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(180), s.Padding(4, 6, 0, 6)).Children(func() {
+						renderStage(true)
+						renderAppPicker()
+					})
+					// Middle action bar.
+					ui.Row().Style(
+						s.Width(s.Fill), s.Height(48), s.NoShrink(true),
+						s.Padding(4, 10), s.Gap(6), s.Align(s.Center),
+					).Children(func() {
+						renderAppsButton()
+						ui.ScrollView().Style(
+							s.Grow(1), s.MinWidth(0), s.Height(36),
+							s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
+							s.Gap(6), s.Align(s.Center),
+						).Children(func() {
+							renderActionControls(true)
+						})
+						renderCloseButton()
+					})
+					ui.Show(kbOpenSig, renderKeyboardStrip, renderDetachedTrackpad)
+				})
+				return
+			}
+			// iPad / landscape immersive stage.
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					renderStage(false)
+					ui.Row().Style(
+						s.Position(s.Absolute), s.Top(10), s.Left(10), s.Right(10),
+						s.Gap(8), s.Align(s.Center),
+					).Children(func() {
+						renderAppsButton()
+						ui.Spacer()
+						renderActionControls(false)
+						renderCloseButton()
+					})
+					renderAppPicker()
+				})
+				ui.Show(kbOpenSig, renderKeyboardStrip)
 			})
 		})
 	})
+}
+
+func castTwoFingerMetrics(touches map[uint64]*castTouchPoint) (dist, midX, midY float64) {
+	if len(touches) < 2 {
+		return 0, 0, 0
+	}
+	var pts [2]*castTouchPoint
+	i := 0
+	for _, tp := range touches {
+		pts[i] = tp
+		i++
+		if i == 2 {
+			break
+		}
+	}
+	dx := pts[1].x - pts[0].x
+	dy := pts[1].y - pts[0].y
+	return math.Hypot(dx, dy), (pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2
 }

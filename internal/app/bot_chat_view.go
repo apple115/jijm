@@ -313,6 +313,9 @@ func (a *App) botSystemCard(label string, fn func()) {
 func (a *App) botComposer() {
 	width := sel(a, func() float32 { return a.chatColumnWidth() })
 	margin := sel(a, func() s.Edges {
+		if a.mobileMode {
+			return s.Pad(0, 10, 4, 10)
+		}
 		m := a.chatColumnMargin(jui.ComposerBottomInset)
 		return s.Pad(m[0], m[1], m[2], m[3])
 	})
@@ -322,7 +325,13 @@ func (a *App) botComposer() {
 		}
 		return ""
 	})
-	box := ui.Column().Label("composer").Style(s.Width(width), s.NoShrink(true), s.Margin(margin))
+	boxStyle := s.Of(s.NoShrink(true), s.Margin(margin))
+	if a.mobileMode {
+		boxStyle = s.Of(boxStyle, s.Width(s.Fill))
+	} else {
+		boxStyle = s.Of(boxStyle, s.Width(width))
+	}
+	box := ui.Column().Label("composer").Style(boxStyle)
 	box.Children(func() {
 		ui.DynamicOn(chatID.Get, func(string) {
 			a.botComposerBody(box)
@@ -338,7 +347,11 @@ func (a *App) botComposerBody(box ui.Element) {
 	// The field and its round controls share one middle line: the input
 	// centres its own single line, so a control that sat on the bottom
 	// edge would hang below the text it belongs to.
-	container := ui.Row().Label("bot composer container").Style(s.Width(s.Fill), s.Padding(6), s.Radius(botComposerRadius), s.Background(s.Palette.
+	radius := botComposerRadius
+	if a.mobileMode {
+		radius = 22
+	}
+	container := ui.Row().Label("bot composer container").Style(s.Width(s.Fill), s.Padding(6), s.Radius(radius), s.Background(s.Palette.
 		Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.Gap(botComposerGap), s.Align(s.Center))
 	container.Children(func() {

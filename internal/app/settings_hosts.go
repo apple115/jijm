@@ -260,7 +260,7 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 			}
 			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true))
 			actions := ui.Row().Style(s.Gap(4), s.NoShrink(true),
-				s.Opacity(0),
+				s.Opacity(0.55),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))

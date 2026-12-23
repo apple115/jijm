@@ -178,7 +178,7 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 			if !ok {
 				continue
 			}
-			abs := ref.Path
+			abs := path
 			if !isRemoteFilesTarget(origin.Target) {
 				abs = resolvedChatFile(origin.Target.Root, ref.Path)
 			}
@@ -697,6 +697,10 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 				})
 				return
 			case !content.loaded || content.err != "":
+				if content.loaded && content.err != "" && len(f.Ops) > 0 {
+					a.agentChangeSnippets(f, content.err)
+					return
+				}
 				msg := content.err
 				if msg == "" {
 					msg = i18n.T("Could not read the file", "无法读取文件")
@@ -713,7 +717,7 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 			return
 		}
 		if !ok {
-			a.agentChangeSnippets(f)
+			a.agentChangeSnippets(f, "")
 			return
 		}
 		stt := newGitDiffState()
@@ -761,30 +765,37 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 
 // agentChangeSnippets is the honest fallback: the edits' own old/new
 // spans, when the file's before-text cannot be rebuilt exactly.
-func (a *App) agentChangeSnippets(f agentChangeFile) {
+func (a *App) agentChangeSnippets(f agentChangeFile, note string) {
+	if note == "" {
+		note = i18n.T("The file changed outside these edits, so only the edits themselves can be shown", "该文件在此之外还有改动，这里只显示编辑本身")
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(6, 12, 8, 12)).Children(func() {
-		ui.Text(i18n.T("The file changed outside these edits, so only the edits themselves can be shown", "该文件在此之外还有改动，这里只显示编辑本身")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+		ui.Text(note).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
 		for i, op := range f.Ops {
 			_ = i
 			switch op.Kind {
 			case "write":
 				ui.Text(i18n.T("Wrote the whole file", "写入了整个文件")).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
-				agentChangeSnippetText(op.NewText, s.Palette.Success)
+				a.agentChangeSnippetText(op.NewText, s.Palette.Success)
 			case "replace":
 				if op.OldText != "" {
-					agentChangeSnippetText(op.OldText, s.Palette.Danger)
+					a.agentChangeSnippetText(op.OldText, s.Palette.Danger)
 				}
 				if op.NewText != "" {
-					agentChangeSnippetText(op.NewText, s.Palette.Success)
+					a.agentChangeSnippetText(op.NewText, s.Palette.Success)
 				}
 			case "patch":
-				agentChangeSnippetText(strings.TrimSuffix(op.Patch, "\n"), s.Palette.TextMuted)
+				a.agentChangeSnippetText(strings.TrimSuffix(op.Patch, "\n"), s.Palette.TextMuted)
 			}
 		}
 	})
 }
 
-func agentChangeSnippetText(text string, color s.Color) {
+func (a *App) agentChangeSnippetText(text string, color s.Color) {
+	if a.mobileMode {
+		ui.Text(text).Selectable().Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.Padding(2, 6))
+		return
+	}
 	ui.TextArea(ui.NewSignal(text)).ReadOnly(true).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(2, 6))
 }
 

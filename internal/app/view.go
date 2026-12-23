@@ -1483,6 +1483,10 @@ func (a *App) outboxStrip() {
 // line (docs/architecture.md 10.1). Attachments, text and actions share one
 // surface; the command palette floats above it.
 func (a *App) composer() {
+	if a.mobileMode {
+		a.mobileComposer()
+		return
+	}
 	t := ui.Current().Theme()
 	box := ui.Column().Label("composer").Style(
 		s.Width(s.Fill), s.Margin(0, 0, jui.ComposerBottomInset, 0),
@@ -1536,7 +1540,7 @@ func (a *App) composer() {
 			if chat != nil {
 				id = chat.meta.ID
 			}
-			return fmt.Sprint(id, "|", btw, "|", working, "|", stopReady, "|", stopTip, "|", ready, "|", note, "|", strings.TrimSpace(a.draft) == "", "|", len(a.draftImages))
+			return fmt.Sprint(id, "|", btw, "|", working, "|", stopReady, "|", stopTip, "|", ready, "|", note, "|", strings.TrimSpace(a.draft) == "", "|", len(a.draftImages), "|", len(a.draftAttachments))
 		})
 		ui.Dynamic(func() {
 			sig.Get()
@@ -1611,10 +1615,20 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 	// the one edge both of them start on.
 	c := ui.Current()
 	draft := a.bindString(&a.draft)
-	in := ui.TextArea(draft).Lines(1, 6).
+	maxLines := 6
+	if a.mobileMode {
+		maxLines = 5
+	}
+	in := ui.TextArea(draft).Lines(1, maxLines).
 		Placeholder(func() string {
 			if chat := a.active(); chat != nil && chat.btw.open {
+				if a.mobileMode {
+					return i18n.T("Ask about the aside…", "追问当前旁白…")
+				}
 				return "Ask about the aside… Enter to ask, Esc to leave"
+			}
+			if a.mobileMode {
+				return i18n.T("Message jijm…", "给 jijm 发消息…")
 			}
 			return "Message jijm… Enter to send, Shift+Enter for a new line"
 		}).

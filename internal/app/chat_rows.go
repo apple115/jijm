@@ -1,5 +1,7 @@
 package app
 
+import "strings"
+
 // chatRow is one row of the conversation list: either a single item or a
 // turn's execution process (interleaved narration and tool calls up to the
 // turn's last tool call) shown inline. Boundary kinds
@@ -315,7 +317,7 @@ func (a *App) pruneChatRowState() {
 			break
 		}
 	}
-	if len(a.toolGroups) == 0 && len(a.fileMore) == 0 && !hasParts {
+	if len(a.toolGroups) == 0 && len(a.fileMore) == 0 && len(a.mobileUI.chatChangeOpen) == 0 && !hasParts {
 		return
 	}
 	liveFolds := chatFoldKeys(a.chat)
@@ -336,6 +338,12 @@ func (a *App) pruneChatRowState() {
 	for key := range a.fileMore {
 		if !liveAssistant[key] {
 			delete(a.fileMore, key)
+		}
+	}
+	for rowKey := range a.mobileUI.chatChangeOpen {
+		parts := strings.Split(rowKey, "\x00")
+		if len(parts) < 2 || !liveAssistant[parts[1]] {
+			delete(a.mobileUI.chatChangeOpen, rowKey)
 		}
 	}
 	for _, c := range a.chats {

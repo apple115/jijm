@@ -8,12 +8,13 @@ import (
 )
 
 type mobileSketchState struct {
-	canvas  iossketch.SketchCanvas
-	tool    string
-	width   float64
-	canUndo bool
-	canRedo bool
-	errMsg  string
+	canvas       iossketch.SketchCanvas
+	tool         string
+	width        float64
+	canUndo      bool
+	canRedo      bool
+	confirmClear bool
+	errMsg       string
 }
 
 type mobileDictationState struct {

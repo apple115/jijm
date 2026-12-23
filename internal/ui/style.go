@@ -211,6 +211,25 @@ func RaisedSurface(t *ui.Theme) s.Color {
 	return s.Hex(PaperCanvas)
 }
 
+// GroupSurface is the borderless pale fill for grouped facts, settings blocks,
+// and list cards: clearly distinct from Background in both light and dark modes
+// so borders can be reserved for standalone objects.
+func GroupSurface(t *ui.Theme) s.Color {
+	if t.Dark {
+		return t.Surface
+	}
+	return s.Hex(SandSubtle)
+}
+
+// ControlSurface is the borderless fill for segmented tracks, key caps, and
+// neutral chips resting on Surface or GroupSurface.
+func ControlSurface(t *ui.Theme) s.Color {
+	if t.Dark {
+		return t.SurfaceHover
+	}
+	return s.Hex(SandSelected)
+}
+
 // ChatGuideColor is the light neutral rule behind tool rows and worker
 // events: a border faded toward the page so it guides without competing.
 func ChatGuideColor(t *ui.Theme) s.Color {

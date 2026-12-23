@@ -317,11 +317,11 @@ func (a *App) settingsFrame() {
 	})
 }
 
-// settingsCard groups a section's rows inside a Linear-style bordered card
+// settingsCard groups a section's rows inside a borderless pale-fill block
 // separated by 0.5px hairline dividers.
 func settingsCard(build func()) {
 	t := ui.Current().Theme()
-	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(0), style.Padding(0), style.Radius(8), style.Background(t.Surface), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Overflow(style.Clip)).Children(build)
+	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(0), style.Padding(0), style.Radius(8), style.Background(jui.GroupSurface(t)), style.Overflow(style.Clip)).Children(build)
 }
 
 func (a *App) settingsSectionView(section settingsSection) {

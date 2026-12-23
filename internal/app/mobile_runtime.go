@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
 )
@@ -39,6 +40,7 @@ type phoneRouteKind int
 const (
 	phoneRouteList phoneRouteKind = iota
 	phoneRouteChat
+	phoneRouteTerminal
 	phoneRouteWorkbench
 	phoneRouteBot
 	phoneRouteCron
@@ -80,23 +82,28 @@ type mobileUIState struct {
 	ipadBotTab      int // 0=chat, 1=board, 2=goals, 3=memory
 
 	// iPhone compact stack state.
-	phoneTab       phoneTab
-	phoneStack     []phoneRoute
-	phoneSearchOn  bool
-	phoneSearch    string
-	phoneWBTab     workbenchTab
-	phoneBotTab    int // 0=chat, 1=board, 2=goals, 3=memory
-	phoneMoreOpen  bool
-	phoneArchive   bool
-	phoneHostSheet bool
+	phoneTab            phoneTab
+	phoneRouter         *ui.Router
+	phoneProjectFilter  string
+	phoneSearchOn       bool
+	phoneSearch         string
+	phoneWBTab          workbenchTab
+	phoneBotTab         int // 0=chat, 1=board, 2=goals, 3=memory
+	phoneMoreOpen       bool
+	phoneArchive        bool
+	phoneHostSheet      bool
+	phoneCollapsed      map[string]bool
+	chatChangeOpen      map[string]bool
+	confirmRemoveHostID string
 
 	// Overlays.
-	qrOpen        bool
-	qrStatus      string
-	castOpen      bool
-	castHostID    string
-	sketchOpen    bool
-	dictating     bool
+	qrOpen           bool
+	qrStatus         string
+	castOpen         bool
+	castHostID       string
+	sketchOpen       bool
+	composerOptsOpen bool
+	dictating        bool
 	dictationText string
 	dictationBase string
 	dictationErr  string
@@ -110,6 +117,7 @@ func NewMobile() *App {
 	a.mobileMode = true
 	a.mobileUI.ipadSidebarOpen = true
 	a.mobileUI.foreground.Store(true)
+	a.mobilePhoneRouter()
 	return a
 }
 
@@ -346,20 +354,38 @@ func (a *App) mobileReconnectAll() {
 
 // mobileOpenHostSelect picks a chat and opens it on the current layout.
 func (a *App) mobileOpenChat(chatID string) {
+	a.mobileUI.composerOptsOpen = false
 	a.selectChat(chatID)
 	a.mobileUI.activeMod = mobileModChat
 	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: chatID})
 	a.mobileHousekeepingPass()
 }
 
-// mobileNewChat creates a new chat bound to the primary paired host.
+// mobileNewChat creates a new chat in projectID (or a General chat when empty)
+// and navigates directly to it on both iPhone and iPad layouts.
 func (a *App) mobileNewChat(projectID string) {
+	a.mobileNewChatOnHost(projectID, "")
+}
+
+// mobileNewChatOnHost creates a new chat in projectID (or a General chat on
+// hostID when projectID is empty) without triggering desktop-only host picker
+// popovers.
+func (a *App) mobileNewChatOnHost(projectID, hostID string) {
+	a.mobileUI.composerOptsOpen = false
+	prevID := a.activeChatID
 	if projectID != "" {
-		a.newChatForProject(projectID)
+		a.newChatWithHost(projectID, "")
 	} else {
-		a.newChat()
+		if hostID == "" {
+			hostID = a.defaultChatHostID()
+		}
+		if hostID == "" {
+			hostID = a.mobilePrimaryHostID()
+		}
+		a.newChatWithHost("", hostID)
 	}
-	if a.activeChatID != "" {
+	if a.activeChatID != "" && a.activeChatID != prevID {
+		a.syncRemoteChatLink()
 		a.mobileUI.activeMod = mobileModChat
 		a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: a.activeChatID})
 	}
@@ -456,30 +482,190 @@ func (a *App) mobileOpenModule(mod mobileModule) {
 	a.publishUI()
 }
 
+func (a *App) mobilePhoneRouter() *ui.Router {
+	if a.mobileUI.phoneRouter != nil {
+		return a.mobileUI.phoneRouter
+	}
+	r := ui.NewRouter("/")
+	r.Transition = ui.PageSlide
+	r.SystemStack = false
+	r.BeforeNavigate = func(ev ui.NavigationEvent) bool {
+		if a.mobileUI.castOpen || a.mobileUI.sketchOpen || a.mobileUI.qrOpen {
+			return false
+		}
+		a.mobileUI.composerOptsOpen = false
+		to := parsePhoneRoute(ev.To)
+		if to.kind == phoneRouteChat && to.chatID != "" && to.chatID != a.activeChatID {
+			a.selectChat(to.chatID)
+		}
+		return true
+	}
+	a.mobileUI.phoneRouter = r
+	return r
+}
+
+func phoneRoutePath(route phoneRoute) string {
+	switch route.kind {
+	case phoneRouteChat:
+		if route.chatID != "" {
+			return "/chat/" + url.PathEscape(route.chatID)
+		}
+		return "/chat"
+	case phoneRouteTerminal:
+		if route.chatID != "" {
+			return "/terminal/" + url.PathEscape(route.chatID)
+		}
+		return "/terminal"
+	case phoneRouteWorkbench:
+		if route.chatID != "" {
+			return "/workbench/" + url.PathEscape(route.chatID)
+		}
+		return "/workbench"
+	case phoneRouteBot:
+		if route.projectID != "" {
+			return "/bot/" + url.PathEscape(route.projectID)
+		}
+		return "/bot"
+	case phoneRouteCron:
+		return "/cron"
+	case phoneRouteSettings:
+		return "/settings"
+	default:
+		return "/"
+	}
+}
+
+func parsePhoneRoute(loc string) phoneRoute {
+	u, err := url.Parse(loc)
+	if err != nil {
+		return phoneRoute{kind: phoneRouteList}
+	}
+	trimmed := strings.Trim(u.EscapedPath(), "/")
+	if trimmed == "" {
+		return phoneRoute{kind: phoneRouteList}
+	}
+	parts := strings.Split(trimmed, "/")
+	arg := ""
+	if len(parts) > 1 {
+		if unescaped, err := url.PathUnescape(parts[1]); err == nil {
+			arg = unescaped
+		} else {
+			arg = parts[1]
+		}
+	}
+	switch parts[0] {
+	case "chat":
+		return phoneRoute{kind: phoneRouteChat, chatID: arg}
+	case "terminal":
+		return phoneRoute{kind: phoneRouteTerminal, chatID: arg}
+	case "workbench":
+		return phoneRoute{kind: phoneRouteWorkbench, chatID: arg}
+	case "bot":
+		return phoneRoute{kind: phoneRouteBot, projectID: arg}
+	case "cron":
+		return phoneRoute{kind: phoneRouteCron}
+	case "settings":
+		return phoneRoute{kind: phoneRouteSettings}
+	default:
+		return phoneRoute{kind: phoneRouteList}
+	}
+}
+
 func (a *App) phonePush(route phoneRoute) {
-	st := &a.mobileUI
-	if len(st.phoneStack) > 0 && st.phoneStack[len(st.phoneStack)-1] == route {
-		return
-	}
+	r := a.mobilePhoneRouter()
 	if route.kind == phoneRouteList {
-		st.phoneStack = nil
+		r.Reset("/")
 		return
 	}
-	st.phoneStack = append(st.phoneStack, route)
+	r.Push(phoneRoutePath(route))
+}
+
+func (a *App) mobileTogglePhoneGroup(key string) {
+	if a.mobileUI.phoneCollapsed == nil {
+		a.mobileUI.phoneCollapsed = make(map[string]bool)
+	}
+	a.mobileUI.phoneCollapsed[key] = !a.mobileUI.phoneCollapsed[key]
+	a.publishUI()
+}
+
+func (a *App) mobileIsWide() bool {
+	return a.uiCtx != nil && a.uiCtx.Size().Get().Width >= mobileWideBreakpoint
+}
+
+func (a *App) mobileRevealFilesPanel() {
+	if !a.mobileMode {
+		return
+	}
+	if a.mobileIsWide() {
+		if a.uiCtx != nil && a.uiCtx.Size().Get().Width >= 1000 && a.mobileUI.activeMod == mobileModChat {
+			a.mobileUI.ipadShowTools = true
+		} else {
+			a.mobileUI.activeMod = mobileModFiles
+		}
+	} else {
+		a.mobileUI.phoneWBTab = wbTabFiles
+		if a.phoneTopRoute().kind != phoneRouteWorkbench {
+			a.phonePush(phoneRoute{kind: phoneRouteWorkbench, chatID: a.activeChatID})
+		}
+	}
+	a.publishUI()
+}
+
+func (a *App) mobileInlineChangeFile(origin chatFileOrigin, ref chatFileRef) (agentChangeFile, string) {
+	key := agentChangeKeyFor(origin, ref.Path)
+	for _, f := range a.agentChangeFiles() {
+		if f.key() == key || (f.Path == ref.Path && f.Origin.ChatID == origin.ChatID) {
+			return f, f.key()
+		}
+	}
+	abs := ref.Path
+	if !isRemoteFilesTarget(origin.Target) {
+		abs = resolvedChatFile(origin.Target.Root, ref.Path)
+	}
+	ops := ref.Ops
+	if len(ops) == 0 && strings.TrimSpace(ref.Patch) != "" {
+		ops = []chatFileEdit{{Kind: "patch", Patch: ref.Patch}}
+	}
+	f := agentChangeFile{
+		Path:           ref.Path,
+		Abs:            abs,
+		Origin:         origin,
+		Ops:            ops,
+		BeforeSnapshot: ref.BeforeSnapshot,
+		AfterSnapshot:  ref.AfterSnapshot,
+		BeforeText:     ref.BeforeText,
+		AfterText:      ref.AfterText,
+		HasSnapshot:    ref.BeforeSnapshot != "" && ref.AfterSnapshot != "",
+		Confidence:     ref.Confidence,
+	}
+	return f, f.key()
+}
+
+func (a *App) mobileToggleInlineChange(rowKey string, origin chatFileOrigin, ref chatFileRef) {
+	if a.mobileUI.chatChangeOpen == nil {
+		a.mobileUI.chatChangeOpen = make(map[string]bool)
+	}
+	if !a.mobileUI.chatChangeOpen[rowKey] {
+		a.mobileUI.chatChangeOpen[rowKey] = true
+		f, _ := a.mobileInlineChangeFile(origin, ref)
+		a.loadAgentChangeFile(f)
+	} else {
+		delete(a.mobileUI.chatChangeOpen, rowKey)
+	}
+	a.publishUI()
+}
+
+func (a *App) mobileSetPhoneProjectFilter(key string) {
+	a.mobileUI.phoneProjectFilter = key
+	a.publishUI()
 }
 
 func (a *App) phonePop() {
-	st := &a.mobileUI
-	if len(st.phoneStack) == 0 {
-		return
-	}
-	st.phoneStack = st.phoneStack[:len(st.phoneStack)-1]
+	a.mobileUI.composerOptsOpen = false
+	a.mobilePhoneRouter().Back()
 	a.publishUI()
 }
 
 func (a *App) phoneTopRoute() phoneRoute {
-	if len(a.mobileUI.phoneStack) == 0 {
-		return phoneRoute{kind: phoneRouteList}
-	}
-	return a.mobileUI.phoneStack[len(a.mobileUI.phoneStack)-1]
+	return parsePhoneRoute(a.mobilePhoneRouter().Location())
 }

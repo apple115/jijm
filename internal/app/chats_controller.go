@@ -998,7 +998,11 @@ func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 			hostID, name = a.localDocs.ChatHostBinding(projectID)
 		}
 		if hostID == "" || hostID == a.localDeviceID() {
-			hostID = a.localExecutionHostID()
+			if a.mobileMode {
+				hostID = a.mobilePrimaryHostID()
+			} else {
+				hostID = a.localExecutionHostID()
+			}
 		}
 		if name == "" {
 			name = a.hostDisplayName(hostID)

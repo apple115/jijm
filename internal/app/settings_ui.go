@@ -186,16 +186,14 @@ func (a *App) settingsMobile() {
 							return "mobile status " + label
 						})
 					})
-					settingsRevealActions(func() {
-						settingsIconButton(iconKey, "pair devices", "配对设备…", false, a.openMobilePairing).
-							Tooltip(func() string {
-								tick.Get()
-								if !a.mobileListening() {
-									return "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
-								}
-								return "配对设备…"
-							})
-					})
+					settingsIconButton(iconKey, "pair devices", "配对设备…", false, a.openMobilePairing).
+						Tooltip(func() string {
+							tick.Get()
+							if !a.mobileListening() {
+								return "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
+							}
+							return "配对设备…"
+						})
 					ui.Switch(mobileOn, "").Label("mobile access").
 						Tooltip(i18n.T("Allow phones to connect over LAN or Tailscale", "允许手机通过局域网或 Tailscale 连接")).OnChange(func() {
 						a.changeHostRole(mobileOn.Peek())
@@ -457,129 +455,142 @@ func (a *App) mobilePairingView() {
 			p.open = false
 			a.publishUI()
 		})
-		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(panelHeight-48), style.MinHeight(0)).Label("pairing content").Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-				size := min(float32(220), max(float32(160), panelWidth-90))
-				ui.Show(qrShown, func() {
-					ui.Row().Style(style.Width(style.Fill)).Children(func() {
-						ui.Spacer()
-						ui.Image(func() ui.ImageSource {
-							tick.Get()
-							return p.qr
-						}).Fit(ui.Contain).Style(style.Width(size), style.Height(size), style.Radius(4)).
-							Label("pairing QR code")
-						ui.Spacer()
+		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(max(float32(120), panelHeight-104)), style.MinHeight(0)).Label("pairing content").Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+				// Group 1: QR code + pairing link block.
+				ui.Column().Style(
+					style.Width(style.Fill), style.Padding(12), style.Radius(10), style.Gap(10),
+					style.Background(func() style.Color { return jui.GroupSurface(c.Theme()) }),
+				).Children(func() {
+					size := min(float32(220), max(float32(160), panelWidth-114))
+					ui.Show(qrShown, func() {
+						ui.Row().Style(style.Width(style.Fill)).Children(func() {
+							ui.Spacer()
+							ui.Image(func() ui.ImageSource {
+								tick.Get()
+								return p.qr
+							}).Fit(ui.Contain).Style(style.Width(size), style.Height(size), style.Radius(4)).
+								Label("pairing QR code")
+							ui.Spacer()
+						})
+					}, func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+							ui.Icon(iconPhone).Style(style.FontSize(36), style.TextColor(style.Palette.TextMuted))
+							ui.Text(i18n.T("Add a device to show its QR code", "新建设备后显示二维码")).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted))
+						})
 					})
-				}, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-						ui.Icon(iconPhone).Style(style.FontSize(36), style.TextColor(style.Palette.TextMuted))
-						ui.Text(i18n.T("Add a device to show its QR code", "新建设备后显示二维码")).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted))
-					})
-				})
 
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.TextInputBase(uriSig).
-						Placeholder(i18n.T("Enable mobile access first", "先启用移动端连接")).ReadOnly(true).Label("pairing link").
-						Style(style.FontSize(textSize(textCode, -1)), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.Grow(1), style.Height(26))
-					iconButton(iconClipboard, "copy pairing link", i18n.T("Copy pairing link", "复制配对链接"), false, func() {
-						if strings.TrimSpace(p.uri) == "" {
-							return
-						}
-						c.WriteClipboard(p.uri)
-						c.Toast(i18n.T("Pairing link copied", "已复制配对链接"))
-					})
-				})
-
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Icon(iconPhone).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted), style.Width(18), style.NoShrink(true))
-					in := ui.TextInput(deviceName).Placeholder(i18n.T("Device name", "设备名称"))
-					in.OnChange(func() {
-						p.deviceName = deviceName.Peek()
-					})
-					in.OnSubmit(func() {
-						p.deviceName = deviceName.Peek()
-						_ = a.newMobileDevice()
-						a.publishUI()
-					})
-					in.Label("device name").Style(style.FontSize(textSize(textInterface, 0)), style.BorderWidth(0.5), style.MinWidth(0), style.Grow(1), style.Height(26))
-					actionButton(actionPrimary, i18n.T("New device", "新建设备"), "new device",
-						i18n.T("Create pairing link and QR code", "创建配对链接与二维码"), false, func() {
-							if !a.mobileListening() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.TextInputBase(uriSig).
+							Placeholder(i18n.T("Enable mobile access first", "先启用移动端连接")).ReadOnly(true).Label("pairing link").
+							Style(style.FontSize(textSize(textCode, -1)), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.Grow(1), style.Height(26))
+						iconButton(iconClipboard, "copy pairing link", i18n.T("Copy pairing link", "复制配对链接"), false, func() {
+							if strings.TrimSpace(p.uri) == "" {
 								return
 							}
+							c.WriteClipboard(p.uri)
+							c.Toast(i18n.T("Pairing link copied", "已复制配对链接"))
+						})
+					})
+				})
+
+				// Group 2: Create device + paired device list.
+				ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Icon(iconPhone).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted), style.Width(18), style.NoShrink(true))
+						in := ui.TextInput(deviceName).Placeholder(i18n.T("Device name", "设备名称"))
+						in.OnChange(func() {
+							p.deviceName = deviceName.Peek()
+						})
+						in.OnSubmit(func() {
 							p.deviceName = deviceName.Peek()
 							_ = a.newMobileDevice()
 							a.publishUI()
-						}).Disabled(func() bool {
-						tick.Get()
-						return !a.mobileListening()
-					})
-				})
-
-				ui.Show(errShown, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Icon(iconAlert).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(18), style.NoShrink(true))
-						ui.Text(func() string { tick.Get(); return p.err }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).Tooltip(func() string { tick.Get(); return p.err })
-					})
-				})
-
-				ui.DynamicOn(devicesKey, func(key string) {
-					if len(a.mobile.Devices) == 0 {
-						return
-					}
-					dialogRule()
-					ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-						for _, device := range a.mobile.Devices {
-							d := device
-							ui.Row().Key("mobile device "+d.ID).Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-								ui.Icon(iconPhone).Style(style.FontSize(12), style.TextColor(style.Palette.
-									TextMuted), style.Width(18), style.NoShrink(true))
-								ui.Text(d.Name).Style(style.FontSize(textSize(textInterface, 0)), style.SingleLine(true), style.MinWidth(0), style.Grow(1))
-								ui.Text(mobileLastSeenLabel(d.LastSeen)).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
-									TextMuted), style.NoShrink(true))
-								iconButton(iconTrash, "remove device "+d.Name,
-									"移除 "+d.Name, false, func() {
-										_ = a.removeMobileDevice(d.ID)
-										a.publishUI()
-									})
-							})
-						}
-					})
-				})
-
-				ui.Text("手机用系统相机扫码。直连需要同一局域网或 Tailscale。").
-					Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).Tooltip("配对链接包含密钥，不要发送给他人")
-				ui.Show(resetShown, func() {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(10), style.Radius(6), style.Background(style.Palette.
-						Surface), style.BorderWidth(0.5), style.BorderColor(style.Palette.
-						Border)).Children(func() {
-						ui.Textf("移除全部 %d 台设备？", len(a.mobile.Devices)).
-							Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(style.Bold), style.Width(style.Fill))
-						destructiveFooter("cancel reset pairing", "重置", "confirm reset pairing",
-							"移除全部配对设备，旧连接立即断开",
-							"旧连接会立即断开，需要重新扫码配对", false,
-							func() {
-								p.resetOpen = false
+						})
+						in.Label("device name").Style(style.FontSize(textSize(textInterface, 0)), style.BorderWidth(0.5), style.MinWidth(0), style.Grow(1), style.Height(26))
+						actionButton(actionPrimary, i18n.T("New device", "新建设备"), "new device",
+							i18n.T("Create pairing link and QR code", "创建配对链接与二维码"), false, func() {
+								if !a.mobileListening() {
+									return
+								}
+								p.deviceName = deviceName.Peek()
+								_ = a.newMobileDevice()
 								a.publishUI()
-							}, func() {
-								a.resetMobilePairing()
-								a.publishUI()
-							})
-					})
-				}, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-						ui.Spacer()
-						b := ui.Button("重置配对").Style(style.FontSize(textSize(textInterface, 0)), style.Padding(4, 9), style.Radius(6)).
-							Label("reset pairing").Tooltip("移除全部配对设备，旧连接立即断开")
-						b.Disabled(func() bool {
+							}).Disabled(func() bool {
 							tick.Get()
-							return len(a.mobile.Devices) == 0
-						})
-						b.OnClick(func() {
-							p.resetOpen = true
-							a.publishUI()
+							return !a.mobileListening()
 						})
 					})
+
+					ui.Show(errShown, func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+							ui.Icon(iconAlert).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(18), style.NoShrink(true))
+							ui.Text(func() string { tick.Get(); return p.err }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).Tooltip(func() string { tick.Get(); return p.err })
+						})
+					})
+
+					ui.DynamicOn(devicesKey, func(key string) {
+						if len(a.mobile.Devices) == 0 {
+							return
+						}
+						dialogRule()
+						ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
+							for i, device := range a.mobile.Devices {
+								if i > 0 {
+									mobileHairline(26)
+								}
+								d := device
+								ui.Row().Key("mobile device "+d.ID).Style(style.Width(style.Fill), style.Padding(7, 0), style.Gap(8), style.Align(style.Center)).Children(func() {
+									ui.Icon(iconPhone).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Width(18), style.NoShrink(true))
+									ui.Text(d.Name).Style(style.FontSize(textSize(textInterface, 0)), style.SingleLine(true), style.MinWidth(0), style.Grow(1))
+									ui.Text(mobileLastSeenLabel(d.LastSeen)).Style(style.Font("monospace"), style.FontFeatures("tnum"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+									iconButton(iconTrash, "remove device "+d.Name,
+										"移除 "+d.Name, false, func() {
+											_ = a.removeMobileDevice(d.ID)
+											a.publishUI()
+										})
+								})
+							}
+						})
+					})
+
+					ui.Text("手机用系统相机扫码。直连需要同一局域网或 Tailscale。").
+						Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill)).Tooltip("配对链接包含密钥，不要发送给他人")
+				})
+			})
+		})
+		// Sticky footer outside ScrollView.
+		dialogRule()
+		ui.Show(resetShown, func() {
+			ui.Column().Style(
+				style.Width(style.Fill), style.Gap(8), style.Padding(10, 12), style.Radius(8),
+				style.Background(func() style.Color { return jui.GroupSurface(c.Theme()) }),
+			).Children(func() {
+				ui.Textf("移除全部 %d 台设备？", len(a.mobile.Devices)).
+					Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(style.Bold), style.Width(style.Fill))
+				destructiveFooter("cancel reset pairing", "重置", "confirm reset pairing",
+					"移除全部配对设备，旧连接立即断开",
+					"旧连接会立即断开，需要重新扫码配对", false,
+					func() {
+						p.resetOpen = false
+						a.publishUI()
+					}, func() {
+						a.resetMobilePairing()
+						a.publishUI()
+					})
+			})
+		}, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Spacer()
+				b := ui.Button("重置配对").Style(style.FontSize(textSize(textInterface, 0)), style.Padding(4, 10), style.Radius(6)).
+					Label("reset pairing").Tooltip("移除全部配对设备，旧连接立即断开")
+				b.Disabled(func() bool {
+					tick.Get()
+					return len(a.mobile.Devices) == 0
+				})
+				b.OnClick(func() {
+					p.resetOpen = true
+					a.publishUI()
 				})
 			})
 		})

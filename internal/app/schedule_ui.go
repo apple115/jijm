@@ -262,12 +262,19 @@ func (a *App) schedulePageBody() {
 
 func (a *App) schedulePageList(d *scheduleDialog) {
 	t := ui.Current().Theme()
-	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Icon(jui.IconClock).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
-		ui.Text("定时任务").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1))
-		ui.Text(strconv.Itoa(len(d.tasks))).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-	})
-	ui.Text(d.project.Name).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(d.project.Path)
+	if a.mobileMode && !a.schedulePageWide() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline), s.NoShrink(true)).Children(func() {
+			ui.Text(d.project.Name).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(d.project.Path)
+			ui.Text(strconv.Itoa(len(d.tasks))).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+		})
+	} else {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline), s.NoShrink(true)).Children(func() {
+			ui.Icon(jui.IconClock).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+			ui.Text("定时任务").Style(s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1))
+			ui.Text(strconv.Itoa(len(d.tasks))).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+		})
+		ui.Text(d.project.Name).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(d.project.Path)
+	}
 	a.scheduleList(d)
 }
 
@@ -339,9 +346,16 @@ func (a *App) scheduleList(d *scheduleDialog) {
 func (a *App) scheduleRow(d *scheduleDialog, task schedule.Task) {
 	t := ui.Current().Theme()
 	selected := d.task != nil && d.task.ID != "" && d.task.ID == task.ID
-	row := ui.Row().Key(task.ID).Style(s.Width(s.Fill), s.Padding(6, 8), s.Radius(6), s.Gap(8), s.Align(s.Center),
+	rowStyle := s.Of(
+		s.Width(s.Fill), s.Padding(8, 8), s.Gap(8), s.Align(s.Center),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
-		s.When(selected, s.Background(jui.SidebarSelectedFill(t)))).Label("schedule row " + task.Title)
+	)
+	if selected {
+		rowStyle = s.Of(rowStyle, s.Radius(6), s.Background(jui.SidebarSelectedFill(t)))
+	} else {
+		rowStyle = s.Of(rowStyle, s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border))
+	}
+	row := ui.Row().Key(task.ID).Style(rowStyle).Label("schedule row " + task.Title)
 	row.OnClick(func() {
 		d.edit(task)
 		a.publishUI()
@@ -353,13 +367,15 @@ func (a *App) scheduleRow(d *scheduleDialog, task schedule.Task) {
 		}
 		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(dot), s.NoShrink(true))
 		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(task.Title).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true))
-			next := "已停用"
-			if task.Enabled {
-				next = "下次 " + scheduleTime(task.Next, task.Zone)
-			}
-			ui.Text(task.Expression+" · "+next).
-				Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+				ui.Text(task.Title).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				next := "已停用"
+				if task.Enabled {
+					next = scheduleTime(task.Next, task.Zone)
+				}
+				ui.Text(next).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+			})
+			ui.Text(task.Expression).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
 		toggleTip := "启用"
 		if task.Enabled {
@@ -369,9 +385,11 @@ func (a *App) scheduleRow(d *scheduleDialog, task schedule.Task) {
 			task.Enabled = !task.Enabled
 			a.scheduleAction(d, "schedule.save", task)
 		})
-		jui.IconButton(jui.IconPlay, "run schedule", "立即发起", d.busy, func() {
+		playBtn := jui.IconButton(jui.IconPlay, "run schedule", "立即发起", d.busy, func() {
 			a.scheduleAction(d, "schedule.run", task)
 		})
+		// Optically shift the play triangle slightly right (~1/6 icon width).
+		playBtn.Style(s.Padding(5, 4, 5, 6))
 	})
 }
 
@@ -418,63 +436,113 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 		}
 		return out
 	})
+	wideFields := sel(a, func() bool { return ui.Current().Size().Get().Width >= 460 })
 	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			ui.TextArea(inputSig).OnChange(func() {
-				a.syncBindings()
-				a.publishUI()
-			}).Placeholder("每周一上午 9 点跑一下测试").
-				Lines(2, 3).Label("schedule natural language").
-				ReadOnly(d.busy)
-			ui.Dynamic(func() {
-				actionButton(actionNeutral, "AI 解析", "parse schedule", "", !canParse.Get(), func() {
-					a.scheduleParse(d)
+		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 12, 0), s.Gap(16)).Children(func() {
+			// Group 1: AI natural-language draft.
+			ui.Column().Style(
+				s.Width(s.Fill), s.Padding(10, 12), s.Radius(10), s.Gap(8),
+				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
+			).Children(func() {
+				ui.TextArea(inputSig).OnChange(func() {
+					a.syncBindings()
+					a.publishUI()
+				}).Placeholder("每周一上午 9 点跑一下测试").
+					Lines(2, 3).Label("schedule natural language").
+					ReadOnly(d.busy)
+				ui.Dynamic(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+						actionButton(actionNeutral, "AI 解析", "parse schedule", "", !canParse.Get(), func() {
+							a.scheduleParse(d)
+						})
+					})
 				})
 			})
-			a.scheduleInput("任务名称", &task.Title, d.busy)
-			ui.Text("Chat 首条消息")
-			ui.TextArea(messageSig).Lines(2, 4).OnChange(func() {
-				a.syncBindings()
-				a.publishUI()
-			}).Label("schedule message").ReadOnly(d.busy)
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				for _, preset := range []struct{ label, expression string }{
-					{"每 15 分钟", "*/15 * * * *"},
-					{"每天 09:00", "0 9 * * *"},
-					{"每周一 09:00", "0 9 * * 1"},
-				} {
-					preset := preset
-					actionButton(actionNeutral, preset.label, "schedule preset "+preset.label, "", d.busy, func() {
-						task.Expression = preset.expression
-						a.schedulePreview(d)
-					})
-				}
+
+			// Group 2: Task definition.
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				a.scheduleInput("任务名称", &task.Title, d.busy)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Text("Chat 首条消息")
+					ui.TextArea(messageSig).Lines(2, 4).OnChange(func() {
+						a.syncBindings()
+						a.publishUI()
+					}).Label("schedule message").ReadOnly(d.busy)
+				})
 			})
-			a.scheduleInput("Cron 表达式", &task.Expression, d.busy)
-			a.scheduleInput("时区", &task.Zone, d.busy)
-			ui.Dynamic(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					actionButton(actionNeutral, "预览时间", "preview schedule", "", previewDisabled.Peek(), func() {
-						a.schedulePreview(d)
-					})
-					if d.busy {
-						ui.Text("处理中…").Style(s.TextColor(s.Palette.TextMuted))
+
+			// Group 3: Timing & permissions.
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+					for _, preset := range []struct{ label, expression string }{
+						{"每 15 分钟", "*/15 * * * *"},
+						{"每天 09:00", "0 9 * * *"},
+						{"每周一 09:00", "0 9 * * 1"},
+					} {
+						preset := preset
+						b := ui.ButtonBase().Label("schedule preset "+preset.label).Disabled(d.busy).Style(
+							s.Height(28), s.Padding(0, 10), s.Radius(14), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
+							s.Hover(s.Background(s.Palette.SurfacePressed)),
+							s.Disabled(s.Opacity(0.45)),
+						)
+						b.Children(func() {
+							ui.Text(preset.label).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+						})
+						b.OnClick(func() {
+							task.Expression = preset.expression
+							a.schedulePreview(d)
+						})
 					}
 				})
+				ui.Show(wideFields, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							a.scheduleInput("Cron 表达式", &task.Expression, d.busy)
+						})
+						ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							a.scheduleInput("时区", &task.Zone, d.busy)
+						})
+					})
+				}, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+						a.scheduleInput("Cron 表达式", &task.Expression, d.busy)
+						a.scheduleInput("时区", &task.Zone, d.busy)
+					})
+				})
+				ui.Dynamic(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						actionButton(actionNeutral, "预览时间", "preview schedule", "", previewDisabled.Peek(), func() {
+							a.schedulePreview(d)
+						})
+						if d.busy {
+							ui.Text("处理中…").Style(s.TextColor(s.Palette.TextMuted))
+						}
+					})
+				})
+				ui.DynamicOn(timesKey.Get, func(string) {
+					if !previewOK.Peek() {
+						return
+					}
+					ui.Column().Style(
+						s.Width(s.Fill), s.Padding(8, 10), s.Radius(8), s.Gap(3),
+						s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
+					).Children(func() {
+						for _, at := range d.times {
+							ui.Text(scheduleTime(at, task.Zone)).Style(
+								s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(12), s.TextColor(s.Palette.TextMuted),
+							)
+						}
+					})
+				})
+				ui.Checkbox(a.bindBool(&task.Bypass), "为这个任务的会话跳过权限确认").Disabled(d.busy)
 			})
-			ui.DynamicOn(timesKey.Get, func(string) {
-				if !previewOK.Peek() {
-					return
-				}
-				for _, at := range d.times {
-					ui.Text(scheduleTime(at, task.Zone)).Style(s.TextColor(s.Palette.TextMuted))
-				}
-			})
-			ui.Checkbox(a.bindBool(&task.Bypass), "为这个任务的会话跳过权限确认").Disabled(d.busy)
 		})
 	})
+	jui.Hairline(s.Palette.Border, false)
 	ui.Dynamic(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 0, 0, 0), s.Gap(8), s.Align(s.Center)).Children(func() {
 			if task.ID != "" {
 				label := "删除"
 				if d.remove {

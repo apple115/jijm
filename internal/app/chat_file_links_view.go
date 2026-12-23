@@ -189,6 +189,8 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 	}
 	for i := range refs {
 		if sn := snaps[refs[i].Path]; sn != nil && sn.all && sn.has {
+			refs[i].BeforeText = sn.before
+			refs[i].AfterText = sn.after
 			refs[i].Added, refs[i].Deleted = core.LineDiffCounts(sn.before, sn.after)
 			refs[i].Counted = true
 			continue
@@ -279,6 +281,20 @@ func (a *App) assistantFileRows(item ChatItem) {
 		if len(v) == 0 {
 			return
 		}
+		if a.mobileMode {
+			ui.Column().Style(
+				s.Width(s.Fill), s.MaxWidth(jui.ChatContentWidth),
+				s.Radius(12), s.Padding(4),
+				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
+			).Children(func() {
+				if len(v) == 1 {
+					a.mobileChatChangeRow(item.ID, origin, v[0])
+					return
+				}
+				a.chatChangeList(item.ID, origin, v)
+			})
+			return
+		}
 		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(jui.ChatContentWidth)).Children(func() {
 			if len(v) == 1 {
 				a.chatChangeRow(origin, v[0])
@@ -299,11 +315,14 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 	if open {
 		tip = "点击收起"
 	}
-	openSig := a.bindBool(&open)
+	openSig := ui.NewSignal(open)
 	parts := ui.CollapsibleBase(openSig)
-	trigger := parts.Trigger.Key(key).
-		Style(s.Width(s.Fill), s.Gap(6), s.Padding(3, 6), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
-		Label(key).Tooltip(tip)
+	trigger := parts.Trigger.Key(key).Label(key).Tooltip(tip)
+	if a.mobileMode {
+		trigger.Style(s.Width(s.Fill), s.MinHeight(36), s.Gap(6), s.Padding(6, 10), s.Radius(8), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	} else {
+		trigger.Style(s.Width(s.Fill), s.Gap(6), s.Padding(3, 6), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	}
 	trigger.Children(func() {
 		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
 			s.Rotate(func() float32 { return chatDisclosureAngle(openSig.Get()) })).Label("chat changes disclosure")
@@ -311,10 +330,17 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 			TextMuted), s.SingleLine(true), s.NoShrink(true))
 		ui.Spacer()
 		if added, deleted, ok := chatChangeTotals(refs); ok {
-			ui.Textf("+%d", added).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
-				Success), s.SingleLine(true), s.NoShrink(true))
-			ui.Textf("−%d", deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
-				Danger), s.SingleLine(true), s.NoShrink(true))
+			if a.mobileMode {
+				ui.Textf("+%d", added).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+					Success), s.SingleLine(true), s.NoShrink(true))
+				ui.Textf("−%d", deleted).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+					Danger), s.SingleLine(true), s.NoShrink(true))
+			} else {
+				ui.Textf("+%d", added).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+					Success), s.SingleLine(true), s.NoShrink(true))
+				ui.Textf("−%d", deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+					Danger), s.SingleLine(true), s.NoShrink(true))
+			}
 		}
 	})
 	trigger.OnChange(func() {
@@ -322,10 +348,113 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 		a.publishUI()
 	})
 	parts.Panel(func(panel ui.Element) {
+		if a.mobileMode {
+			panel.Style(s.Width(s.Fill), s.Gap(2), s.Padding(2, 0, 0, 0))
+			for _, ref := range refs {
+				mobileHairline(10)
+				a.mobileChatChangeRow(id, origin, ref)
+			}
+			return
+		}
 		panel.Style(s.Width(s.Fill), s.Gap(1), s.Padding(2, 0, 0, 0))
 		for _, ref := range refs {
 			a.chatChangeRow(origin, ref)
 		}
+	})
+}
+
+type mobileInlineChangeSnap struct {
+	open     bool
+	whole    bool
+	agentKey string
+	sig      string
+	content  agentChangeContent
+	file     agentChangeFile
+}
+
+func sameMobileInlineChangeSnap(x, y mobileInlineChangeSnap) bool {
+	if x.open != y.open || x.whole != y.whole || x.agentKey != y.agentKey || x.sig != y.sig {
+		return false
+	}
+	if !x.open {
+		return true
+	}
+	return x.content == y.content && sameAgentChangeFiles([]agentChangeFile{x.file}, []agentChangeFile{y.file})
+}
+
+func (a *App) mobileChatChangeRow(itemID string, origin chatFileOrigin, ref chatFileRef) {
+	rowKey := origin.ChatID + "\x00" + itemID + "\x00" + ref.Path
+	snap := selFunc(a, func() mobileInlineChangeSnap {
+		open := a.mobileUI.chatChangeOpen[rowKey]
+		if !open {
+			return mobileInlineChangeSnap{}
+		}
+		f, agentKey := a.mobileInlineChangeFile(origin, ref)
+		st := &a.agentChanges
+		st.ensure()
+		return mobileInlineChangeSnap{
+			open:     true,
+			whole:    st.whole[agentKey],
+			agentKey: agentKey,
+			sig:      agentChangeFileSig(f),
+			content:  st.files[agentKey],
+			file:     f,
+		}
+	}, sameMobileInlineChangeSnap)
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+		dir, name := splitChatChangePath(ref.Path)
+		row := ui.ButtonBase().Label("chat file " + ref.Path).
+			Style(s.Width(s.Fill), s.MinHeight(40), s.Padding(6, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		row.Children(func() {
+			ui.Icon(jui.IconDown).Style(
+				s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
+				s.Rotate(func() float32 { return chatDisclosureAngle(snap.Get().open) }),
+			)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				ui.Text(name).Style(s.Font("monospace"), s.FontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+				if dir != "" {
+					ui.Text(strings.TrimSuffix(dir, "/")).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				}
+			})
+			switch {
+			case ref.Truncated:
+				ui.Text("差异过大").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+			case ref.Counted:
+				if ref.Added > 0 {
+					ui.Textf("+%d", ref.Added).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(12), s.TextColor(s.Palette.Success), s.SingleLine(true), s.NoShrink(true))
+				}
+				if ref.Deleted > 0 {
+					ui.Textf("−%d", ref.Deleted).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(12), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.NoShrink(true))
+				}
+			}
+		})
+		row.OnClick(func() {
+			a.mobileToggleInlineChange(rowKey, origin, ref)
+		})
+		row.ContextMenu(func(m *ui.Menu) { a.chatFileContextMenu(m, origin, ref) })
+
+		ui.Dynamic(func() {
+			st := snap.Get()
+			if !st.open {
+				return
+			}
+			ui.Column().Style(
+				s.Width(s.Fill), s.Radius(8), s.Background(s.Palette.Background),
+				s.Padding(2, 0, 6, 0), s.Overflow(s.Clip),
+			).Children(func() {
+				if ref.Truncated && len(st.file.Ops) == 0 && !st.file.HasSnapshot {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text("本次改动过大，差异未保留").Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+						a.mobilePillButton("打开文件", "agent change open file "+ref.Path, false, func() {
+							a.openChatFile(origin, ref, nil)
+						})
+					})
+					return
+				}
+				a.agentChangeBody(st.file, st.agentKey)
+			})
+		})
 	})
 }
 

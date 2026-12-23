@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -21,26 +22,28 @@ const (
 	castError       castPhase = "error"
 )
 
-type mobileCastApp struct {
-	WindowID uint32
-	AppName  string
-	Title    string
-	BundleID string
-}
-
 type mobileCastState struct {
-	phase        castPhase
-	hostID       string
-	errMsg       string
-	canControl   bool
-	canType      bool
-	pipActive    bool
-	pipSupported bool
-	appsOpen     bool
-	appsLoading  bool
-	appsErr      string
-	apps         []mobileCastApp
-	keyInput     string
+	phase           castPhase
+	hostID          string
+	errMsg          string
+	canControl      bool
+	canType         bool
+	locked          bool
+	keyboardOpen    bool
+	selectedAppName string
+	sourceAspect    float64
+	pointerX        float64
+	pointerY        float64
+	camera          castCamera
+	pipActive       bool
+	pipSupported    bool
+	appsOpen        bool
+	appsLoading     bool
+	appsErr         string
+	appsQuery       string
+	windows         []screencast.Window
+	installedApps   []screencast.App
+	keyInput        string
 
 	client *remote.ScreenCastClient
 	view   ioscast.CastView
@@ -126,6 +129,7 @@ func (a *App) stopScreenCastSession() {
 	st.phase = castIdle
 	st.pipActive = false
 	st.appsOpen = false
+	st.keyboardOpen = false
 }
 
 func (a *App) startScreenCastSession(hostID string) {
@@ -135,6 +139,13 @@ func (a *App) startScreenCastSession(hostID string) {
 	st.phase = castConnecting
 	st.errMsg = ""
 	st.frames = 0
+	st.locked = false
+	st.keyboardOpen = false
+	st.selectedAppName = ""
+	st.sourceAspect = 1.6
+	st.pointerX = 0.5
+	st.pointerY = 0.5
+	st.camera = newCastCamera()
 	gen := st.gen
 
 	if a.remoteHosts == nil {
@@ -158,30 +169,26 @@ func (a *App) startScreenCastSession(hostID string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	st.cancel = cancel
 
-	width, height := 390, 844
+	totalW, totalH := 390.0, 844.0
 	if a.win != nil {
 		w, h := a.win.Size()
 		if w > 0 && h > 0 {
-			width, height = w, h
+			totalW, totalH = float64(w), float64(h)
 		}
 	}
-	if width < 320 {
-		width = 320
-	} else if width > 2048 {
-		width = 2048
+	isPad := totalW >= float64(mobileWideBreakpoint)
+	stageW, stageH := totalW, totalH
+	if !isPad && totalH > totalW {
+		stageW = max(1, totalW-12)
+		stageH = max(180, totalH-castPortraitBottomReserve(totalH)-56)
 	}
-	if height < 320 {
-		height = 320
-	} else if height > 2048 {
-		height = 2048
+	spec := castAdaptiveVirtualSpec(stageW, stageH, isPad)
+	if spec.Width > 0 && spec.Height > 0 {
+		st.sourceAspect = float64(spec.Width) / float64(spec.Height)
 	}
 	req := remote.ScreenCastHello{
-		Virtual: &screencast.VirtualDisplaySpec{
-			Width:  width,
-			Height: height,
-			Scale:  2,
-		},
-		Codec: "h264",
+		Virtual: &spec,
+		Codec:   "h264",
 	}
 
 	go func() {
@@ -244,8 +251,17 @@ func (a *App) startScreenCastSession(hostID string) {
 						return
 					}
 					st.frames++
-					if st.phase != castPlaying {
+					wasPlaying := st.phase == castPlaying
+					aspectChanged := false
+					if !wasPlaying {
 						st.phase = castPlaying
+					}
+					if frame.Header.Width > 0 && frame.Header.Height > 0 {
+						nextAspect := float64(frame.Header.Width) / float64(frame.Header.Height)
+						if st.sourceAspect <= 0 || nextAspect > st.sourceAspect+0.01 || nextAspect < st.sourceAspect-0.01 {
+							st.sourceAspect = nextAspect
+							aspectChanged = true
+						}
 					}
 					if frame.Header.CanControl != nil {
 						st.canControl = *frame.Header.CanControl
@@ -263,6 +279,9 @@ func (a *App) startScreenCastSession(hostID string) {
 							frame.Header.Keyframe,
 							frame.Data,
 						)
+					}
+					if !wasPlaying || aspectChanged {
+						a.publishUI()
 					}
 				})
 			}
@@ -285,53 +304,74 @@ func (a *App) loadScreenCastApps() {
 		hostID = a.mobilePrimaryHostID()
 	}
 	link := a.remoteChatLinkForHost(hostID)
+	st.appsOpen = true
 	if link == nil {
+		st.appsLoading = false
 		st.appsErr = "主机未连接"
 		a.publishUI()
 		return
 	}
-	st.appsOpen = true
 	st.appsLoading = true
 	st.appsErr = ""
 	a.publishUI()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		var list []struct {
-			WindowID uint32 `json:"window_id"`
-			AppName  string `json:"app_name"`
-			Title    string `json:"title"`
-			BundleID string `json:"bundle_id"`
+
+		var windows []screencast.Window
+		winErr := link.Call(ctx, "screen_cast.windows", nil, &windows)
+		var installed []screencast.App
+		if winErr == nil {
+			// Sequential call so the host's castSourceQuery CAS does not collide.
+			_ = link.Call(ctx, "screen_cast.apps", nil, &installed)
 		}
-		err := link.Call(ctx, "screen_cast.windows", nil, &list)
+		sort.Slice(windows, func(i, j int) bool {
+			lo, ro := strings.ToLower(windows[i].Owner), strings.ToLower(windows[j].Owner)
+			if lo != ro {
+				return lo < ro
+			}
+			return strings.ToLower(windows[i].Title) < strings.ToLower(windows[j].Title)
+		})
+		sort.Slice(installed, func(i, j int) bool {
+			if installed[i].Running != installed[j].Running {
+				return installed[i].Running
+			}
+			return strings.ToLower(installed[i].Name) < strings.ToLower(installed[j].Name)
+		})
+
 		a.submit(func() {
 			st.appsLoading = false
-			if err != nil {
-				st.appsErr = err.Error()
+			if winErr != nil {
+				st.appsErr = winErr.Error()
+				st.windows = nil
+				st.installedApps = nil
 				a.publishUI()
 				return
 			}
-			apps := make([]mobileCastApp, 0, len(list))
-			for _, w := range list {
-				apps = append(apps, mobileCastApp{
-					WindowID: w.WindowID,
-					AppName:  w.AppName,
-					Title:    w.Title,
-					BundleID: w.BundleID,
-				})
-			}
-			st.apps = apps
+			st.windows = windows
+			st.installedApps = installed
 			a.publishUI()
 		})
 	}()
 }
 
-func (a *App) showWindowOnCast(windowID uint32) {
+func (a *App) showWindowOnCast(win screencast.Window) {
+	a.castClient.selectedAppName = win.Owner
+	a.castClient.appsOpen = false
 	a.sendScreenCastInput(screencast.Input{
 		Action:   "show_window",
-		WindowID: windowID,
+		WindowID: win.ID,
 	})
+	a.publishUI()
+}
+
+func (a *App) openAppOnCast(app screencast.App) {
+	a.castClient.selectedAppName = app.Name
 	a.castClient.appsOpen = false
+	a.sendScreenCastInput(screencast.Input{
+		Action:   "open_app",
+		BundleID: app.BundleID,
+	})
 	a.publishUI()
 }
 
@@ -345,16 +385,32 @@ func clamp01(v float64) float64 {
 	return v
 }
 
-func (a *App) castTap(x, y float64, double bool) {
+func (a *App) castClick(x, y float64, double bool) {
 	action := "click"
 	if double {
-		action = "double"
+		action = "click2"
 	}
 	a.sendScreenCastInput(screencast.Input{
 		Action: action,
 		X:      clamp01(x),
 		Y:      clamp01(y),
 	})
+}
+
+func (a *App) castMove(x, y float64) {
+	a.sendScreenCastInput(screencast.Input{
+		Action: "move",
+		X:      clamp01(x),
+		Y:      clamp01(y),
+	})
+}
+
+func (a *App) castRelease() {
+	a.sendScreenCastInput(screencast.Input{Action: "release"})
+}
+
+func (a *App) castTap(x, y float64, double bool) {
+	a.castClick(x, y, double)
 }
 
 func (a *App) castRightClick(x, y float64) {
@@ -394,12 +450,24 @@ func (a *App) castScroll(x, y, dx, dy float64) {
 }
 
 func (a *App) castSendKey(key string) {
+	a.castSendKeyMods(key, 0)
+}
+
+func (a *App) castSendKeyMods(key string, mods uint8) {
 	if key == "" {
 		return
 	}
 	a.sendScreenCastInput(screencast.Input{
-		Action: "key",
-		Key:    key,
+		Action:    "key",
+		Key:       key,
+		Modifiers: mods,
+	})
+}
+
+func (a *App) castSendViewport(vp screencast.Viewport) {
+	a.sendScreenCastInput(screencast.Input{
+		Action:   "viewport",
+		Viewport: &vp,
 	})
 }
 

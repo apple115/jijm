@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -133,7 +134,7 @@ func (a *App) mobileIPadSidebar() {
 		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12, 6, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
 			pill := ui.ButtonBase().Label("pad.hostPill").Style(
 				s.Grow(1), s.MinWidth(0), s.Height(34), s.Padding(0, 10), s.Radius(8), s.Gap(7), s.Align(s.Center),
-				s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+				s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 			)
 			pill.Children(func() {
 				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
@@ -156,9 +157,7 @@ func (a *App) mobileIPadSidebar() {
 				}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			})
 			pill.OnClick(func() { a.mobileOpenModule(mobileModSettings) })
-			a.mobileIconButton(jui.IconPlus, "pad.newChat", i18n.T("New chat", "新建对话"), nil, func() {
-				a.mobileNewChat("")
-			})
+			a.mobileNewChatButton("pad.newChat")
 		})
 
 		// Filter box.
@@ -170,58 +169,80 @@ func (a *App) mobileIPadSidebar() {
 				OnChange(a.publishUI)
 		})
 
-		// Module strip.
-		mods := []struct {
-			mod   mobileModule
-			label string
-			text  string
-			icon  *ui.SVG
-		}{
-			{mobileModChat, "pad.mod.chat", i18n.T("Chat", "对话"), jui.IconChat},
-			{mobileModBot, "pad.mod.bot", "Bot", jui.IconBot},
-			{mobileModGit, "pad.mod.git", i18n.T("Git", "变更"), jui.IconGit},
-			{mobileModFiles, "pad.mod.files", i18n.T("Files", "文件"), jui.IconFolder},
-			{mobileModTerminal, "pad.mod.terminal", i18n.T("Term", "终端"), jui.IconTerminal},
-			{mobileModCron, "pad.mod.cron", i18n.T("Cron", "定时"), jui.IconClock},
-			{mobileModScreenCast, "pad.mod.screencast", i18n.T("Cast", "投屏"), jui.IconMonitor},
-			{mobileModSketch, "pad.mod.sketch", i18n.T("Sketch", "画板"), jui.IconPencil},
-			{mobileModSettings, "pad.mod.settings", i18n.T("Set", "设置"), jui.IconGear},
+		// Module bar: 4 primary tabs + More menu.
+		primaryMods := []mobileChoice{
+			{"chat", i18n.T("Chat", "对话")},
+			{"bot", "Bot"},
+			{"git", i18n.T("Git", "变更")},
+			{"terminal", i18n.T("Term", "终端")},
+		}
+		modFromKey := func(k string) mobileModule {
+			switch k {
+			case "bot":
+				return mobileModBot
+			case "git":
+				return mobileModGit
+			case "terminal":
+				return mobileModTerminal
+			default:
+				return mobileModChat
+			}
+		}
+		keyFromMod := func(mod mobileModule) string {
+			switch mod {
+			case mobileModBot:
+				return "bot"
+			case mobileModGit:
+				return "git"
+			case mobileModTerminal:
+				return "terminal"
+			case mobileModChat:
+				return "chat"
+			default:
+				return ""
+			}
+		}
+		moreActive := func() bool {
+			return keyFromMod(activeMod.Get()) == ""
 		}
 		ui.Row().Label("pad.moduleBar").Style(
-			s.Width(s.Fill), s.Padding(0, 10, 8, 10), s.Gap(4), s.Wrap(true),
-			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
+			s.Width(s.Fill), s.Padding(0, 10, 8, 10), s.Gap(6), s.Align(s.Center),
 		).Children(func() {
-			for _, m := range mods {
-				entry := m
-				b := ui.ButtonBase().Label(entry.label).Style(
-					s.Height(28), s.Padding(0, 8), s.Radius(7), s.Gap(4), s.Align(s.Center),
-					s.Background(func() s.Color {
-						if activeMod.Get() == entry.mod {
-							return s.Palette.Text
-						}
-						return s.Palette.Background
-					}),
-					s.BorderWidth(0.5),
-					s.BorderColor(func() s.Color {
-						if activeMod.Get() == entry.mod {
-							return s.Transparent
-						}
-						return s.Palette.Border
-					}),
-				)
-				fg := func() s.Color {
-					if activeMod.Get() == entry.mod {
+			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				mobileSegmentedTrack("pad.mod", primaryMods, func() string {
+					return keyFromMod(activeMod.Get())
+				}, func(k string) {
+					a.mobileOpenModule(modFromKey(k))
+				})
+			})
+			more := ui.ButtonBase().Label("pad.mod.more").Tooltip(i18n.T("More modules", "更多功能")).Style(
+				s.Width(36), s.Height(36), s.Radius(10), s.NoShrink(true),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(func() s.Color {
+					if moreActive() {
+						return s.Palette.Text
+					}
+					return jui.ControlSurface(ui.Current().Theme())
+				}),
+			).PopoverMenuButton(func(m *ui.Menu) {
+				m.Style(jui.MenuStyle())
+				m.Item(i18n.T("Files", "文件")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() { a.mobileOpenModule(mobileModFiles) })
+				m.Item(i18n.T("Schedules", "定时任务")).Icon(jui.MenuIcon(jui.IconClock)).OnClick(func() { a.mobileOpenModule(mobileModCron) })
+				m.Item(i18n.T("Screen Cast", "投屏")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() { a.mobileOpenModule(mobileModScreenCast) })
+				m.Item(i18n.T("Sketch", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() { a.mobileOpenModule(mobileModSketch) })
+				m.Separator()
+				m.Item(i18n.T("Settings", "设置")).Icon(jui.MenuIcon(jui.IconGear)).OnClick(func() { a.mobileOpenModule(mobileModSettings) })
+			}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+			more.Children(func() {
+				ui.Icon(jui.IconMore).Style(s.FontSize(15), s.TextColor(func() s.Color {
+					if moreActive() {
 						return s.Palette.Background
 					}
 					return s.Palette.Text
-				}
-				b.Children(func() {
-					ui.Icon(entry.icon).Style(s.FontSize(12), s.TextColor(fg), s.NoShrink(true))
-					ui.Text(entry.text).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
-				})
-				b.OnClick(func() { a.mobileOpenModule(entry.mod) })
-			}
+				}))
+			})
 		})
+		mobileHairline(0)
 
 		// Grouped chats and bots list.
 		rev := a.mobileUIRev()
@@ -328,11 +349,10 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 		s.Width(s.Fill), s.MinHeight(36), s.Padding(6, 8), s.Radius(8), s.Gap(7), s.Align(s.Center),
 		s.Background(func() s.Color {
 			if selected {
-				return s.Palette.Background
+				return jui.SidebarSelectedFill(ui.Current().Theme())
 			}
 			return s.Transparent
 		}),
-		s.When(selected, s.Of(s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Menu(func(m *ui.Menu) {
 		m.Item(i18n.T("Rename", "重命名")).OnClick(func() {
@@ -374,6 +394,7 @@ func (a *App) mobileIPadStageBody() {
 			a.chatTools()
 		case mobileModTerminal:
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+				a.mobileTerminalTabBar(false)
 				ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(a.chatTerminalDockBody)
 				a.mobileTerminalAccessoryBar()
 			})
@@ -410,83 +431,66 @@ func (a *App) mobileBotBody(tabPtr *int) {
 					})
 					return
 				}
-				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
+				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
 					for _, e := range entries {
 						entry := e
 						row := ui.ButtonBase().Label("bot.pick."+entry.name).Style(
-							s.Width(s.Fill), s.Padding(12, 14), s.Radius(10), s.Gap(10), s.Align(s.Center),
-							s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+							s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.Align(s.Center),
+							s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 						)
 						row.Children(func() {
 							ui.Icon(jui.IconBot).Style(s.FontSize(18), s.TextColor(s.Palette.Text), s.NoShrink(true))
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								ui.Text(entry.name).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
-								ui.Text(entry.project.Name).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								ui.Text(entry.name).Style(s.FontSize(14.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+								ui.Text(entry.project.Name).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 							})
-							ui.Icon(jui.IconChevronRight).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 						})
 						row.OnClick(func() {
 							a.openBot(entry.project.ID, entry.bot.Key())
 							a.publishUI()
 						})
+						mobileHairline(44)
 					}
 				})
 				return
 			}
 
 			// Sub-tab bar.
-			tabs := []string{
-				i18n.T("Chat", "对话"),
-				i18n.T("Board", "看板"),
-				i18n.T("Goals", "目标"),
-				i18n.T("Memory", "记忆"),
+			choices := []mobileChoice{
+				{"0", i18n.T("Chat", "对话")},
+				{"1", i18n.T("Board", "看板")},
+				{"2", i18n.T("Goals", "目标")},
+				{"3", i18n.T("Memory", "记忆")},
 			}
 			ui.Row().Style(
-				s.Width(s.Fill), s.Height(40), s.NoShrink(true),
-				s.Padding(4, 12), s.Gap(6), s.Align(s.Center),
-				s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
+				s.Width(s.Fill), s.NoShrink(true),
+				s.Padding(6, 12), s.Align(s.Center),
 			).Children(func() {
-				for idx, title := range tabs {
-					i := idx
-					b := ui.ButtonBase().Label(fmt.Sprintf("bot.tab.%d", i)).Style(
-						s.Height(28), s.Padding(0, 12), s.Radius(7), s.Align(s.Center), s.Justify(s.Center),
-						s.Background(func() s.Color {
-							if tab.Get() == i {
-								return s.Palette.Text
-							}
-							return s.Palette.Surface
-						}),
-					)
-					fg := func() s.Color {
-						if tab.Get() == i {
-							return s.Palette.Background
-						}
-						return s.Palette.Text
+				mobileSegmentedTrack("bot.tab", choices, func() string {
+					return strconv.Itoa(tab.Get())
+				}, func(val string) {
+					i, err := strconv.Atoi(val)
+					if err != nil {
+						return
 					}
-					b.Children(func() {
-						ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(fg))
-					})
-					b.OnClick(func() {
-						*tabPtr = i
-						if i == 2 {
-							a.openBotGoals(botChat.meta.ProjectID, botChat.meta.BotID)
-						} else if i == 3 {
-							a.openBotMemory(botChat.meta.ProjectID, botChat.meta.BotID)
-						}
-						a.publishUI()
-					})
-				}
+					*tabPtr = i
+					if i == 2 {
+						a.ensureBotGoalsLoaded(botChat.meta.ProjectID, botChat.meta.BotID)
+					} else if i == 3 {
+						a.openBotMemory(botChat.meta.ProjectID, botChat.meta.BotID)
+					}
+					a.publishUI()
+				})
 			})
+			mobileHairline(0)
 
 			switch tab.Get() {
 			case 1:
 				a.workbenchBotBoard(botChat)
 			case 2:
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(24)).Children(func() {
-					ui.Text(i18n.T("Manage goals for this bot", "管理此 Bot 的目标")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
-					a.mobilePillButton(i18n.T("Open Goals", "打开目标"), "bot.openGoals", true, func() {
-						a.openBotGoals(botChat.meta.ProjectID, botChat.meta.BotID)
-					})
+				a.ensureBotGoalsLoaded(botChat.meta.ProjectID, botChat.meta.BotID)
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12)).Children(func() {
+					a.botGoalsBody(botChat.meta.ProjectID, botChat.meta.BotID, 0, false)
 				})
 			case 3:
 				a.botMemorySubview()

@@ -25,6 +25,8 @@ const config = {
   ios: {
     identifier: "dev.jijm.mobile",
     minimumSystemVersion: "18.0",
+    ...(process.env.JIJM_IOS_DISTRIBUTION ? { distribution: process.env.JIJM_IOS_DISTRIBUTION } : {}),
+    ...(process.env.JIJM_IOS_BUILD_NUMBER ? { buildNumber: process.env.JIJM_IOS_BUILD_NUMBER } : {}),
     multipleWindows: true,
     backgroundModes: ["audio"],
     infoPlist: {
