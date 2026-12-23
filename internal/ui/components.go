@@ -80,6 +80,10 @@ func HoverIcon(ic *ui.SVG, size float32, hovered *ui.Signal[bool]) ui.Element {
 func IconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	hovered := ui.NewSignal(false)
 	b := ui.ButtonBase().Style(
+		s.MinWidth(HitTargetDesktop),
+		s.MinHeight(HitTargetDesktop),
+		s.Align(s.Center),
+		s.Justify(s.Center),
 		s.Padding(Space4),
 		s.Radius(RadiusSM),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
@@ -230,4 +234,19 @@ func TextField(value *ui.Signal[string], placeholder string, mono bool) *ui.Text
 	}
 	field.Style(attrs...)
 	return field
+}
+
+// ListRowStyle is the shared face of a scanned-list row (sidebar bots,
+// rail entries): dense height, small radius, icon-title gap. Selected
+// and hover fills are the caller's, via sidebarActiveRow-style overlays.
+func ListRowStyle(height float32) s.Attr {
+	return s.Of(
+		s.Height(height),
+		s.NoShrink(true),
+		s.Radius(RadiusSM),
+		s.Padding(0, Space8),
+		s.Gap(Space8),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+	)
 }

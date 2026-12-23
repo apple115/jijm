@@ -45,8 +45,7 @@ func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
 // The values are the sidebar's own, so the pages inside the surface keep
 // their warmer paper palette.
 const (
-	sidebarRowRadius = float32(7)
-	sidebarInkMuted  = "#6B6F76"
+	sidebarInkMuted = "#6B6F76"
 )
 
 func sidebarRowInk(t *ui.Theme, active bool) s.Color {

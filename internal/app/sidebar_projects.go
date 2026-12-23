@@ -13,7 +13,7 @@ import (
 	jui "jijm/internal/ui"
 )
 
-const sidebarRowHeight float32 = 28
+const sidebarRowHeight = jui.RowHeightDense
 
 type sidebarProjectGroup struct {
 	project Project

@@ -129,7 +129,7 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr, hl *slidingL
 		return indicator{status, ink, false}
 	})
 	instr := botCapRunes(strings.Join(strings.Fields(bot.Instructions), " "), 36)
-	rowStyle := s.Of(layout, s.Height(sidebarRowHeight), s.NoShrink(true), s.Radius(sidebarRowRadius), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.Start))
+	rowStyle := s.Of(layout, jui.ListRowStyle(sidebarRowHeight))
 	if hl == nil {
 		rowStyle = s.Of(rowStyle, s.When(active, sidebarActiveRow(t)),
 			s.When(func() bool { return !active.Get() }, s.Hover(s.Background(t.Text.Alpha(.09)))))
@@ -1033,7 +1033,7 @@ func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int,
 	c := ui.Current()
 	t := c.Theme()
 	ink := sidebarRowInk(t, active)
-	b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.Radius(sidebarRowRadius), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center),
+	b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), jui.ListRowStyle(sidebarRowHeight),
 		s.When(active, sidebarActiveRow(t)),
 		s.When(!active, s.Hover(s.Background(sidebarHoverFill(t)))),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
