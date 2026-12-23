@@ -250,3 +250,67 @@ func ListRowStyle(height float32) s.Attr {
 		s.Justify(s.Start),
 	)
 }
+
+// SearchFieldOptions configures SearchField. Background is resolved by
+// the caller from its theme (palette and archive search sit on
+// different faces); everything else is structural.
+type SearchFieldOptions struct {
+	Placeholder string
+	Label       string
+	Height      float32
+	IconSize    float32
+	FontSize    float32
+	PaddingH    float32
+	Background  s.Color
+	AutoFocus   bool
+	Trailing    func()
+	OnChange    func()
+	OnTextKey   func(in *ui.TextInputElement, k ui.TextKey) bool
+}
+
+// SearchField is the bordered search row: leading search glyph, a
+// borderless input, and an optional trailing slot (hint keycap, clear
+// action). The focus ring travels to the row's border.
+func SearchField(value *ui.Signal[string], o SearchFieldOptions) ui.Element {
+	if o.Height == 0 {
+		o.Height = ControlHeightLarge
+	}
+	if o.IconSize == 0 {
+		o.IconSize = 14
+	}
+	if o.FontSize == 0 {
+		o.FontSize = 13
+	}
+	if o.PaddingH == 0 {
+		o.PaddingH = Space8
+	}
+	row := ui.Row().Style(
+		s.Width(s.Fill), s.Height(o.Height), s.Padding(0, o.PaddingH), s.Gap(Space8), s.Align(s.Center),
+		s.Radius(RadiusSM), s.Background(o.Background),
+		s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+		s.FocusWithin(s.BorderColor(s.Palette.Focus)),
+	)
+	if o.Label != "" {
+		row.Label(o.Label + " row")
+	}
+	row.Children(func() {
+		ui.Icon(IconSearch).Style(s.FontSize(o.IconSize), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		in := ui.TextInputBase(value)
+		in.Placeholder(o.Placeholder).Label(o.Label).
+			Style(s.Grow(1), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(SpaceTight, 0), s.FontSize(o.FontSize))
+		if o.AutoFocus {
+			in.AutoFocus()
+		}
+		if o.OnChange != nil {
+			in.OnChange(o.OnChange)
+		}
+		if o.OnTextKey != nil {
+			cb := o.OnTextKey
+			in.OnTextKey(func(k ui.TextKey) bool { return cb(in, k) })
+		}
+		if o.Trailing != nil {
+			o.Trailing()
+		}
+	})
+	return row
+}

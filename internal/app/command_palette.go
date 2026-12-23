@@ -271,20 +271,26 @@ func (a *App) commandPaletteView() {
 			}
 
 			// Search row
-			ui.Row().Style(
-				s.Width(s.Fill), s.Height(36), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
-				s.Radius(jui.RadiusSM), s.Background(s.Palette.Background),
-				s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-				s.FocusWithin(s.BorderColor(s.Palette.Focus)),
-			).Children(func() {
-				ui.Icon(jui.IconSearch).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-				in := ui.TextInput(a.bindString(&a.commandPalette.query))
-				in.OnChange(func() {
+			jui.SearchField(a.bindString(&a.commandPalette.query), jui.SearchFieldOptions{
+				Placeholder: i18n.T("Type a command or jump to a chat, project…", "输入指令，或搜索对话、项目快速跳转…"),
+				Label:       "command palette input",
+				Height:      36,
+				IconSize:    14,
+				FontSize:    textSize(textInterface, 1),
+				PaddingH:    jui.Space12,
+				Background:  s.Palette.Background,
+				AutoFocus:   true,
+				Trailing: func() {
+					if !a.mobileMode {
+						ui.Text("esc").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					}
+				},
+				OnChange: func() {
 					a.commandPalette.selected = 0
 					a.syncBindings()
 					a.publishUI()
-				})
-				in.OnTextKey(func(k ui.TextKey) bool {
+				},
+				OnTextKey: func(in *ui.TextInputElement, k ui.TextKey) bool {
 					if in.Composing() {
 						return false
 					}
@@ -313,14 +319,8 @@ func (a *App) commandPaletteView() {
 						return true
 					}
 					return false
-				})
-				in.Placeholder(i18n.T("Type a command or jump to a chat, project…", "输入指令，或搜索对话、项目快速跳转…")).
-					Label("command palette input").
-					AutoFocus().
-					Style(s.Grow(1), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(jui.SpaceTight, 0), s.FontSize(textSize(textInterface, 1)))
-				ui.Text("esc").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+				},
 			})
-
 			// Results list
 			if len(items) == 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space24, jui.Space12), s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {

@@ -285,27 +285,32 @@ func (a *App) archiveSearchField() {
 	c := ui.Current()
 	t := c.Theme()
 	hasQuery := sel(a, func() bool { return a.archive.query != "" })
-	row := ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Gap(jui.Space8), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-		Border), s.FocusWithin(s.BorderColor(s.Palette.Focus)), s.Align(s.Center)).Label("archive search row")
-	row.Children(func() {
-		ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		ui.TextInput(a.bindString(&a.archive.query)).
-			OnChange(func() {
-				a.syncBindings()
-				a.publishUI()
-			}).Placeholder("搜索归档的对话").Label("archive search").Style(s.Grow(1), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(jui.SpaceTight, 0), s.FontSize(textSize(textInterface, 0)))
-		ui.Show(hasQuery, func() {
-			clear := ui.ButtonBase().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("clear archive search").
-				Tooltip("清空搜索").Children(func() {
-				ui.Text("清空").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+	jui.SearchField(a.bindString(&a.archive.query), jui.SearchFieldOptions{
+		Placeholder: "搜索归档的对话",
+		Label:       "archive search",
+		Height:      30,
+		IconSize:    12,
+		FontSize:    textSize(textInterface, 0),
+		Background:  jui.RaisedSurface(t),
+		OnChange: func() {
+			a.syncBindings()
+			a.publishUI()
+		},
+		Trailing: func() {
+			ui.Show(hasQuery, func() {
+				clear := ui.ButtonBase().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("clear archive search").
+					Tooltip("清空搜索").Children(func() {
+					ui.Text("清空").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+				})
+				clear.OnClick(func() {
+					a.archive.query = ""
+					a.syncBindings()
+					a.publishUI()
+				})
 			})
-			clear.OnClick(func() {
-				a.archive.query = ""
-				a.syncBindings()
-				a.publishUI()
-			})
-		})
+		},
 	})
+
 }
 
 func archiveGroupHeader(groupKey string, name *ui.Memo[string], count *ui.Memo[int], tr s.Attr) {
