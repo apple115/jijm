@@ -82,12 +82,12 @@ func sidebarBackdrop(t *ui.Theme) s.Color {
 	return s.Hex("#EFEEE9")
 }
 
+// sidebarActiveRow is the flat selected fill of an in-flow sidebar row:
+// a hairline border separates it from the dock, never a shadow, whose
+// spill lands on the next row (rows sit 2px apart) and reads as stacked
+// cards. Floating surfaces keep their shadows; list rows stay flat.
 func sidebarActiveRow(t *ui.Theme) s.Attr {
-	shadow := s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: s.RGBA(0, 0, 0, 0.06)}
-	if t.Dark {
-		shadow.Color = s.RGBA(0, 0, 0, 0.35)
-	}
-	return s.Of(s.Background(sidebarActiveFill(t)), s.Shadow(shadow))
+	return s.Of(s.Background(sidebarActiveFill(t)), s.BorderWidth(0.5), s.BorderColor(t.Border))
 }
 
 func pickerAppearance(base *ui.Theme) *ui.Theme {
