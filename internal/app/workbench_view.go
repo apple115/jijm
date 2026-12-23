@@ -480,7 +480,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 				{Color: end, At: .7},
 				{Color: end, At: 1},
 			}}
-			reveal := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
+			reveal := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(a.mobileMode, s.Opacity(1)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 			ui.Box().Label("chat row scrim "+chat.meta.ID).Style(
 				s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0), s.Width(96), s.Radius(0, jui.RadiusSM, jui.RadiusSM, 0),

@@ -460,7 +460,7 @@ func (a *App) gitBranchDeleteAction(sel *ui.SelectParts[string], b model.Branch,
 	if checkedOut {
 		tip = "该分支已在 worktree 中检出"
 	}
-	actions := ui.Row().Style(s.Align(s.Center), s.Gap(jui.SpaceTight), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy, s.Opacity(1)),
+	actions := ui.Row().Style(s.Align(s.Center), s.Gap(jui.SpaceTight), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy || a.mobileMode, s.Opacity(1)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})).Tooltip(tip)
 	actions.Children(func() {
 		gitRowAction(jui.IconTrash, "delete branch "+b.Name, tip, busy || checkedOut, func() {
@@ -620,7 +620,7 @@ func (a *App) gitSyncControl() {
 // The main and the current worktree never offer it: neither can be removed
 // while the panel lives in one of them.
 func (a *App) gitWorktreeRemoveAction(sel *ui.SelectParts[string], w model.Worktree, item ui.Element, busy bool) {
-	actions := ui.Row().Style(s.Align(s.Center), s.Gap(jui.SpaceTight), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy, s.Opacity(1)),
+	actions := ui.Row().Style(s.Align(s.Center), s.Gap(jui.SpaceTight), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy || a.mobileMode, s.Opacity(1)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})).Tooltip("移除 worktree")
 	actions.Children(func() {
 		gitRowAction(jui.IconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
@@ -757,7 +757,7 @@ func (a *App) gitChangeRow(e model.Entry) {
 			// against a local path or a local repository.
 			return
 		}
-		actions := ui.Row().Style(s.Align(s.Center), s.Gap(jui.SpaceTight), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy, s.Opacity(1)),
+		actions := ui.Row().Style(s.Align(s.Center), s.Gap(jui.SpaceTight), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(func() bool { return busy.Get() || a.mobileMode }, s.Opacity(1)),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 		actions.Children(func() {
 			if gitEntryStaged(e) {
