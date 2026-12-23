@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -44,9 +45,15 @@ type castPadState struct {
 	twoFingerMidY float64
 	twoFingerAt   time.Time
 	lastSendAt    time.Time
-	panStartX     float64
-	panStartY     float64
-	panDragging   bool
+	// pinchSeen/lastPinchC* track the previous OnPinch for the detached
+	// trackpad, whose two-finger scroll is the pinch center's movement.
+	pinchSeen           bool
+	lastPinchCX         float64
+	lastPinchCY         float64
+	lastPinchViewportAt time.Time
+	panStartX           float64
+	panStartY           float64
+	panDragging         bool
 }
 
 func newCastPadState() *castPadState {
@@ -99,6 +106,13 @@ func (a *App) mobileScreenCastBody() {
 
 	pad := newCastPadState()
 	stagePad := newCastPadState()
+
+	// Pinch delivery differs by backend: iOS/Android and macOS send a
+	// two-finger pinch only as PointerZoom (ui.OnPinch) and never as raw
+	// per-finger Touch events, so the hand-rolled OnTouch pinch below is
+	// dead there. Windows/Linux/web send both, so keep the OnTouch pinch
+	// there and take OnPinch only where touches never arrive.
+	useOnPinch := runtime.GOOS == "ios" || runtime.GOOS == "android" || runtime.GOOS == "darwin"
 
 	computeStageSize := func(split bool) (float64, float64) {
 		sz := c.Size().Get()
@@ -232,7 +246,7 @@ func (a *App) mobileScreenCastBody() {
 					tp.x, tp.y = float64(ev.X), float64(ev.Y)
 					if len(stagePad.touches) >= 2 {
 						dist, mx, my := castTwoFingerMetrics(stagePad.touches)
-						if stagePad.twoFingerDist > 8 && dist > 8 {
+						if !useOnPinch && stagePad.twoFingerDist > 8 && dist > 8 {
 							scale := dist / stagePad.twoFingerDist
 							st.camera.pinch(scale, stagePad.twoFingerMidX, stagePad.twoFingerMidY, mx, my, st.sourceAspect, sw, sh)
 							bumpCam()
@@ -283,6 +297,24 @@ func (a *App) mobileScreenCastBody() {
 					}
 				}
 			})
+			overlay.OnPinch(func(pinch ui.Pinch) {
+				if !useOnPinch {
+					return
+				}
+				b := overlay.Bounds()
+				sw, sh := float64(b.W), float64(b.H)
+				if sw <= 0 || sh <= 0 {
+					return
+				}
+				stagePad.multiTouch = true
+				stagePad.moved = true
+				st.camera.pinch(float64(pinch.Scale), float64(pinch.X), float64(pinch.Y), float64(pinch.X), float64(pinch.Y), st.sourceAspect, sw, sh)
+				bumpCam()
+				if now := time.Now(); now.Sub(stagePad.lastPinchViewportAt) >= 250*time.Millisecond {
+					stagePad.lastPinchViewportAt = now
+					sendViewport(sw, sh)
+				}
+			})
 			overlay.OnPointer(func(ev ui.PointerEvent) {
 				if time.Since(stagePad.lastTouchAt) < 500*time.Millisecond {
 					return
@@ -304,10 +336,11 @@ func (a *App) mobileScreenCastBody() {
 					}
 					stagePad.dragging = true
 					stagePad.moved = false
+					stagePad.multiTouch = false
 					stagePad.downX, stagePad.downY = lx, ly
 					stagePad.lastX, stagePad.lastY = lx, ly
 				case ui.PointerMove:
-					if !stagePad.dragging {
+					if !stagePad.dragging || stagePad.multiTouch {
 						return
 					}
 					dx, dy := lx-stagePad.lastX, ly-stagePad.lastY
@@ -329,6 +362,11 @@ func (a *App) mobileScreenCastBody() {
 						return
 					}
 					stagePad.dragging = false
+					if stagePad.multiTouch {
+						stagePad.multiTouch = false
+						sendViewport(sw, sh)
+						return
+					}
 					if !split && canControl() && !stagePad.moved {
 						nx, ny := directPoint(lx, ly)
 						st.pointerX, st.pointerY = nx, ny
@@ -641,11 +679,11 @@ func (a *App) mobileScreenCastBody() {
 						if math.Hypot(mdx, mdy) > 3 || math.Abs(dist-pad.twoFingerDist) > 6 {
 							pad.multiMoved = true
 						}
-						if pad.twoFingerDist > 12 && dist > 12 && math.Abs(dist-pad.twoFingerDist) > 4 {
+						if !useOnPinch && pad.twoFingerDist > 12 && dist > 12 && math.Abs(dist-pad.twoFingerDist) > 4 {
 							scale := dist / pad.twoFingerDist
 							st.camera.pinch(scale, sw/2, sh/2, sw/2, sh/2, st.sourceAspect, sw, sh)
 							bumpCam()
-						} else if canControl() && (math.Abs(mdx) > 0.5 || math.Abs(mdy) > 0.5) {
+						} else if !useOnPinch && canControl() && (math.Abs(mdx) > 0.5 || math.Abs(mdy) > 0.5) {
 							a.castScroll(st.pointerX, st.pointerY, mdx, mdy)
 						}
 						pad.twoFingerDist, pad.twoFingerMidX, pad.twoFingerMidY = dist, mx, my
@@ -730,6 +768,35 @@ func (a *App) mobileScreenCastBody() {
 					}
 				}
 			})
+			touchArea.OnPinch(func(pinch ui.Pinch) {
+				if !useOnPinch {
+					return
+				}
+				sw, sh := computeStageSize(true)
+				if sw <= 0 || sh <= 0 {
+					return
+				}
+				pad.multiTouch = true
+				pad.multiMoved = true
+				cx, cy := float64(pinch.X), float64(pinch.Y)
+				scale := float64(pinch.Scale)
+				centerMoved := pad.pinchSeen && math.Hypot(cx-pad.lastPinchCX, cy-pad.lastPinchCY) > 1
+				if centerMoved && math.Abs(math.Log(max(scale, 1e-6))) < 0.02 {
+					// Two fingers travelling together: scroll the Mac.
+					if canControl() {
+						a.castScroll(st.pointerX, st.pointerY, cx-pad.lastPinchCX, cy-pad.lastPinchCY)
+					}
+				} else if scale > 0 {
+					st.camera.pinch(scale, sw/2, sh/2, sw/2, sh/2, st.sourceAspect, sw, sh)
+					bumpCam()
+				}
+				pad.pinchSeen = true
+				pad.lastPinchCX, pad.lastPinchCY = cx, cy
+				if now := time.Now(); now.Sub(pad.lastPinchViewportAt) >= 250*time.Millisecond {
+					pad.lastPinchViewportAt = now
+					sendViewport(sw, sh)
+				}
+			})
 			touchArea.OnPointer(func(ev ui.PointerEvent) {
 				if time.Since(pad.lastTouchAt) < 500*time.Millisecond {
 					return
@@ -749,12 +816,14 @@ func (a *App) mobileScreenCastBody() {
 					}
 					pad.dragging = true
 					pad.moved = false
+					pad.multiTouch = false
+					pad.pinchSeen = false
 					pad.scrollZone = inScrollZone(lx, padW)
 					pad.downX, pad.downY = lx, ly
 					pad.lastTapX, pad.lastTapY = lx, ly
 					pad.lastMoveAt = time.Now()
 				case ui.PointerMove:
-					if !pad.dragging {
+					if !pad.dragging || pad.multiTouch {
 						return
 					}
 					dx, dy := lx-pad.lastTapX, ly-pad.lastTapY
@@ -783,6 +852,13 @@ func (a *App) mobileScreenCastBody() {
 						return
 					}
 					pad.dragging = false
+					if pad.multiTouch {
+						pad.multiTouch = false
+						if st.camera.zoom > 1 {
+							sendViewport(sw, sh)
+						}
+						return
+					}
 					if !pad.moved && !pad.scrollZone && canControl() {
 						a.castClick(st.pointerX, st.pointerY, ev.Clicks >= 2)
 					}

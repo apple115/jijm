@@ -678,8 +678,24 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 			t.Fatalf("expected keyboard control %q when cast keyboard is open", want)
 		}
 	}
+	// A two-finger pinch on the cast stage zooms in. iOS/Android and
+	// macOS deliver pinch only as OnPinch, never as raw Touch events.
+	stageRect, ok := tt.Find("cast.stageOverlay")
+	if !ok {
+		t.Fatal("expected cast stage overlay")
+	}
+	tt.Pinch(ui.Point{X: stageRect.X + stageRect.W/2, Y: stageRect.Y + stageRect.H/4}, 2)
+	tt.Frame()
+	if a.castClient.camera.zoom <= 1 {
+		t.Fatalf("expected pinch to zoom the cast stage, zoom=%v", a.castClient.camera.zoom)
+	}
+	if _, ok := tt.Find("cast.resetZoom"); !ok {
+		t.Fatal("expected 1x reset-zoom chip after pinch")
+	}
+
 	a.mobileUI.castOpen = false
 	a.castClient.keyboardOpen = false
+	a.castClient.camera = newCastCamera()
 	a.publishUI()
 
 	// Verify castCamera zoom/viewport & pointer acceleration helpers.
