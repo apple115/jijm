@@ -24,7 +24,7 @@ func TestWorkerConfirmUsesSharedDangerActions(t *testing.T) {
 	if err := tt.Click("more worker actions"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("结束 worker…"); err != nil {
+	if err := tt.Click("Stop worker…"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -50,7 +50,7 @@ func TestWorkerConfirmUsesSharedDangerActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt2.Frame()
-	if r, ok := tt2.Find("移除 worker…"); ok {
+	if r, ok := tt2.Find("Remove worker…"); ok {
 		tt2.ClickAt(ui.Point{X: r.X + 10, Y: r.Y + r.H/2})
 	} else {
 		t.Fatalf("no remove worker item: %q", tt2.Texts())

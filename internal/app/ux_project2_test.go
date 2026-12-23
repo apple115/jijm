@@ -203,12 +203,12 @@ func TestUxProject2PathPickerInvalidPathIsInline(t *testing.T) {
 	a := New("")
 	a.newWorker.Cwd = "relative/path"
 	a.openPathPicker(pathPickerNewWorkerCwd, "")
-	if !strings.Contains(a.pathPicker.err, "绝对路径") {
+	if !strings.Contains(a.pathPicker.err, "not absolute") {
 		t.Fatalf("open error = %q", a.pathPicker.err)
 	}
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if !tt.HasText(`路径 "relative/path" 不是绝对路径`) {
+	if !tt.HasText(`Path "relative/path" is not absolute`) {
 		t.Fatalf("inline path error missing: %q", tt.Texts())
 	}
 	if info, ok := tt.AccessNamed("choose path"); !ok || !info.Disabled {

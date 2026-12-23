@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
 // runAgeLabel draws the run card's relative age, with the absolute time in
@@ -88,11 +90,11 @@ func (a *App) runActionRow(r Run) {
 		reason := ""
 		switch {
 		case !ops:
-			reason = "hc 未连接"
+			reason = i18n.T("hc not connected", "hc 未连接")
 		case busy:
-			reason = "上一个操作还在进行"
+			reason = i18n.T("Previous action still in progress", "上一个操作还在进行")
 		case !live:
-			reason = "worker 不在运行"
+			reason = i18n.T("Worker not running", "worker 不在运行")
 		}
 
 		refreshScreen := func() {
@@ -102,13 +104,13 @@ func (a *App) runActionRow(r Run) {
 		}
 
 		ui.Row().Style(s.Gap(jui.Space4), s.Padding(jui.SpaceTight, 0, 0, 0)).Children(func() {
-			runActionButton(jui.IconRefresh, "refresh worker screen", "读取屏幕", reason, !ops, refreshScreen)
+			runActionButton(jui.IconRefresh, "refresh worker screen", i18n.T("Read screen", "读取屏幕"), reason, !ops, refreshScreen)
 			// The same glyph opens and puts the composer away, so a second click
 			// never throws away what is being typed.
 			sendOpen := v.send
-			sendTip := "发送消息"
+			sendTip := i18n.T("Send message", "发送消息")
 			if sendOpen {
-				sendTip = "收起输入框"
+				sendTip = i18n.T("Collapse composer", "收起输入框")
 			}
 			runActionButton(jui.IconSend, "send worker message", sendTip, reason, !live || busy,
 				func() {
@@ -119,14 +121,14 @@ func (a *App) runActionRow(r Run) {
 					}
 					a.publishUI()
 				})
-			runActionButton(jui.IconStop, "interrupt worker", "中断 worker 当前任务", reason, !live || busy,
+			runActionButton(jui.IconStop, "interrupt worker", i18n.T("Interrupt current worker task", "中断 worker 当前任务"), reason, !live || busy,
 				func() {
 					a.interruptRun(r)
 					a.publishUI()
 				})
 
 			more := ui.ButtonBase().Style(s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).
-				Label("more worker actions").Tooltip("更多操作")
+				Label("more worker actions").Tooltip(i18n.T("More actions", "更多操作"))
 			more.Children(func() {
 				ui.Text("…").Style(s.FontSize(textSize(textInterface, 2)), s.TextColor(s.Palette.TextMuted))
 			})
@@ -137,32 +139,32 @@ func (a *App) runActionRow(r Run) {
 					live = cur.State == "live" && ops
 					busy = a.workerBusy(r.ID)
 				}
-				m.Item("读取屏幕").Disabled(!ops).OnClick(refreshScreen)
-				m.Item("打开终端").Disabled(!ops).OnClick(func() {
+				m.Item(i18n.T("Read screen", "读取屏幕")).Disabled(!ops).OnClick(refreshScreen)
+				m.Item(i18n.T("Open terminal", "打开终端")).Disabled(!ops).OnClick(func() {
 					a.openRunTerminal(r)
 					a.publishUI()
 				})
-				m.Item("发送 Enter").Disabled(!live || busy).OnClick(func() {
+				m.Item(i18n.T("Send Enter", "发送 Enter")).Disabled(!live || busy).OnClick(func() {
 					a.pressRunKeys(r, "enter")
 					a.publishUI()
 				})
-				m.Item("发送 Esc").Disabled(!live || busy).OnClick(func() {
+				m.Item(i18n.T("Send Esc", "发送 Esc")).Disabled(!live || busy).OnClick(func() {
 					a.pressRunKeys(r, "esc")
 					a.publishUI()
 				})
 				m.Separator()
-				m.Item("结束 worker…").Disabled(!live || busy).OnClick(func() {
+				m.Item(i18n.T("Stop worker…", "结束 worker…")).Disabled(!live || busy).OnClick(func() {
 					a.requestRunKill(r)
 					a.publishUI()
 				})
 				// A native menu cannot show a tooltip, so the label says why
 				// remove is unavailable before the item is chosen.
-				rmLabel := "移除 worker…"
+				rmLabel := i18n.T("Remove worker…", "移除 worker…")
 				switch {
 				case live:
-					rmLabel = "移除 worker（先结束）"
+					rmLabel = i18n.T("Remove worker (stop it first)", "移除 worker（先结束）")
 				case !ops:
-					rmLabel = "移除 worker（hc 未连接）"
+					rmLabel = i18n.T("Remove worker (hc not connected)", "移除 worker（hc 未连接）")
 				}
 				m.Item(rmLabel).Disabled(live || !ops || busy).OnClick(func() {
 					a.requestRunRm(r)
@@ -172,7 +174,7 @@ func (a *App) runActionRow(r Run) {
 
 			if !live {
 				ui.Spacer()
-				runActionButton(jui.IconTrash, "close worker record", "关闭并移除终端记录", reason, !ops || busy,
+				runActionButton(jui.IconTrash, "close worker record", i18n.T("Close and remove terminal record", "关闭并移除终端记录"), reason, !ops || busy,
 					func() {
 						a.requestRunRm(r)
 						a.publishUI()

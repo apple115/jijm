@@ -514,8 +514,8 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 			t.Errorf("tooltip %q missing for %q: %q", want, label, tt.Texts())
 		}
 	}
-	tip("send worker message", "发送消息")
-	tip("more worker actions", "更多操作")
+	tip("send worker message", "Send message")
+	tip("more worker actions", "More actions")
 }
 
 // TestReconcileRunsDropsStaleSnapshot covers the control's run-list

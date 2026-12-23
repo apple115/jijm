@@ -11,6 +11,8 @@ import (
 
 	"jijm/internal/host"
 	"jijm/internal/remote"
+
+	"jijm/internal/i18n"
 )
 
 // Path fields the picker can write back. The picker never edits a field
@@ -157,7 +159,7 @@ func pickerStartPath(ctx context.Context, exec execCaller, on, value string) (st
 	value = strings.TrimSpace(value)
 	if value != "" {
 		if !filepath.IsAbs(value) {
-			return "", fmt.Errorf("路径 %q 不是绝对路径", value)
+			return "", fmt.Errorf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
 		}
 		return filepath.Clean(value), nil
 	}
@@ -410,7 +412,7 @@ func (a *App) openPathPicker(field, on string) {
 	a.seedRecents(on)
 	if value != "" && !filepath.IsAbs(value) {
 		p.loading = false
-		p.err = fmt.Sprintf("路径 %q 不是绝对路径", value)
+		p.err = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
 		return
 	}
 	if value != "" {
@@ -420,7 +422,7 @@ func (a *App) openPathPicker(field, on string) {
 	client := a.hc
 	if client == nil {
 		p.loading = false
-		p.err = "hc 未连接"
+		p.err = i18n.T("hc not connected", "hc 未连接")
 		return
 	}
 
@@ -478,7 +480,7 @@ func (a *App) openHostPathPicker(field, hostID string) {
 	value := strings.TrimSpace(a.pathPickerValue(field))
 	if value != "" && !filepath.IsAbs(value) {
 		p.loading = false
-		p.err = fmt.Sprintf("路径 %q 不是绝对路径", value)
+		p.err = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
 		return
 	}
 	if value != "" {
@@ -507,7 +509,7 @@ func (a *App) loadHostPathPicker(value string) {
 		p.loading = false
 		p.err = a.projectHostActionReason(p.hostID)
 		if p.err == "" {
-			p.err = "host 离线"
+			p.err = i18n.T("Host offline", "host 离线")
 		}
 		return
 	}
@@ -530,7 +532,7 @@ func (a *App) openLocalFilePicker(value string) {
 	a.seedRecents("")
 	p.path = localPickerStart(value)
 	if value != "" && !filepath.IsAbs(value) {
-		p.fieldErr = fmt.Sprintf("路径 %q 不是绝对路径", value)
+		p.fieldErr = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
 	} else if value != "" {
 		p.picked = filepath.Clean(value)
 	}
@@ -549,7 +551,7 @@ func (a *App) openLocalDirPicker(value string) {
 	a.seedRecents("")
 	p.path = localDirPickerStart(value)
 	if value != "" && !filepath.IsAbs(value) {
-		p.fieldErr = fmt.Sprintf("路径 %q 不是绝对路径", value)
+		p.fieldErr = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
 	}
 	seq, dir := p.seq, p.path
 	go func() {
@@ -627,7 +629,7 @@ func (a *App) loadPathPicker() {
 	path := strings.TrimSpace(p.path)
 	if path == "" || !filepath.IsAbs(path) {
 		p.loading = false
-		p.err = fmt.Sprintf("路径 %q 不是绝对路径", path)
+		p.err = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), path)
 		return
 	}
 	if p.mode == pathPickerModeFile || p.mode == pathPickerModeLocalDir {
@@ -644,7 +646,7 @@ func (a *App) loadPathPicker() {
 	client := a.hc
 	if client == nil {
 		p.loading = false
-		p.err = "hc 未连接"
+		p.err = i18n.T("hc not connected", "hc 未连接")
 		return
 	}
 
@@ -707,22 +709,22 @@ func (a *App) pathPickerConfirmReason() string {
 	p := &a.pathPicker
 	switch {
 	case p.loading:
-		return "正在读取目录"
+		return i18n.T("Reading directory", "正在读取目录")
 	case p.fieldErr != "":
-		return "先修正所选的路径"
+		return i18n.T("Fix the selected path first", "先修正所选的路径")
 	case p.err != "":
 		if p.hostID != "" {
 			if reason := a.projectHostActionReason(p.hostID); reason != "" {
 				return reason
 			}
 		}
-		return "路径不可用，先重试读取"
+		return i18n.T("Path unavailable; retry reading first", "路径不可用，先重试读取")
 	case p.mode == pathPickerModeFile && p.picked == "":
-		return "选择一个文件后可确认"
+		return i18n.T("Select a file to confirm", "选择一个文件后可确认")
 	case p.path == "":
-		return "路径不能为空"
+		return i18n.T("Path cannot be empty", "路径不能为空")
 	case !filepath.IsAbs(p.path):
-		return "路径必须是绝对路径"
+		return i18n.T("Path must be absolute", "路径必须是绝对路径")
 	}
 	return ""
 }
@@ -747,7 +749,7 @@ func (a *App) confirmPathPicker() {
 			return
 		}
 		if !a.applyPath(target, chosen) {
-			p.fieldErr = "路径不可用"
+			p.fieldErr = i18n.T("Path unavailable", "路径不可用")
 			return
 		}
 		p.fieldErr = ""
