@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
 // One chip for one list: what this chat will do on its own, what it plans, and
@@ -123,7 +125,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 		s.Padding(jui.Space4, jui.Space12),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
-	).Tooltip("查看这个对话正在跑和待办的事").OnClick(func() {
+	).Tooltip(i18n.T("See what this chat is running and what is pending", "查看这个对话正在跑和待办的事")).OnClick(func() {
 		chat.agentStatus.expanded = true
 		a.publishUI()
 	}).Children(func() {
@@ -133,7 +135,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 			agentStatusTag(agentStatusRunningLabel(st, counts.running), s.Palette.Warning, s.Palette.SurfaceHover)
 		}
 		if counts.loops > 0 {
-			agentStatusTag(fmt.Sprintf("循环 %d", counts.loops), s.Palette.Success, s.Palette.SurfaceHover)
+			agentStatusTag(fmt.Sprintf(i18n.T("Loop %d", "循环 %d"), counts.loops), s.Palette.Success, s.Palette.SurfaceHover)
 		}
 		if counts.todos > 0 {
 			agentStatusTag(fmt.Sprintf("Todo %d/%d", counts.todosDone, counts.todos), s.Palette.Accent, s.Palette.SurfaceHover)
@@ -181,7 +183,7 @@ func agentStatusPreview(st chatAgentStatus) string {
 }
 
 // agentStatusRunningLabel names what is running. A background subagent is not
-// a command the person started and forgot; saying "子 Agent" is what explains
+// a command the person started and forgot; saying i18n.T("Sub-agent", "子 Agent") is what explains
 // why the parent turn ended while work is still going on.
 func agentStatusRunningLabel(st chatAgentStatus, running int) string {
 	subagents := 0
@@ -191,9 +193,9 @@ func agentStatusRunningLabel(st chatAgentStatus, running int) string {
 		}
 	}
 	if subagents == running {
-		return fmt.Sprintf("子 Agent 运行 %d", running)
+		return fmt.Sprintf(i18n.T("Sub-agent run %d", "子 Agent 运行 %d"), running)
 	}
-	return fmt.Sprintf("运行 %d", running)
+	return fmt.Sprintf(i18n.T("Run %d", "运行 %d"), running)
 }
 
 // agentActivityPreview is the chip's one-line answer to "what is running".
@@ -202,7 +204,7 @@ func agentStatusRunningLabel(st chatAgentStatus, running int) string {
 func agentActivityPreview(act chatAgentActivity) string {
 	title := strings.TrimSpace(act.Title)
 	detail := strings.TrimSpace(act.Detail)
-	if detail != "" && (title == "" || strings.EqualFold(title, "subagent") || title == "子 Agent") {
+	if detail != "" && (title == "" || strings.EqualFold(title, "subagent") || title == i18n.T("Sub-agent", "子 Agent")) {
 		return detail
 	}
 	if title != "" {
@@ -233,7 +235,7 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 			s.BorderColor(s.Palette.Border),
 			s.BorderWidth(0, 0, 1, 0),
 		).Children(func() {
-			ui.Text("Agent 活动").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
+			ui.Text(i18n.T("Agent activity", "Agent 活动")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			if snap.engine != "" {
 				agentStatusTag(snap.engine, s.Palette.TextMuted, s.Palette.SurfaceHover)
 			}
@@ -251,7 +253,7 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 				chat.agentStatus.expanded = false
 				a.publishUI()
 			}).Children(func() {
-				ui.Text("收起").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Text(i18n.T("Collapse", "收起")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			})
 		})
 
@@ -284,7 +286,7 @@ func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy 
 			agentStatusTag(statusLabel, statusFg, statusBg)
 			agentStatusTag(agentActivityKindLabel(act), s.Palette.TextMuted, s.Palette.SurfaceHover)
 			if act.Recurring {
-				agentStatusTag("循环", s.Palette.Success, s.Palette.SurfaceHover)
+				agentStatusTag(i18n.T("Loop", "循环"), s.Palette.Success, s.Palette.SurfaceHover)
 			}
 			if act.Source == chatActivitySourceHost {
 				agentStatusTag("hc", s.Palette.TextMuted, s.Palette.SurfaceHover)
@@ -297,7 +299,7 @@ func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy 
 
 		title := strings.TrimSpace(act.Title)
 		if title == "" {
-			title = "（未提供内容）"
+			title = i18n.T("(no content provided)", "（未提供内容）")
 		}
 		ui.Text(title).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
 
@@ -321,7 +323,7 @@ func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy 
 			).OnClick(func() {
 				a.stopActivity(chat, act)
 			}).Children(func() {
-				ui.Text("停止").Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
+				ui.Text(i18n.T("Stop", "停止")).Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 			})
 		})
 	})
@@ -342,7 +344,7 @@ func (a *App) stopActivity(chat *chatState, act chatAgentActivity) {
 			a.requestRunKill(run)
 			return
 		}
-		a.notify("worker 已不在列表", true)
+		a.notify(i18n.T("Worker no longer listed", "worker 已不在列表"), true)
 		return
 	}
 	chat.agentStatus.expanded = false
@@ -352,19 +354,19 @@ func (a *App) stopActivity(chat *chatState, act chatAgentActivity) {
 func activityStopInstruction(act chatAgentActivity) string {
 	switch act.Stop.Tool {
 	case "TaskStop":
-		return fmt.Sprintf("请调用 TaskStop 停止后台任务 %s（%s）。", act.Stop.ID, act.Title)
+		return fmt.Sprintf(i18n.T("Call TaskStop to stop the background task %s (%s).", "请调用 TaskStop 停止后台任务 %s（%s）。"), act.Stop.ID, act.Title)
 	case "CronDelete":
-		return fmt.Sprintf("请调用 CronDelete 取消定时循环 %s。", act.Stop.ID)
+		return fmt.Sprintf(i18n.T("Call CronDelete to cancel the scheduled loop %s.", "请调用 CronDelete 取消定时循环 %s。"), act.Stop.ID)
 	case "ScheduleWakeup":
-		return "请调用 ScheduleWakeup 并传入 stop: true 停止当前定时循环。"
+		return i18n.T("Call ScheduleWakeup with stop: true to stop the current scheduled loop.", "请调用 ScheduleWakeup 并传入 stop: true 停止当前定时循环。")
 	case "manage_task":
-		return fmt.Sprintf("请调用 manage_task 取消任务 %s。", act.Stop.ID)
+		return fmt.Sprintf(i18n.T("Call manage_task to cancel task %s.", "请调用 manage_task 取消任务 %s。"), act.Stop.ID)
 	case "manage_subagents":
-		return fmt.Sprintf("请调用 manage_subagents 停止子代理 %s。", act.Stop.ID)
+		return fmt.Sprintf(i18n.T("Call manage_subagents to stop the sub-agent %s.", "请调用 manage_subagents 停止子代理 %s。"), act.Stop.ID)
 	case "swarm":
-		return fmt.Sprintf("请用 swarm 的 kill 停掉 %s。", act.Stop.ID)
+		return fmt.Sprintf(i18n.T("Use swarm kill to stop %s.", "请用 swarm 的 kill 停掉 %s。"), act.Stop.ID)
 	default:
-		return fmt.Sprintf("请用 %s 停掉 %s。", act.Stop.Tool, act.Stop.ID)
+		return fmt.Sprintf(i18n.T("Use %s to stop %s.", "请用 %s 停掉 %s。"), act.Stop.Tool, act.Stop.ID)
 	}
 }
 
@@ -380,20 +382,20 @@ func agentActivityKindLabel(act chatAgentActivity) string {
 	switch act.Kind {
 	case chatActivityLoop:
 		if act.Recurring {
-			return "定时"
+			return i18n.T("Scheduled", "定时")
 		}
-		return "单次"
+		return i18n.T("One-shot", "单次")
 	case chatActivityTodo:
-		return "计划"
+		return i18n.T("Plan", "计划")
 	case chatActivityTask:
 		switch act.Tool {
 		case "invoke_subagent":
-			return "子 Agent"
+			return i18n.T("Sub-agent", "子 Agent")
 		case "manage_subagents":
-			return "管理子 Agent"
+			return i18n.T("Manage sub-agents", "管理子 Agent")
 		}
 		if act.Tool == "" {
-			return "后台"
+			return i18n.T("Background", "后台")
 		}
 		return act.Tool
 	}
@@ -406,10 +408,10 @@ func agentActivityMeta(act chatAgentActivity) string {
 		parts = append(parts, act.Schedule)
 	}
 	if act.CreatedAtMs > 0 {
-		parts = append(parts, "创建于 "+time.UnixMilli(act.CreatedAtMs).Local().Format("15:04"))
+		parts = append(parts, i18n.T("Created at ", "创建于 ")+time.UnixMilli(act.CreatedAtMs).Local().Format("15:04"))
 	}
 	if act.ExpiresAtMs > 0 {
-		parts = append(parts, "到期 "+time.UnixMilli(act.ExpiresAtMs).Local().Format("15:04"))
+		parts = append(parts, i18n.T("Expires ", "到期 ")+time.UnixMilli(act.ExpiresAtMs).Local().Format("15:04"))
 	}
 	if act.Kind == chatActivityTodo && act.Detail != "" {
 		parts = append(parts, act.Detail)
@@ -420,15 +422,15 @@ func agentActivityMeta(act chatAgentActivity) string {
 func agentStatusStatusStyle(status string) (string, s.Color, s.Color) {
 	switch status {
 	case chatActivityRunning:
-		return "运行中", s.Palette.Warning, s.Palette.SurfaceHover
+		return i18n.T("Running", "运行中"), s.Palette.Warning, s.Palette.SurfaceHover
 	case chatActivityDone:
-		return "已完成", s.Palette.Success, s.Palette.SurfaceHover
+		return i18n.T("Done", "已完成"), s.Palette.Success, s.Palette.SurfaceHover
 	case chatActivityFailed:
-		return "失败", s.Palette.Danger, s.Palette.SurfaceHover
+		return i18n.T("Failed", "失败"), s.Palette.Danger, s.Palette.SurfaceHover
 	case chatActivityCancelled:
-		return "已取消", s.Palette.TextMuted, s.Palette.SurfaceHover
+		return i18n.T("Cancelled", "已取消"), s.Palette.TextMuted, s.Palette.SurfaceHover
 	default:
-		return "等待", s.Palette.TextMuted, s.Palette.SurfaceHover
+		return i18n.T("Waiting", "等待"), s.Palette.TextMuted, s.Palette.SurfaceHover
 	}
 }
 

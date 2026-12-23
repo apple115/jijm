@@ -42,7 +42,7 @@ func TestAgentStatusChipShowsHostWorkers(t *testing.T) {
 	if chip.Y+chip.H > composer.Y {
 		t.Fatalf("chip %+v does not end above the composer %+v", chip, composer)
 	}
-	if !tt.HasText("运行 3") {
+	if !tt.HasText("Run 3") {
 		t.Fatalf("running workers missing from the chip: %q", tt.Texts())
 	}
 	if !tt.HasText("fix-auth") {
@@ -76,7 +76,7 @@ func TestAgentStatusChipScopesToTheActiveChat(t *testing.T) {
 		Run{ID: "r5", Terminal: "t11", Name: "unlabelled", State: "live", Status: "working"},
 	)
 	tt.Frame()
-	if !tt.HasText("运行 3") {
+	if !tt.HasText("Run 3") {
 		t.Fatalf("workers outside this chat changed the count: %q", tt.Texts())
 	}
 	for _, unwanted := range []string{"elsewhere", "unlabelled"} {
@@ -94,7 +94,7 @@ func TestAgentStatusCardStopsAHostWorker(t *testing.T) {
 		t.Fatalf("open the card: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Agent 活动") {
+	if !tt.HasText("Agent activity") {
 		t.Fatalf("card did not open: %q", tt.Texts())
 	}
 	if !tt.HasText("claude · t7") && !tt.HasText("t7") {
@@ -135,7 +135,7 @@ func TestAgentStatusCardShowsAnEngineBackgroundTask(t *testing.T) {
 
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if !tt.HasText("运行 1") {
+	if !tt.HasText("Run 1") {
 		t.Fatalf("engine background task missing from the chip: %q", tt.Texts())
 	}
 	if !tt.HasText("gh run watch 48529409400 --exit-status") {

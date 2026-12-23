@@ -90,19 +90,19 @@ func TestActivityStopInstructionNamesTheEngineTool(t *testing.T) {
 	}{
 		{
 			activity: remote.ChatActivity{ID: "b81x3gxp3", Title: "gh run watch", Stop: &remote.ChatStop{Tool: "TaskStop", ID: "b81x3gxp3"}},
-			want:     "请调用 TaskStop 停止后台任务 b81x3gxp3（gh run watch）。",
+			want:     "Call TaskStop to stop the background task b81x3gxp3 (gh run watch).",
 		},
 		{
 			activity: remote.ChatActivity{ID: "cron_1", Stop: &remote.ChatStop{Tool: "CronDelete", ID: "cron_1"}},
-			want:     "请调用 CronDelete 取消定时循环 cron_1。",
+			want:     "Call CronDelete to cancel the scheduled loop cron_1.",
 		},
 		{
 			activity: remote.ChatActivity{ID: "wake_1", Stop: &remote.ChatStop{Tool: "ScheduleWakeup", ID: "wake_1"}},
-			want:     "请调用 ScheduleWakeup 并传入 stop: true 停止当前定时循环。",
+			want:     "Call ScheduleWakeup with stop: true to stop the current scheduled loop.",
 		},
 		{
 			activity: remote.ChatActivity{ID: "task_99", Stop: &remote.ChatStop{Tool: "manage_task", ID: "task_99"}},
-			want:     "请调用 manage_task 取消任务 task_99。",
+			want:     "Call manage_task to cancel task task_99.",
 		},
 	}
 	for _, tc := range cases {
@@ -135,7 +135,7 @@ func TestAgentStatusChipShowsBackgroundSubagentsOnLocalHostChat(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	for _, want := range []string{"子 Agent 运行 2", "Research backend"} {
+	for _, want := range []string{"Sub-agent run 2", "Research backend"} {
 		if !tt.HasText(want) {
 			t.Fatalf("chip missing %q: %q", want, tt.Texts())
 		}
@@ -144,7 +144,7 @@ func TestAgentStatusChipShowsBackgroundSubagentsOnLocalHostChat(t *testing.T) {
 		t.Fatalf("open the card: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"子 Agent", "Research backend", "Research desktop"} {
+	for _, want := range []string{"Sub-agent", "Research backend", "Research desktop"} {
 		if !tt.HasText(want) {
 			t.Fatalf("card missing %q: %q", want, tt.Texts())
 		}
