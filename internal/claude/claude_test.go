@@ -222,6 +222,23 @@ func TestParseBotEnvelope(t *testing.T) {
 			wantReply: "",
 		},
 		{
+			// The doubled-pipe form a real DeepSeek-family model emitted in
+			// the bot chat (stored chat-cbc338bf): it must parse into calls,
+			// not leak as a raw reply bubble.
+			name:      "dsml doubled-pipe invoke with args param",
+			input:     "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"project_board\">\n<｜｜DSML｜｜ parameter name=\"args\" string=\"false\">{\"project_id\": \"1862dd32\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n<｜｜DSML｜｜ invoke name=\"chat_list\">\n<｜｜DSML｜｜ parameter name=\"args\" string=\"false\">{\"project_id\": \"1862dd32\", \"include_archived\": false, \"limit\": 50}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+			wantOK:    true,
+			wantCalls: 2,
+			wantReply: "",
+		},
+		{
+			name:      "broken doubled-pipe dsml stripped and never leaked",
+			input:     `<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="chat_read"`,
+			wantOK:    false,
+			wantCalls: 0,
+			wantReply: "",
+		},
+		{
 			name:      "leading angle bracket json with trailing dsml tag",
 			input:     `<{"calls":[{"tool":"chat_new","args":{"title":"iOS 选择复制","brief":"目标：支持文本选择"}}],"reply":""}<｜DSML｜function_calls>`,
 			wantOK:    true,
@@ -256,6 +273,21 @@ func TestParseBotEnvelope(t *testing.T) {
 	}
 	if err := json.Unmarshal(env.Calls[0].Args, &gotArgs); err != nil || !gotArgs.Archived || gotArgs.ChatID != "48029286" {
 		t.Fatalf("unexpected DSML invoke args %s: err=%v got=%+v", string(env.Calls[0].Args), err, gotArgs)
+	}
+
+	// The doubled-pipe sample must recover both calls with their args.
+	env, ok = ParseBotEnvelope("<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"project_board\">\n<｜｜DSML｜｜ parameter name=\"args\" string=\"false\">{\"project_id\": \"1862dd32\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n<｜｜DSML｜｜ invoke name=\"chat_list\">\n<｜｜DSML｜｜ parameter name=\"args\" string=\"false\">{\"project_id\": \"1862dd32\", \"limit\": 50}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>")
+	if !ok || len(env.Calls) != 2 || env.Calls[0].Tool != "project_board" || env.Calls[1].Tool != "chat_list" {
+		t.Fatalf("unexpected doubled-pipe DSML parse: %+v", env)
+	}
+	var gotBoardArgs struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := json.Unmarshal(env.Calls[0].Args, &gotBoardArgs); err != nil || gotBoardArgs.ProjectID != "1862dd32" {
+		t.Fatalf("unexpected doubled-pipe args %s: err=%v got=%+v", string(env.Calls[0].Args), err, gotBoardArgs)
+	}
+	if !ContainsDSML("<｜｜DSML｜｜ invoke>") || StripDSML("<｜｜DSML｜｜ invoke name=\"x\">") != "" {
+		t.Fatal("doubled-pipe DSML must be detected and stripped")
 	}
 
 	if !LooksLikeBrokenBotEnvelope(`<{"calls":[{"tool":"chat_new","args":{"title":"x","brief":"truncated`) {

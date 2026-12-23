@@ -10,13 +10,16 @@ import (
 	"time"
 )
 
+// Pipe runs are one or more: DeepSeek-family models emit both <｜DSML｜...> and
+// the doubled <｜｜DSML｜｜...> form; the doubled form must not slip past
+// detection into the chat as raw reply text.
 var (
-	reDSMLMarker     = regexp.MustCompile(`(?i)<\s*/?\s*[|｜]\s*DSML\s*[|｜]`)
-	reDSMLCallsBlock = regexp.MustCompile(`(?is)<\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_)?calls\b[^>]*>(.*?)<\s*/\s*[|｜]\s*DSML\s*[|｜]\s*(?:(?:function_)?calls\s*)?>`)
-	reDSMLInvoke     = regexp.MustCompile(`(?is)<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name\s*=\s*"([^"]+)"[^>]*>(.*?)<\s*/\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>`)
-	reDSMLParam      = regexp.MustCompile(`(?is)<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s+name\s*=\s*"([^"]+)"([^>]*)>(.*?)<\s*/\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>`)
-	reDSMLAnyTag     = regexp.MustCompile(`(?i)<\s*/?\s*[|｜]\s*DSML\s*[|｜][^>]*>`)
-	reDSMLTrailing   = regexp.MustCompile(`(?is)<\s*/?\s*[|｜]\s*DSML\s*[|｜].*$`)
+	reDSMLMarker     = regexp.MustCompile(`(?i)<\s*/?\s*[|｜]+\s*DSML\s*[|｜]+`)
+	reDSMLCallsBlock = regexp.MustCompile(`(?is)<\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\b[^>]*>(.*?)<\s*/\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:(?:function_)?calls\s*)?>`)
+	reDSMLInvoke     = regexp.MustCompile(`(?is)<\s*[|｜]+\s*DSML\s*[|｜]+\s*invoke\s+name\s*=\s*"([^"]+)"[^>]*>(.*?)<\s*/\s*[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>`)
+	reDSMLParam      = regexp.MustCompile(`(?is)<\s*[|｜]+\s*DSML\s*[|｜]+\s*parameter\s+name\s*=\s*"([^"]+)"([^>]*)>(.*?)<\s*/\s*[|｜]+\s*DSML\s*[|｜]+\s*parameter\s*>`)
+	reDSMLAnyTag     = regexp.MustCompile(`(?i)<\s*/?\s*[|｜]+\s*DSML\s*[|｜]+[^>]*>`)
+	reDSMLTrailing   = regexp.MustCompile(`(?is)<\s*/?\s*[|｜]+\s*DSML\s*[|｜]+.*$`)
 )
 
 // ContainsDSML reports whether s contains DeepSeek DSML tool-call markup
