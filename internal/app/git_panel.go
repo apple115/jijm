@@ -11,6 +11,8 @@ import (
 
 	"jijm/internal/git"
 	"jijm/internal/host"
+
+	"jijm/internal/i18n"
 )
 
 const (
@@ -507,7 +509,7 @@ func (a *App) loadGit() {
 		if ok {
 			// The inspector opens without hc for the Browser; Git says why
 			// it has nothing instead of showing a blank column.
-			a.git.data = gitData{Err: "hc 未连接"}
+			a.git.data = gitData{Err: i18n.T("hc not connected", "hc 未连接")}
 		}
 		return
 	}
@@ -1155,9 +1157,9 @@ func (a *App) applyGitLogResult(seq int, log git.Log, errText string) {
 // gitPushHint names the upstream a push would land on.
 func gitPushHint(a *App) string {
 	if up := a.gitUpstreamName(); up != "" {
-		return "推送到 " + up
+		return i18n.T("Push to ", "推送到 ") + up
 	}
-	return "未配置 upstream 时 git 会拒绝"
+	return i18n.T("git refuses without an upstream", "未配置 upstream 时 git 会拒绝")
 }
 
 // refreshGitPanel is the header's refresh: a remote tab rediscoveries and
@@ -1290,14 +1292,14 @@ type gitSyncAction struct {
 // gitSyncActions describes the popup's three rows. Push names the upstream
 // the branch tracks, so the row says where the commits would go.
 func gitSyncActions(a *App) []gitSyncAction {
-	pushHint := "未配置 upstream 时 git 会拒绝"
+	pushHint := i18n.T("git refuses without an upstream", "未配置 upstream 时 git 会拒绝")
 	if up := a.gitUpstreamName(); up != "" {
-		pushHint = "推送到 " + up
+		pushHint = i18n.T("Push to ", "推送到 ") + up
 	}
 	return []gitSyncAction{
-		{kind: gitSyncFetch, title: "获取", hint: "更新远程分支引用，不改动工作区"},
-		{kind: gitSyncPull, title: "拉取", hint: "仅快进；分叉时需手动处理"},
-		{kind: gitSyncPush, title: "推送", hint: pushHint},
+		{kind: gitSyncFetch, title: i18n.T("Fetch", "获取"), hint: i18n.T("Update remote refs without touching the working tree", "更新远程分支引用，不改动工作区")},
+		{kind: gitSyncPull, title: i18n.T("Pull", "拉取"), hint: i18n.T("Fast-forward only; diverged branches need manual handling", "仅快进；分叉时需手动处理")},
+		{kind: gitSyncPush, title: i18n.T("Push", "推送"), hint: pushHint},
 	}
 }
 
@@ -1447,12 +1449,12 @@ func (a *App) gitBranchAction(name string, create bool) {
 		}
 	}
 	if !a.gitCanWrite() {
-		a.gitBranchError("当前远端 host 不支持切换分支，请先升级 host")
+		a.gitBranchError(i18n.T("The remote host does not support switching branches; upgrade the host first", "当前远端 host 不支持切换分支，请先升级 host"))
 		return
 	}
 	target, ok := a.gitWriteTarget()
 	if !ok {
-		a.gitBranchError("当前无法连接到 Git 仓库")
+		a.gitBranchError(i18n.T("Cannot connect to the Git repository right now", "当前无法连接到 Git 仓库"))
 		return
 	}
 	remote := a.chatIsRemote(a.active())
@@ -1460,7 +1462,7 @@ func (a *App) gitBranchAction(name string, create bool) {
 	if !remote {
 		client = a.gitExec()
 		if client == nil {
-			a.gitBranchError("hc 未连接")
+			a.gitBranchError(i18n.T("hc not connected", "hc 未连接"))
 			return
 		}
 	}
@@ -1895,11 +1897,11 @@ func gitDiffFoldLabel(section *gitDiffSection) string {
 func gitDiffFoldText(fold string) string {
 	switch fold {
 	case git.FoldVendored:
-		return "依赖文件"
+		return i18n.T("Vendored", "依赖文件")
 	case git.FoldGenerated:
-		return "生成文件"
+		return i18n.T("Generated", "生成文件")
 	case git.FoldBinary:
-		return "二进制"
+		return i18n.T("Binary", "二进制")
 	default:
 		return fold
 	}
@@ -1964,11 +1966,11 @@ func commitDayLabel(unix int64, now time.Time) string {
 	day := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, now.Location())
 	switch {
 	case day.Equal(today):
-		return "今天"
+		return i18n.T("Today", "今天")
 	case day.Equal(today.AddDate(0, 0, -1)):
-		return "昨天"
+		return i18n.T("Yesterday", "昨天")
 	case at.Year() == today.Year():
-		return strconv.Itoa(int(at.Month())) + "月" + strconv.Itoa(at.Day()) + "日"
+		return strconv.Itoa(int(at.Month())) + i18n.T("/", "月") + strconv.Itoa(at.Day()) + i18n.T("", "日")
 	}
 	return at.Format("2006-1-2")
 }
