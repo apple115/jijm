@@ -771,7 +771,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 					ui.Icon(jui.IconClose).Style(s.FontSize(13.5), s.TextColor(fg), s.NoShrink(true))
 					ui.Text(label).Style(
 						s.Grow(1), s.MinWidth(0),
-						s.FontSize(13), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true),
+						mobileFontSize(13), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true),
 					)
 				})
 				cancelBtn.OnClick(func() {
@@ -828,7 +828,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 						}
 						ui.Text(entry.label).Style(
 							s.Grow(1), s.MinWidth(0),
-							s.FontSize(13), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true),
+							mobileFontSize(13), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true),
 						)
 						if entry.dot || entry.active {
 							dotColor := s.Palette.Success
@@ -842,7 +842,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 							if selected {
 								cueColor = s.Palette.Background.Alpha(0.72)
 							}
-							ui.Text("◂").Style(s.FontSize(10.5), s.TextColor(cueColor), s.NoShrink(true))
+							ui.Text("◂").Style(mobileFontSize(10.5), s.TextColor(cueColor), s.NoShrink(true))
 						}
 					})
 				})

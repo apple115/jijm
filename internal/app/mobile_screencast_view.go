@@ -413,7 +413,7 @@ func (a *App) mobileScreenCastBody() {
 							return errMsg.Get()
 						}
 						return i18n.T("Waiting for video stream…", "正在等待投屏画面…")
-					}).Style(s.FontSize(14), s.TextColor(s.Hex("#e4e4e7")))
+					}).Style(mobileFontSize(14), s.TextColor(s.Hex("#e4e4e7")))
 					ui.Show(sel(a, func() bool { return phase.Get() == castError || phase.Get() == castUnavailable }), func() {
 						a.mobilePillButton(i18n.T("Reconnect", "重新连接"), "cast.retry", true, func() {
 							a.startScreenCastSession(st.hostID)
@@ -456,7 +456,7 @@ func (a *App) mobileScreenCastBody() {
 				ui.TextInput(keySig).Label("cast.textInput").Placeholder(i18n.T("Type text to send…", "输入要发送到 Mac 的文字…")).
 					Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, jui.Space12), s.Radius(20),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-						s.FontSize(13))
+						mobileFontSize(13))
 				a.mobilePillButton(i18n.T("Send", "发送"), "cast.sendText", true, func() {
 					text := st.keyInput
 					st.keyInput = ""
@@ -485,7 +485,7 @@ func (a *App) mobileScreenCastBody() {
 					return name
 				}
 				return i18n.T("Apps", "切换 App")
-			}).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(84))
+			}).Style(mobileFontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(84))
 		})
 		b.OnClick(a.loadScreenCastApps)
 	}
@@ -603,7 +603,7 @@ func (a *App) mobileScreenCastBody() {
 					return i18n.T("Watch only", "只看模式")
 				}
 				return i18n.T("Trackpad", "触控板")
-			}).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+			}).Style(mobileFontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 
 			// Right-edge 10% one-finger scroll zone.
 			ui.Row().Style(
@@ -945,7 +945,7 @@ func (a *App) mobileScreenCastBody() {
 				s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {
-					ui.Text(i18n.T("Switch App", "切换 App")).Style(s.Grow(1), s.FontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text))
+					ui.Text(i18n.T("Switch App", "切换 App")).Style(s.Grow(1), mobileFontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text))
 					a.mobileIconButton(jui.IconRefresh, "cast.apps.refresh", i18n.T("Refresh", "刷新"), nil, a.loadScreenCastApps)
 					a.mobileIconButton(jui.IconClose, "cast.apps.close", i18n.T("Close", "关闭"), nil, func() {
 						st.appsOpen = false
@@ -955,18 +955,18 @@ func (a *App) mobileScreenCastBody() {
 				ui.TextInput(searchSig).Label("cast.apps.search").Placeholder(i18n.T("Search apps or windows…", "搜索 App 或窗口…")).
 					Style(s.Width(s.Fill), s.Height(34), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-						s.FontSize(13)).
+						mobileFontSize(13)).
 					OnChange(a.publishUI)
 
 				rev := a.mobileUIRev()
 				ui.Dynamic(func() {
 					rev.Get()
 					if st.appsLoading {
-						ui.Text(i18n.T("Loading…", "加载中…")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						ui.Text(i18n.T("Loading…", "加载中…")).Style(mobileFontSize(13), s.TextColor(s.Palette.TextMuted))
 						return
 					}
 					if st.appsErr != "" {
-						ui.Text(st.appsErr).Style(s.FontSize(13), s.TextColor(s.Palette.Danger))
+						ui.Text(st.appsErr).Style(mobileFontSize(13), s.TextColor(s.Palette.Danger))
 						return
 					}
 					needle := strings.ToLower(strings.TrimSpace(st.appsQuery))
@@ -991,12 +991,12 @@ func (a *App) mobileScreenCastBody() {
 						}
 					}
 					if len(wins) == 0 && len(apps) == 0 {
-						ui.Text(i18n.T("No matching windows or apps", "没有匹配的窗口或应用")).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+						ui.Text(i18n.T("No matching windows or apps", "没有匹配的窗口或应用")).Style(mobileFontSize(13), s.TextColor(s.Palette.TextMuted))
 						return
 					}
 					ui.ScrollView().Style(s.Grow(1), s.MaxHeight(300)).Children(func() {
 						if len(wins) > 0 {
-							ui.Text(i18n.T("Open windows", "当前窗口")).Style(s.Padding(jui.Space4, jui.Space4, jui.SpaceTight, jui.Space4), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.T("Open windows", "当前窗口")).Style(s.Padding(jui.Space4, jui.Space4, jui.SpaceTight, jui.Space4), mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 							for i, item := range wins {
 								if i > 0 {
 									mobileHairline(0)
@@ -1008,9 +1008,9 @@ func (a *App) mobileScreenCastBody() {
 								)
 								b.Children(func() {
 									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
-										ui.Text(win.Owner).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
+										ui.Text(win.Owner).Style(mobileFontSize(13.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
 										if win.Title != "" {
-											ui.Text(win.Title).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+											ui.Text(win.Title).Style(mobileFontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 										}
 									})
 								})
@@ -1018,7 +1018,7 @@ func (a *App) mobileScreenCastBody() {
 							}
 						}
 						if len(apps) > 0 {
-							ui.Text(i18n.T("Mac apps", "Mac 应用")).Style(s.Padding(jui.Space12, jui.Space4, jui.SpaceTight, jui.Space4), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.T("Mac apps", "Mac 应用")).Style(s.Padding(jui.Space12, jui.Space4, jui.SpaceTight, jui.Space4), mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 							for pos, idx := range apps {
 								if pos > 0 {
 									mobileHairline(0)
@@ -1034,7 +1034,7 @@ func (a *App) mobileScreenCastBody() {
 										dot = s.Palette.Success
 									}
 									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(dot))
-									ui.Text(app.Name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+									ui.Text(app.Name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(13.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 								})
 								b.OnClick(func() { a.openAppOnCast(app) })
 							}

@@ -56,7 +56,7 @@ func (a *App) mobileSketchBody() {
 		).Children(func() {
 			ui.Text(i18n.T("Sketch", "画板")).Style(
 				s.Grow(1), s.MinWidth(0), s.Padding(0, jui.Space4),
-				s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true),
+				mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true),
 			)
 			a.mobileIconButton(jui.IconUndo, "sketch.undo", i18n.T("Undo", "撤销"), nil, func() {
 				if canvas != nil {
@@ -96,7 +96,7 @@ func (a *App) mobileSketchBody() {
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 			).Children(func() {
 				ui.Text(i18n.T("Clear all strokes?", "清空所有笔迹？")).Style(
-					s.Grow(1), s.MinWidth(0), s.FontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text),
+					s.Grow(1), s.MinWidth(0), mobileFontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text),
 				)
 				a.mobilePillButton(i18n.T("Cancel", "取消"), "sketch.clear.cancel", false, func() {
 					st.confirmClear = false
@@ -108,7 +108,7 @@ func (a *App) mobileSketchBody() {
 					s.Background(s.Palette.Danger),
 				)
 				confirmBtn.Children(func() {
-					ui.Text(i18n.T("Clear", "清空")).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Background), s.SingleLine(true))
+					ui.Text(i18n.T("Clear", "清空")).Style(mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Background), s.SingleLine(true))
 				})
 				confirmBtn.OnClick(func() {
 					st.confirmClear = false
@@ -130,7 +130,7 @@ func (a *App) mobileSketchBody() {
 				if msg == "" {
 					msg = i18n.T("PencilKit canvas is unavailable on this platform.", "当前平台不支持 PencilKit 画板。")
 				}
-				ui.Text(msg).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+				ui.Text(msg).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
 			})
 		})
 

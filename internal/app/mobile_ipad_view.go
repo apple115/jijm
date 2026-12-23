@@ -83,7 +83,7 @@ func (a *App) mobileIPadStageHeader() {
 			a.mobileUI.ipadSidebarOpen = !a.mobileUI.ipadSidebarOpen
 			a.publishUI()
 		})
-		ui.Text(title).Style(s.Grow(1), s.MinWidth(0), s.FontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
+		ui.Text(title).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
 		ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
 			a.mobileIconButton(jui.IconSearch, "pad.searchChat", i18n.T("Search", "查找"), nil, a.openChatSearch)
 			a.mobileIconButton(jui.IconMonitor, "pad.cast", i18n.T("Screen Cast", "投屏"), nil, func() {
@@ -154,7 +154,7 @@ func (a *App) mobileIPadSidebar() {
 						return i18n.T("Offline", "未连接")
 					}
 					return i18n.T("Pair a Mac", "配对 Mac")
-				}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+				}).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			})
 			pill.OnClick(func() { a.mobileOpenModule(mobileModSettings) })
 			a.mobileNewChatButton("pad.newChat")
@@ -165,7 +165,7 @@ func (a *App) mobileIPadSidebar() {
 			ui.TextInput(filterSig).Label("pad.filter").Placeholder(i18n.T("Filter chats…", "搜索对话…")).
 				Style(s.Width(s.Fill), s.Height(32), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 					s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-					s.FontSize(13)).
+					mobileFontSize(13)).
 				OnChange(a.publishUI)
 		})
 
@@ -253,7 +253,7 @@ func (a *App) mobileIPadSidebar() {
 				if showArchive.Get() {
 					archived := mobileArchivedChats(a.chats)
 					if len(archived) == 0 {
-						ui.Text(i18n.T("No archived chats", "暂无归档对话")).Style(s.Padding(jui.Space12, jui.Space8), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+						ui.Text(i18n.T("No archived chats", "暂无归档对话")).Style(s.Padding(jui.Space12, jui.Space8), mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 						return
 					}
 					for _, ch := range archived {
@@ -267,7 +267,7 @@ func (a *App) mobileIPadSidebar() {
 				}
 				groups := a.historyGroups()
 				if len(groups) == 0 {
-					ui.Text(i18n.T("No conversations yet", "暂无对话")).Style(s.Padding(jui.Space12, jui.Space8), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("No conversations yet", "暂无对话")).Style(s.Padding(jui.Space12, jui.Space8), mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 					return
 				}
 				for _, g := range groups {
@@ -288,7 +288,7 @@ func (a *App) mobileIPadSidebar() {
 					}
 					projID := g.projectID
 					ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8), s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
-						ui.Text(g.name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Text(g.name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						plus := ui.ButtonBase().Label("pad.projectNewChat").Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 						plus.Children(func() { ui.Icon(jui.IconPlus).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
 						plus.OnClick(func() { a.mobileNewChat(projID) })
@@ -301,7 +301,7 @@ func (a *App) mobileIPadSidebar() {
 						)
 						row.Children(func() {
 							ui.Icon(jui.IconBot).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-							ui.Text(entry.name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
+							ui.Text(entry.name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
 						})
 						row.OnClick(func() {
 							a.openBot(entry.project.ID, entry.bot.Key())
@@ -329,7 +329,7 @@ func (a *App) mobileIPadSidebar() {
 						return i18n.T("Active chats", "返回对话")
 					}
 					return i18n.T("Archived chats", "已归档对话")
-				}).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+				}).Style(mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			})
 			toggle.OnClick(func() {
 				a.mobileUI.ipadShowArchive = !a.mobileUI.ipadShowArchive
@@ -374,7 +374,7 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 			dotColor = clr
 		}
 		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(dotColor))
-		ui.Text(mobileChatTitle(chat)).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
+		ui.Text(mobileChatTitle(chat)).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
 	})
 	row.OnClick(func() {
 		a.mobileOpenChat(id)
@@ -427,7 +427,7 @@ func (a *App) mobileBotBody(tabPtr *int) {
 				if len(entries) == 0 {
 					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(jui.Space24), s.Gap(jui.Space8)).Children(func() {
 						ui.Icon(jui.IconBot).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted))
-						ui.Text(i18n.T("No bots available yet", "暂无可用 Bot")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+						ui.Text(i18n.T("No bots available yet", "暂无可用 Bot")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
 					})
 					return
 				}
@@ -441,8 +441,8 @@ func (a *App) mobileBotBody(tabPtr *int) {
 						row.Children(func() {
 							ui.Icon(jui.IconBot).Style(s.FontSize(18), s.TextColor(s.Palette.Text), s.NoShrink(true))
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
-								ui.Text(entry.name).Style(s.FontSize(14.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
-								ui.Text(entry.project.Name).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								ui.Text(entry.name).Style(mobileFontSize(14.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+								ui.Text(entry.project.Name).Style(mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 							})
 						})
 						row.OnClick(func() {

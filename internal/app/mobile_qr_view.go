@@ -54,7 +54,7 @@ func (a *App) mobileQRScannerView() {
 					a.mobileUI.qrOpen = false
 					a.publishUI()
 				})
-				ui.Text(i18n.T("Scan Pairing QR", "扫描配对二维码")).Style(s.Grow(1), s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
+				ui.Text(i18n.T("Scan Pairing QR", "扫描配对二维码")).Style(s.Grow(1), mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			})
 
 			ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(s.Hex("#09090b"))).Children(func() {
@@ -64,9 +64,9 @@ func (a *App) mobileQRScannerView() {
 				}
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(jui.Space24), s.Gap(jui.Space8)).Children(func() {
 					ui.Icon(jui.IconKey).Style(s.FontSize(28), s.TextColor(s.Hex("#a1a1aa")))
-					ui.Text(i18n.T("Camera unavailable on this device. Paste the pairing link below.", "当前设备相机不可用，请在下方粘贴配对链接。")).Style(s.FontSize(13.5), s.TextColor(s.Hex("#e4e4e7")))
+					ui.Text(i18n.T("Camera unavailable on this device. Paste the pairing link below.", "当前设备相机不可用，请在下方粘贴配对链接。")).Style(mobileFontSize(13.5), s.TextColor(s.Hex("#e4e4e7")))
 					if camErr != "" {
-						ui.Text(camErr).Style(s.FontSize(12), s.TextColor(s.Hex("#a1a1aa")))
+						ui.Text(camErr).Style(mobileFontSize(12), s.TextColor(s.Hex("#a1a1aa")))
 					}
 				})
 			})
@@ -79,7 +79,7 @@ func (a *App) mobileQRScannerView() {
 				ui.TextInput(pairSig).Label("qr.manualField").Placeholder("jijm://pair?...").
 					Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-						s.FontSize(13))
+						mobileFontSize(13))
 				a.mobilePillButton(i18n.T("Connect", "连接"), "qr.manualSubmit", true, func() {
 					a.HandleIncomingPairingURL(a.mobileUI.pairInput)
 				}).Style(s.Height(36))

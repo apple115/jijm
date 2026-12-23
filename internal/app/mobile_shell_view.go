@@ -79,7 +79,7 @@ func (a *App) mobileNoticeBanner() {
 			s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 		).Children(func() {
 			ui.Text(top).Style(
-				s.Grow(1), s.MinWidth(0), s.FontSize(13),
+				s.Grow(1), s.MinWidth(0), mobileFontSize(13),
 				s.TextColor(func() s.Color {
 					if isErr.Get() {
 						return s.Palette.Background
@@ -103,7 +103,7 @@ func (a *App) mobileOfflineBanner() {
 		).Children(func() {
 			ui.Icon(jui.IconPlugOff).Style(s.FontSize(13), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 			ui.Text(i18n.T("No paired Mac is currently connected", "当前未连接到已配对的 Mac")).Style(
-				s.Grow(1), s.MinWidth(0), s.FontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true),
+				s.Grow(1), s.MinWidth(0), mobileFontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true),
 			)
 			b := ui.ButtonBase().Label("mobile reconnect").Style(
 				s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
@@ -111,7 +111,7 @@ func (a *App) mobileOfflineBanner() {
 				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			)
 			b.Children(func() {
-				ui.Text(i18n.T("Retry", "重连")).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text))
+				ui.Text(i18n.T("Retry", "重连")).Style(mobileFontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text))
 			})
 			b.OnClick(a.mobileReconnectAll)
 		})
@@ -148,7 +148,7 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 					state := tabs.Get()
 					if len(state.items) == 0 {
 						ui.Text(i18n.T("Terminal", "终端")).Style(
-							s.Padding(0, jui.Space4), s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true),
+							s.Padding(0, jui.Space4), mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true),
 						)
 						return
 					}
@@ -185,7 +185,7 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 									fg = s.Palette.Background
 									weight = 600
 								}
-								ui.Text(name).Style(s.FontSize(12.5), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true))
+								ui.Text(name).Style(mobileFontSize(12.5), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true))
 							})
 							selBtn.OnClick(func() { a.selectChatTerminal(entry.Address) })
 
@@ -284,7 +284,7 @@ func (a *App) mobileTerminalAccessoryBar() {
 				s.Hover(s.Opacity(0.88)),
 			)
 			kbBtn.Children(func() {
-				ui.Text(i18n.T("Keyboard", "键盘")).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Background), s.SingleLine(true))
+				ui.Text(i18n.T("Keyboard", "键盘")).Style(mobileFontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Background), s.SingleLine(true))
 			})
 			kbBtn.OnClick(a.toggleActiveTerminalKeyboard)
 		})
@@ -312,7 +312,7 @@ func mobileSectionGroup(title string, build func()) {
 		if title != "" {
 			ui.Text(title).Style(
 				s.Padding(0, jui.Space12),
-				s.FontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted),
+				mobileFontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted),
 			)
 		}
 		ui.Column().Style(
@@ -338,6 +338,12 @@ func mobileSegmentedTrackStyled(labelPrefix string, choices []mobileChoice, curr
 	} else {
 		trackStyle = s.Of(trackStyle, s.NoShrink(true))
 	}
+	// Four-way tracks (text-size presets) need a smaller label than
+	// three-way ones so long words fit their narrower segments.
+	labelSize := float32(12.5)
+	if len(choices) > 3 {
+		labelSize = 11.5
+	}
 	ui.Row().Style(trackStyle).Children(func() {
 		for _, ch := range choices {
 			entry := ch
@@ -358,8 +364,10 @@ func mobileSegmentedTrackStyled(labelPrefix string, choices []mobileChoice, curr
 			}
 			b := ui.ButtonBase().Label(labelPrefix + "." + entry.value).Style(btnStyle)
 			b.Children(func() {
+				// Segment labels stay fixed: scaling them truncates long
+				// labels ("Extra large") inside the equal-width segments.
 				ui.Text(entry.label).Style(
-					s.FontSize(12.5),
+					s.FontSize(labelSize),
 					s.FontWeight(func() s.Weight {
 						if current() == entry.value {
 							return s.Weight(600)
@@ -398,7 +406,7 @@ func mobileChoiceChip(text, label string, selected bool, fn func()) {
 		s.When(!selected, s.Hover(s.Background(s.Palette.SurfacePressed))),
 	)
 	b.Children(func() {
-		ui.Text(text).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
+		ui.Text(text).Style(mobileFontSize(12.5), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
 	})
 	b.OnClick(fn)
 }
@@ -411,7 +419,7 @@ func mobileKeyChip(text, label string, mono bool, fn func()) {
 		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 	)
 	b.Children(func() {
-		txt := ui.Text(text).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true))
+		txt := ui.Text(text).Style(mobileFontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true))
 		if mono {
 			txt.Style(s.Font("monospace"))
 		}
@@ -510,7 +518,7 @@ func (a *App) mobilePillButtonDyn(text func() string, label string, primary bool
 		s.When(!primary, s.Hover(s.Background(s.Palette.SurfacePressed))),
 	)
 	b.Children(func() {
-		ui.Text(text).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
+		ui.Text(text).Style(mobileFontSize(13.5), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
 	})
 	b.OnClick(fn)
 	return b

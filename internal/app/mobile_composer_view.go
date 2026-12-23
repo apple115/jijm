@@ -252,7 +252,7 @@ func (a *App) mobileComposer() {
 				if btwOpen {
 					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true), s.Height(34)).Children(func() {
 						ui.Row().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusMD), s.Background(s.Palette.Accent), s.NoShrink(true)).Children(func() {
-							ui.Text("/btw").Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.AccentText), s.SingleLine(true))
+							ui.Text("/btw").Style(s.Font("monospace"), mobileMonoFontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.AccentText), s.SingleLine(true))
 						})
 						closeBtn := ui.ButtonBase().Label("composer.mobile.closeBtw").Style(
 							s.Width(30), s.Height(30), s.Radius(jui.RadiusLG), s.NoShrink(true),
@@ -274,7 +274,7 @@ func (a *App) mobileComposer() {
 					s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger),
 				)
 				stopDict.Children(func() {
-					ui.Text(i18n.T("Stop", "停止语音")).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Background), s.SingleLine(true))
+					ui.Text(i18n.T("Stop", "停止语音")).Style(mobileFontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Background), s.SingleLine(true))
 				})
 				stopDict.OnClick(a.toggleMobileDictation)
 			})
@@ -490,7 +490,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 								ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 									ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 										ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Danger))
-										ui.Text(failure).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0))
+										ui.Text(failure).Style(mobileFontSize(12.5), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0))
 									})
 									a.mobilePillButton(i18n.T("Retry", "重试"), "mobile.opt.modelRetry", false, func() {
 										a.refreshChatModels(chat, true)
@@ -519,7 +519,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 										s.Hover(s.Background(s.Palette.SurfaceHover)),
 									)
 									row.Children(func() {
-										ui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.TextColor(s.Palette.Text), s.SingleLine(true))
+										ui.Text(name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(13.5), s.TextColor(s.Palette.Text), s.SingleLine(true))
 										if i == selected {
 											ui.Icon(jui.IconCheck).Style(s.FontSize(11), s.NoShrink(true), s.TextColor(s.Palette.Accent))
 										}
@@ -542,7 +542,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 
 func (a *App) mobileOptionSection(title string, body func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
-		ui.Text(title).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+		ui.Text(title).Style(mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 		body()
 	})
 }
