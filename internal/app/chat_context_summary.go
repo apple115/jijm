@@ -18,7 +18,7 @@ func (a *App) contextSummaryRow(item ChatItem) {
 	parts := ui.CollapsibleBase(openSig)
 	parts.Trigger.Key("context-summary:" + item.ID)
 	const label = "上下文摘要"
-	parts.Trigger.Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 0), s.Align(s.Center)).
+	parts.Trigger.Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.SpaceTight, 0), s.Align(s.Center)).
 		Label(label).Children(func() {
 		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
 			s.Rotate(func() float32 { return chatDisclosureAngle(openSig.Get()) }))
@@ -33,7 +33,7 @@ func (a *App) contextSummaryRow(item ChatItem) {
 		a.publishUI()
 	})
 	parts.Panel(func(panel ui.Element) {
-		panel.Style(s.Width(s.Fill), s.Gap(6), s.Padding(4, 0, 2, 0))
+		panel.Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.Space4, 0, jui.SpaceTight, 0))
 		ui.Text(item.Text).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
 			TextMuted)).Selectable()
 

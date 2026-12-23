@@ -63,7 +63,7 @@ func (a *App) newBotDialogView() {
 		dialogBody(dialogWidthForm, func() {
 			dialogHeader(jui.IconBot, "新建独立 Bot", "不属于任何项目；创建后再把项目交给它负责", "cancel new bot", a.cancelNewBotDialog)
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 				ui.Text("名称（可选）").Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 				ui.TextInput(a.bindString(&d.name)).
 					Placeholder("留空则自动命名为 Bot").
@@ -78,7 +78,7 @@ func (a *App) newBotDialogView() {
 					Style(s.Width(s.Fill)).AutoFocus()
 			})
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 				ui.Text("职责说明（可选）").Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 				ui.TextArea(a.bindString(&d.instructions)).
 					Placeholder("描述这个 Bot 负责的模块、边界和工作偏好").
@@ -86,7 +86,7 @@ func (a *App) newBotDialogView() {
 					Style(s.Width(s.Fill), s.Height(96))
 			})
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 				ui.Text("模型（可选）").Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 				ui.TextInput(a.bindString(&d.model)).
 					Placeholder("留空则沿用默认模型").
@@ -95,13 +95,13 @@ func (a *App) newBotDialogView() {
 			})
 
 			ui.Show(func() bool { return errText.Get() != "" }, func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 					ui.Text(func() string { return errText.Get() }).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 				})
 			})
 
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
 				actionButton(actionNeutral, "取消", "cancel new bot", "", false, a.cancelNewBotDialog)
 				actionButton(actionPrimary, "创建", "confirm new bot", "", d.submitting || errText.Get() != "", a.confirmNewBotDialog)
 			})

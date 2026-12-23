@@ -24,9 +24,9 @@ func (a *App) questionMessage(item ChatItem) {
 	}
 	chat := a.active()
 	ui.Row().Children(func() {
-		ui.Column().Style(s.Grow(1), s.MaxWidth(jui.ChatContentWidth), s.Padding(10, 12), s.Radius(10), s.Background(s.Palette.
-			Surface), s.BorderWidth(0.5), s.BorderColor(border), s.Gap(8)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MaxWidth(jui.ChatContentWidth), s.Padding(jui.Space12, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.
+			Surface), s.BorderWidth(0.5), s.BorderColor(border), s.Gap(jui.Space8)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconHelp).Style(s.FontSize(12), s.TextColor(s.Palette.Accent))
 				ui.Text("Claude 提问").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.Grow(1), s.SingleLine(true))
 				ui.Text(permissionStateName(state)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -48,7 +48,7 @@ func (a *App) questionMessage(item ChatItem) {
 				ui.Text("回答全部问题后提交").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			}
 			submit := ui.ButtonBase().Key("question submit "+item.ID).KeepFocus().
-				Style(s.Padding(5, 10), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+				Style(s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("question submit").Tooltip("把这些回答发给 Claude")
 			submit.Disabled(!ready)
 			submit.Children(func() {
@@ -68,9 +68,9 @@ func (a *App) questionMessage(item ChatItem) {
 func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQuestion, state string) {
 	c := ui.Current()
 	t := c.Theme()
-	ui.Column().Style(s.Gap(5)).Children(func() {
+	ui.Column().Style(s.Gap(jui.Space4)).Children(func() {
 		if header := strings.TrimSpace(q.Header); header != "" {
-			chip := ui.Row().Style(s.NoShrink(true), s.Padding(2, 6), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+			chip := ui.Row().Style(s.NoShrink(true), s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Background(s.Palette.SurfaceHover), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 				Border))
 			chip.Children(func() {
 				ui.Text(header).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -104,7 +104,7 @@ func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQue
 				selected = false
 			}
 			rowStyle := []s.Attr{
-				s.Width(s.Fill), s.Justify(s.Start), s.Gap(8), s.Padding(7, 8), s.Radius(6),
+				s.Width(s.Fill), s.Justify(s.Start), s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM),
 				s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			}
 			if selected {
@@ -117,7 +117,7 @@ func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQue
 				Label(fmt.Sprintf("question option %s %s", item.ID, option.Label))
 			row.Children(func() {
 				questionMark(selected, q.MultiSelect, t)
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 					ui.Text(option.Label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.Width(s.Fill))
 					if option.Description != "" {
 						ui.Text(option.Description).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
@@ -135,7 +135,7 @@ func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQue
 			})
 		}
 		if index < len(draft.Other) {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Text("其他").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				input := ui.TextInput(a.bindString(&draft.Other[index])).
 					Placeholder("输入自定义回答").
@@ -164,9 +164,9 @@ func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQue
 func questionMark(selected, multi bool, t *ui.Theme) {
 	style := []s.Attr{s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(t.Border)}
 	if multi {
-		style = append(style, s.Radius(4))
+		style = append(style, s.Radius(jui.RadiusXS))
 	} else {
-		style = append(style, s.Radius(7))
+		style = append(style, s.Radius(jui.RadiusSM))
 	}
 	if !selected {
 		ui.Box().Style(style...)

@@ -48,7 +48,7 @@ func (a *App) projectMemoryPanelView() {
 			projectMemoryNotice(jui.IconMemory, "这个项目还没有记忆", "MEMORY.md 和 *.md 文件会显示在这里")
 			return
 		case m.loading && len(m.data.entries) == 0 && m.data.file == "":
-			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 				a.spinner("project memory loading", s.Palette.TextMuted)
 				ui.Text("正在读取项目记忆…").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 			})
@@ -76,7 +76,7 @@ func (a *App) projectMemoryHeader(target projectMemoryTarget, hasProject bool) {
 		}
 		where = projectMemoryHost(target) + ":" + dir
 	}
-	ui.Row().Label("project memory header").Description(where).Style(s.Gap(7), s.Height(jui.InspectorHeaderHeight), s.Padding(0, 16), s.Align(s.Center), s.BorderColor(s.Palette.
+	ui.Row().Label("project memory header").Description(where).Style(s.Gap(jui.Space8), s.Height(jui.InspectorHeaderHeight), s.Padding(0, jui.Space16), s.Align(s.Center), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
 		ui.Text("项目记忆").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.SingleLine(true), s.NoShrink(true)).Tooltip(where)
 		ui.Text("· memory").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(where)
@@ -109,7 +109,7 @@ func (a *App) projectMemoryHeader(target projectMemoryTarget, hasProject bool) {
 
 func (a *App) projectMemoryError() {
 	text := a.projectMemory.data.err
-	ui.Row().Style(s.Gap(6), s.Padding(8, 12), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space12), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0)).Tooltip(text)
 		jui.IconButton(jui.IconRefresh, "retry project memory", "重试", false, func() {
@@ -120,7 +120,7 @@ func (a *App) projectMemoryError() {
 }
 
 func projectMemoryNotice(ic *ui.SVG, title, detail string) {
-	ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.Padding(0, 24)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8), s.Padding(0, jui.Space24)).Children(func() {
 		ui.Icon(ic).Style(s.FontSize(26), s.TextColor(s.Palette.TextMuted))
 		ui.Text(title).Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.Text))
 		ui.Text(detail).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
@@ -146,8 +146,8 @@ func (a *App) projectMemoryNarrowView() {
 			Children(func() { a.projectMemoryList() })
 		return
 	}
-	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(2, 8)).Children(func() {
-		ui.Row().Style(s.Padding(0, 0, 2, 0), s.NoShrink(true)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(jui.SpaceTight, jui.Space8)).Children(func() {
+		ui.Row().Style(s.Padding(0, 0, jui.SpaceTight, 0), s.NoShrink(true)).Children(func() {
 			jui.IconButton(jui.IconArrowLeft, "memory back", "返回列表", false, func() {
 				m.showList = true
 				a.publishUI()
@@ -158,7 +158,7 @@ func (a *App) projectMemoryNarrowView() {
 }
 
 func projectMemoryEmptyLine(text string) {
-	ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(3, 8))
+	ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, jui.Space8))
 }
 
 // projectMemoryList draws the pages of the index directory: name and size,
@@ -166,7 +166,7 @@ func projectMemoryEmptyLine(text string) {
 func (a *App) projectMemoryList() {
 	m := &a.projectMemory
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(10, 10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight), s.Padding(jui.Space12, jui.Space12)).Children(func() {
 		if len(m.data.entries) == 0 {
 			projectMemoryEmptyLine("还没有记忆文件")
 		}
@@ -178,7 +178,7 @@ func (a *App) projectMemoryList() {
 			if selected {
 				height = 26
 			}
-			row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(height), s.Padding(0, 8), s.Radius(4), s.Hover(s.Background(s.Palette.Surface)), s.When(selected, s.Background(s.Palette.SurfaceHover))).
+			row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(height), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.Surface)), s.When(selected, s.Background(s.Palette.SurfaceHover))).
 				Label("memory file " + name).Tooltip(name)
 			row.Children(func() {
 				ui.Text(name).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
@@ -203,9 +203,9 @@ func (a *App) projectMemoryDocument() {
 	m := &a.projectMemory
 
 	name := m.data.file
-	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(14, 15, 0, 15)).Label("project memory document").
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(jui.Space16, jui.Space16, 0, jui.Space16)).Label("project memory document").
 		Children(func() {
-			ui.Row().Style(s.Height(26), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Height(26), s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(name)
 				if m.loading {
 					a.spinner("project memory file", s.Palette.TextMuted)
@@ -221,7 +221,7 @@ func (a *App) projectMemoryDocument() {
 			})
 			switch {
 			case m.data.err != "":
-				ui.Row().Style(s.Gap(6), s.Padding(6, 2), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8), s.Padding(jui.Space8, jui.SpaceTight), s.Align(s.Center)).Children(func() {
 					ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 					ui.Text(m.data.err).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0)).Tooltip(m.data.err)
 					jui.IconButton(jui.IconRefresh, "retry project memory file", "重试", false, func() {
@@ -230,12 +230,12 @@ func (a *App) projectMemoryDocument() {
 					})
 				})
 			case m.loading && m.data.text == "":
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 					a.spinner("project memory file", s.Palette.TextMuted)
 					ui.Text("正在读取文件…").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 				})
 			case m.data.text == "":
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 					ui.Icon(jui.IconFile).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Tooltip("空文件")
 					ui.Text("空文件").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 				})
@@ -254,9 +254,9 @@ func (a *App) projectMemoryDocument() {
 // sentence, and a hairline around each.
 func (a *App) projectMemoryCards(cards []projectMemoryCard) {
 	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Label("project memory cards").Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(10, 0)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space12, 0)).Children(func() {
 			for i, card := range cards {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(11), s.Gap(4), s.Radius(8), s.Background(s.Palette.
+				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12), s.Gap(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.
 					Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 					Border)).
 					Label("memory card " + strconv.Itoa(i)).Children(func() {

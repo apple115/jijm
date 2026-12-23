@@ -23,12 +23,12 @@ func pathName(name string) string {
 }
 
 func pathsSection(m Model, dispatch func(Command)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space24)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
 			groupHeading(m, "程序位置")
 			programPaths(m, dispatch)
 		})
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
 			groupHeading(m, "GitHub")
 			githubPaths(m, dispatch)
 		})
@@ -36,7 +36,7 @@ func pathsSection(m Model, dispatch func(Command)) {
 }
 
 func programPaths(m Model, dispatch func(Command)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("program paths").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("program paths").Children(func() {
 		pathRow(m, jui.IconServer, "hc", PathHC, "hc path", "选择 hc 可执行文件", m.Paths.HC, m.Paths.HCRestart, dispatch)
 		pathRow(m, jui.IconTerminal, "claude", PathClaude, "claude path", "选择 claude 可执行文件", m.Paths.Claude, true, dispatch)
 		terminalPresetsSection(m, dispatch)
@@ -44,7 +44,7 @@ func programPaths(m Model, dispatch func(Command)) {
 }
 
 func githubPaths(m Model, dispatch func(Command)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("github paths").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("github paths").Children(func() {
 		pathRow(m, jui.IconGithub, "gh", PathGitHub, "gh path", "选择 gh 可执行文件", m.Paths.GitHub, false, dispatch)
 		pathRow(m, jui.IconRepo, "repos", PathRepos, "github repos path", "选择仓库文件夹", m.Paths.Repos, false, dispatch)
 	})
@@ -54,7 +54,7 @@ func pathRow(m Model, ic *ui.SVG, name string, target PathTarget, fieldLabel, br
 	t := ui.Current().Theme()
 	configured := strings.TrimSpace(value) != ""
 	formRow(m, name+" path row", pathName(name)+" 路径", func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			pageIconBox(ic, pageTextSecondary(t)).Tooltip(fieldLabel)
 			placeholder := "自动检测"
 			if target == PathRepos {
@@ -66,7 +66,7 @@ func pathRow(m Model, ic *ui.SVG, name string, target PathTarget, fieldLabel, br
 			}
 			valueSig := ui.NewSignal(value)
 			field := ui.TextInputBase(valueSig).Placeholder(placeholder).Label(fieldLabel).ReadOnly(true).
-				Style(s.FontSize(14), s.Font("monospace"), s.TextColor(color), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36))
+				Style(s.FontSize(14), s.Font("monospace"), s.TextColor(color), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 			if path := strings.TrimSpace(value); path != "" {
 				field.Tooltip(path)
 			}

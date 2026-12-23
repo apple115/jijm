@@ -124,7 +124,7 @@ func (a *App) chatTurnMarkPreview() {
 				top := max(float32(12), min(st.Anchor.Y+st.Anchor.H/2-30, sz.Height-96))
 				ui.Box().Label("turn mark preview").
 					Style(s.Position(s.Absolute), s.Left(left), s.Top(top), s.Width(cardW),
-						s.Padding(8, 10), s.Radius(8),
+						s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.14)}),
 					).Children(func() {

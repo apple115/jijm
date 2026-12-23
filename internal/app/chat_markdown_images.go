@@ -149,24 +149,24 @@ func (a *App) chatImageBlock(ref chatImageRef, origin chatFileOrigin, maxWidth f
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
 			b := ui.Box().Label("chat image "+name).Tooltip(name).
-				Style(s.Width(width), s.NoShrink(true), s.Radius(8), s.Overflow(s.Clip), s.Hover(s.Opacity(.92)))
+				Style(s.Width(width), s.NoShrink(true), s.Radius(jui.RadiusSM), s.Overflow(s.Clip), s.Hover(s.Opacity(.92)))
 			if height > 0 {
 				b.Style(s.Height(height))
 			}
 			b.OnClick(open)
 			b.Children(func() {
 				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).
-					Style(s.Width(width), s.Height(s.Fill), s.Radius(8))
+					Style(s.Width(width), s.Height(s.Fill), s.Radius(jui.RadiusSM))
 			})
 		})
 		return
 	}
 
 	b := ui.Box().Label("chat image "+name).Tooltip(name).
-		Style(s.AlignSelf(s.Start), s.Padding(6, 9), s.Radius(6), s.Background(t.SurfaceHover), s.Hover(s.Background(t.SurfacePressed)))
+		Style(s.AlignSelf(s.Start), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM), s.Background(t.SurfaceHover), s.Hover(s.Background(t.SurfacePressed)))
 	b.OnClick(open)
 	b.Children(func() {
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Icon(jui.IconImage).Style(s.FontSize(12), s.TextColor(t.TextMuted))
 			ui.Text(name).Style(s.FontSize(textSize(textBody, -1)), s.TextColor(t.TextMuted), s.SingleLine(true))
 		})

@@ -147,7 +147,7 @@ func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 	}
 	disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || (len(a.draftImages) == 0 && len(a.draftAttachments) == 0)))
 	b := ui.ButtonBase().Style(
-		s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
+		s.Width(34), s.Height(34), s.Radius(jui.RadiusLG), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Palette.Text),
 		s.Disabled(s.Opacity(0.35)),
@@ -170,7 +170,7 @@ func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 // so typing across the threshold never rebuilds the text field.
 func (a *App) mobileComposer() {
 	ui.Column().Label("composer").Style(
-		s.Width(s.Fill), s.Padding(0, 10, 4, 10), s.Gap(6), s.NoShrink(true),
+		s.Width(s.Fill), s.Padding(0, jui.Space12, jui.Space4, jui.Space12), s.Gap(jui.Space8), s.NoShrink(true),
 	).Children(func() {
 		ui.Show(sel(a, func() bool {
 			c := a.active()
@@ -189,7 +189,7 @@ func (a *App) mobileComposer() {
 		}
 
 		capsule := ui.Row().Label("mobile composer capsule").Style(
-			s.Width(s.Fill), s.Padding(5, 6), s.Gap(6), s.Radius(22),
+			s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusXL),
 			s.Direction(stackedAxis),
 			s.Align(func() s.Alignment {
 				if expanded.Get() {
@@ -250,12 +250,12 @@ func (a *App) mobileComposer() {
 				chat := a.active()
 				btwOpen := chat != nil && chat.btw.open
 				if btwOpen {
-					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true), s.Height(34)).Children(func() {
-						ui.Row().Style(s.Padding(2, 7), s.Radius(10), s.Background(s.Palette.Accent), s.NoShrink(true)).Children(func() {
+					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true), s.Height(34)).Children(func() {
+						ui.Row().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusMD), s.Background(s.Palette.Accent), s.NoShrink(true)).Children(func() {
 							ui.Text("/btw").Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.AccentText), s.SingleLine(true))
 						})
 						closeBtn := ui.ButtonBase().Label("composer.mobile.closeBtw").Style(
-							s.Width(30), s.Height(30), s.Radius(15), s.NoShrink(true),
+							s.Width(30), s.Height(30), s.Radius(jui.RadiusLG), s.NoShrink(true),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 						)
@@ -270,7 +270,7 @@ func (a *App) mobileComposer() {
 					return
 				}
 				stopDict := ui.ButtonBase().Label("composer.mobile.stopDictation").Style(
-					s.Height(30), s.Padding(0, 10), s.Radius(15), s.NoShrink(true),
+					s.Height(30), s.Padding(0, jui.Space12), s.Radius(jui.RadiusLG), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger),
 				)
 				stopDict.Children(func() {
@@ -293,7 +293,7 @@ func (a *App) mobileComposer() {
 						}
 						return 1
 					}),
-					s.MinWidth(0), s.Padding(0, 0, 0, 8), s.Align(s.Center),
+					s.MinWidth(0), s.Padding(0, 0, 0, jui.Space8), s.Align(s.Center),
 				).Children(func() {
 					a.composerInput(capsule, 34, 7)
 				})
@@ -307,10 +307,10 @@ func (a *App) mobileComposer() {
 				// Justify End is a no-op in the single row (the row hugs its
 				// buttons at the end); stacked, the capsule stretches this row
 				// to the full width and End puts the buttons back at the right.
-				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 					if !btwOpen && chat != nil {
 						addBtn := ui.ButtonBase().Label("composer.mobile.add").Tooltip(i18n.T("Add", "添加")).Style(
-							s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
+							s.Width(34), s.Height(34), s.Radius(jui.RadiusLG), s.NoShrink(true),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 							s.Hover(s.Background(s.Palette.SurfacePressed)),
@@ -341,7 +341,7 @@ func (a *App) mobileComposer() {
 						hasErr := chat.modelError != "" || chat.engineError != "" || chat.effortError != "" || chat.modeError != ""
 						summary := a.mobileComposerSummary(chat)
 						optsBtn := ui.ButtonBase().Label("composer.mobile.options").Tooltip(summary).Style(
-							s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
+							s.Width(34), s.Height(34), s.Radius(jui.RadiusLG), s.NoShrink(true),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(func() s.Color {
 								if optsOpen {
@@ -415,7 +415,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 					if chat == nil {
 						return
 					}
-					ui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Gap(10)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12), s.Gap(jui.Space12)).Children(func() {
 						sectionSep := false
 						addDivider := func() {
 							if sectionSep {
@@ -427,7 +427,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 							addDivider()
 							curEngine := chatEngineID(chat.meta)
 							a.mobileOptionSection(i18n.T("Engine", "引擎"), func() {
-								ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+								ui.Row().Style(s.Wrap(true), s.Gap(jui.Space8)).Children(func() {
 									for _, choice := range chatEngineChoices {
 										ch := choice
 										mobileChoiceChip(chatEngineDisplayName(ch), "mobile.opt.engine."+string(ch), ch == curEngine, func() {
@@ -444,7 +444,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 							addDivider()
 							curMode := permissionModeForChat(chat.meta)
 							a.mobileOptionSection(i18n.T("Permission", "权限"), func() {
-								ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+								ui.Row().Style(s.Wrap(true), s.Gap(jui.Space8)).Children(func() {
 									for _, value := range permissionModeChoices {
 										v := value
 										mobileChoiceChip(permissionModeName(v), "mobile.opt.perm."+v, v == curMode, func() {
@@ -460,7 +460,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 						addDivider()
 						effortList := a.chatEffortChoices(chat)
 						a.mobileOptionSection(i18n.T("Effort", "思考"), func() {
-							ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
+							ui.Row().Style(s.Wrap(true), s.Gap(jui.Space8)).Children(func() {
 								for _, value := range effortList {
 									v := value
 									label := effortName(v)
@@ -482,26 +482,26 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 							if !chat.modelsLoaded {
 								failure := a.composerModelsFailure(chat)
 								if failure == "" {
-									ui.Row().Style(s.Padding(6, 4)).Children(func() {
+									ui.Row().Style(s.Padding(jui.Space8, jui.Space4)).Children(func() {
 										a.spinner("mobile models loading", s.Palette.TextMuted)
 									})
 									return
 								}
-								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-									ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
+									ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 										ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Danger))
 										ui.Text(failure).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0))
 									})
 									a.mobilePillButton(i18n.T("Retry", "重试"), "mobile.opt.modelRetry", false, func() {
 										a.refreshChatModels(chat, true)
 										a.publishUI()
-									}).Style(s.Height(30), s.Padding(0, 10))
+									}).Style(s.Height(30), s.Padding(0, jui.Space12))
 								})
 								return
 							}
 							models := a.composerModels(chat)
 							selected := a.composerSelectedModelIndex(chat)
-							ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Children(func() {
 								for i, model := range models {
 									m := model
 									name := m.DisplayName
@@ -509,7 +509,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 										name = m.Value
 									}
 									row := ui.ButtonBase().Key("mobile-model-"+m.Value).KeepFocus().Label("mobile.opt.model."+m.Value).Style(
-										s.Width(s.Fill), s.Padding(9, 10), s.Radius(7), s.Gap(8), s.Align(s.Center),
+										s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 										s.Background(func() s.Color {
 											if i == selected {
 												return s.Palette.SurfaceHover
@@ -541,7 +541,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 }
 
 func (a *App) mobileOptionSection(title string, body func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 		ui.Text(title).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 		body()
 	})

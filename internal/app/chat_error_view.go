@@ -248,12 +248,12 @@ func (a *App) errorNoticeMessage(item ChatItem) {
 
 	ui.Column().Label("error notice "+key).Style(
 		s.Width(s.Fill),
-		s.Padding(2, 0, 2, jui.ChatGuideInset),
+		s.Padding(jui.SpaceTight, 0, jui.SpaceTight, jui.ChatGuideInset),
 		s.BorderWidth(0, 0, 0, jui.ChatGuideWidth),
 		s.BorderColor(jui.ChatErrorGuideColor(t)),
-		s.Gap(4),
+		s.Gap(jui.Space4),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {
 			ui.Text(parsed.title).Style(
 				s.FontSize(textSize(textInterface, 0)),
 				s.FontWeight(s.Medium),
@@ -264,9 +264,9 @@ func (a *App) errorNoticeMessage(item ChatItem) {
 			if open != nil {
 				ui.Spacer()
 				toggle := ui.ButtonBase().Key("error-detail:"+foldKey).Label("error detail "+key).Style(
-					s.Gap(4),
-					s.Padding(2, 6),
-					s.Radius(4),
+					s.Gap(jui.Space4),
+					s.Padding(jui.SpaceTight, jui.Space8),
+					s.Radius(jui.RadiusXS),
 					s.Align(s.Center),
 					s.Cursor(s.CursorPointer),
 					s.NoShrink(true),
@@ -328,12 +328,12 @@ func (a *App) errorNoticeMessage(item ChatItem) {
 				ui.Column().Label("error raw "+key).Style(
 					s.Width(s.Fill),
 					s.Margin(4, 0, 0, 0),
-					s.Padding(8, 10),
-					s.Radius(6),
+					s.Padding(jui.Space8, jui.Space12),
+					s.Radius(jui.RadiusSM),
 					s.Background(s.Palette.Surface),
 					s.BorderWidth(0.5),
 					s.BorderColor(s.Palette.Border),
-					s.Gap(6),
+					s.Gap(jui.Space8),
 				).Children(func() {
 					ui.Text(parsed.detail).Style(
 						s.Width(s.Fill),
@@ -343,9 +343,9 @@ func (a *App) errorNoticeMessage(item ChatItem) {
 					).Selectable()
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 						copyBtn := ui.ButtonBase().Key("error-copy:"+foldKey).Label("copy error "+key).Style(
-							s.Gap(4),
-							s.Padding(2, 6),
-							s.Radius(4),
+							s.Gap(jui.Space4),
+							s.Padding(jui.SpaceTight, jui.Space8),
+							s.Radius(jui.RadiusXS),
 							s.Align(s.Center),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(s.Palette.SurfaceHover)),

@@ -119,15 +119,15 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 
 	ui.Row().Label("agent status bar").Style(
 		s.Align(s.Center),
-		s.Gap(6),
-		s.Padding(4, 10),
+		s.Gap(jui.Space8),
+		s.Padding(jui.Space4, jui.Space12),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Tooltip("查看这个对话正在跑和待办的事").OnClick(func() {
 		chat.agentStatus.expanded = true
 		a.publishUI()
 	}).Children(func() {
-		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(dotColor), s.NoShrink(true))
+		ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(dotColor), s.NoShrink(true))
 
 		if counts.running > 0 {
 			agentStatusTag(agentStatusRunningLabel(st, counts.running), s.Palette.Warning, s.Palette.SurfaceHover)
@@ -226,8 +226,8 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 		ui.Row().Label("agent status header").Style(
 			s.Width(s.Fill),
 			s.NoShrink(true),
-			s.Padding(8, 12),
-			s.Gap(8),
+			s.Padding(jui.Space8, jui.Space12),
+			s.Gap(jui.Space8),
 			s.Align(s.Center),
 			s.Background(s.Palette.Surface),
 			s.BorderColor(s.Palette.Border),
@@ -243,8 +243,8 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 			ui.Box().Style(s.Grow(1))
 
 			ui.Row().Label("agent status collapse").Style(
-				s.Padding(3, 8),
-				s.Radius(6),
+				s.Padding(jui.Space4, jui.Space8),
+				s.Radius(jui.RadiusSM),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 			).OnClick(func() {
@@ -256,7 +256,7 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 		})
 
 		ui.ScrollView().Label("agent status scroll").Style(s.Width(s.Fill), s.MaxHeight(300), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12), s.Gap(jui.Space8)).Children(func() {
 				for _, act := range st.Activities {
 					a.chatAgentActivityRow(chat, act, snap.busy)
 				}
@@ -273,14 +273,14 @@ func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy 
 
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Padding(9, 11),
-		s.Gap(6),
-		s.Radius(8),
+		s.Padding(jui.Space8, jui.Space12),
+		s.Gap(jui.Space8),
+		s.Radius(jui.RadiusSM),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			agentStatusTag(statusLabel, statusFg, statusBg)
 			agentStatusTag(agentActivityKindLabel(act), s.Palette.TextMuted, s.Palette.SurfaceHover)
 			if act.Recurring {
@@ -305,7 +305,7 @@ func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy 
 			ui.Text(detail).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.MaxWidth(520))
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 			meta := agentActivityMeta(act)
 			ui.Text(meta).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
 
@@ -314,8 +314,8 @@ func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy 
 			}
 			act := act
 			ui.Row().Label("stop activity "+act.ID).Style(
-				s.Padding(3, 9),
-				s.Radius(999),
+				s.Padding(jui.Space4, jui.Space8),
+				s.Radius(jui.RadiusPill),
 				s.Background(s.Palette.SurfaceHover),
 				s.Cursor(s.CursorPointer),
 			).OnClick(func() {
@@ -435,8 +435,8 @@ func agentStatusStatusStyle(status string) (string, s.Color, s.Color) {
 func agentStatusTag(text string, fg, bg s.Color) {
 	ui.Text(text).Style(
 		s.FontSize(textSize(textCode, -2)),
-		s.Padding(2, 6),
-		s.Radius(4),
+		s.Padding(jui.SpaceTight, jui.Space8),
+		s.Radius(jui.RadiusXS),
 		s.Background(bg),
 		s.TextColor(fg),
 		s.SingleLine(true),

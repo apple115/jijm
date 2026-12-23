@@ -17,13 +17,13 @@ import (
 func (a *App) workerSendRow(errText string, busy bool) {
 	s := &a.worker.send
 	text := a.bindString(&s.text)
-	ui.Column().Style(style.Width(style.Fill), style.Padding(4, 0, 2, 0), style.Gap(4)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(jui.Space4, 0, jui.SpaceTight, 0), style.Gap(jui.Space4)).Children(func() {
 		ui.Row().Style(
 			style.Width(style.Fill),
-			style.Gap(4),
+			style.Gap(jui.Space4),
 			style.Align(style.Center),
-			style.Padding(3, 6, 3, 4),
-			style.Radius(8),
+			style.Padding(jui.Space4, jui.Space8, jui.Space4, jui.Space4),
+			style.Radius(jui.RadiusSM),
 			style.Background(style.Palette.Surface),
 			style.BorderWidth(0.5),
 			style.BorderColor(style.Palette.Border),
@@ -49,7 +49,7 @@ func (a *App) workerSendRow(errText string, busy bool) {
 				// One line until the message needs more: the theme's own 80 DIP
 				// floor is a paragraph box, not a line under a run card.
 				style.MinHeight(20),
-				style.Padding(3, 0),
+				style.Padding(jui.Space4, 0),
 				style.BorderWidth(0),
 				style.Background(style.Transparent),
 				style.FontSize(textSize(textInterface, 0)),
@@ -66,7 +66,7 @@ func (a *App) workerSendRow(errText string, busy bool) {
 				empty := strings.TrimSpace(text.Peek()) == ""
 				disabled := busy || empty
 				b := ui.ButtonBase().Style(
-					style.Width(22), style.Height(22), style.Radius(11), style.Align(style.Center), style.Justify(style.Center),
+					style.Width(22), style.Height(22), style.Radius(jui.RadiusMD), style.Align(style.Center), style.Justify(style.Center),
 					style.Background(style.Palette.Text), style.Hover(style.Background(style.Palette.AccentHover)),
 					style.Disabled(style.Opacity(0.35)),
 				).Label("send worker message now").Tooltip("发送").Disabled(disabled)
@@ -82,7 +82,7 @@ func (a *App) workerSendRow(errText string, busy bool) {
 			})
 		})
 		if errText != "" {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 				ui.Icon(jui.IconAlert).Style(style.FontSize(11), style.TextColor(style.Palette.Danger)).Tooltip(errText)
 				ui.Text(errText).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.SingleLine(true)).
 					Selectable().Tooltip(errText)
@@ -98,7 +98,7 @@ func (a *App) runActionLine(line workerLine) {
 	if line.isErr {
 		color, ic = style.Palette.Danger, jui.IconAlert
 	}
-	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 		ui.Icon(ic).Style(style.FontSize(10), style.TextColor(color)).Tooltip(line.text)
 		ui.Text(line.text).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(color), style.SingleLine(true)).Tooltip(line.text)
 	})
@@ -114,7 +114,7 @@ func (a *App) runConfirmRow(r Run) {
 	if kind == "rm" {
 		ic, tip, action = jui.IconTrash, "移除已结束 worker 的终端记录", "移除"
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(6), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(jui.Space4, 0, 0, 0), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 		ui.Icon(ic).Style(style.FontSize(11), style.TextColor(style.Palette.Warning)).Tooltip(tip)
 		ui.Text(r.Terminal).Style(style.FontSize(textSize(textCode, 0)), style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 		actionButton(actionNeutral, "取消", "cancel worker action", "", false,

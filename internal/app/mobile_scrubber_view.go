@@ -763,8 +763,8 @@ func (a *App) mobilePhoneScrubberOverlay() {
 					weight = s.Weight(600)
 				}
 				cancelBtn := ui.ButtonBase().Label("phone.scrubber.cancel").Style(
-					s.Width(s.Fill), s.Height(scrubRowHeight), s.Radius(16),
-					s.Padding(0, 12), s.Gap(8), s.Align(s.Center), s.Justify(s.Start),
+					s.Width(s.Fill), s.Height(scrubRowHeight), s.Radius(jui.RadiusLG),
+					s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.Start),
 					s.Background(bg),
 				)
 				cancelBtn.Children(func() {
@@ -782,7 +782,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 
 			renderSep := func() {
 				ui.Box().Style(
-					s.Width(s.Fill), s.Height(scrubSepHeight), s.Padding(4, 12), s.Justify(s.Center),
+					s.Width(s.Fill), s.Height(scrubSepHeight), s.Padding(jui.Space4, jui.Space12), s.Justify(s.Center),
 				).Children(func() {
 					jui.Hairline(s.Palette.Border, false)
 				})
@@ -809,7 +809,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 
 				row := ui.ButtonBase().Label("phone.scrubber.item."+entry.id).Style(
 					s.Position(s.Relative), s.Width(s.Fill), s.Height(scrubRowHeight),
-					s.Radius(16), s.Overflow(s.Clip), s.Background(bg),
+					s.Radius(jui.RadiusLG), s.Overflow(s.Clip), s.Background(bg),
 				)
 				row.Children(func() {
 					if dwelling {
@@ -821,7 +821,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 					}
 					ui.Row().Style(
 						s.Position(s.Relative), s.Width(s.Fill), s.Height(s.Fill),
-						s.Padding(0, 12), s.Gap(8), s.Align(s.Center),
+						s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 					).Children(func() {
 						if entry.icon != nil {
 							ui.Icon(entry.icon).Style(s.FontSize(14), s.TextColor(fg), s.NoShrink(true))
@@ -835,7 +835,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 							if selected {
 								dotColor = s.Palette.Background
 							}
-							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(4), s.Background(dotColor), s.NoShrink(true))
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(dotColor), s.NoShrink(true))
 						}
 						if hasSub {
 							cueColor := s.Palette.TextMuted
@@ -911,9 +911,9 @@ func (a *App) mobilePhoneScrubberOverlay() {
 						return
 					}
 					hasLiveTerm := a.phoneTopRoute().kind == phoneRouteChat && a.chatTerminalToggleSummary().count > 0
-					ui.Column().Style(s.Gap(4), s.Align(s.Center), s.MarginRight(3)).PassThrough(true).Children(func() {
+					ui.Column().Style(s.Gap(jui.Space4), s.Align(s.Center), s.MarginRight(3)).PassThrough(true).Children(func() {
 						if hasLiveTerm {
-							ui.Box().Style(s.Width(4.5), s.Height(4.5), s.Radius(4), s.Background(s.Palette.Success))
+							ui.Box().Style(s.Width(4.5), s.Height(4.5), s.Radius(jui.RadiusXS), s.Background(s.Palette.Success))
 						}
 						ui.Box().Style(
 							s.Width(scrubHairlineWidth), s.Height(scrubHairlineHeight),

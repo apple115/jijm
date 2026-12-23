@@ -258,10 +258,10 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 	})
 
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(2)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(jui.SpaceTight)).Children(func() {
 			chip := ui.ButtonBase().Key("process-chip:"+key).Style(
-				s.Margin(0, 0, 0, -6), s.Padding(3, 6), s.Gap(6), s.Align(s.Center),
-				s.Radius(6), s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
+				s.Margin(0, 0, 0, -6), s.Padding(jui.Space4, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center),
+				s.Radius(jui.RadiusSM), s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
 			).Label(func() string {
 				st := status.Get()
 				return chatProcessChipLabel(st.count, st.failed)
@@ -277,9 +277,9 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 					case processStatusRunning:
 						processPulseDot(5, s.Palette.TextMuted)
 					case processStatusInterrupted:
-						ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Danger), s.NoShrink(true))
+						ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(s.Palette.Danger), s.NoShrink(true))
 					case processStatusDone:
-						ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
+						ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
 					}
 				})
 				ui.Text(func() string {
@@ -307,7 +307,7 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 			})
 			chip.OnClick(func() { toggle(false) })
 			ui.Show(failedPositive, func() {
-				btn := ui.ButtonBase().Label("查看失败步骤").Style(s.Padding(3, 4), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover)))
+				btn := ui.ButtonBase().Label("查看失败步骤").Style(s.Padding(jui.Space4, jui.Space4), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover)))
 				btn.Children(func() {
 					ui.Text(func() string {
 						return fmt.Sprintf("· %d 项失败", status.Get().failed)
@@ -339,7 +339,7 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 					rowC := ui.Current()
 					rowTheme := rowC.Theme()
 					ui.Row().Style(
-						s.Width(s.Fill), s.Padding(2, 0), s.Align(s.Center), s.Overflow(s.Clip),
+						s.Width(s.Fill), s.Padding(jui.SpaceTight, 0), s.Align(s.Center), s.Overflow(s.Clip),
 						s.Enter(s.Collapse(true), s.Opacity(0)),
 						s.Exit(s.Collapse(true), s.Opacity(0)),
 						ui.Animate(processPresenceTransition(rowC, 170*time.Millisecond, 170*time.Millisecond)),
@@ -430,8 +430,8 @@ func (a *App) chatProcessEarlierNode(key, moreKey string, more *ui.Memo[bool], t
 		ui.Animate(processNodeTransition(c, 180*time.Millisecond, 150*time.Millisecond)),
 	).Children(func() {
 		btn := ui.ButtonBase().Key("process-earlier:"+key).Label(label).Tooltip(label).Style(
-			s.AlignSelf(s.Start), s.Height(26), s.Padding(0, 8, 0, 0), s.Gap(6),
-			s.Align(s.Center), s.Radius(6), s.Cursor(s.CursorPointer),
+			s.AlignSelf(s.Start), s.Height(26), s.Padding(0, jui.Space8, 0, 0), s.Gap(jui.Space8),
+			s.Align(s.Center), s.Radius(jui.RadiusSM), s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(s.Palette.SurfaceHover)),
 		)
 		btn.Children(func() {
@@ -451,7 +451,7 @@ func (a *App) chatProcessEarlierNode(key, moreKey string, more *ui.Memo[bool], t
 			rail.Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(processDotCenterY-8, 0, 0, 0)).Children(func() {
 					ui.Box().Style(
-						s.Width(16), s.Height(16), s.Radius(8), s.NoShrink(true),
+						s.Width(16), s.Height(16), s.Radius(jui.RadiusSM), s.NoShrink(true),
 						s.Background(t.Surface), s.BorderWidth(1), s.BorderColor(t.Border),
 						s.Align(s.Center), s.Justify(s.Center),
 					).Children(func() {
@@ -473,7 +473,7 @@ func (a *App) chatProcessEarlierNode(key, moreKey string, more *ui.Memo[bool], t
 			}).Style(
 				s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.FontWeight(s.Medium),
 				s.TextColor(s.Palette.TextMuted), s.Background(s.Palette.SurfaceHover),
-				s.Padding(1, 5), s.Radius(4), s.SingleLine(true), s.NoShrink(true),
+				s.Padding(jui.SpaceTight, jui.Space4), s.Radius(jui.RadiusXS), s.SingleLine(true), s.NoShrink(true),
 			)
 		})
 		btn.OnClick(func() {
@@ -620,7 +620,7 @@ func chatProcessNarration(text string, line bool) {
 		ui.Text(text).Style(
 			s.Grow(1),
 			s.MinWidth(0),
-			s.Padding(0, 0, 10, 7),
+			s.Padding(0, 0, jui.Space12, jui.Space8),
 			s.FontSize(textSize(textInterface, 1)),
 			s.TextColor(s.Palette.TextMuted),
 		).Selectable()
@@ -645,25 +645,25 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 			ui.Dynamic(func() {
 				switch {
 				case failed:
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Danger), s.NoShrink(true))
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(s.Palette.Danger), s.NoShrink(true))
 				case live.Get() && !item.ToolDone && !item.ToolUnknown:
 					processPulseDot(6, s.Palette.TextMuted)
 				case !item.ToolDone && !item.ToolUnknown:
-					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(s.Palette.Danger), s.NoShrink(true))
+					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(s.Palette.Danger), s.NoShrink(true))
 				case item.ToolUnknown:
-					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
 				default:
-					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(jui.InkTertiaryColor(t)), s.NoShrink(true))
 				}
 			})
 		})
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 0, 10, 0), s.Gap(4)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 0, jui.Space12, 0), s.Gap(jui.Space4)).Children(func() {
 			btn := ui.ButtonBase().Key("process-step:"+item.ID).Style(
 				s.Width(s.Fill),
-				s.Gap(7),
+				s.Gap(jui.Space8),
 				s.Align(s.Center),
-				s.Padding(2, 7),
-				s.Radius(6),
+				s.Padding(jui.SpaceTight, jui.Space8),
+				s.Radius(jui.RadiusSM),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 			).Label(label).Tooltip("点击查看 Input / Output")
 			btn.Children(func() {
@@ -673,8 +673,8 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 					s.FontWeight(s.Medium),
 					s.TextColor(s.Palette.TextMuted),
 					s.Background(s.Palette.SurfaceHover),
-					s.Padding(1, 5),
-					s.Radius(4),
+					s.Padding(jui.SpaceTight, jui.Space4),
+					s.Radius(jui.RadiusXS),
 					s.SingleLine(true),
 					s.NoShrink(true),
 				)
@@ -703,7 +703,7 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 				if summary := strings.TrimSpace(item.ToolSummary); summary != "" {
 					ui.Text(summary).Style(
 						s.Width(s.Fill),
-						s.Padding(0, 0, 0, 7),
+						s.Padding(0, 0, 0, jui.Space8),
 						s.FontSize(textSize(textCode, -1)),
 						s.Font("monospace"),
 						s.TextColor(s.Palette.TextMuted),
@@ -752,12 +752,12 @@ func (a *App) chatProcessStepDetail(item ChatItem) {
 	output := strings.TrimSpace(item.ToolSummary)
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Gap(7),
-		s.Padding(9, 10),
-		s.Radius(8),
+		s.Gap(jui.Space8),
+		s.Padding(jui.Space8, jui.Space12),
+		s.Radius(jui.RadiusSM),
 		s.Background(t.Surface),
 	).Children(func() {
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Text("输入").Style(
 				s.FontSize(textSize(textInterface, -1)),
 				s.FontWeight(s.Semibold),

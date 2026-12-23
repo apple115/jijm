@@ -307,12 +307,12 @@ type hostPickerConfig struct {
 // are not refused.
 func (a *App) hostPickerPanel(picker hostPickerConfig) {
 	localID := a.localExecutionHostID()
-	panel := ui.Column().Label(picker.panel).Style(s.Width(228), s.Padding(6))
+	panel := ui.Column().Label(picker.panel).Style(s.Width(228), s.Padding(jui.Space8))
 	panel.Children(func() {
-		ui.Text(picker.heading).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(6, 8, 4, 8))
+		ui.Text(picker.heading).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8))
 		for _, option := range picker.options {
 			option := option
-			row := ui.ButtonBase().Key(picker.key+" "+option.HostID).Style(s.Width(s.Fill), s.Padding(7, 8), s.Radius(6), s.Gap(8),
+			row := ui.ButtonBase().Key(picker.key+" "+option.HostID).Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8),
 				s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label(picker.key + " option " + option.Name)
 			row.Children(func() {
@@ -334,7 +334,7 @@ func (a *App) hostPickerPanel(picker hostPickerConfig) {
 			})
 		}
 		ui.Text("离线 host 的消息会在其上线后执行").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.
-			TextMuted), s.Padding(6, 8, 4, 8))
+			TextMuted), s.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8))
 	})
 }
 
@@ -620,12 +620,12 @@ func (a *App) sidebarProjectPickerPanel() {
 				}
 				return 0
 			})
-			row := ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(7, 8), s.Radius(6), s.Gap(7), s.Align(s.Center),
+			row := ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 				s.When(func() bool { return active.Get() }, s.Background(s.Palette.SurfacePressed))).
 				Label("project picker " + id)
 			row.Children(func() {
-				status := ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+				status := ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true),
 					s.Background(func() s.Color {
 						if needs.Get() {
 							return jui.UnreadDotColor(t)
@@ -650,7 +650,7 @@ func (a *App) sidebarProjectPickerPanel() {
 		})
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(6, 0, 6, 0), s.Background(s.Palette.Border))
 		standalone := ui.ButtonBase().Label("sidebar new standalone bot").Style(
-			s.Width(s.Fill), s.Padding(7, 8), s.Radius(6), s.Gap(7), s.Align(s.Center),
+			s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 			s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Tooltip(i18n.T("A Bot without a project, free to take on several projects", "不属于任何项目、可以负责多个项目的 Bot"))
 		standalone.Children(func() {

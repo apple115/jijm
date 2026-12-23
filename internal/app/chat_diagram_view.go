@@ -105,10 +105,10 @@ func (a *App) diagramView() {
 			if v.ready && v.height > 0 {
 				panelH = min(maxH, v.height+header+pad*2+8)
 			}
-			panel.Style(jui.DialogPanelIn, s.Width(panelW), s.Height(panelH), s.Padding(pad), s.Gap(8), s.Radius(12),
+			panel.Style(jui.DialogPanelIn, s.Width(panelW), s.Height(panelH), s.Padding(pad), s.Gap(jui.Space8), s.Radius(jui.RadiusMD),
 				s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
 				Label("Mermaid diagram")
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Icon(jui.IconExpand).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 				ui.Text("Mermaid").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 				if v.lang != "" && !strings.EqualFold(v.lang, "mermaid") {

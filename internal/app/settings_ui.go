@@ -161,8 +161,8 @@ func (a *App) settingsMobile() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Label("mobile settings").Children(func() {
 			a.settingsFormRow("mobile access row", i18n.T("Mobile", "移动端"), func() {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
-					ui.Row().Style(style.Gap(6), style.MinWidth(0), style.Grow(1), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(jui.Space8), style.MinWidth(0), style.Grow(1), style.Align(style.Center)).Children(func() {
 						ui.Icon(func() *ui.SVG {
 							tick.Get()
 							_, _, glyph := a.mobileStatusText(c.Theme())
@@ -201,7 +201,7 @@ func (a *App) settingsMobile() {
 				})
 				ui.Show(offConfirm, func() {
 					title, button, consequence := i18n.T("Turn off mobile access?", "关闭移动端连接？"), i18n.T("Turn off", "关闭连接"), i18n.T("Connected phones will disconnect; local sessions continue running on the host.", "已连接的手机会断开，本机会话继续由 host 执行。")
-					ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(16, 0, 8, 0)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Padding(jui.Space16, 0, jui.Space8, 0)).Children(func() {
 						ui.Text(title).Style(style.FontSize(textSize(textInterface, 0.5)), style.FontWeight(600), style.TextColor(settingsTextPrimary(c.Theme())), style.Width(style.Fill))
 						ui.Text(consequence).Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextSecondary(c.Theme())), style.Width(style.Fill))
 						destructiveFooter("cancel disable host", button, "confirm disable host",
@@ -211,7 +211,7 @@ func (a *App) settingsMobile() {
 			})
 			a.settingsFormRow("mobile port row", i18n.T("Port", "端口"), func() {
 				t := c.Theme()
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 					in := ui.TextInput(portSig)
 					in.OnSubmit(func() {
 						f.mobilePort = portSig.Peek()
@@ -226,7 +226,7 @@ func (a *App) settingsMobile() {
 						f.mobilePortFocused = on && len(a.mobile.Devices) == 0
 						a.publishUI()
 					})
-					in.Label("mobile port").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
+					in.Label("mobile port").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space12), style.MinWidth(0), style.Grow(1), style.Height(28))
 					in.Disabled(func() bool {
 						tick.Get()
 						return len(a.mobile.Devices) > 0
@@ -257,12 +257,12 @@ func (a *App) settingsMobile() {
 		})
 
 		ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Label("relay settings").Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(12, 16, 4, 16)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(jui.Space12, jui.Space16, jui.Space4, jui.Space16)).Children(func() {
 				settingsGroupHeading(i18n.T("Cloudflare Relay", "Cloudflare 中转"))
 			})
 			a.settingsFormRow("relay enabled row", i18n.T("Relay", "中转"), func() {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
-					ui.Row().Style(style.Gap(6), style.MinWidth(0), style.Grow(1), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(jui.Space8), style.MinWidth(0), style.Grow(1), style.Align(style.Center)).Children(func() {
 						ui.Icon(func() *ui.SVG {
 							tick.Get()
 							_, _, glyph := a.mobileRelayStatusText(c.Theme())
@@ -303,7 +303,7 @@ func (a *App) settingsMobile() {
 			})
 			a.settingsFormRow("relay url row", i18n.T("Relay URL", "中转地址"), func() {
 				t := c.Theme()
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 					in := ui.TextInput(relayURLSig).Placeholder("https://<name>.workers.dev")
 					in.OnChange(func() {
 						f.mobileRelayURL = relayURLSig.Peek()
@@ -323,7 +323,7 @@ func (a *App) settingsMobile() {
 						f.mobileRelayFocused = on
 						a.publishUI()
 					})
-					in.Label("relay url").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
+					in.Label("relay url").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space12), style.MinWidth(0), style.Grow(1), style.Height(28))
 					settingsRevealActions(func() {
 						settingsIconButton(iconCheck, "apply relay url", "应用中转地址", false, func() {
 							f.mobileRelayURL = relayURLSig.Peek()
@@ -336,9 +336,9 @@ func (a *App) settingsMobile() {
 			ui.Show(func() bool { tick.Get(); return a.mobile.Relay.Room != "" }, func() {
 				t := c.Theme()
 				a.settingsFormRow("relay room row", i18n.T("Room", "房间"), func() {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 						ui.TextInputBase(roomSig).ReadOnly(true).Label("relay room").
-							Style(style.FontSize(textSize(textInterface, -0.5)), style.Font("monospace"), style.TextColor(settingsTextSecondary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
+							Style(style.FontSize(textSize(textInterface, -0.5)), style.Font("monospace"), style.TextColor(settingsTextSecondary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space12), style.MinWidth(0), style.Grow(1), style.Height(28))
 						settingsRevealActions(func() {
 							settingsIconButton(iconClipboard, "copy relay room", i18n.T("Copy room ID", "复制房间号"), false, func() {
 								room := a.mobile.Relay.Room
@@ -353,7 +353,7 @@ func (a *App) settingsMobile() {
 					})
 				})
 				ui.Show(relayResetOpen, func() {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(12), style.Padding(16, 0, 8, 0)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Padding(jui.Space16, 0, jui.Space8, 0)).Children(func() {
 						ui.Text(i18n.T("Regenerate room?", "重新生成房间？")).Style(style.FontSize(textSize(textInterface, 0.5)), style.FontWeight(600), style.TextColor(settingsTextPrimary(t)), style.Width(style.Fill))
 						destructiveFooter("cancel regenerate room", i18n.T("Regenerate", "重新生成"), "confirm regenerate relay room",
 							i18n.T("Old pairing links and paired phones will no longer connect via relay", "旧配对链接与已配对手机将无法再通过中转连接"),
@@ -456,10 +456,10 @@ func (a *App) mobilePairingView() {
 			a.publishUI()
 		})
 		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(max(float32(120), panelHeight-104)), style.MinHeight(0)).Label("pairing content").Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space16)).Children(func() {
 				// Group 1: QR code + pairing link block.
 				ui.Column().Style(
-					style.Width(style.Fill), style.Padding(12), style.Radius(10), style.Gap(10),
+					style.Width(style.Fill), style.Padding(jui.Space12), style.Radius(jui.RadiusMD), style.Gap(jui.Space12),
 					style.Background(func() style.Color { return jui.GroupSurface(c.Theme()) }),
 				).Children(func() {
 					size := min(float32(220), max(float32(160), panelWidth-114))
@@ -469,18 +469,18 @@ func (a *App) mobilePairingView() {
 							ui.Image(func() ui.ImageSource {
 								tick.Get()
 								return p.qr
-							}).Fit(ui.Contain).Style(style.Width(size), style.Height(size), style.Radius(4)).
+							}).Fit(ui.Contain).Style(style.Width(size), style.Height(size), style.Radius(jui.RadiusXS)).
 								Label("pairing QR code")
 							ui.Spacer()
 						})
 					}, func() {
-						ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
 							ui.Icon(iconPhone).Style(style.FontSize(36), style.TextColor(style.Palette.TextMuted))
 							ui.Text(i18n.T("Add a device to show its QR code", "新建设备后显示二维码")).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted))
 						})
 					})
 
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 						ui.TextInputBase(uriSig).
 							Placeholder(i18n.T("Enable mobile access first", "先启用移动端连接")).ReadOnly(true).Label("pairing link").
 							Style(style.FontSize(textSize(textCode, -1)), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.Grow(1), style.Height(26))
@@ -495,8 +495,8 @@ func (a *App) mobilePairingView() {
 				})
 
 				// Group 2: Create device + paired device list.
-				ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space12)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 						ui.Icon(iconPhone).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted), style.Width(18), style.NoShrink(true))
 						in := ui.TextInput(deviceName).Placeholder(i18n.T("Device name", "设备名称"))
 						in.OnChange(func() {
@@ -523,7 +523,7 @@ func (a *App) mobilePairingView() {
 					})
 
 					ui.Show(errShown, func() {
-						ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 							ui.Icon(iconAlert).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(18), style.NoShrink(true))
 							ui.Text(func() string { tick.Get(); return p.err }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).Tooltip(func() string { tick.Get(); return p.err })
 						})
@@ -540,7 +540,7 @@ func (a *App) mobilePairingView() {
 									mobileHairline(26)
 								}
 								d := device
-								ui.Row().Key("mobile device "+d.ID).Style(style.Width(style.Fill), style.Padding(7, 0), style.Gap(8), style.Align(style.Center)).Children(func() {
+								ui.Row().Key("mobile device "+d.ID).Style(style.Width(style.Fill), style.Padding(jui.Space8, 0), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 									ui.Icon(iconPhone).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Width(18), style.NoShrink(true))
 									ui.Text(d.Name).Style(style.FontSize(textSize(textInterface, 0)), style.SingleLine(true), style.MinWidth(0), style.Grow(1))
 									ui.Text(mobileLastSeenLabel(d.LastSeen)).Style(style.Font("monospace"), style.FontFeatures("tnum"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
@@ -563,7 +563,7 @@ func (a *App) mobilePairingView() {
 		dialogRule()
 		ui.Show(resetShown, func() {
 			ui.Column().Style(
-				style.Width(style.Fill), style.Gap(8), style.Padding(10, 12), style.Radius(8),
+				style.Width(style.Fill), style.Gap(jui.Space8), style.Padding(jui.Space12, jui.Space12), style.Radius(jui.RadiusSM),
 				style.Background(func() style.Color { return jui.GroupSurface(c.Theme()) }),
 			).Children(func() {
 				ui.Textf("移除全部 %d 台设备？", len(a.mobile.Devices)).
@@ -582,7 +582,7 @@ func (a *App) mobilePairingView() {
 		}, func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 				ui.Spacer()
-				b := ui.Button("重置配对").Style(style.FontSize(textSize(textInterface, 0)), style.Padding(4, 10), style.Radius(6)).
+				b := ui.Button("重置配对").Style(style.FontSize(textSize(textInterface, 0)), style.Padding(jui.Space4, jui.Space12), style.Radius(jui.RadiusSM)).
 					Label("reset pairing").Tooltip("移除全部配对设备，旧连接立即断开")
 				b.Disabled(func() bool {
 					tick.Get()
@@ -609,7 +609,7 @@ func (a *App) settingsChoices() {
 				label := settingsLanguageLabel(f.language)
 				langSig := a.bindString(&label)
 				langEl := ui.Select(langSig, langOptions).Label("language").Tooltip(i18n.T("Display language (Simplified Chinese / English)", "界面语言（简体中文 / English）")).
-					Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(160), style.Height(28))
+					Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space12), style.MinWidth(160), style.Height(28))
 				langEl.OnChange(func() {
 					f.language = settingsLanguageValue(langSig.Peek())
 					a.applySettingsLanguage()
@@ -623,7 +623,7 @@ func (a *App) settingsChoices() {
 				label := settingsThemeLabel(f.theme)
 				themeSig := a.bindString(&label)
 				themeEl := ui.Select(themeSig, themeOptions).Label("theme").Tooltip(i18n.T("Follow the system or pin light/dark", "跟随系统或固定浅色/深色")).
-					Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(160), style.Height(28))
+					Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space12), style.MinWidth(160), style.Height(28))
 				themeEl.OnChange(func() {
 					f.theme = settingsThemeValue(themeSig.Peek())
 					a.applySettingsTheme()
@@ -743,7 +743,7 @@ func settingsThemeValue(label string) string {
 // settingsRevealActions hides secondary row actions until the user hovers or
 // focuses within the enclosing .Group() row.
 func settingsRevealActions(build func()) {
-	ui.Row().Style(style.Gap(4), style.NoShrink(true),
+	ui.Row().Style(style.Gap(jui.Space4), style.NoShrink(true),
 		style.Opacity(0),
 		style.GroupHover(style.Opacity(1)),
 		style.GroupFocusWithin(style.Opacity(1)),
@@ -755,7 +755,7 @@ func settingsRevealActions(build func()) {
 // reset and detect stay legible without turning the row into a button bar.
 func settingsIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	hovered := ui.NewSignal(false)
-	b := ui.ButtonBase().Style(style.Padding(4), style.Radius(6), style.Hover(style.Background(settingsSurfaceHover(ui.Current().Theme())))).Label(label).Tooltip(tip).Disabled(disabled)
+	b := ui.ButtonBase().Style(style.Padding(jui.Space4), style.Radius(jui.RadiusSM), style.Hover(style.Background(settingsSurfaceHover(ui.Current().Theme())))).Label(label).Tooltip(tip).Disabled(disabled)
 	b.OnHover(func(in bool) {
 		hovered.Set(in)
 	})
@@ -810,7 +810,7 @@ func (a *App) settingsPathRow(ic *ui.SVG, name, target, fieldLabel, browseTip st
 	t := ui.Current().Theme()
 	rowLabel := settingsPathRowLabel(name)
 	a.settingsFormRow(name+" path row", rowLabel, func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 			settingsIconBox(ic, settingsTextSecondary(t)).Tooltip(fieldLabel)
 			placeholder := i18n.T("Auto-detect", "自动检测")
 			if target == pathTargetGitHubRepos {
@@ -822,7 +822,7 @@ func (a *App) settingsPathRow(ic *ui.SVG, name, target, fieldLabel, browseTip st
 						return settingsTextPrimary(t)
 					}
 					return settingsTextSecondary(t)
-				}), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
+				}), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space12), style.MinWidth(0), style.Grow(1), style.Height(28))
 			field.Tooltip(func() string {
 				if !configured.Get() {
 					return ""
@@ -849,7 +849,7 @@ func (a *App) settingsPathRow(ic *ui.SVG, name, target, fieldLabel, browseTip st
 
 // settingsProgramPaths is the 程序位置 page.
 func (a *App) settingsProgramPaths() {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Label("program paths").Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space16)).Label("program paths").Children(func() {
 		a.settingsPathRow(iconServer, "hc", pathTargetHC, "hc path", "Choose the hc executable",
 			&a.cfg.HCPath, a.detectHCPath, a.resetHCPath, a.runCtx == nil)
 		a.settingsPathRow(iconTerminal, "claude", pathTargetClaude, "claude path", "Choose the claude executable",
@@ -875,7 +875,7 @@ func (a *App) filePickerView() {
 		name := a.pickerName()
 		ui.Dialog(a.bindBool(&p.open), func(panel ui.Element) {
 			dialogBody(dialogWidthContent, func() {
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 					ui.Icon(iconFile).Style(style.FontSize(18), style.TextColor(style.Palette.Accent)).Label(name + " file picker")
 					ui.Text(func() string { tick.Get(); return p.dir }).Style(style.FontSize(textSize(textCode, 0)), style.Font("monospace"), style.SingleLine(true), style.Grow(1))
 				})
@@ -884,12 +884,12 @@ func (a *App) filePickerView() {
 				})
 
 				ui.Show(func() bool { tick.Get(); return p.loading }, func() {
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 						a.spinner("file-picker", style.Palette.TextMuted)
 					})
 				}, func() {
 					ui.Show(func() bool { tick.Get(); return p.err != "" }, func() {
-						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 							ui.Icon(iconAlert).Style(style.FontSize(12), style.TextColor(style.Palette.Danger)).Tooltip(func() string { tick.Get(); return p.err })
 							ui.Text(func() string { tick.Get(); return p.err }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.SingleLine(true), style.Grow(1))
 							iconButton(iconRefresh, "retry "+name+" listing", "重试", false, func() {
@@ -902,7 +902,7 @@ func (a *App) filePickerView() {
 					})
 				})
 
-				ui.Row().Style(style.Gap(4), style.Justify(style.End)).Children(func() {
+				ui.Row().Style(style.Gap(jui.Space4), style.Justify(style.End)).Children(func() {
 					iconButton(iconUp, "up "+name+" directory", "上一级", false, func() {
 						if filepath.Dir(p.dir) == p.dir || p.loading {
 							return
@@ -998,7 +998,7 @@ func (a *App) filePickerRow(row filePickerEntry, listRow ui.ListRow) {
 		ic = iconFolder
 		color = style.Palette.Accent
 	}
-	b := ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Start), style.Padding(3, 6), style.Gap(8)).
+	b := ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Start), style.Padding(jui.Space4, jui.Space8), style.Gap(jui.Space8)).
 		Label(a.pickerName() + " entry " + row.name).Children(func() {
 		ui.Icon(ic).Style(style.FontSize(12), style.TextColor(color))
 		ui.Text(row.name).Style(style.FontSize(textSize(textInterface, 0)), style.SingleLine(true), style.TextColor(func() style.Color {

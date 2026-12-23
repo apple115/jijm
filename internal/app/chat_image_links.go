@@ -128,7 +128,7 @@ func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID str
 			title += "（已归档）"
 		}
 		return func(tip ui.Element) {
-			tip.Style(s.Padding(8)).Children(func() { ui.Text(title) })
+			tip.Style(s.Padding(jui.Space8)).Children(func() { ui.Text(title) })
 		}
 	}
 

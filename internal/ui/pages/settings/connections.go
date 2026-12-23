@@ -31,12 +31,12 @@ func toneGlyph(glyph Glyph, tone Tone) *ui.SVG {
 }
 
 func connectionsSection(m Model, dispatch func(Command)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space24)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
 			groupHeading(m, "移动端")
 			mobileSection(m, dispatch)
 		})
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
 			groupHeading(m, "远端 host")
 			remoteHostsSection(m, dispatch)
 		})
@@ -46,17 +46,17 @@ func connectionsSection(m Model, dispatch func(Command)) {
 func mobileSection(m Model, dispatch func(Command)) {
 	c := ui.Current()
 	t := c.Theme()
-	ui.Column().Style(s.Width(s.Fill), s.Gap(28)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("mobile settings").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space32)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("mobile settings").Children(func() {
 			formRow(m, "mobile access row", "移动端", func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 					enabled := ui.NewSignal(m.Mobile.Enabled)
 					ui.Switch(enabled, "").Label("mobile access").
 						Tooltip("允许手机通过局域网或 Tailscale 连接").
 						OnChange(func() { dispatch(SetMobileEnabled{Enabled: enabled.Peek()}) })
 					color := toneColor(t, m.Mobile.StatusTone)
 					glyph := toneGlyph(m.Mobile.StatusGlyph, m.Mobile.StatusTone)
-					ui.Row().Style(s.Gap(8), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(jui.Space8), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
 						ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color), s.NoShrink(true))
 						ui.Text(m.Mobile.Status).Style(s.FontSize(14), s.TextColor(color), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Label("mobile status " + m.Mobile.Status)
 					})
@@ -73,7 +73,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 					if m.Mobile.GUIMode {
 						title, button, consequence = "关闭移动端连接？", "关闭连接", "已连接的手机会断开，本机会话继续由 host 执行。"
 					}
-					ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(16, 0, 8, 0)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space16, 0, jui.Space8, 0)).Children(func() {
 						ui.Text(title).Style(s.FontSize(16), s.FontWeight(600), s.TextColor(pageTextPrimary(t)), s.Width(s.Fill))
 						ui.Text(consequence).Style(s.FontSize(14), s.TextColor(pageTextSecondary(t)), s.Width(s.Fill))
 						destructiveFooter(m, "cancel disable host", button, "confirm disable host",
@@ -86,7 +86,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 				}
 			})
 			formRow(m, "mobile port row", "端口", func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					port := ui.NewSignal(m.Mobile.Port)
 					in := ui.TextInput(port).
 						OnChange(func() { dispatch(SetMobilePort{Value: port.Peek()}) }).
@@ -104,7 +104,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 					if m.Mobile.PortLocked {
 						in.Disabled(true).Tooltip("先移除全部配对设备，再修改端口")
 					}
-					in.Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36))
+					in.Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 					revealActions(func() {
 						iconButton(jui.IconCheck, "apply mobile port", "应用端口", m.Mobile.PortLocked, func() {
 							dispatch(ApplyMobilePort{})
@@ -121,17 +121,17 @@ func mobileSection(m Model, dispatch func(Command)) {
 			}
 		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("relay settings").Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("relay settings").Children(func() {
 			groupHeading(m, "Cloudflare 中转")
 			formRow(m, "relay enabled row", "中转", func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 					enabled := ui.NewSignal(m.Mobile.Relay.Enabled)
 					ui.Switch(enabled, "").Label("relay enabled").
 						Tooltip("Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接").
 						OnChange(func() { dispatch(SetRelayEnabled{Enabled: enabled.Peek()}) })
 					color := toneColor(t, m.Mobile.Relay.StatusTone)
 					glyph := toneGlyph(m.Mobile.Relay.StatusGlyph, m.Mobile.Relay.StatusTone)
-					ui.Row().Style(s.Gap(8), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(jui.Space8), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
 						ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color), s.NoShrink(true))
 						status := ui.Text(m.Mobile.Relay.Status).Style(s.FontSize(14), s.TextColor(color), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Label("relay status " + m.Mobile.Relay.Status)
 						if m.Mobile.Relay.Error != "" {
@@ -141,7 +141,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 				})
 			})
 			formRow(m, "relay url row", "中转地址", func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					url := ui.NewSignal(m.Mobile.Relay.URL)
 					ui.TextInput(url).
 						Placeholder("https://<name>.workers.dev").
@@ -156,7 +156,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 								dispatch(SetRelayURLFocus{Focused: focused})
 							}
 						}).
-						Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36))
+						Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 					revealActions(func() {
 						iconButton(jui.IconCheck, "apply relay url", "应用中转地址", false, func() {
 							dispatch(ApplyRelayURL{})
@@ -168,9 +168,9 @@ func mobileSection(m Model, dispatch func(Command)) {
 				room := m.Mobile.Relay.Room
 				roomSig := ui.NewSignal(room)
 				formRow(m, "relay room row", "房间", func() {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 						ui.TextInputBase(roomSig).Label("relay room").ReadOnly(true).
-							Style(s.FontSize(14), s.Font("monospace"), s.TextColor(pageTextSecondary(t)), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36))
+							Style(s.FontSize(14), s.Font("monospace"), s.TextColor(pageTextSecondary(t)), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 						revealActions(func() {
 							iconButton(jui.IconClipboard, "copy relay room", "复制房间号", false, func() {
 								c.WriteClipboard(room)
@@ -183,7 +183,7 @@ func mobileSection(m Model, dispatch func(Command)) {
 					})
 				})
 				if m.Mobile.Relay.ResetOpen {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(16, 0, 8, 0)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space16, 0, jui.Space8, 0)).Children(func() {
 						ui.Text("重新生成房间？").Style(s.FontSize(16), s.FontWeight(600), s.TextColor(pageTextPrimary(t)), s.Width(s.Fill))
 						destructiveFooter(m, "cancel regenerate room", "重新生成", "confirm regenerate relay room",
 							"旧配对链接与已配对手机将无法再通过中转连接",
@@ -206,14 +206,14 @@ const HostRoleOffWarning = "关闭后，绑定本机的会话会显示 host 离�
 func screenCastSection(m Model, dispatch func(Command)) {
 	t := ui.Current().Theme()
 	formRow(m, "screen cast permissions", "投屏", func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
 			ui.Button("录屏权限").Label("screen cast recording permission").
-				Style(s.Height(36), s.Padding(0, 16), s.Radius(8), s.FontSize(14), s.Background(pageSurface(t)), s.Hover(s.Background(pageSurfaceHover(t)))).
+				Style(s.Height(36), s.Padding(0, jui.Space16), s.Radius(jui.RadiusSM), s.FontSize(14), s.Background(pageSurface(t)), s.Hover(s.Background(pageSurfaceHover(t)))).
 				OnClick(func() {
 					dispatch(RequestScreenRecording{})
 				})
 			ui.Button("操控权限").Label("screen cast control permission").
-				Style(s.Height(36), s.Padding(0, 16), s.Radius(8), s.FontSize(14), s.Background(pageSurface(t)), s.Hover(s.Background(pageSurfaceHover(t)))).
+				Style(s.Height(36), s.Padding(0, jui.Space16), s.Radius(jui.RadiusSM), s.FontSize(14), s.Background(pageSurface(t)), s.Hover(s.Background(pageSurfaceHover(t)))).
 				OnClick(func() {
 					dispatch(RequestScreenControl{})
 				})
@@ -222,9 +222,9 @@ func screenCastSection(m Model, dispatch func(Command)) {
 }
 
 func remoteHostsSection(m Model, dispatch func(Command)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Label("remote hosts settings").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Label("remote hosts settings").Children(func() {
 		if len(m.Hosts.List) == 0 {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 				ui.Text("还没有添加远端 host").Style(s.FontSize(m.textSize(TextInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 				addRemoteHostButton(m, dispatch)
 			})
@@ -260,13 +260,13 @@ func remoteHostRow(m Model, host RemoteHost, dispatch func(Command)) {
 	}
 	t := ui.Current().Theme()
 	row := ui.Column().Key("remote host "+host.ID).Style(m.Hosts.Transition,
-		s.Width(s.Fill), s.Gap(4), s.Padding(8, 0))
+		s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space8, 0))
 	if m.Hosts.RevealID == host.ID {
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		dispatch(HostRevealed{HostID: host.ID})
 	}
 	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Group().Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Group().Children(func() {
 			ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color), s.NoShrink(true)).Tooltip(statusTip)
 			ui.Text(name).Style(s.FontSize(14), s.FontWeight(500), s.TextColor(pageTextPrimary(t)), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(host.ID)
 			if host.Version != "" {
@@ -276,7 +276,7 @@ func remoteHostRow(m Model, host RemoteHost, dispatch func(Command)) {
 				}
 			}
 			ui.Text(host.Kind).Style(s.FontSize(14), s.TextColor(pageTextSecondary(t)), s.SingleLine(true), s.NoShrink(true))
-			ui.Row().Style(s.Gap(4), s.NoShrink(true),
+			ui.Row().Style(s.Gap(jui.Space4), s.NoShrink(true),
 				s.Opacity(0.55),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
@@ -296,14 +296,14 @@ func remoteHostRow(m Model, host RemoteHost, dispatch func(Command)) {
 		if host.ErrorLine != "" {
 			line, lineColor, tip = host.ErrorLine, s.Palette.Danger, host.ErrorTip
 		}
-		second := ui.Text(line).Style(s.FontSize(14), s.TextColor(lineColor), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.Padding(24, 0, 0, 0))
+		second := ui.Text(line).Style(s.FontSize(14), s.TextColor(lineColor), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.Padding(jui.Space24, 0, 0, 0))
 		if tip != "" {
 			second.Tooltip(tip)
 		}
 		if m.Hosts.RemoveID != host.ID {
 			return
 		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(16, 0, 8, 0)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space16, 0, jui.Space8, 0)).Children(func() {
 			ui.Text("移除这台 host？").Style(s.FontSize(16), s.FontWeight(600), s.TextColor(pageTextPrimary(t)), s.Width(s.Fill))
 			ui.Text("只删除本机的配对记录，host 上的文档和会话不受影响。").
 				Style(s.FontSize(14), s.TextColor(pageTextSecondary(t)), s.Width(s.Fill))

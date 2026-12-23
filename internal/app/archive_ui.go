@@ -135,7 +135,7 @@ func (a *App) archiveFrame() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Label("archive frame").Children(func() {
 		a.archiveFrameHeader(count, hasAny)
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("archive content").Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(settingsFormMaxWidth), s.Padding(20, 24, 32, 24), s.Gap(18)).Label("archive body").Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(settingsFormMaxWidth), s.Padding(jui.Space20, jui.Space24, jui.Space32, jui.Space24), s.Gap(jui.Space20)).Label("archive body").Children(func() {
 				settingsSectionHeader("归档的对话", "归档只是从列表隐藏，不会删除消息；随时可以恢复。")
 				ui.Show(hasAny, func() {
 					a.archiveSearchField()
@@ -261,7 +261,7 @@ func (a *App) archiveGroupSection(key string) {
 // archiveFrameHeader is the page's one 36 DIP row: back, the neutral archive
 // mark, the title and the count. It matches the Settings header.
 func (a *App) archiveFrameHeader(count *ui.Memo[int], hasAny *ui.Memo[bool]) {
-	ui.Row().Label("archive header").Style(s.Height(jui.BandHeight), s.NoShrink(true), s.Width(s.Fill), s.Gap(8), s.Padding(0, 12), s.Align(s.Center), s.Background(s.Palette.
+	ui.Row().Label("archive header").Style(s.Height(jui.BandHeight), s.NoShrink(true), s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(0, jui.Space12), s.Align(s.Center), s.Background(s.Palette.
 		Background), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
 		jui.IconButton(jui.IconArrowLeft, "close archive", "返回", false, a.closeArchive)
@@ -285,7 +285,7 @@ func (a *App) archiveSearchField() {
 	c := ui.Current()
 	t := c.Theme()
 	hasQuery := sel(a, func() bool { return a.archive.query != "" })
-	row := ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Gap(7), s.Padding(0, 8), s.Radius(6), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+	row := ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Gap(jui.Space8), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.FocusWithin(s.BorderColor(s.Palette.Focus)), s.Align(s.Center)).Label("archive search row")
 	row.Children(func() {
 		ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -293,9 +293,9 @@ func (a *App) archiveSearchField() {
 			OnChange(func() {
 				a.syncBindings()
 				a.publishUI()
-			}).Placeholder("搜索归档的对话").Label("archive search").Style(s.Grow(1), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(2, 0), s.FontSize(textSize(textInterface, 0)))
+			}).Placeholder("搜索归档的对话").Label("archive search").Style(s.Grow(1), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(jui.SpaceTight, 0), s.FontSize(textSize(textInterface, 0)))
 		ui.Show(hasQuery, func() {
-			clear := ui.ButtonBase().Style(s.Padding(2, 6), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("clear archive search").
+			clear := ui.ButtonBase().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("clear archive search").
 				Tooltip("清空搜索").Children(func() {
 				ui.Text("清空").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
 			})
@@ -310,7 +310,7 @@ func (a *App) archiveSearchField() {
 
 func archiveGroupHeader(groupKey string, name *ui.Memo[string], count *ui.Memo[int], tr s.Attr) {
 	ui.Row().Key("archive-group:"+groupKey).Style(tr).
-		Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Padding(4, 0, 0, 0)).
+		Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.Padding(jui.Space4, 0, 0, 0)).
 		Label("archive group " + groupKey).Children(func() {
 		ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.
 			TextMuted), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
@@ -336,11 +336,11 @@ func (a *App) archiveChatRow(chat *chatState, tr s.Attr) {
 		return fmt.Sprintf("%s · 归档于 %s", projectName, archivedAt.Local().Format("2006-01-02 15:04"))
 	})
 	row := ui.Row().Key("archive-row:"+chat.meta.ID).Style(tr).
-		Style(s.Width(s.Fill), s.Height(44), s.Gap(8), s.Align(s.Center)).
+		Style(s.Width(s.Fill), s.Height(44), s.Gap(jui.Space8), s.Align(s.Center)).
 		Label("archive row line " + chat.meta.ID)
 	row.Children(func() {
-		open := ui.ButtonBase().Style(s.Grow(1), s.MinWidth(0), s.Height(44), s.Padding(0, 8), s.Radius(6), s.Justify(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("archive row " + chat.meta.ID).Tooltip(title).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		open := ui.ButtonBase().Style(s.Grow(1), s.MinWidth(0), s.Height(44), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Justify(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("archive row " + chat.meta.ID).Tooltip(title).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 				ui.Text(title).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(500), s.TextColor(s.Palette.
 					Text), s.SingleLine(true), s.MinWidth(0))
 				ui.Text(meta).Label("archive meta "+chat.meta.ID).
@@ -351,7 +351,7 @@ func (a *App) archiveChatRow(chat *chatState, tr s.Attr) {
 			a.openArchivedChat(chat)
 			a.publishUI()
 		})
-		restore := ui.ButtonBase().Style(s.Height(26), s.Padding(0, 10), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		restore := ui.ButtonBase().Style(s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("archive restore " + chat.meta.ID).Tooltip(i18n.T("Restore this chat", "恢复这个会话")).
 			Children(func() {
 				ui.Text(i18n.T("Restore", "恢复")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
@@ -366,9 +366,9 @@ func archiveEmptyCard(icon *ui.SVG, title, subtitle, actionText string, onAction
 	c := ui.Current()
 	t := c.Theme()
 	ui.Column().Style(
-		s.Width(s.Fill), s.Padding(28, 20), s.Radius(10),
+		s.Width(s.Fill), s.Padding(jui.Space32, jui.Space20), s.Radius(jui.RadiusMD),
 		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-		s.Align(s.Center), s.Justify(s.Center), s.Gap(8),
+		s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8),
 	).Children(func() {
 		ui.Icon(icon).Style(s.FontSize(22), s.TextColor(s.Palette.TextMuted))
 		ui.Text(title).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
@@ -377,7 +377,7 @@ func archiveEmptyCard(icon *ui.SVG, title, subtitle, actionText string, onAction
 		}
 		if actionText != "" && onAction != nil {
 			b := ui.ButtonBase().Style(
-				s.Margin(4, 0, 0, 0), s.Padding(5, 12), s.Radius(6),
+				s.Margin(4, 0, 0, 0), s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusSM),
 				s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 			).Label(actionText).Children(func() {
@@ -399,7 +399,7 @@ func (a *App) archivePane() ui.Element {
 	if count > 0 {
 		tip += fmt.Sprintf(" · %d 个", count)
 	}
-	b := ui.ButtonBase().Style(s.Padding(2, 4), s.Radius(5), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(active, s.Background(s.Palette.Surface))).Label("archive entry").Tooltip(tip)
+	b := ui.ButtonBase().Style(s.Padding(jui.SpaceTight, jui.Space4), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(active, s.Background(s.Palette.Surface))).Label("archive entry").Tooltip(tip)
 	b.Children(func() {
 		if narrow {
 			ui.Icon(jui.IconArchive).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))

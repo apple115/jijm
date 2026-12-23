@@ -154,7 +154,7 @@ func (a *App) botTranscriptRow(rows []chatRow, i int) {
 // the first message that is neither a bubble nor log output.
 func (a *App) botDayCapsule(label string) {
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, 0, botBubbleSenderGap, 0)).Children(func() {
-		ui.Row().Label("bot day capsule").Style(s.Padding(3, 10), s.Radius(10), s.Background(s.Palette.
+		ui.Row().Label("bot day capsule").Style(s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 			Border)).Children(func() {
 			ui.Text(label).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -185,7 +185,7 @@ func (a *App) botIncomingBubble(item ChatItem) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
 		ui.Column().Style(s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() }), s.Shrink(1)).Children(func() {
 			ui.Column().Label("bot bubble incoming "+item.ID).
-				Style(s.Padding(8, 11), s.Radius(10), s.Background(bg), s.BorderWidth(0.5), s.BorderColor(t.Border.Mix(t.Background, 0.5)), s.Gap(6)).Children(body)
+				Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Background(bg), s.BorderWidth(0.5), s.BorderColor(t.Border.Mix(t.Background, 0.5)), s.Gap(jui.Space8)).Children(body)
 			botBubbleTime(item, s.Palette.TextMuted)
 		})
 	})
@@ -194,18 +194,18 @@ func (a *App) botIncomingBubble(item ChatItem) {
 func (a *App) botOutgoingRow(item ChatItem) {
 	c := ui.Current()
 	t := c.Theme()
-	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Align(s.Start)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(jui.Space8), s.Align(s.Start)).Children(func() {
 		ui.Column().Style(s.Align(s.End), s.Shrink(1), s.MinWidth(0), s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() })).Children(func() {
 			foldID, open := a.userMessageFold(item)
 			var cut ui.Reader[bool]
 			bubble := ui.Column().Label("bot bubble outgoing "+item.ID).
-				Style(s.Padding(8, 11), s.Radius(10), s.Background(s.Palette.Accent), s.Gap(6))
+				Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.Accent), s.Gap(jui.Space8))
 			bubble.Children(func() {
 				if item.Text != "" {
 					cut = a.userMessagePartialText(item, s.Palette.AccentText, open)
 				}
 				if len(item.Images) > 0 {
-					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(6)).Children(func() {
+					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(jui.Space8)).Children(func() {
 						for i := range item.Images {
 							a.userMessageImage(item, i).Tooltip(item.Images[i].Name)
 						}
@@ -291,7 +291,7 @@ func (a *App) botToolCall(item ChatItem) {
 
 func (a *App) botSystemCapsule(label string, fn func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-		ui.Column().Label(label).Style(s.MaxWidth(func() float32 { return a.botSystemMaxWidth() }), s.Padding(3, 10), s.Radius(10), s.Background(s.Palette.
+		ui.Column().Label(label).Style(s.MaxWidth(func() float32 { return a.botSystemMaxWidth() }), s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 			Border)).Children(fn)
 	})
@@ -351,7 +351,7 @@ func (a *App) botComposerBody(box ui.Element) {
 	if a.mobileMode {
 		radius = 22
 	}
-	container := ui.Row().Label("bot composer container").Style(s.Width(s.Fill), s.Padding(6), s.Radius(radius), s.Background(s.Palette.
+	container := ui.Row().Label("bot composer container").Style(s.Width(s.Fill), s.Padding(jui.Space8), s.Radius(radius), s.Background(s.Palette.
 		Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.Gap(botComposerGap), s.Align(s.Center))
 	container.Children(func() {
@@ -445,7 +445,7 @@ func (a *App) botLaunchRow(chat *chatState) {
 		}
 		return ""
 	})
-	ui.Row().Label("bot launch row").Style(s.Width(width), s.NoShrink(true), s.Gap(6), s.Align(s.Center), s.Margin(margin)).
+	ui.Row().Label("bot launch row").Style(s.Width(width), s.NoShrink(true), s.Gap(jui.Space8), s.Align(s.Center), s.Margin(margin)).
 		Children(func() {
 			ui.DynamicOn(chatID.Get, func(string) {
 				c := ui.Current()
@@ -469,7 +469,7 @@ func (a *App) botLaunchRow(chat *chatState) {
 func (a *App) botLaunchChip(label, text string, glyph *ui.SVG, tip string, onClick func()) {
 	c := ui.Current()
 	t := c.Theme()
-	b := ui.ButtonBase().Style(s.Height(24), s.Radius(999), s.Padding(0, 9), s.Gap(5), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+	b := ui.ButtonBase().Style(s.Height(24), s.Radius(jui.RadiusPill), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.Background(jui.RaisedSurface(t)), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label).Tooltip(tip).
 		Children(func() {
 			ui.Icon(glyph).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))

@@ -316,7 +316,7 @@ func (a *App) diagramElement(b *markdown.CodeBlockView, e *diagramEntry) {
 	if radius <= 0 {
 		radius = 6
 	}
-	ui.Column().Style(style.Gap(4), style.Width(style.Fill)).Children(func() {
+	ui.Column().Style(style.Gap(jui.Space4), style.Width(style.Fill)).Children(func() {
 		head := ui.Row().Style(style.Align(style.Center))
 		head.Children(func() {
 			ui.Text(b.Language).Style(style.FontSize(textSize(textInterface, 0)*0.85), style.TextColor(style.Palette.TextMuted)).Unselectable()
@@ -336,7 +336,7 @@ func (a *App) diagramElement(b *markdown.CodeBlockView, e *diagramEntry) {
 			}
 			return fmt.Sprint(e.ready, "|", e.height, "|", covered)
 		})
-		ui.Column().Style(style.Width(style.Fill), style.Padding(6), style.Radius(radius), style.Background(style.Palette.
+		ui.Column().Style(style.Width(style.Fill), style.Padding(jui.Space8), style.Radius(radius), style.Background(style.Palette.
 			Text.Alpha(0.06)), style.BorderWidth(1), style.BorderColor(style.Palette.
 			Text.Alpha(0.12))).
 			Children(func() {
@@ -357,7 +357,7 @@ func (a *App) diagramElement(b *markdown.CodeBlockView, e *diagramEntry) {
 }
 
 func (a *App) diagramFallback(b *markdown.CodeBlockView, msg string) {
-	ui.Column().Style(style.Gap(4)).Children(func() {
+	ui.Column().Style(style.Gap(jui.Space4)).Children(func() {
 		markdown.DefaultCodeBlock(b)
 		if msg != "" {
 			ui.Text(msg).Style(style.FontSize(textSize(textInterface, 0)*0.85), style.TextColor(style.Palette.Danger))

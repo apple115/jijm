@@ -89,7 +89,7 @@ func (a *App) botAvatarPicture(projectID, botID string) *ui.Memo[botAvatarView] 
 // the one place the picture changes: a click opens the two menu items.
 func (a *App) botHeaderAvatar(projectID, botID string) {
 	picture := a.botAvatarPicture(projectID, botID)
-	b := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(8.5), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+	b := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("bot header avatar").Tooltip(botAvatarPickTitle)
 	b.Children(func() {

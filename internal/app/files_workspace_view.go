@@ -29,7 +29,7 @@ func (a *App) filesNotices() {
 	w := &a.files.workspace
 	notice := sel(a, func() string { return a.files.notice })
 	ui.Show(func() bool { return notice.Get() != "" }, func() {
-		ui.Row().Style(jui.BannerMotion(), s.Padding(5, 12), s.Gap(6), s.Align(s.Center)).Label("files notice").Children(func() {
+		ui.Row().Style(jui.BannerMotion(), s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Label("files notice").Children(func() {
 			ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			ui.Text(notice).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(notice)
 		})
@@ -55,7 +55,7 @@ func (a *App) filesNotices() {
 		return w.next.target.On + ":" + path
 	})
 	ui.Show(hasNext, func() {
-		ui.Row().Style(s.Padding(5, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Icon(jui.IconAlert).Style(s.FontSize(13), s.TextColor(s.Palette.Warning)).Tooltip("当前文件未保存：保存或丢弃后继续，或取消切换")
 			ui.Text(nextPath).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(nextTip)
 			filesIconButton(jui.IconEsc, "cancel file navigation", "取消切换并保留草稿", w.saving, func() {
@@ -66,7 +66,7 @@ func (a *App) filesNotices() {
 	})
 	saveErr := sel(a, func() string { return a.files.workspace.saveErr })
 	ui.Show(func() bool { return saveErr.Get() != "" }, func() {
-		ui.Text(saveErr).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Padding(5, 12)).
+		ui.Text(saveErr).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Padding(jui.Space4, jui.Space12)).
 			Tooltip(saveErr).Label("files save error")
 	})
 	showPrompt := sel(a, func() bool {
@@ -82,7 +82,7 @@ func (a *App) filesNotices() {
 // destructive treatment: a neutral cancel that takes the initial focus,
 // then the filled danger action.
 func (a *App) filesDiscardConfirm() {
-	ui.Row().Style(s.Width(s.Fill), s.Padding(5, 12), s.Gap(6), s.Align(s.Center)).
+	ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).
 		Label("files discard confirm").Children(func() {
 		ui.Icon(jui.IconAlert).Style(s.FontSize(13), s.TextColor(s.Palette.Warning)).Tooltip("未保存的修改将被丢弃")
 		ui.Text("丢弃未保存的修改？").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))

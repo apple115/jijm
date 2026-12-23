@@ -105,7 +105,7 @@ func (a *App) sidebarUpdateHint() ui.Element {
 	tip := sel(a, func() string { return updateHintTip(st) })
 	ic := sel(a, func() *ui.SVG { return updateHintIcon(st) })
 	b := ui.ButtonBase().Style(
-		s.Height(22), s.Padding(0, 6), s.Radius(6), s.Gap(4), s.Align(s.Center), s.NoShrink(true),
+		s.Height(22), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true),
 		s.Background(s.Palette.Accent.Alpha(0.12)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Accent.Alpha(0.28)),
 		s.Hover(s.Background(s.Palette.Accent.Alpha(0.2))), s.Pressed(s.Scale(0.96)),
 	).Label("sidebar update hint").Tooltip(tip)
@@ -180,7 +180,7 @@ func (a *App) updateStatusRow(st *updateCheckState, version string) {
 		if !ok {
 			return
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 			ui.Show(st.checking, func() {
 				a.spinner("update check", color)
 			}, func() {
@@ -191,18 +191,18 @@ func (a *App) updateStatusRow(st *updateCheckState, version string) {
 			case st.checking || st.installing:
 			case st.installed:
 				btn := actionButton(actionPrimary, "重启", "relaunch app", "重启 jijm 以完成更新", false, func() { relaunchApp() })
-				btn.Style(s.Padding(3, 8))
+				btn.Style(s.Padding(jui.Space4, jui.Space8))
 			case st.installFailed != "":
 				btn := actionButton(actionPrimary, "重试", "install update", "重新下载并安装更新", false, func() { a.installUpdate(st) })
-				btn.Style(s.Padding(3, 8))
+				btn.Style(s.Padding(jui.Space4, jui.Space8))
 			case st.failed:
 				btn := actionButton(actionNeutral, "重试", "retry update check", "重新检查更新", false, func() { a.checkUpdates(st) })
-				btn.Style(s.Padding(3, 8), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+				btn.Style(s.Padding(jui.Space4, jui.Space8), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 			case st.available != "":
 				install := actionButton(actionPrimary, "更新", "install update", "下载并安装新版本", false, func() { a.installUpdate(st) })
-				install.Style(s.Padding(3, 8))
+				install.Style(s.Padding(jui.Space4, jui.Space8))
 				notes := actionButton(actionNeutral, "更新说明", "open update window", "查看更新说明", false, openUpdateWindow)
-				notes.Style(s.Padding(3, 8), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+				notes.Style(s.Padding(jui.Space4, jui.Space8), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 			}
 		})
 	})

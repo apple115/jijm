@@ -59,8 +59,8 @@ func (a *App) chatGitTreeSearch() {
 	query := a.bindString(&a.git.treeSearch)
 	row := ui.Row().Label("git tree search").Style(
 		s.Grow(1), s.MinWidth(72), s.Height(22), s.Margin(0, 2),
-		s.Padding(0, 4, 0, 6), s.Gap(4), s.Align(s.Center),
-		s.Radius(5), s.BorderWidth(0.5), s.BorderColor(s.Transparent),
+		s.Padding(0, jui.Space4, 0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center),
+		s.Radius(jui.RadiusXS), s.BorderWidth(0.5), s.BorderColor(s.Transparent),
 		s.Background(s.Palette.SurfaceHover),
 		s.FocusWithin(s.Background(t.Background), s.BorderColor(t.Border)),
 	)
@@ -108,7 +108,7 @@ func (a *App) chatGitTreeSearch() {
 		})
 		ui.Show(func() bool { return query.Get() != "" }, func() {
 			clear := ui.ButtonBase().Label("clear git tree search").Tooltip("清空").
-				Style(s.Width(14), s.Height(14), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+				Style(s.Width(14), s.Height(14), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 					s.TextColor(jui.InkTertiaryColor(t)), s.Hover(s.Background(s.Palette.SurfacePressed))).
 				Children(func() {
 					ui.Icon(jui.IconEsc).Style(s.FontSize(8), s.TextColor(jui.InkTertiaryColor(t)))
@@ -179,7 +179,7 @@ func (a *App) chatGitTreePane() {
 					} else if loading {
 						text = "正在加载…"
 					}
-					ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
+					ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space12, jui.Space12))
 					return
 				}
 
@@ -192,7 +192,7 @@ func (a *App) chatGitTreePane() {
 					}
 				}
 				now := time.Now()
-				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space4)).Children(func() {
 					for i := range list {
 						commit := list[i]
 						refs := parseGitTreeRefs(commit.Refs, localBranches)
@@ -203,12 +203,12 @@ func (a *App) chatGitTreePane() {
 						}
 					}
 					if errText != "" {
-						ui.Text(errText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
+						ui.Text(errText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(jui.Space8, jui.Space8))
 					}
 					if isTruncated && a.currentLogLimit() < gitLogMax {
 						more := ui.ButtonBase().Label("load more git tree log").Style(
-							s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0),
-							s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+							s.Width(s.Fill), s.Height(30), s.Radius(jui.RadiusSM), s.Margin(4, 0, 0, 0),
+							s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8),
 							s.When(!loading, s.Hover(s.Background(s.Palette.SurfaceHover))),
 						).Disabled(loading)
 						more.Children(func() {
@@ -235,7 +235,7 @@ func (a *App) chatGitTreePane() {
 			} else if logLoading.Get() {
 				text = "正在加载…"
 			}
-			ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
+			ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space12, jui.Space12))
 		})
 	})
 }
@@ -254,8 +254,8 @@ func (a *App) gitTreeCommitRow(commit model.Commit, row gitGraphRow, refs []gitT
 		}
 	}
 	rowEl := ui.Row().Label("git tree commit "+commit.Hash).Style(
-		s.Width(s.Fill), s.Height(gitTreeRowHeight), s.Padding(0, 8, 0, 2), s.Radius(6),
-		s.Gap(6), s.Align(s.Center),
+		s.Width(s.Fill), s.Height(gitTreeRowHeight), s.Padding(0, jui.Space8, 0, jui.SpaceTight), s.Radius(jui.RadiusSM),
+		s.Gap(jui.Space8), s.Align(s.Center),
 		s.When(located, s.Background(s.Palette.SurfacePressed)),
 		s.When(!located, s.Hover(s.Background(s.Palette.SurfaceHover))),
 	).Tooltip(gitTreeCommitTooltip(commit, row, refs, byHash, now))
@@ -283,7 +283,7 @@ func gitTreeRefsRow(refs []gitTreeRef, t *ui.Theme) {
 	if len(shown) > maxShown {
 		shown = shown[:maxShown]
 	}
-	ui.Row().Style(s.MaxWidth(190), s.MinWidth(0), s.Gap(3), s.Align(s.Center), s.NoShrink(true), s.Overflow(s.Clip)).Children(func() {
+	ui.Row().Style(s.MaxWidth(190), s.MinWidth(0), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true), s.Overflow(s.Clip)).Children(func() {
 		for _, ref := range shown {
 			gitTreeRefChip(ref, t)
 		}
@@ -316,8 +316,8 @@ func gitTreeRefChip(ref gitTreeRef, t *ui.Theme) {
 		icon = jui.IconBranch
 	}
 	chip := ui.Row().Label("git tree ref "+ref.Label).Tooltip(ref.Label).Style(
-		s.Height(15), s.MaxWidth(90), s.MinWidth(0), s.Shrink(1), s.Padding(0, 4),
-		s.Radius(4), s.Gap(2.5), s.Align(s.Center), s.Overflow(s.Clip),
+		s.Height(15), s.MaxWidth(90), s.MinWidth(0), s.Shrink(1), s.Padding(0, jui.Space4),
+		s.Radius(jui.RadiusXS), s.Gap(jui.SpaceTight), s.Align(s.Center), s.Overflow(s.Clip),
 		s.BorderWidth(0.5), s.BorderColor(border), s.Background(bg),
 	)
 	chip.Children(func() {

@@ -153,7 +153,7 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 
 	card := ui.Column().Label("btw card").Style(
 		s.Width(func() float32 { return a.chatColumnWidth() }),
-		s.Radius(12),
+		s.Radius(jui.RadiusMD),
 		s.NoShrink(true),
 		s.Background(cardBg),
 		s.BorderWidth(1),
@@ -176,7 +176,7 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 			Style(s.Width(s.Fill), s.Height(12), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Background(headBg), s.Cursor(s.CursorResizeNS)).
 			Tooltip("拖动调整旁白高度")
 		drag.Children(func() {
-			ui.Box().Style(s.Width(34), s.Height(3), s.Radius(2), s.Background(s.Palette.Border))
+			ui.Box().Style(s.Width(34), s.Height(3), s.Radius(jui.RadiusXS), s.Background(s.Palette.Border))
 		})
 		drag.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
@@ -201,11 +201,11 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 		})
 
 		// Header: /btw badge, turn count, expand/restore, insert, stop, close.
-		ui.Row().Label("btw header").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 12, 8, 12), s.Gap(8), s.Align(s.Center), s.Background(headBg), s.BorderColor(s.Palette.
+		ui.Row().Label("btw header").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(jui.SpaceTight, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center), s.Background(headBg), s.BorderColor(s.Palette.
 			Border), s.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
 				// /btw pill
-				ui.Row().Style(s.Padding(1, 6), s.Radius(4), s.Background(s.Palette.SurfaceHover), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Background(s.Palette.SurfaceHover), s.NoShrink(true)).Children(func() {
 					ui.Text("/btw").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.FontWeight(s.Bold), s.TextColor(s.Palette.
 						Text), s.SingleLine(true))
 				})
@@ -259,7 +259,7 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 		// Scrollable turns area (older turns auto-collapsed to 1-line summaries).
 		ui.ScrollView().Label("btw scroll").Style(s.Width(s.Fill), s.MaxHeight(bodyMax), s.MinHeight(0)).
 			Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space8)).Children(func() {
 					if snap.err != "" && len(snap.turns) == 0 {
 						ui.Text(snap.err).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger))
 						return
@@ -274,7 +274,7 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 
 func btwHeaderAction(label, text, tip string, ink s.Color, onClick func()) {
 	btn := ui.ButtonBase().Key(label).KeepFocus().Label(label).
-		Style(s.Padding(2, 7), s.Radius(5), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Tooltip(tip)
 	btn.Children(func() {
 		ui.Text(text).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(ink), s.SingleLine(true))
@@ -292,11 +292,11 @@ func (a *App) chatBtwTurnView(chat *chatState, turns []chatBtwTurn, idx int) {
 	// Collapsed summary row for earlier turns (L1).
 	if turn.Collapsed {
 		row := ui.ButtonBase().Key("btw turn toggle "+turn.ID).KeepFocus().
-			Label("btw collapsed turn").Style(s.Width(s.Fill), s.Padding(6, 10), s.Radius(7), s.Background(s.Palette.
+			Label("btw collapsed turn").Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 			Border), s.Hover(s.Background(s.Palette.SurfaceHover)))
 		row.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Textf("#%d", idx+1).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true), s.SingleLine(true))
 				ui.Text(truncate(strings.Join(strings.Fields(turn.Question), " "), 64)).
 					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
@@ -315,8 +315,8 @@ func (a *App) chatBtwTurnView(chat *chatState, turns []chatBtwTurn, idx int) {
 	}
 
 	// Expanded turn: question + tool chips + markdown answer / working / error.
-	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		qRow := ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center))
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
+		qRow := ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center))
 		qRow.Children(func() {
 			if len(turns) > 1 {
 				ui.Textf("#%d", idx+1).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true), s.SingleLine(true))
@@ -332,9 +332,9 @@ func (a *App) chatBtwTurnView(chat *chatState, turns []chatBtwTurn, idx int) {
 		})
 
 		if len(turn.Tools) > 0 {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 				for _, tool := range turn.Tools {
-					ui.Row().Style(s.Padding(1, 6), s.Radius(4), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+					ui.Row().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 						Border), s.NoShrink(true)).Children(func() {
 						ui.Text(tool).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
 							TextMuted), s.SingleLine(true))

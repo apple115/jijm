@@ -7,6 +7,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+
+	jui "jijm/internal/ui"
 )
 
 // filesMarkdownPath reports whether path names a Markdown document, by
@@ -27,7 +29,7 @@ func (a *App) filesMarkdownView(path string, text func() string) {
 	source := sel(a, text)
 	anchor := sel(a, func() string { return w.markdownAnchor })
 	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Label("files markdown view").Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(14, 18)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space16, jui.Space20)).Children(func() {
 			box := ui.Column().Style(s.Width(s.Fill))
 			o := &markdown.Options{Theme: &markdown.Theme{
 				FontSize: textSize(textBody, 0),

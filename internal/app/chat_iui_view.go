@@ -267,11 +267,11 @@ func (a *App) chatUIBlockAt(b *markdown.CodeBlockView, origin chatFileOrigin, it
 		}
 
 		ui.Column().Key(fmt.Sprintf("iui:%s:%s:%d", key.ChatID, key.ItemID, key.Ordinal)).
-			Style(s.Width(s.Fill), widthAttr, s.Gap(4)).
+			Style(s.Width(s.Fill), widthAttr, s.Gap(jui.Space4)).
 			Label("interactive ui block").
 			Children(func() {
 				// Subtle chrome toolbar following jijm's icon + tooltip language.
-				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
 					ui.Text("ui").Style(s.FontSize(textSize(textInterface, 0)*0.85), s.TextColor(s.Palette.TextMuted)).Unselectable()
 					if snap.Streaming {
 						ui.Icon(jui.IconDot).Style(s.FontSize(8), s.TextColor(s.Palette.Accent))
@@ -366,15 +366,15 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 		ui.Column().Key(ctrlID).Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
-			s.Padding(12, 14),
+			s.Padding(jui.Space12, jui.Space16),
 			s.Gap(iuiGap(n.Gap)),
-			s.Radius(10),
+			s.Radius(jui.RadiusMD),
 			s.Background(jui.RaisedSurface(t)),
 			s.BorderWidth(0.5),
 			s.BorderColor(s.Palette.Border),
 		).Children(func() {
 			if n.Title != "" || n.Subtitle != "" {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Children(func() {
 					if n.Title != "" {
 						ui.Text(n.Title).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 					}
@@ -416,7 +416,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			}
 		}
 		selIdx := a.iuiIntSig(key, ctrlPath, activeIdx)
-		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 			tc := ui.Tabs(selIdx, labels...)
 			tc.OnChange(func() {
 				if n.HandlerID == "" {
@@ -462,7 +462,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			title = "详情"
 		}
 		el := ui.Collapsible(title, openSig, func() {
-			ui.Column().Style(jui.AccordionContentMotion(), s.Width(s.Fill), s.Gap(iuiGap(n.Gap)), s.Padding(4, 0)).Children(func() {
+			ui.Column().Style(jui.AccordionContentMotion(), s.Width(s.Fill), s.Gap(iuiGap(n.Gap)), s.Padding(jui.Space4, 0)).Children(func() {
 				for i, ch := range n.Children {
 					a.renderIUINode(key, origin, ch, fmt.Sprintf("%s.%d", ctrlPath, i), t)
 				}
@@ -526,8 +526,8 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			s.AlignSelf(s.Start),
 			s.Align(s.Center),
 			s.NoShrink(true),
-			s.Padding(3, 8),
-			s.Radius(4),
+			s.Padding(jui.Space4, jui.Space8),
+			s.Radius(jui.RadiusXS),
 			s.Background(bg),
 			s.BorderWidth(0.5),
 			s.BorderColor(fg.Alpha(0.28)),
@@ -539,9 +539,9 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 		ui.Column().Key(ctrlID).Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
-			s.Padding(10, 12),
-			s.Gap(3),
-			s.Radius(8),
+			s.Padding(jui.Space12, jui.Space12),
+			s.Gap(jui.Space4),
+			s.Radius(jui.RadiusSM),
 			s.Background(t.Surface),
 			s.BorderWidth(0.5),
 			s.BorderColor(t.Border),
@@ -566,7 +566,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 		if n.MaxValue > 0 {
 			frac = max(0, min(1, n.NumValue/n.MaxValue))
 		}
-		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 			if n.Label != "" {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 					ui.Text(n.Label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(t.TextMuted))
@@ -594,9 +594,9 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 	case iui.KindCode:
 		ui.Column().Key(ctrlID).Style(
 			s.Width(s.Fill),
-			s.Padding(8, 10),
-			s.Gap(4),
-			s.Radius(8),
+			s.Padding(jui.Space8, jui.Space12),
+			s.Gap(jui.Space4),
+			s.Radius(jui.RadiusSM),
 			s.Background(t.Surface),
 			s.BorderWidth(0.5),
 			s.BorderColor(t.Border),
@@ -624,7 +624,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			btn = ui.PrimaryButton(label)
 		case "ghost":
 			btn = ui.ButtonBase().Style(
-				s.Padding(5, 10), s.Radius(6),
+				s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusSM),
 				s.Hover(s.Background(t.SurfaceHover)),
 				s.Pressed(s.Background(t.SurfacePressed)),
 				s.Disabled(s.Opacity(0.4)),
@@ -633,7 +633,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			})
 		case "danger":
 			btn = ui.ButtonBase().Style(
-				s.Padding(5, 10), s.Radius(6),
+				s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusSM),
 				s.Background(t.Danger.Mix(t.Background, 0.90)),
 				s.BorderWidth(0.5), s.BorderColor(t.Danger.Alpha(0.4)),
 				s.Hover(s.Background(t.Danger.Mix(t.Background, 0.82))),
@@ -652,7 +652,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 
 	case iui.KindSlider:
 		valSig := a.iuiFloatSig(key, ctrlPath, n.NumValue)
-		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				if n.Label != "" {
 					ui.Text(n.Label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(t.Text))
@@ -702,7 +702,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			}
 		}
 		idxSig := a.iuiIntSig(key, ctrlPath, activeIdx)
-		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 			if n.Label != "" {
 				ui.Text(n.Label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(t.TextMuted))
 			}
@@ -728,7 +728,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 			labelMap[opt.Value] = opt.Label
 		}
 		valSig := a.iuiStringSig(key, ctrlPath, n.Value)
-		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 			if n.Label != "" {
 				ui.Text(n.Label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(t.TextMuted))
 			}
@@ -746,7 +746,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 
 	case iui.KindInput:
 		strSig := a.iuiStringSig(key, ctrlPath, n.Value)
-		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Key(ctrlID).Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 			if n.Label != "" {
 				ui.Text(n.Label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(t.TextMuted))
 			}
@@ -811,7 +811,7 @@ func (a *App) renderIUITable(key iui.BlockKey, ctrlID, ctrlPath string, n *iui.V
 	tb.RowHeight(30).Sort(sortSig).Key(ctrlID).Style(
 		s.Width(s.Fill),
 		s.Height(height),
-		s.Radius(8),
+		s.Radius(jui.RadiusSM),
 		s.BorderWidth(0.5),
 		s.BorderColor(t.Border),
 		s.Background(jui.RaisedSurface(t)),
@@ -846,7 +846,7 @@ func (a *App) renderIUIChart(ctrlID string, n *iui.VNode, t *ui.Theme) {
 	if hi <= lo {
 		hi = lo + 1
 	}
-	x := chart.NewBand(labels...).Padding(0.25, 0.12)
+	x := chart.NewBand(labels...).Padding(jui.SpaceNone, jui.SpaceNone)
 	y := chart.NewLinear(lo, hi).Nice(4)
 
 	palette := []s.Color{t.Accent, t.Success, t.Warning, t.Danger, t.TextMuted}
@@ -859,15 +859,15 @@ func (a *App) renderIUIChart(ctrlID string, n *iui.VNode, t *ui.Theme) {
 
 	ui.Column().Key(ctrlID).Style(
 		s.Width(s.Fill),
-		s.Padding(10, 12),
-		s.Gap(8),
-		s.Radius(8),
+		s.Padding(jui.Space12, jui.Space12),
+		s.Gap(jui.Space8),
+		s.Radius(jui.RadiusSM),
 		s.Background(jui.RaisedSurface(t)),
 		s.BorderWidth(0.5),
 		s.BorderColor(t.Border),
 	).Children(func() {
 		if n.Title != "" || len(n.Series) > 1 {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(jui.Space12), s.Wrap(true)).Children(func() {
 				if n.Title != "" {
 					ui.Text(n.Title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(t.Text))
 				}
@@ -879,8 +879,8 @@ func (a *App) renderIUIChart(ctrlID string, n *iui.VNode, t *ui.Theme) {
 						if lbl == "" {
 							lbl = ser.Key
 						}
-						ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-							ui.Box().Style(s.Width(8), s.Height(8), s.Radius(2), s.Background(col))
+						ui.Row().Style(s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
+							ui.Box().Style(s.Width(8), s.Height(8), s.Radius(jui.RadiusXS), s.Background(col))
 							ui.Text(lbl).Style(s.FontSize(textSize(textInterface, 0)*0.85), s.TextColor(t.TextMuted), s.SingleLine(true))
 						})
 					}
@@ -945,7 +945,7 @@ func (a *App) renderIUIChart(ctrlID string, n *iui.VNode, t *ui.Theme) {
 							sub.Lo += pad
 							sub.Hi -= pad
 						}
-						chart.Rect(sub, y.Span(0, v)).Style(s.Background(seriesColor(si, ser.Tone)), s.Radius(3))
+						chart.Rect(sub, y.Span(0, v)).Style(s.Background(seriesColor(si, ser.Tone)), s.Radius(jui.RadiusXS))
 					}
 				}
 			}

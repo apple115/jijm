@@ -12,6 +12,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/iosnative/iosterm"
+
+	jui "jijm/internal/ui"
 )
 
 type terminalScreen interface {
@@ -175,7 +177,7 @@ func (fs *fallbackTermScreen) Close() error {
 }
 
 func (fs *fallbackTermScreen) View() ui.Element {
-	return ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8)).Children(func() {
+	return ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(jui.Space8)).Children(func() {
 		ui.Dynamic(func() {
 			fs.rev.Get()
 			ui.Text(fs.Text()).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.Text))

@@ -488,7 +488,7 @@ func (a *App) toolImage(item ChatItem) {
 		}
 		w, h := fitChatImage(src, toolImageMaxW, toolImageMaxH)
 		a.previewableImage(src, "image preview "+path, func() {
-			ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(4)).
+			ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(jui.RadiusXS)).
 				Label("tool image " + path).Tooltip(path)
 		})
 	})

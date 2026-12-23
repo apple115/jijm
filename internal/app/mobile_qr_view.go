@@ -46,7 +46,7 @@ func (a *App) mobileQRScannerView() {
 		).Children(func() {
 			ui.Row().Style(
 				s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-				s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
+				s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 				s.Background(s.Palette.Surface),
 				s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 			).Children(func() {
@@ -62,7 +62,7 @@ func (a *App) mobileQRScannerView() {
 					ui.WebView(cam).Style(s.Width(s.Fill), s.Height(s.Fill))
 					return
 				}
-				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(jui.Space24), s.Gap(jui.Space8)).Children(func() {
 					ui.Icon(jui.IconKey).Style(s.FontSize(28), s.TextColor(s.Hex("#a1a1aa")))
 					ui.Text(i18n.T("Camera unavailable on this device. Paste the pairing link below.", "当前设备相机不可用，请在下方粘贴配对链接。")).Style(s.FontSize(13.5), s.TextColor(s.Hex("#e4e4e7")))
 					if camErr != "" {
@@ -72,12 +72,12 @@ func (a *App) mobileQRScannerView() {
 			})
 
 			ui.Row().Style(
-				s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Align(s.Center),
+				s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 				s.Background(s.Palette.Surface),
 				s.BorderWidth(0.5, 0, 0, 0), s.BorderColor(s.Palette.Border),
 			).Children(func() {
 				ui.TextInput(pairSig).Label("qr.manualField").Placeholder("jijm://pair?...").
-					Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, 10), s.Radius(8),
+					Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						s.FontSize(13))
 				a.mobilePillButton(i18n.T("Connect", "连接"), "qr.manualSubmit", true, func() {

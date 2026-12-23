@@ -62,9 +62,9 @@ func chatHoverCardStyle(t *ui.Theme) s.Attr {
 	}
 	return s.Of(
 		s.Width(chatHoverCardWidth),
-		s.Padding(14),
+		s.Padding(jui.Space16),
 		s.Gap(0),
-		s.Radius(12),
+		s.Radius(jui.RadiusMD),
 		s.Background(chatHoverCardSurface(t)),
 		s.BorderWidth(0.5),
 		s.BorderColor(border),
@@ -99,7 +99,7 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 		previewColor = jui.HibernatedMutedColor(t)
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Start)).Children(func() {
 		ui.Text(row.title).Style(s.Grow(1), s.MinWidth(0), s.MaxLines(3),
 			s.FontSize(textSize(textInterface, 1.5)), s.FontWeight(600), s.LineHeight(1.4),
 			s.TextColor(titleColor))
@@ -112,17 +112,17 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 		// draws a mark; the status line below names the rest in words.
 		if row.dot != (s.Color{}) {
 			if row.ring {
-				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
+				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
 					s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot))
 			} else {
-				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
+				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
 					s.Background(row.dot))
 			}
 		}
 	})
 
 	if row.workspace != "" {
-		ui.Row().Style(s.Width(s.Fill), s.Margin(8, 0, 0, 0), s.Gap(5), s.Align(s.Start)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Margin(8, 0, 0, 0), s.Gap(jui.Space4), s.Align(s.Start)).Children(func() {
 			ui.Icon(jui.IconBranch).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true), s.Margin(1.5, 0, 0, 0))
 			ui.Text(row.workspace).Style(s.Grow(1), s.MinWidth(0), s.Font("monospace"),
 				s.FontSize(textSize(textCode, -1.5)), s.LineHeight(1.4), s.TextColor(t.TextMuted))
@@ -136,8 +136,8 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 		s.FontSize(textSize(textInterface, 0)), s.LineHeight(1.5), s.TextColor(previewColor))
 
 	if row.status != "" {
-		ui.Row().Label("chat hover status").Style(s.Width(s.Fill), s.Margin(12, 0, 0, 0), s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.NoShrink(true),
+		ui.Row().Label("chat hover status").Style(s.Width(s.Fill), s.Margin(12, 0, 0, 0), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.NoShrink(true),
 				s.Background(row.statusColor))
 			ui.Text(row.status).Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1)), s.LineHeight(1.4), s.TextColor(row.statusColor))
 		})

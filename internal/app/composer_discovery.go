@@ -32,8 +32,8 @@ func styleComposerPalette(panel ui.Element, label string, box ui.Element, maxWid
 			}
 			return min(maxWidth, w)
 		}),
-		style.Padding(6),
-		style.Radius(10),
+		style.Padding(jui.Space8),
+		style.Radius(jui.RadiusMD),
 		style.Background(style.Palette.Background),
 		style.BorderWidth(0.5),
 		style.BorderColor(style.Palette.Border),
@@ -52,7 +52,7 @@ func styleComposerPalette(panel ui.Element, label string, box ui.Element, maxWid
 }
 
 func (a *App) composerDiscoveryHeader(query, status string, pending bool, failure, retryLabel string, retry func()) {
-	ui.Row().Style(style.Width(style.Fill), style.Height(36), style.NoShrink(true), style.Padding(3, 8), style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(36), style.NoShrink(true), style.Padding(jui.Space4, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 		ui.Icon(jui.IconSearch).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted)).Tooltip("↑ ↓ 选择；Enter / Tab 插入；Esc 关闭")
 		ui.Text(query).Style(style.Font("monospace"), style.FontSize(textSize(textCode, 0)), style.SingleLine(true), style.MinWidth(0), style.Grow(1))
 		ui.Text(status).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
@@ -65,7 +65,7 @@ func (a *App) composerDiscoveryHeader(query, status string, pending bool, failur
 				tip = failure + "\n重试"
 			}
 			b := ui.ButtonBase().Key(retryLabel).KeepFocus().
-				Style(style.Padding(5), style.Radius(5), style.Hover(style.Background(style.Palette.SurfaceHover))).
+				Style(style.Padding(jui.Space4), style.Radius(jui.RadiusXS), style.Hover(style.Background(style.Palette.SurfaceHover))).
 				Label(retryLabel).Tooltip(tip)
 			b.Children(func() { ui.Icon(jui.IconRefresh).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted)) })
 			b.OnClick(func() {
@@ -76,7 +76,7 @@ func (a *App) composerDiscoveryHeader(query, status string, pending bool, failur
 }
 
 func composerEmptyState(status, failure string) {
-	ui.Row().Style(style.Width(style.Fill), style.Padding(14, 10), style.Gap(8)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(jui.Space16, jui.Space12), style.Gap(jui.Space8)).Children(func() {
 		glyph, tint := jui.IconSearch, style.Palette.TextMuted
 		if failure != "" {
 			glyph, tint, status = jui.IconAlert, style.Palette.Danger, failure
@@ -297,7 +297,7 @@ func (a *App) composerDiscoveryView(chat *chatState, in *ui.TextAreaElement, box
 						composerEmptyState(status, v.err)
 					}
 					for i, hit := range v.hits {
-						rowStyle := []style.Attr{style.Width(style.Fill), style.Height(34), style.Padding(8, 10), style.Gap(8), style.Radius(6), jui.ItemColorMotion()}
+						rowStyle := []style.Attr{style.Width(style.Fill), style.Height(34), style.Padding(jui.Space8, jui.Space12), style.Gap(jui.Space8), style.Radius(jui.RadiusSM), jui.ItemColorMotion()}
 						if i == v.cursor {
 							rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 						} else {

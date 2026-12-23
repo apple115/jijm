@@ -343,7 +343,7 @@ func (a *App) draftImageView() {
 		return append([]uint64(nil), a.draftImageKeys...)
 	}, slices.Equal)
 	ui.Show(sel(a, func() bool { return len(a.draftImageKeys) > 0 }), func() {
-		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Padding(4, 4, 8, 4), s.Gap(8)).Key("draft-images:" + a.activeChatID).
+		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space4), s.Gap(jui.Space8)).Key("draft-images:" + a.activeChatID).
 			Children(func() {
 				ui.For(keys, func(k uint64) uint64 { return k }, func(k uint64) {
 					a.draftImageChip(k)
@@ -367,7 +367,7 @@ func (a *App) draftImageChip(key uint64) {
 		return fmt.Sprintf("attachment %d %s", i+1, img.Name)
 	}
 	ui.Row().Key(fmt.Sprintf("draft-img:%d", key)).Style(jui.ChipExitTransition).
-		Style(s.Gap(2), s.Padding(3), s.Radius(6), s.Background(s.Palette.Background), s.Align(s.Center)).Children(func() {
+		Style(s.Gap(jui.SpaceTight), s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Background), s.Align(s.Center)).Children(func() {
 		a.previewableImage(chatImageSourceOf(&img), "image preview "+img.Name, func() {
 			a.imageThumb(&img, imageChipPixels).Label(label).Tooltip(img.Name)
 		})
@@ -455,7 +455,7 @@ func (a *App) userMessageImage(item ChatItem, index int) ui.Element {
 				w, h := ui.ImageSize(src)
 				w, h = messageImageSize(w, h)
 				a.previewableImage(src, "image preview "+label, func() {
-					ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(4)).Label(label)
+					ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(w), s.Height(h), s.Radius(jui.RadiusXS)).Label(label)
 				})
 				return
 			}
@@ -644,7 +644,7 @@ func (a *App) imageThumb(img *ChatImage, size float32) ui.Element {
 	box.Children(func() {
 		ui.Dynamic(func() {
 			if now := src.Get(); now != nil {
-				ui.Image(func() ui.ImageSource { return now }).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(4))
+				ui.Image(func() ui.ImageSource { return now }).Fit(ui.Cover).Style(s.Width(size), s.Height(size), s.Radius(jui.RadiusXS))
 				return
 			}
 			ui.Icon(jui.IconImage).Style(s.FontSize(size*0.55), s.TextColor(s.Palette.TextMuted)).Label("image")

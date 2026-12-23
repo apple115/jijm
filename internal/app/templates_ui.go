@@ -62,14 +62,14 @@ func (a *App) templatesView() {
 			} else {
 				selected := selectedTemplateStatus(state)
 				if width < 560 || height < 300 {
-					ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(jui.Space12)).Children(func() {
 						ui.ScrollView().Style(s.Height(132), s.NoShrink(true), s.Width(s.Fill)).ScrollbarStyle(jui.MenuScrollbar).Children(func() { a.templateChoices(state) })
 						jui.DialogRule()
 						ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() { a.templateDetails(selected, state) })
 					})
 				} else {
-					ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(20)).Children(func() {
-						ui.ScrollView().Style(s.Width(210), s.NoShrink(true), s.Height(s.Fill), s.Padding(0, 14, 0, 0), s.BorderColor(s.Palette.
+					ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(jui.Space20)).Children(func() {
+						ui.ScrollView().Style(s.Width(210), s.NoShrink(true), s.Height(s.Fill), s.Padding(0, jui.Space16, 0, 0), s.BorderColor(s.Palette.
 							Border), s.BorderWidth(0, 0.5, 0, 0)).ScrollbarStyle(jui.MenuScrollbar).Children(func() { a.templateChoices(state) })
 						ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() { a.templateDetails(selected, state) })
 					})
@@ -77,7 +77,7 @@ func (a *App) templatesView() {
 			}
 			jui.DialogRule()
 			summary := summarizePrecheck(state.precheck, state.homeErr)
-			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				if state.loading || state.installing {
 					a.spinner("template-operation:"+key, s.Palette.TextMuted)
 				} else if tip := templateIssueTip(summary); tip != "" {
@@ -135,12 +135,12 @@ func templateKindDescription(kind TemplateKind) string {
 
 func (a *App) templateChoices(state *templateCheckState) {
 	t := ui.Current().Theme()
-	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Label("template choices").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Label("template choices").Children(func() {
 		ui.For(state.precheck.Statuses, func(status TemplateStatus) TemplateKind { return status.Kind }, func(status TemplateStatus) {
 			glyph, color, tip := templateStatusAppearance(t, status, state.homeErr)
-			b := ui.ButtonBase().Key(string(status.Kind)).Style(s.Width(s.Fill), s.Justify(s.Start), s.Gap(8), s.Padding(10, 8), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("select template " + string(status.Kind)).Tooltip(tip).Children(func() {
+			b := ui.ButtonBase().Key(string(status.Kind)).Style(s.Width(s.Fill), s.Justify(s.Start), s.Gap(jui.Space8), s.Padding(jui.Space12, jui.Space8), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("select template " + string(status.Kind)).Tooltip(tip).Children(func() {
 				ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color))
-				ui.Column().Style(s.Gap(1), s.MinWidth(0), s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Gap(jui.SpaceTight), s.MinWidth(0), s.Grow(1)).Children(func() {
 					ui.Text("jijm-"+string(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true))
 					ui.Text(templateKindDescription(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true))
@@ -161,16 +161,16 @@ func (a *App) templateDetails(status TemplateStatus, state *templateCheckState) 
 	t := ui.Current().Theme()
 	glyph, color, tip := templateStatusAppearance(t, status, state.homeErr)
 	summary := summarizePrecheck(state.precheck, state.homeErr)
-	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("template details").Children(func() {
-		ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("template details").Children(func() {
+		ui.Column().Style(s.Gap(jui.SpaceTight), s.Width(s.Fill)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color)).Tooltip(tip).Label("template status")
 				ui.Text("jijm-"+string(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 			})
 			ui.Text(templateKindDescription(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		})
 		if state.installErr != "" {
-			ui.Row().Style(s.Gap(8), s.Align(s.Start)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Start)).Children(func() {
 				ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 				ui.Text(state.installErr).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Selectable()
 			})
@@ -186,7 +186,7 @@ func (a *App) templateDetails(status TemplateStatus, state *templateCheckState) 
 		case errText != "":
 			ui.Text(errText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Selectable()
 		case status.Missing:
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 				ui.Text("未安装").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				actionButton(actionPrimary, "安装缺失模板", "install missing templates",
 					installTip(summary, state.loading, state.installing),

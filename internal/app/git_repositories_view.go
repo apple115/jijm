@@ -33,21 +33,21 @@ func (a *App) gitRepositorySelector() {
 		label = rel
 	}
 	sig := ui.NewSignal(choice)
-	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Padding(6, 12), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space12), s.Align(s.Center)).Children(func() {
 		pick := ui.SelectBase(sig)
-		trigger := pick.Trigger.Style(s.Grow(1), s.Padding(3, 6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		trigger := pick.Trigger.Style(s.Grow(1), s.Padding(jui.Space4, jui.Space8), s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("git repository").Tooltip(choice)
 		trigger.Children(func() {
 			ui.Icon(jui.IconFolder).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			ui.Text(label).Style(s.SingleLine(true), s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.Grow(1))
 		})
 		pick.Popup(func(panel ui.Element) {
-			panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+			panel.Style(jui.PopoverIn, s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 			row := 0
 			ui.For(r.paths, func(path string) string { return path }, func(path string) {
 				i := row
 				row++
-				item := pick.Item(path).Style(s.Padding(5, 6), s.Focused(s.Background(s.Palette.SurfaceHover)), jui.ItemStagger(i), jui.ItemColorMotion()).Tooltip(path)
+				item := pick.Item(path).Style(s.Padding(jui.Space4, jui.Space8), s.Focused(s.Background(s.Palette.SurfaceHover)), jui.ItemStagger(i), jui.ItemColorMotion()).Tooltip(path)
 				item.Children(func() {
 					ui.Text(path).Style(s.SingleLine(true), s.Font("monospace"), s.FontSize(textSize(textCode, 0)))
 				})

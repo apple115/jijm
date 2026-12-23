@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+
+	jui "jijm/internal/ui"
 )
 
 func textSizeBounds(category textCategory) (float32, float32) {
@@ -80,10 +82,10 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 	sig := a.bindString(draft)
 	lo, hi := textSizeBounds(category)
 	a.settingsFormRow(label+" text size", title, func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
 			ui.Text(textSizeSample(category)).Style(style.Font(family), style.FontSize(size), style.TextColor(settingsTextSecondary(t)), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).
 				Label(label + " text size sample")
-			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Gap(jui.Space4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				in := ui.TextInput(sig)
 				in.OnSubmit(func() {
 					f.textSizeDrafts[category] = sig.Peek()
@@ -99,7 +101,7 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 				})
 				in.Label(label + " text size value")
 				in.Tooltip(fmt.Sprintf("%g–%g px · %s %g", lo, hi, i18n.T("default", "默认"), textCategoryDefault(category)))
-				in.Style(style.Width(56), style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 8), style.Height(28))
+				in.Style(style.Width(56), style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Height(28))
 				ui.Text("px").Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextSecondary(t)))
 			})
 		})

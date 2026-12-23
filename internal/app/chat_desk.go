@@ -103,7 +103,7 @@ func windowButtons(left float32) {
 		ui.Box().Style(s.Width(reserve), s.NoShrink(true))
 	} else {
 		ui.Box().Style(s.Width(60), s.Height(workbenchBandHeight), s.NoShrink(true), s.Margin(0, 0, 0, windowControlInset-left)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Margin(windowControlTop, 0, 0, 0)).Children(func() {
+			ui.Row().Style(s.Gap(6) /* window-control pitch: 14pt buttons on 20pt centers (see windowControlInset) */, s.NoShrink(true), s.Margin(windowControlTop, 0, 0, 0)).Children(func() {
 				for _, def := range []struct {
 					label string
 					color s.Color
@@ -112,7 +112,7 @@ func windowButtons(left float32) {
 					{"window minimize", s.Hex("#FEBC2E")},
 					{"window zoom", s.Hex("#28C840")},
 				} {
-					ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(def.color), s.BorderWidth(0.5), s.BorderColor(s.RGBA(27, 27, 24, 0.12))).Label(def.label)
+					ui.Box().Style(s.Width(14), s.Height(14), s.Radius(jui.RadiusSM), s.Background(def.color), s.BorderWidth(0.5), s.BorderColor(s.RGBA(27, 27, 24, 0.12))).Label(def.label)
 				}
 			})
 		})
@@ -139,7 +139,7 @@ func (a *App) chatDesk(base *ui.Theme) {
 	tools := sel(a, a.chatToolsVisible)
 	a.inspector.toolsWidth = ui.NewSignal(chatToolsWidth)
 	dock := sidebarBackdrop(base)
-	card := s.Of(s.Background(base.Background), s.Radius(12), s.BorderWidth(.5), s.BorderColor(base.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
+	card := s.Of(s.Background(base.Background), s.Radius(jui.RadiusMD), s.BorderWidth(.5), s.BorderColor(base.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(dock)).Children(func() {
 		ui.Show(compact, func() { a.chatDeskBar(true) })
 		// The band starts at the window's top edge in both layouts: the
@@ -173,7 +173,7 @@ func chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[flo
 		s.Width(cardGap), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorResizeEW), s.Margin(cardGap, 0, 0, 0),
 	).Tooltip(i18n.T("Drag to resize, double-click to reset", "拖动调整宽度，双击恢复默认"))
 	grip.Children(func() {
-		ui.Box().Style(s.Width(3), s.Height(36), s.Radius(1.5), s.Background(t.Text.Alpha(.22)),
+		ui.Box().Style(s.Width(3), s.Height(36), s.Radius(jui.RadiusXS), s.Background(t.Text.Alpha(.22)),
 			s.When(func() bool { return hover.Get() || dragging.Get() }, s.Background(t.Text.Alpha(.55))))
 	})
 	grip.OnHover(func(in bool) { hover.Set(in) })
@@ -201,10 +201,10 @@ func chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[flo
 }
 
 func (a *App) chatDeskBar(compact bool) {
-	bar := ui.Row().Label("history toolbar").Style(s.Width(s.Fill), s.Height(workbenchBandHeight), s.NoShrink(true), s.Align(s.Center), s.Gap(6)).DragWindow()
+	bar := ui.Row().Label("history toolbar").Style(s.Width(s.Fill), s.Height(workbenchBandHeight), s.NoShrink(true), s.Align(s.Center), s.Gap(6) /* band seat: toggle sits 12 right of the traffic lights */).DragWindow()
 	left := cardGap
 	if compact {
-		bar.Style(s.Padding(0, 12))
+		bar.Style(s.Padding(0, jui.Space12))
 		left = 12
 	} else {
 		// Keep the New chat pill clear of the surface card's corner,
@@ -212,7 +212,7 @@ func (a *App) chatDeskBar(compact bool) {
 		// the pill's end when the pill runs flush to the rail's edge.
 		// Only the right inset: the left keeps the window controls'
 		// shared seat at the rail's edge.
-		bar.Style(s.Padding(0, 12, 0, 0))
+		bar.Style(s.Padding(0, jui.Space12, 0, 0))
 	}
 	bar.Children(func() {
 		windowButtons(left)
@@ -242,10 +242,10 @@ func generalChatName() string { return i18n.T("General", "通用对话") }
 
 func (a *App) newChatButton() {
 	t := ui.Current().Theme()
-	bar := ui.Row().Style(s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Radius(13), s.Background(s.Palette.Text))
+	bar := ui.Row().Style(s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Radius(jui.RadiusMD), s.Background(s.Palette.Text))
 	bar.Children(func() {
 		hover := s.Hover(s.Background(t.Background.Alpha(.15)))
-		b := ui.ButtonBase().Label("new chat").Style(s.Height(26), s.Padding(0, 9, 0, 11), s.Gap(5), s.Radius(13, 0, 0, 13), s.Align(s.Center), hover)
+		b := ui.ButtonBase().Label("new chat").Style(s.Height(26), s.Padding(0, jui.Space8, 0, jui.Space12), s.Gap(jui.Space4), s.Radius(jui.RadiusMD, 0, 0, jui.RadiusMD), s.Align(s.Center), hover)
 		b.Tooltip(func() string {
 			name := generalChatName()
 			if p, ok := a.projectByID(a.newChatProjectID()); ok {
@@ -260,7 +260,7 @@ func (a *App) newChatButton() {
 		b.OnClick(func() { a.newChat(); a.publishUI() })
 		ui.Box().Style(s.Width(1), s.Height(14), s.Background(t.Background.Alpha(.3)))
 		arrow := ui.ButtonBase().Label("new chat destinations").Tooltip(i18n.T("Choose where to start a chat", "选择新对话的归属")).
-			Style(s.Width(26), s.Height(26), s.Radius(0, 13, 13, 0), s.Align(s.Center), s.Justify(s.Center), hover)
+			Style(s.Width(26), s.Height(26), s.Radius(0, jui.RadiusMD, jui.RadiusMD, 0), s.Align(s.Center), s.Justify(s.Center), hover)
 		arrow.Children(func() {
 			ui.Icon(jui.IconChevronDown).Style(s.FontSize(10), s.TextColor(s.Palette.Background))
 		})
@@ -292,8 +292,8 @@ func (a *App) newChatButton() {
 func (a *App) deskRail() {
 	settings := sel(a, func() bool { return a.settingsOpen })
 	ui.Show(settings, func() {
-		ui.Column().Label("settings rail").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(10)).Children(func() {
-			ui.Text("Settings").Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Padding(4, 4, 8, 8))
+		ui.Column().Label("settings rail").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(jui.Space12)).Children(func() {
+			ui.Text("Settings").Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space8))
 			a.settingsRailBody()
 		})
 	}, func() {
@@ -434,7 +434,7 @@ func (a *App) chatHistory() {
 	activityNeeds := sel(a, a.workbenchActivityNeedCount)
 	filterSig := a.bindString(&a.workbenchChatFilter)
 	historyHighlight := newSlidingListHighlight("history", t, a.activeChatHighlightKey)
-	ui.Row().Label("workbench chat list header").DragWindow().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Padding(0, 6), s.Gap(5), s.Align(s.Center)).Children(func() {
+	ui.Row().Label("workbench chat list header").DragWindow().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconClock).Label("history icon").Tooltip(i18n.T("Chat history", "历史对话")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 		ui.Text(func() string {
 			n := 0
@@ -448,7 +448,7 @@ func (a *App) chatHistory() {
 		ui.Show(sel(a, a.updateAvailable), func() { a.sidebarUpdateHint() })
 		ui.DynamicOn(sel(a, func() int { return len(a.archivedChats()) }).Get, func(count int) { a.chatArchiveButton(count) })
 		iconButton(iconGear, "settings", i18n.T("Settings", "设置"), false, a.openSettings)
-		filter := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+		filter := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
 			s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("workbench chat filter button").Tooltip(i18n.T("Filter chats", "筛选对话"))
 		filter.Children(func() {
@@ -471,7 +471,7 @@ func (a *App) chatHistory() {
 			}
 			a.publishUI()
 		})
-		chip := ui.ButtonBase().Style(s.Height(22), s.Radius(6), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+		chip := ui.ButtonBase().Style(s.Height(22), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			s.When(activityOpen, sidebarActiveRow(t)),
 			s.When(activityOpen, s.BorderColor(s.Palette.Text.Alpha(.16))),
 			s.When(func() bool { return !activityOpen.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
@@ -482,8 +482,8 @@ func (a *App) chatHistory() {
 			ui.Text(i18n.T("Activity", "动态")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
 				s.When(activityOpen, s.TextColor(s.Palette.Text)))
 			ui.Show(sel(a, func() bool { return activityNeeds.Get() > 0 }), func() {
-				ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					ui.Box().Style(s.Width(4), s.Height(4), s.Radius(2), s.Background(s.Palette.Warning), s.NoShrink(true))
+				ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(s.Width(4), s.Height(4), s.Radius(jui.RadiusXS), s.Background(s.Palette.Warning), s.NoShrink(true))
 					ui.Text(func() string { return strconv.Itoa(activityNeeds.Get()) }).
 						Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Warning), s.SingleLine(true)).
 						Label(func() string { return "activity need count " + strconv.Itoa(activityNeeds.Get()) })
@@ -512,12 +512,12 @@ func (a *App) chatHistory() {
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}, Height: true}),
 	).Children(func() {
 		ui.Show(filterOpen, func() {
-			bar := ui.Row().Style(s.Width(s.Fill), s.Height(36), s.NoShrink(true), s.Padding(4, 10), s.BorderColor(s.Palette.
+			bar := ui.Row().Style(s.Width(s.Fill), s.Height(36), s.NoShrink(true), s.Padding(jui.Space4, jui.Space12), s.BorderColor(s.Palette.
 				Border), s.BorderWidth(0, 0, 0.5, 0),
 				s.Enter(s.Opacity(0)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 			bar.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(6), s.Padding(0, 8), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.
+				ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center), s.Background(s.Palette.
 					SurfaceHover)).Children(func() {
 					ui.Icon(iconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 					ui.TextInputBase(filterSig).
@@ -536,8 +536,8 @@ func (a *App) chatHistory() {
 	ui.Show(chatsView, func() { a.sidebarBotsTray(standalone) })
 	ui.Show(chatsView, func() {
 		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
-		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, historyScrollGutter, 0, 0)).Children(func() {
-			list := ui.Column().Style(s.Width(s.Fill), s.Gap(2))
+		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(jui.SpaceTight, historyScrollGutter, 0, 0)).Children(func() {
+			list := ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight))
 			historyHighlight.setContainer(list)
 			list.Children(func() {
 				ui.For(groupIDs, func(projectID string) string { return projectID }, func(projectID string) {
@@ -578,7 +578,7 @@ func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *sl
 		g := group.Get()
 		isCollapsed := collapsed.Get()
 		open := expanded.Get()
-		ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(26), s.Gap(2), s.Padding(2, 3, 0, 3), s.Align(s.Center)).Children(func() {
+		ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(26), s.Gap(jui.SpaceTight), s.Padding(jui.SpaceTight, jui.Space4, 0, jui.Space4), s.Align(s.Center)).Children(func() {
 			toggle := ui.ButtonBase().Label("project toggle "+g.projectID).
 				Tooltip(func() string {
 					if isCollapsed {
@@ -586,7 +586,7 @@ func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *sl
 					}
 					return i18n.Tf("Collapse %s", "折叠 %s", g.name)
 				}).
-				Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 4), s.Gap(5), s.Radius(6), s.Align(s.Center), s.Justify(s.Start),
+				Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, jui.Space4), s.Gap(jui.Space4), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Start),
 					s.Hover(s.Background(s.Palette.SurfaceHover)))
 			toggle.Children(func() {
 				chevron := jui.IconChevronDown
@@ -616,7 +616,7 @@ func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *sl
 			if len(entries) == 0 {
 				return
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Padding(0, 0, 3, 0)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(jui.Space4), s.Padding(0, 0, jui.Space4, 0)).Children(func() {
 				for _, entry := range entries {
 					a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))), historyHighlight)
 				}
@@ -636,12 +636,12 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 	t := ui.Current().Theme()
 	collapsed := sel(a, func() bool { return a.sidebarView().collapsedBots["_standalone"] })
 	highlight := newSlidingListHighlight("bots-tray", t, a.activeChatHighlightKey)
-	ui.Column().Label("bots tray").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 0, 6, 0), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+	ui.Column().Label("bots tray").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(jui.SpaceTight, 0, jui.Space8, 0), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 		ui.Dynamic(func() {
 			highlight.begin()
 			entries := standalone.Get()
 			isCollapsed := collapsed.Get()
-			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, 4, 0, 8), s.Gap(5), s.Align(s.Center)).Label("bots section").Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, jui.Space4, 0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).Label("bots section").Children(func() {
 				ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 				if len(entries) > 0 {
 					ui.Text(strconv.Itoa(len(entries))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)))
@@ -655,7 +655,7 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 						tip = i18n.T("Expand Bots", "展开 Bot 列表")
 					}
 					toggle := ui.ButtonBase().Label("bots section toggle").Tooltip(tip).
-						Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
+						Style(s.Width(20), s.Height(20), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
 					toggle.Children(func() {
 						ui.Icon(ic).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 					})
@@ -671,8 +671,8 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 				})
 			})
 			if !isCollapsed && len(entries) > 0 {
-				ui.ScrollView().Label("bots tray scroll").Style(s.Width(s.Fill), s.MaxHeight(160), s.MinHeight(0), s.Padding(2, 4, 0, 4)).Children(func() {
-					list := ui.Column().Style(s.Width(s.Fill), s.Gap(2))
+				ui.ScrollView().Label("bots tray scroll").Style(s.Width(s.Fill), s.MaxHeight(160), s.MinHeight(0), s.Padding(jui.SpaceTight, jui.Space4, 0, jui.Space4)).Children(func() {
+					list := ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight))
 					highlight.setContainer(list)
 					list.Children(func() {
 						for _, entry := range entries {
@@ -688,7 +688,7 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 
 func (a *App) historyChatActions(projectID string, name func() string) {
 	button := func(label string, tip func() string, icon *ui.SVG) ui.Element {
-		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(s.Width(20), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(s.Width(20), s.Height(20), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
 		b.Children(func() {
 			ui.Icon(icon).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
@@ -719,7 +719,7 @@ func (a *App) compactBotPicker() {
 	}, func(x, y []sidebarBotEntry) bool {
 		return slices.EqualFunc(x, y, sameSidebarBot)
 	})
-	b := ui.ButtonBase().Label("compact bots").Tooltip(i18n.T("Bots", "Bot")).Style(s.Width(24), s.Height(24), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+	b := ui.ButtonBase().Label("compact bots").Tooltip(i18n.T("Bots", "Bot")).Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
 		s.When(sel(a, func() bool { return a.botsPicker }), s.Background(s.Palette.SurfacePressed)),
 		s.Hover(s.Background(s.Palette.SurfaceHover)))
 	b.Children(func() {
@@ -730,11 +730,11 @@ func (a *App) compactBotPicker() {
 		a.publishUI()
 	})
 	workbenchPopover(b, a.bindBool(&a.botsPicker), func(panel ui.Element) {
-		panel.Style(s.Width(228), s.Padding(6), s.Radius(12), s.Overflow(s.Clip))
+		panel.Style(s.Width(228), s.Padding(jui.Space8), s.Radius(jui.RadiusMD), s.Overflow(s.Clip))
 		ui.Dynamic(func() {
 			list := entries.Get()
 			if len(list) == 0 {
-				ui.Text(i18n.T("No bots", "没有 Bot")).Style(s.FontSize(12), s.Padding(8, 8), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("No bots", "没有 Bot")).Style(s.FontSize(12), s.Padding(jui.Space8, jui.Space8), s.TextColor(s.Palette.TextMuted))
 				return
 			}
 			for _, entry := range list {

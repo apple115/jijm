@@ -526,7 +526,7 @@ func (a *App) agentChangeToggle() {
 	open := sel(a, a.agentChangesOpen)
 	b := ui.ButtonBase().KeepFocus().Label("agent changes toggle").
 		Tooltip(i18n.T("Agent changes in this conversation", "查看本会话 Agent 的改动")).
-		Style(s.Height(24), s.NoShrink(true), s.Padding(0, 8), s.Gap(5), s.Radius(6),
+		Style(s.Height(24), s.NoShrink(true), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusSM),
 			s.Align(s.Center), s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	b.Children(func() {
 		ui.Dynamic(func() {
@@ -615,14 +615,14 @@ func (a *App) agentChangesPanel() {
 		ui.Dynamic(func() {
 			list := snap.Get().files
 			if len(list) == 0 {
-				ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Padding(16)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space4), s.Padding(jui.Space16)).Children(func() {
 					ui.Text(i18n.T("No agent changes yet", "还没有 Agent 改动")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 					ui.Text(i18n.T("Files the Agent writes or edits in this conversation appear here", "Agent 在本会话写过或改过的文件会出现在这里")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
 				})
 				return
 			}
 			ui.ScrollView().Label("agent change list").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space4)).Children(func() {
 					for _, f := range list {
 						a.agentChangeRow(f)
 					}
@@ -639,7 +639,7 @@ func (a *App) agentChangeRow(f agentChangeFile) {
 	open := st.expanded[key]
 	added, deleted := a.agentChangeCounts(f)
 	dir, name := splitChatChangePath(f.Path)
-	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, 8), s.Radius(6), s.Gap(6),
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8),
 		s.When(open, s.Background(s.Palette.SurfacePressed)),
 		s.When(!open, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label("agent change row " + f.Path).Tooltip(f.Path)
@@ -691,7 +691,7 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 		} else {
 			switch {
 			case content.loading && !content.loaded:
-				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 12), s.Gap(7), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					a.spinner("agent-change-diff", s.Palette.TextMuted)
 					ui.Text(i18n.T("Reading the file…", "正在读取文件…")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
 				})
@@ -705,7 +705,7 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 				if msg == "" {
 					msg = i18n.T("Could not read the file", "无法读取文件")
 				}
-				ui.Text(msg).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.Padding(6, 12)).Selectable()
+				ui.Text(msg).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12)).Selectable()
 				return
 			default:
 				after = content.text
@@ -734,11 +734,11 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 			newBuf.SetLanguage(lang)
 		}
 		stt.Old, stt.New = oldBuf, newBuf
-		ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 8, 0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, jui.Space8, 0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Text(i18n.T("Whole-file context", "整文件上下文")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			ui.Spacer()
 			wholeBtn := ui.ButtonBase().Label("agent change whole "+f.Path).
-				Style(s.Height(20), s.Padding(0, 6), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
+				Style(s.Height(20), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 					s.When(st.whole[key], s.Background(s.Palette.SurfacePressed)),
 					s.When(!st.whole[key], s.Hover(s.Background(s.Palette.SurfaceHover)))).
 				Tooltip(i18n.T("Show the whole file", "显示整个文件"))
@@ -769,7 +769,7 @@ func (a *App) agentChangeSnippets(f agentChangeFile, note string) {
 	if note == "" {
 		note = i18n.T("The file changed outside these edits, so only the edits themselves can be shown", "该文件在此之外还有改动，这里只显示编辑本身")
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(6, 12, 8, 12)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space8, jui.Space12, jui.Space8, jui.Space12)).Children(func() {
 		ui.Text(note).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
 		for i, op := range f.Ops {
 			_ = i
@@ -793,10 +793,10 @@ func (a *App) agentChangeSnippets(f agentChangeFile, note string) {
 
 func (a *App) agentChangeSnippetText(text string, color s.Color) {
 	if a.mobileMode {
-		ui.Text(text).Selectable().Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.Padding(2, 6))
+		ui.Text(text).Selectable().Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.Padding(jui.SpaceTight, jui.Space8))
 		return
 	}
-	ui.TextArea(ui.NewSignal(text)).ReadOnly(true).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(2, 6))
+	ui.TextArea(ui.NewSignal(text)).ReadOnly(true).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(jui.SpaceTight, jui.Space8))
 }
 
 // openAgentChangeFile opens the changed file in the Files tab at its

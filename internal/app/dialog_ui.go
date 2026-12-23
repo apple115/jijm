@@ -42,15 +42,15 @@ func dialogPanelWidth(open *ui.Signal[bool], label string, maxWidth, maxHeight f
 			// One card of paper on the dimmed page: white, a 12 DIP corner and
 			// the hairline. No shadow is spread — at this contrast the rule is
 			// what separates the dialog from the page behind it.
-			panel.Style(jui.DialogPanelIn, s.Width(width), s.Height(height), s.Padding(20), s.Gap(12),
-				s.Radius(12), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Label(label)
+			panel.Style(jui.DialogPanelIn, s.Width(width), s.Height(height), s.Padding(jui.Space20), s.Gap(jui.Space12),
+				s.Radius(jui.RadiusMD), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Label(label)
 			body(width-40, height-40)
 		})
 	})
 }
 
 func dialogBody(width float32, body func()) {
-	ui.Column().Style(s.Width(width-40), s.Gap(12), s.Align(s.Start)).Children(body)
+	ui.Column().Style(s.Width(width-40), s.Gap(jui.Space12), s.Align(s.Start)).Children(body)
 }
 
 // dialogHeader is the one title row every modal shares: a quiet glyph and
@@ -58,7 +58,7 @@ func dialogBody(width float32, body func()) {
 // is visible text as well as the accessible name, so a dialog never shows
 // an icon where its title belongs.
 func dialogHeader(glyph *ui.SVG, label, machine, closeLabel string, close func()) {
-	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+	ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Icon(glyph).Style(s.FontSize(17), s.TextColor(s.Palette.TextMuted))
 		ui.Text(label).Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.NoShrink(true))
 		if machine != "" {
@@ -90,8 +90,8 @@ const (
 func actionButton(kind actionKind, text, label, tip string, disabled bool, fn func()) ui.Element {
 	b := ui.ButtonBase().Style(
 		s.Height(31),
-		s.Padding(0, 12),
-		s.Radius(7),
+		s.Padding(0, jui.Space12),
+		s.Radius(jui.RadiusSM),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Disabled(s.Opacity(0.4)),
@@ -146,7 +146,7 @@ func dialogActionsHeight(hint string, height float32, actions func()) {
 			ui.Text(hint).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 		}
 		ui.Spacer()
-		ui.Row().Style(s.Gap(6), s.Justify(s.End)).Children(actions)
+		ui.Row().Style(s.Gap(jui.Space8), s.Justify(s.End)).Children(actions)
 	})
 }
 
@@ -171,7 +171,7 @@ func dialogActionsAuto(hint string, actions func()) {
 			ui.Text(hint).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 		}
 		ui.Spacer()
-		ui.Row().Style(s.Gap(6), s.Justify(s.End)).Children(actions)
+		ui.Row().Style(s.Gap(jui.Space8), s.Justify(s.End)).Children(actions)
 	})
 }
 

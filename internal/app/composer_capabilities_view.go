@@ -189,7 +189,7 @@ func (a *App) composerSlashView(chat *chatState, in *ui.TextAreaElement, box ui.
 					for i, command := range matches {
 						row := ui.ButtonBase().Key(strconv.Itoa(i)+":"+command.Name).KeepFocus().
 							Style(
-								style.Width(style.Fill), style.Height(36), style.Padding(9, 10), style.Radius(6), style.Gap(8),
+								style.Width(style.Fill), style.Height(36), style.Padding(jui.Space8, jui.Space12), style.Radius(jui.RadiusSM), style.Gap(jui.Space8),
 								style.Background(func() style.Color {
 									if cursor.Get().cursor == i {
 										return style.Palette.SurfaceHover
@@ -271,7 +271,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 		return t
 	})
 	ui.Row().Style(style.MinWidth(0), style.MaxWidth(modelWidth)).Children(func() {
-		chip := ui.ButtonBase().KeepFocus().Style(style.MaxWidth(modelWidth), style.Padding(0), style.Radius(0), style.Gap(3)).Label("chat model").Tooltip(tip)
+		chip := ui.ButtonBase().KeepFocus().Style(style.MaxWidth(modelWidth), style.Padding(0), style.Radius(0), style.Gap(jui.Space4)).Label("chat model").Tooltip(tip)
 		chip.Children(func() {
 			ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, -1.5)), style.MinWidth(0), style.Grow(1), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
 			ui.Dynamic(func() {
@@ -320,15 +320,15 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 					v := snap.Get()
 					if !v.loaded {
 						if v.failure == "" {
-							ui.Row().Style(style.Padding(10)).Children(func() { a.spinner("composer models", style.Palette.TextMuted) })
+							ui.Row().Style(style.Padding(jui.Space12)).Children(func() { a.spinner("composer models", style.Palette.TextMuted) })
 							return
 						}
-						ui.Row().Style(style.Width(style.Fill), style.Padding(10, 9), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Padding(jui.Space12, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 							ui.Icon(jui.IconAlert).Style(style.FontSize(12), style.NoShrink(true), style.TextColor(style.Palette.Danger))
 							ui.Text(v.failure).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.MinWidth(0), style.Grow(1)).Tooltip(v.failure)
 						})
 						retry := ui.ButtonBase().Key("retry models").KeepFocus().
-							Style(style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8), style.Hover(style.Background(style.Palette.SurfaceHover))).
+							Style(style.Width(style.Fill), style.Padding(jui.Space8, jui.Space12), style.Radius(jui.RadiusSM), style.Gap(jui.Space8), style.Hover(style.Background(style.Palette.SurfaceHover))).
 							Label("retry models").Tooltip(v.failure + "\nRetry")
 						retry.Children(func() {
 							ui.Icon(iconRefresh).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
@@ -343,7 +343,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 					cursor := min(v.cursor, max(0, len(v.choices)-1))
 					ui.ScrollView().Style(style.MaxHeight(320)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
 						for i, model := range v.choices {
-							rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(12, 10), style.Radius(6), style.Gap(8), jui.ItemColorMotion()}
+							rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(jui.Space12, jui.Space12), style.Radius(jui.RadiusSM), style.Gap(jui.Space8), jui.ItemColorMotion()}
 							if i == cursor {
 								rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 							} else {
@@ -406,7 +406,7 @@ func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 	})
 	label := sel(a, func() string { return chatEngineDisplayName(chatEngineID(chat.meta)) })
 	chip := ui.ButtonBase().Key("engine chip").KeepFocus().Label("chat engine").
-		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(3))
+		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
 		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, -1.5)), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
 		ui.Dynamic(func() {
@@ -452,7 +452,7 @@ func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 				v := snap.Get()
 				for _, choice := range chatEngineChoices {
 					row := ui.ButtonBase().Key("engine "+string(choice)).KeepFocus().
-						Style(style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8), style.Hover(style.Background(style.Palette.SurfaceHover))).
+						Style(style.Width(style.Fill), style.Padding(jui.Space8, jui.Space12), style.Radius(jui.RadiusSM), style.Gap(jui.Space8), style.Hover(style.Background(style.Palette.SurfaceHover))).
 						Label("chat engine " + string(choice))
 					row.Children(func() {
 						ui.Text(chatEngineDisplayName(choice)).Style(style.Grow(1), style.FontSize(textSize(textInterface, 0)), style.SingleLine(true))
@@ -469,7 +469,7 @@ func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 				// client's toggle would write its local store and change nothing.
 				if !v.remote {
 					toggle := ui.ButtonBase().Key("engine carry").KeepFocus().
-						Style(style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8), style.Hover(style.Background(style.Palette.SurfaceHover))).
+						Style(style.Width(style.Fill), style.Padding(jui.Space8, jui.Space12), style.Radius(jui.RadiusSM), style.Gap(jui.Space8), style.Hover(style.Background(style.Palette.SurfaceHover))).
 						Label("carry recent turns")
 					toggle.Children(func() {
 						ui.Text("Carry recent turns when switching").Style(style.Grow(1), style.FontSize(textSize(textInterface, 0)), style.SingleLine(true))
@@ -515,7 +515,7 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 		return t
 	})
 	chip := ui.ButtonBase().Key("effort chip").KeepFocus().Label("chat effort").
-		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(3))
+		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
 		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, -1.5)), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
 		ui.Dynamic(func() {
@@ -572,7 +572,7 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 			ui.Dynamic(func() {
 				v := snap.Get()
 				if v.catalog && !v.loaded && v.failure == "" {
-					ui.Row().Style(style.Padding(10)).Children(func() { a.spinner("composer efforts", style.Palette.TextMuted) })
+					ui.Row().Style(style.Padding(jui.Space12)).Children(func() { a.spinner("composer efforts", style.Palette.TextMuted) })
 					return
 				}
 				cursor := min(v.cursor, max(0, len(v.choices)-1))
@@ -581,7 +581,7 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 					if value == "" {
 						tip = "Inherit the current environment and the model's default"
 					}
-					rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8), jui.ItemColorMotion()}
+					rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(jui.Space8, jui.Space12), style.Radius(jui.RadiusSM), style.Gap(jui.Space8), jui.ItemColorMotion()}
 					if i == cursor {
 						rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 					} else {

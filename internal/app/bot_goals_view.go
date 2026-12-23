@@ -148,7 +148,7 @@ func (a *App) botGoalsView() {
 			if name == "" {
 				name = projectID
 			}
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Icon(jui.IconMemory).Style(s.FontSize(17), s.TextColor(s.Palette.TextMuted)).Label("goals")
 				ui.Text("目标").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.
 					Text), s.SingleLine(true), s.NoShrink(true))
@@ -180,7 +180,7 @@ func (a *App) botGoalsBody(projectID, botID string, maxHeight float32, inDialog 
 		return b.String()
 	})
 	ui.Show(func() bool { return errText.Get() != "" }, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 			ui.Text(func() string { return errText.Get() }).Label("goals error").
 				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Tooltip(func() string { return errText.Get() })
 			actionButton(actionNeutral, "重试", "retry goals", "重新读取目标", false, func() {
@@ -195,7 +195,7 @@ func (a *App) botGoalsBody(projectID, botID string, maxHeight float32, inDialog 
 			})
 		}, func() {
 			ui.Show(func() bool { return count.Get() == 0 }, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Height(120), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(120), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 					ui.Icon(jui.IconMemory).Style(s.FontSize(20), s.TextColor(s.Palette.TextMuted)).
 						Label("no goals")
 					ui.Text("还没有目标").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
@@ -211,7 +211,7 @@ func (a *App) botGoalsBody(projectID, botID string, maxHeight float32, inDialog 
 					scrollStyle = s.Of(scrollStyle, s.Grow(1))
 				}
 				ui.ScrollView().Label("goals scroll").Style(scrollStyle).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 						ui.Dynamic(func() {
 							goalsSig.Get()
 							for _, goal := range a.botSurface.goals {
@@ -236,20 +236,20 @@ func (a *App) botGoalCard(goal memory.Goal) {
 	statusLabel := goalStatusLabel(goal.Status)
 	statusColor := goalStatusColor(t, goal.Status)
 	ui.Column().Style(
-		s.Width(s.Fill), s.Gap(6), s.Padding(10, 12), s.Radius(10),
+		s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.Space12, jui.Space12), s.Radius(jui.RadiusMD),
 		s.Background(func() s.Color { return jui.GroupSurface(c.Theme()) }),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.Space8), s.Align(s.Baseline)).Children(func() {
 				ui.Text(goal.Title).Label("goal title "+goal.ID+" "+goal.Title).
 					Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(goal.Title)
 			})
 			ui.Show(total > 0, func() {
 				progress := fmt.Sprintf("%d/%d", done, total)
 				ratio := float32(done) / float32(total)
-				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Tooltip(fmt.Sprintf("计划 %d 步，完成 %d 步", total, done)).Children(func() {
-					ui.Box().Style(s.Width(40), s.Height(4), s.Radius(2), s.Background(s.Palette.Border), s.Overflow(s.Clip)).Children(func() {
-						ui.Box().Style(s.Width(40*ratio), s.Height(4), s.Radius(2), s.Background(statusColor))
+				ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Tooltip(fmt.Sprintf("计划 %d 步，完成 %d 步", total, done)).Children(func() {
+					ui.Box().Style(s.Width(40), s.Height(4), s.Radius(jui.RadiusXS), s.Background(s.Palette.Border), s.Overflow(s.Clip)).Children(func() {
+						ui.Box().Style(s.Width(40*ratio), s.Height(4), s.Radius(jui.RadiusXS), s.Background(statusColor))
 					})
 					ui.Text(progress).Label("goal plan progress "+goal.ID+" "+progress).
 						Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
@@ -260,14 +260,14 @@ func (a *App) botGoalCard(goal memory.Goal) {
 		})
 
 		if len(goal.Plan) > 0 {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 				for _, step := range goal.Plan {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 						if step.Done {
 							ui.Icon(jui.IconCheck).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted)).
 								Label("goal step done " + goal.ID)
 						} else {
-							ui.Box().Style(s.Width(10), s.Height(10), s.NoShrink(true), s.Radius(2), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
+							ui.Box().Style(s.Width(10), s.Height(10), s.NoShrink(true), s.Radius(jui.RadiusXS), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
 								Label("goal step open " + goal.ID)
 						}
 						color := s.Palette.Text
@@ -304,7 +304,7 @@ func (a *App) botGoalCard(goal memory.Goal) {
 				shown = links[:maxInlineLinks]
 				overflow = links[maxInlineLinks:]
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4), s.Align(s.Center)).Label("goal links " + goal.ID).
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(jui.Space4), s.Align(s.Center)).Label("goal links " + goal.ID).
 				Children(func() {
 					for _, lk := range shown {
 						if lk.isChat {
@@ -315,7 +315,7 @@ func (a *App) botGoalCard(goal memory.Goal) {
 					}
 					if len(overflow) > 0 {
 						more := ui.ButtonBase().Label("goal links more "+goal.ID).Tooltip(fmt.Sprintf("还有 %d 个关联项", len(overflow))).Style(
-							s.Padding(2, 7), s.Radius(5),
+							s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS),
 							s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 							s.Hover(s.Background(s.Palette.SurfacePressed)),
 						).PopoverMenuButton(func(m *ui.Menu) {
@@ -366,7 +366,7 @@ func (a *App) botGoalCard(goal memory.Goal) {
 
 		age := botGoalAge(goal.Updated, now)
 		if !goal.Updated.IsZero() || len(goal.Progress) > 1 {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Baseline)).Children(func() {
 				if !goal.Updated.IsZero() {
 					ui.Text(age).Label("goal updated "+goal.ID+" "+age).
 						Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).
@@ -393,7 +393,7 @@ func (a *App) botGoalChatChip(goalID, chatID string) {
 		title = sidebarChatTitle(chat.meta.Title)
 	}
 	b := ui.ButtonBase().Style(
-		s.Padding(2, 7), s.Radius(5), s.Gap(4), s.Align(s.Center),
+		s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Gap(jui.Space4), s.Align(s.Center),
 		s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 		s.Hover(s.Background(s.Palette.SurfacePressed)),
 	).Label("goal chat " + goalID + " " + chatID).
@@ -427,7 +427,7 @@ func (a *App) botGoalRunChip(goalID, runID string) {
 		tip = runStatusLabel(run.State)
 	}
 	b := ui.ButtonBase().Style(
-		s.Padding(2, 7), s.Radius(5), s.Gap(4), s.Align(s.Center),
+		s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Gap(jui.Space4), s.Align(s.Center),
 		s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 		s.Hover(s.Background(s.Palette.SurfacePressed)),
 	).Label("goal run " + goalID + " " + runID).

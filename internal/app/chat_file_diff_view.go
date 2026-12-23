@@ -30,7 +30,7 @@ func (a *App) chatFileDiffView() {
 		if req.diff.workspace {
 			scope, ic = "当前工作区差异：暂存区 + 未暂存 + 未跟踪", jui.IconGit
 		}
-		ui.Row().Style(style.Gap(6), style.Padding(6, 10), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Gap(jui.Space8), style.Padding(jui.Space8, jui.Space12), style.Align(style.Center)).Children(func() {
 			ui.Icon(ic).Style(style.FontSize(13)).Label("chat diff scope").Tooltip(scope)
 			if data.counted {
 				ui.Textf("+%d", data.added).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Success)).Tooltip(scope)
@@ -49,7 +49,7 @@ func (a *App) chatFileDiffView() {
 			for i := range sections {
 				s := &sections[i]
 				if s.label != "" {
-					ui.Text(s.label).Style(style.SingleLine(true), style.FontSize(textSize(textInterface, 0)), style.Padding(3, 10)).Tooltip(scope)
+					ui.Text(s.label).Style(style.SingleLine(true), style.FontSize(textSize(textInterface, 0)), style.Padding(jui.Space4, jui.Space12)).Tooltip(scope)
 				}
 				if s.truncated {
 					ui.Icon(jui.IconAlert).Style(style.FontSize(11), style.TextColor(style.Palette.Warning)).Tooltip("diff 输出已截断；统计来自独立 numstat")

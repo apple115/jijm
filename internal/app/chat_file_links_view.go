@@ -284,7 +284,7 @@ func (a *App) assistantFileRows(item ChatItem) {
 		if a.mobileMode {
 			ui.Column().Style(
 				s.Width(s.Fill), s.MaxWidth(jui.ChatContentWidth),
-				s.Radius(12), s.Padding(4),
+				s.Radius(jui.RadiusMD), s.Padding(jui.Space4),
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 			).Children(func() {
 				if len(v) == 1 {
@@ -319,9 +319,9 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 	parts := ui.CollapsibleBase(openSig)
 	trigger := parts.Trigger.Key(key).Label(key).Tooltip(tip)
 	if a.mobileMode {
-		trigger.Style(s.Width(s.Fill), s.MinHeight(36), s.Gap(6), s.Padding(6, 10), s.Radius(8), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		trigger.Style(s.Width(s.Fill), s.MinHeight(36), s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	} else {
-		trigger.Style(s.Width(s.Fill), s.Gap(6), s.Padding(3, 6), s.Radius(6), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		trigger.Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	}
 	trigger.Children(func() {
 		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
@@ -349,14 +349,14 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 	})
 	parts.Panel(func(panel ui.Element) {
 		if a.mobileMode {
-			panel.Style(s.Width(s.Fill), s.Gap(2), s.Padding(2, 0, 0, 0))
+			panel.Style(s.Width(s.Fill), s.Gap(jui.SpaceTight), s.Padding(jui.SpaceTight, 0, 0, 0))
 			for _, ref := range refs {
 				mobileHairline(10)
 				a.mobileChatChangeRow(id, origin, ref)
 			}
 			return
 		}
-		panel.Style(s.Width(s.Fill), s.Gap(1), s.Padding(2, 0, 0, 0))
+		panel.Style(s.Width(s.Fill), s.Gap(jui.SpaceTight), s.Padding(jui.SpaceTight, 0, 0, 0))
 		for _, ref := range refs {
 			a.chatChangeRow(origin, ref)
 		}
@@ -402,16 +402,16 @@ func (a *App) mobileChatChangeRow(itemID string, origin chatFileOrigin, ref chat
 		}
 	}, sameMobileInlineChangeSnap)
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Children(func() {
 		dir, name := splitChatChangePath(ref.Path)
 		row := ui.ButtonBase().Label("chat file "+ref.Path).
-			Style(s.Width(s.Fill), s.MinHeight(40), s.Padding(6, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+			Style(s.Width(s.Fill), s.MinHeight(40), s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 		row.Children(func() {
 			ui.Icon(jui.IconDown).Style(
 				s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
 				s.Rotate(func() float32 { return chatDisclosureAngle(snap.Get().open) }),
 			)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 				ui.Text(name).Style(s.Font("monospace"), s.FontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 				if dir != "" {
 					ui.Text(strings.TrimSuffix(dir, "/")).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -440,11 +440,11 @@ func (a *App) mobileChatChangeRow(itemID string, origin chatFileOrigin, ref chat
 				return
 			}
 			ui.Column().Style(
-				s.Width(s.Fill), s.Radius(8), s.Background(s.Palette.Background),
-				s.Padding(2, 0, 6, 0), s.Overflow(s.Clip),
+				s.Width(s.Fill), s.Radius(jui.RadiusSM), s.Background(s.Palette.Background),
+				s.Padding(jui.SpaceTight, 0, jui.Space8, 0), s.Overflow(s.Clip),
 			).Children(func() {
 				if ref.Truncated && len(st.file.Ops) == 0 && !st.file.HasSnapshot {
-					ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 						ui.Text("本次改动过大，差异未保留").Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
 						a.mobilePillButton("打开文件", "agent change open file "+ref.Path, false, func() {
 							a.openChatFile(origin, ref, nil)
@@ -485,7 +485,7 @@ func (a *App) chatChangeRow(origin chatFileOrigin, ref chatFileRef) {
 		tip += fmt.Sprintf("\n本次改动 +%d −%d", ref.Added, ref.Deleted)
 	}
 	tip += "\n点击在侧边栏查看改动，右键打开文件"
-	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 6), s.Radius(6), s.Gap(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("chat file " + ref.Path).Tooltip(tip)
 	row.Children(func() {
 		dir, name := splitChatChangePath(ref.Path)

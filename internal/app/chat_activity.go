@@ -182,11 +182,11 @@ func (a *App) workbenchActivityView() {
 	t := ui.Current().Theme()
 	rows := selFunc(a, func() []workbenchActivityRow { return a.workbenchActivityFeed(t) }, sameWorkbenchActivityRows)
 	highlight := newSlidingListHighlight("activity", t, a.activeChatHighlightKey)
-	ui.ScrollView().Label("activity scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, historyScrollGutter, 0, 0)).Children(func() {
+	ui.ScrollView().Label("activity scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(jui.SpaceTight, historyScrollGutter, 0, 0)).Children(func() {
 		ui.Dynamic(func() {
 			highlight.begin()
 			all := rows.Get()
-			list := ui.Column().Label("activity feed").Style(s.Width(s.Fill), s.Gap(7), s.Padding(2, 4, 12, 4))
+			list := ui.Column().Label("activity feed").Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.SpaceTight, jui.Space4, jui.Space12, jui.Space4))
 			highlight.setContainer(list)
 			list.Children(func() {
 				a.workbenchActivityGroup("needs", i18n.T("Needs you", "待你处理"), activityRowsIn(all, activityNeedYou), activityNeedYou, t, highlight)
@@ -200,7 +200,7 @@ func (a *App) workbenchActivityView() {
 
 func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivityRow, group chatActivityGroup, t *ui.Theme, hl *slidingListHighlight) {
 	ui.Column().Label("activity group " + key).Style(s.Width(s.Fill)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(25), s.Padding(3, 7, 0, 7), s.Gap(5), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(25), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 			ui.Text(title).Style(s.FontSize(textSize(textInterface, -1.5)), s.FontWeight(550), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			ui.Text(strconv.Itoa(len(rows))).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 			if group == activityUpdates {
@@ -217,7 +217,7 @@ func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivity
 			if group == activityNeedYou {
 				text = i18n.T("Nothing needs you.", "没有待你处理的事。")
 			}
-			ui.Text(text).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.Padding(4, 8, 8, 8), s.SingleLine(true))
+			ui.Text(text).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.Padding(jui.Space4, jui.Space8, jui.Space8, jui.Space8), s.SingleLine(true))
 			return
 		}
 		for _, row := range rows {
@@ -229,7 +229,7 @@ func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivity
 func (a *App) workbenchActivitySeenButton() {
 	b := ui.ButtonBase().Label("activity mark all seen").
 		Tooltip(i18n.T("Mark all new replies as seen", "把所有新回复标为已看")).
-		Style(s.Height(21), s.Padding(0, 5), s.Radius(5), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		Style(s.Height(21), s.Padding(0, jui.Space4), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	b.Children(func() {
 		ui.Text(i18n.T("Mark all seen", "全部已看")).Style(s.FontSize(textSize(textInterface, -2.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 	})
@@ -276,7 +276,7 @@ func (a *App) markWorkbenchActivitySeen() {
 }
 
 func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme, hl *slidingListHighlight) {
-	rowStyle := s.Of(s.Width(s.Fill), s.Radius(8), s.Padding(7, 8, 8, 8), s.Align(s.Start))
+	rowStyle := s.Of(s.Width(s.Fill), s.Radius(jui.RadiusSM), s.Padding(jui.Space8, jui.Space8, jui.Space8, jui.Space8), s.Align(s.Start))
 	if hl == nil && row.active {
 		rowStyle = s.Of(rowStyle, sidebarActiveRow(t))
 	} else if hl == nil && !row.active {
@@ -284,8 +284,8 @@ func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme, hl
 	}
 	b := ui.ButtonBase().Key("wb-activity:" + row.chatID).Label("activity row " + row.chatID).Style(rowStyle)
 	b.Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(550), s.TextColor(s.Palette.Text),
 					s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.LineHeight(1.35))
 				if row.age != "" {
@@ -294,11 +294,11 @@ func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme, hl
 				}
 				if row.dot != (s.Color{}) {
 					if row.ring {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(0, 0, 0, 1),
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(0, 0, 0, 1),
 							s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot)).
 							Label("activity status " + row.chatID)
 					} else {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Margin(0, 0, 0, 1),
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(0, 0, 0, 1),
 							s.Background(row.dot)).Label("activity status " + row.chatID)
 					}
 				}

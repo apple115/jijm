@@ -72,7 +72,7 @@ func (a *App) toggleChatTools() {
 }
 
 func (a *App) chatToolHeader(label string, controls func()) {
-	ui.Row().Label(label).Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, 8, 0, 12), s.Gap(4), s.Align(s.Center)).DragWindow().Children(func() {
+	ui.Row().Label(label).Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, jui.Space8, 0, jui.Space12), s.Gap(jui.Space4), s.Align(s.Center)).DragWindow().Children(func() {
 		controls()
 		iconButton(iconClose, "close chat tools", i18n.T("Close panel", "收起面板"), false, a.toggleChatTools).Style(s.NoShrink(true))
 	})
@@ -119,10 +119,10 @@ func (a *App) chatGitPanel() {
 			}
 			return "changes"
 		})
-		ui.Row().Label("chat tools toolbar").Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, 10, 0, 8), s.Gap(4), s.Align(s.Center)).DragWindow().Children(func() {
-			ui.Row().Label("chat tools tabs").Style(s.Height(22), s.Padding(0, 2), s.Radius(7), s.Background(s.Palette.SurfaceHover), s.Gap(2), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Row().Label("chat tools toolbar").Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, jui.Space12, 0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).DragWindow().Children(func() {
+			ui.Row().Label("chat tools tabs").Style(s.Height(22), s.Padding(0, jui.SpaceTight), s.Radius(jui.RadiusSM), s.Background(s.Palette.SurfaceHover), s.Gap(jui.SpaceTight), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				miniTab := func(label, text, key string, fn func()) {
-					b := ui.ButtonBase().KeepFocus().Label(label).Style(s.Height(18), s.Padding(0, 7), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+					b := ui.ButtonBase().KeepFocus().Label(label).Style(s.Height(18), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 						s.Background(func() s.Color {
 							if cur.Get() == key {
 								return s.Palette.Surface
@@ -177,7 +177,7 @@ func (a *App) chatGitPanel() {
 			return ""
 		})
 		ui.Show(func() bool { return message.Get() != "" }, func() {
-			ui.Text(message).Style(s.Padding(14), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Text(message).Style(s.Padding(jui.Space16), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		}, func() {
 			ui.DynamicOn(cur.Get, func(tab string) {
 				switch tab {
@@ -203,7 +203,7 @@ func (a *App) chatGitChangesPane() {
 	hasEntries := sel(a, func() bool { return len(a.git.data.Status.Entries) > 0 })
 	ui.Show(hasEntries, func() {
 		ui.ScrollView().Label("git change list").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space4)).Children(func() {
 				ui.For(entries, func(e model.Entry) string {
 					if e.Orig != "" {
 						return e.Orig + "\x00" + e.Path
@@ -219,7 +219,7 @@ func (a *App) chatGitChangesPane() {
 			})
 		})
 	}, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Padding(16)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space4), s.Padding(jui.Space16)).Children(func() {
 			ui.Text(i18n.T("Working tree clean", "工作区干净")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 			ui.Text(i18n.T("No uncommitted changes", "没有未提交的变更")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)))
 		})
@@ -248,7 +248,7 @@ func (a *App) chatGitHistoryPane() {
 	limit := sel(a, func() int { return a.currentLogLimit() })
 	ui.Show(hasCommits, func() {
 		ui.ScrollView().Label("chat git history").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 4, 6, 4)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space4)).Children(func() {
 				ui.For(items, func(it gitLogListItem) string { return it.commit.Hash }, func(it gitLogListItem) {
 					if it.day != "" {
 						gitDayCaption(it.day)
@@ -266,11 +266,11 @@ func (a *App) chatGitHistoryPane() {
 				})
 				ui.Dynamic(func() {
 					if logErrText := logErr.Get(); logErrText != "" {
-						ui.Text(logErrText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(6, 9))
+						ui.Text(logErrText).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.Padding(jui.Space8, jui.Space8))
 					}
 					if truncated.Get() && limit.Get() < gitLogMax {
 						moreLoading := logLoading.Get()
-						more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(6), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+						more := ui.ButtonBase().Label("load more git log").Style(s.Width(s.Fill), s.Height(30), s.Radius(jui.RadiusSM), s.Margin(4, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8),
 							s.When(!moreLoading, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 							Disabled(moreLoading)
 						more.Children(func() {
@@ -290,7 +290,7 @@ func (a *App) chatGitHistoryPane() {
 			})
 		})
 	}, func() {
-		ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(10, 12))
+		ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space12, jui.Space12))
 	})
 }
 
@@ -315,18 +315,18 @@ func gitCommitSectionLabel(sec gitDiffSection) string {
 
 func (a *App) chatGitCommitFiles(sections []gitDiffSection, selectedFile int, loading bool, errText string) {
 	if loading {
-		ui.Row().Label("git commit loading").Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 10, 0, 28), s.Gap(7), s.Align(s.Center)).Children(func() {
+		ui.Row().Label("git commit loading").Style(s.Width(s.Fill), s.Height(28), s.Padding(0, jui.Space12, 0, jui.Space32), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			a.spinner("git-diff", s.Palette.TextMuted)
 			ui.Text("正在读取 diff…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
 		})
 		return
 	}
 	if errText != "" {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(4, 28, 6, 12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight), s.Padding(jui.Space4, jui.Space32, jui.Space8, jui.Space12)).Children(func() {
 			for _, line := range strings.Split(errText, "\n") {
 				ui.Text(line).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Selectable()
 			}
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				jui.IconButton(jui.IconRefresh, "retry diff", "重试 diff", false, func() {
 					a.loadGitDiff()
 					a.publishUI()
@@ -337,10 +337,10 @@ func (a *App) chatGitCommitFiles(sections []gitDiffSection, selectedFile int, lo
 		return
 	}
 	if len(sections) == 0 {
-		ui.Text(i18n.T("No files changed", "该提交没有文件变更")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(4, 28, 8, 12))
+		ui.Text(i18n.T("No files changed", "该提交没有文件变更")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, jui.Space32, jui.Space8, jui.Space12))
 		return
 	}
-	ui.Column().Label("git commit files").Style(s.Width(s.Fill), s.Padding(0, 4, 4, 6)).Children(func() {
+	ui.Column().Label("git commit files").Style(s.Width(s.Fill), s.Padding(0, jui.Space4, jui.Space4, jui.Space8)).Children(func() {
 		for i := range sections {
 			sec := sections[i]
 			open := selectedFile == i+1
@@ -364,7 +364,7 @@ func (a *App) chatGitCommitFileRow(sec gitDiffSection, index int, open bool) {
 			dir, file = name[:i+1], name[i+1:]
 		}
 	}
-	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, 8), s.Radius(6), s.Gap(6),
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8),
 		s.When(open, s.Background(s.Palette.SurfacePressed)),
 		s.When(!open, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label("git commit file " + name).Tooltip(tip)

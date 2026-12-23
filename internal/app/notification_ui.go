@@ -8,6 +8,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+
+	jui "jijm/internal/ui"
 )
 
 // notificationStatusGlyph is the status row's glyph and ink: a problem
@@ -37,8 +39,8 @@ func (a *App) settingsNotifications() {
 	t := ui.Current().Theme()
 	ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("notification settings").Children(func() {
 		a.settingsFormRow("notifications", i18n.T("System notifications", "系统通知"), func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Row().Style(s.Gap(6), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8), s.MinWidth(0), s.Grow(1), s.Align(s.Center)).Children(func() {
 					ui.Icon(func() *ui.SVG {
 						tick.Get()
 						glyph, _ := notificationStatusGlyph(a)
@@ -111,7 +113,7 @@ func (a *App) settingsNotifications() {
 		})
 		if runtime.GOOS == "darwin" {
 			a.settingsFormRow("completion sound", i18n.T("Completion sound", "完成音效"), func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 					ui.Text(i18n.T("Play when a reply finishes", "对话完成时播放")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.MinWidth(0), s.Grow(1))
 					settingsIconButton(iconPlay, "preview completion sound", i18n.T("Preview sound", "试听完成音效"), false, func() { a.playCompletionSound() })
 					ui.Switch(sound, "").Label("completion sound switch").OnChange(func() {
@@ -125,7 +127,7 @@ func (a *App) settingsNotifications() {
 			})
 		}
 		a.settingsFormRow("bark", i18n.T("Phone push", "手机推送"), func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				in := ui.TextInput(barkSig).Placeholder(i18n.T("Paste a Bark URL or key", "粘贴 Bark 链接或密钥"))
 				in.OnChange(func() {
 					f.barkInput = barkSig.Peek()
@@ -146,7 +148,7 @@ func (a *App) settingsNotifications() {
 					f.barkFocused = on
 					a.publishUI()
 				})
-				in.Label("bark key or url").Style(s.FontSize(textSize(textInterface, -0.5)), s.BorderWidth(0.5), s.BorderColor(t.Border), s.Background(t.Surface), s.Radius(6), s.Padding(0, 10), s.MinWidth(0), s.Grow(1), s.Height(28))
+				in.Label("bark key or url").Style(s.FontSize(textSize(textInterface, -0.5)), s.BorderWidth(0.5), s.BorderColor(t.Border), s.Background(t.Surface), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(28))
 				settingsRevealActions(func() {
 					settingsIconButton(iconSend, "test bark notification", "Send a test phone push",
 						false, func() {
@@ -169,7 +171,7 @@ func (a *App) settingsNotifications() {
 			})
 		})
 		a.settingsFormRow("bark completion", i18n.T("Completion alerts", "完成提醒"), func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 				configured := func() bool {
 					tick.Get()
 					return a.cfg.Bark != nil && a.cfg.Bark.Configured()

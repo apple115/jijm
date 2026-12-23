@@ -199,7 +199,7 @@ func (a *App) settingsRemoteHosts() {
 		now := time.Now()
 		ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("remote hosts settings").Children(func() {
 			if len(states) == 0 {
-				ui.Row().Style(s.Width(s.Fill), s.Padding(10, 16), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 					ui.Text(i18n.T("No remote hosts yet", "还没有添加远端 host")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(ui.Current().Theme())), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 					a.addRemoteHostButton()
 				})
@@ -213,7 +213,7 @@ func (a *App) settingsRemoteHosts() {
 			for _, state := range states {
 				a.settingsRemoteHostRow(state, now, tr)
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Padding(8, 16), s.Justify(s.End)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space16), s.Justify(s.End)).Children(func() {
 				a.addRemoteHostButton()
 			})
 		})
@@ -244,22 +244,22 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 	}
 	t := ui.Current().Theme()
 	row := ui.Column().Key("remote host "+state.HostID).Style(tr).
-		Style(s.Width(s.Fill), s.Gap(4), s.Padding(10, 16), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(t.Border))
+		Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space12, jui.Space16), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(t.Border))
 	if f.hosts.revealHostID == state.HostID {
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		f.hosts.revealHostID = ""
 	}
 	syncLine := remoteHostSyncLine(state.LastSync, now)
 	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Group().Children(func() {
-			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(color), s.NoShrink(true)).Tooltip(statusTip)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Group().Children(func() {
+			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(jui.RadiusXS), s.Background(color), s.NoShrink(true)).Tooltip(statusTip)
 			ui.Text(name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(settingsTextPrimary(t)), s.SingleLine(true), s.NoShrink(true)).Tooltip(state.HostID)
 			ui.Text(syncLine).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 			if status == remoteHostOffline {
 				a.spinner("sync-host-"+state.HostID, s.Palette.TextMuted)
 			}
 			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true))
-			actions := ui.Row().Style(s.Gap(4), s.NoShrink(true),
+			actions := ui.Row().Style(s.Gap(jui.Space4), s.NoShrink(true),
 				s.Opacity(0.55),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
@@ -275,13 +275,13 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 		})
 		if state.LastError != "" {
 			ui.Text(remoteHostErrorLine(state.LastError)).
-				Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Width(s.Fill), s.Padding(0, 0, 0, 18)).
+				Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Width(s.Fill), s.Padding(0, 0, 0, jui.Space20)).
 				Tooltip(state.LastError)
 		}
 		if f.hosts.removeHostID != state.HostID {
 			return
 		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(16, 0, 8, 0)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space16, 0, jui.Space8, 0)).Children(func() {
 			ui.Text("移除这台 host？").Style(s.FontSize(textSize(textInterface, 0.5)), s.FontWeight(600), s.TextColor(settingsTextPrimary(t)), s.Width(s.Fill))
 			ui.Text("只删除本机的配对记录，host 上的文档和会话不受影响。").
 				Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.Width(s.Fill))
@@ -432,7 +432,7 @@ func (a *App) addRemoteHostView() {
 			in.OnSubmit(submit)
 			in.Label("remote host pairing uri").Style(s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.Width(s.Fill), s.Height(28))
 			ui.Show(errShown, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(18), s.NoShrink(true))
 					ui.Text(errText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(errText)
 				})

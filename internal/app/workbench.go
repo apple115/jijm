@@ -99,7 +99,7 @@ func pickerAppearance(base *ui.Theme) *ui.Theme {
 func workbenchPopover(anchor ui.Element, open *ui.Signal[bool], build func(panel ui.Element)) {
 	c := ui.Current()
 	ui.Popover(anchor, open, func(panel ui.Element) {
-		panel.Style(jui.PopoverIn, s.Width(228), s.Padding(6), s.Radius(12), s.Overflow(s.Clip), s.Background(jui.RaisedSurface(c.Theme())), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverIn, s.Width(228), s.Padding(jui.Space8), s.Radius(jui.RadiusMD), s.Overflow(s.Clip), s.Background(jui.RaisedSurface(c.Theme())), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		build(panel)
 	})
 }

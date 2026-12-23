@@ -35,7 +35,7 @@ func (a *App) githubPanelView() {
 }
 
 func (a *App) githubPanelHeader() {
-	ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(8), s.Height(jui.InspectorHeaderHeight), s.Padding(0, 16), s.Align(s.Center), s.BorderColor(s.Palette.
+	ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(jui.Space8), s.Height(jui.InspectorHeaderHeight), s.Padding(0, jui.Space16), s.Align(s.Center), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
 		a.githubRepoSwitcher()
 		ui.Spacer()
@@ -48,7 +48,7 @@ func (a *App) githubPanelHeader() {
 
 func (a *App) githubRepoSwitcher() {
 	repo := sel(a, func() string { return a.githubRepoLabel() })
-	b := ui.ButtonBase().Style(s.Height(24), s.Padding(0, 4), s.Radius(5), s.Gap(5), s.MinWidth(0), s.Shrink(1),
+	b := ui.ButtonBase().Style(s.Height(24), s.Padding(0, jui.Space4), s.Radius(jui.RadiusXS), s.Gap(jui.Space4), s.MinWidth(0), s.Shrink(1),
 		s.Hover(s.Background(s.Palette.SurfaceHover))).Label("github repo switcher").Tooltip("切换仓库")
 	b.Children(func() {
 		ui.Text(repo).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
@@ -84,14 +84,14 @@ func (a *App) githubBranchChip() {
 	c := ui.Current()
 	t := c.Theme()
 	branch := sel(a, func() string { return a.githubBranchLabel() })
-	ui.Row().Style(s.Height(20), s.Gap(4), s.Shrink(1), s.MinWidth(0), s.Align(s.Center)).Label("github branch chip").Tooltip(branch).Children(func() {
+	ui.Row().Style(s.Height(20), s.Gap(jui.Space4), s.Shrink(1), s.MinWidth(0), s.Align(s.Center)).Label("github branch chip").Tooltip(branch).Children(func() {
 		ui.Icon(jui.IconBranch).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 		ui.Text(branch).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.MinWidth(0))
 	})
 }
 
 func (a *App) githubMoreButton() {
-	b := ui.ButtonBase().Style(s.Padding(5), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("github more").Tooltip("更多").Children(func() {
+	b := ui.ButtonBase().Style(s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("github more").Tooltip("更多").Children(func() {
 		ui.Icon(jui.IconMore).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 	})
 	b.OnClick(func() {
@@ -99,18 +99,18 @@ func (a *App) githubMoreButton() {
 		a.publishUI()
 	})
 	ui.PopoverBase(b, a.bindBool(&a.github.moreOpen), func(panel ui.Element) {
-		panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Width(210)).
+		panel.Style(jui.PopoverIn, s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Width(210)).
 			Label("github more menu")
 		panel.Children(func() {
 			if login := a.github.data.login; login != "" {
-				ui.Row().Style(s.Padding(5, 7), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Padding(jui.Space4, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					ui.Icon(jui.IconGithub).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 					ui.Text("gh · "+login).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 				})
 				jui.DialogRule()
 			}
 			if url := a.githubRepoURL(); url != "" {
-				item := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightDense), s.Padding(0, 7), s.Radius(6), s.Gap(7),
+				item := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightDense), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8),
 					s.Hover(s.Background(s.Palette.SurfaceHover))).
 					Label("open github repo").Tooltip(url).Children(func() {
 					ui.Icon(jui.IconExternal).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
@@ -122,7 +122,7 @@ func (a *App) githubMoreButton() {
 					a.publishUI()
 				})
 			}
-			item := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightDense), s.Padding(0, 7), s.Radius(6), s.Gap(7),
+			item := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightDense), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8),
 				s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("github more refresh").Children(func() {
 				ui.Icon(jui.IconRefresh).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
@@ -133,7 +133,7 @@ func (a *App) githubMoreButton() {
 				a.refreshGitHub()
 				a.publishUI()
 			})
-			settings := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, 7), s.Radius(4), s.Gap(7),
+			settings := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Gap(jui.Space8),
 				s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("github settings").Children(func() {
 				ui.Icon(jui.IconGear).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
@@ -158,10 +158,10 @@ func (a *App) githubRepoPopover(panel ui.Element) {
 	query := a.bindString(&a.github.repoQuery)
 	recent := selFunc(a, func() []model.Repo { return a.filteredGitHubRepos(a.githubRecentRepos()) }, slices.Equal)
 	other := selFunc(a, func() []model.Repo { return a.filteredGitHubRepos(a.githubOtherRepos()) }, slices.Equal)
-	panel.Style(jui.PopoverIn, s.Width(width), s.MaxHeight(430), s.Padding(6), s.Radius(10),
+	panel.Style(jui.PopoverIn, s.Width(width), s.MaxHeight(430), s.Padding(jui.Space8), s.Radius(jui.RadiusMD),
 		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
 		Label("github repo picker").Children(func() {
-		ui.Row().Style(s.Height(28), s.Margin(2, 2, 6, 2), s.Padding(0, 8), s.Gap(6), s.Radius(6), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+		ui.Row().Style(s.Height(28), s.Margin(2, 2, 6, 2), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusSM), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 			Border), s.Background(s.Palette.
 			Surface), s.Align(s.Center)).Children(func() {
 			ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -178,9 +178,9 @@ func (a *App) githubRepoPopover(panel ui.Element) {
 			ui.Dynamic(func() {
 				rec := recent.Get()
 				oth := other.Get()
-				ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Children(func() {
 					if len(rec) == 0 && len(oth) == 0 {
-						ui.Text("没有匹配的仓库").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(8))
+						ui.Text("没有匹配的仓库").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space8))
 					}
 					row := 0
 					if len(rec) > 0 {
@@ -203,20 +203,20 @@ func (a *App) githubRepoPopover(panel ui.Element) {
 			})
 		})
 		ui.Show(sel(a, func() bool { return a.github.reposLoading }), func() {
-			ui.Row().Style(s.Padding(6, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Padding(jui.Space8, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				a.spinner("github-repos", s.Palette.TextMuted)
 				ui.Text(sel(a, func() string { return a.githubReposLoadingText() })).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
 			})
 		})
 		ui.Show(sel(a, func() bool { return a.github.reposErr != "" }), func() {
-			ui.Text(sel(a, func() string { return a.github.reposErr })).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.Padding(4, 8)).Tooltip(a.github.reposErr)
+			ui.Text(sel(a, func() string { return a.github.reposErr })).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.Padding(jui.Space4, jui.Space8)).Tooltip(a.github.reposErr)
 		})
 		jui.DialogRule()
-		footer := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Radius(4), s.Gap(6),
+		footer := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Gap(jui.Space8),
 			s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("github all repos").Tooltip("查看全部仓库").Children(func() {
 			ui.Text("全部仓库").Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.Accent), s.Grow(1))
-			ui.Text(strconv.Itoa(len(a.github.repos))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, 5), s.Radius(999), s.Background(s.Palette.
+			ui.Text(strconv.Itoa(len(a.github.repos))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, jui.Space4), s.Radius(jui.RadiusPill), s.Background(s.Palette.
 				SurfaceHover))
 			ui.Icon(jui.IconChevronRight).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 		})
@@ -230,16 +230,16 @@ func (a *App) githubRepoPopover(panel ui.Element) {
 }
 
 func githubPopLabel(text string, count int) {
-	ui.Row().Style(s.Padding(5, 8, 3, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Padding(jui.Space4, jui.Space8, jui.Space4, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 		ui.Text(text).Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
-		ui.Text(strconv.Itoa(count)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, 5), s.Radius(999), s.Background(s.Palette.
+		ui.Text(strconv.Itoa(count)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, jui.Space4), s.Radius(jui.RadiusPill), s.Background(s.Palette.
 			SurfaceHover))
 	})
 }
 
 func (a *App) githubRepoPopoverRow(repo model.Repo, i int) {
 	selected := samePath(repo.Path, a.github.selected.Path)
-	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Height(34), s.Padding(0, 8), s.Radius(6), s.Gap(8),
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Height(34), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8),
 		s.When(selected, s.Background(s.Palette.Accent.Alpha(0.10))),
 		s.When(!selected, s.Hover(s.Background(s.Palette.SurfaceHover))), jui.ItemStagger(i), jui.ItemColorMotion()).
 		Label("github repo " + repo.Path).Tooltip(repo.Path).Children(func() {
@@ -248,7 +248,7 @@ func (a *App) githubRepoPopoverRow(repo model.Repo, i int) {
 			color = s.Palette.Accent
 		}
 		ui.Icon(jui.IconRepo).Style(s.FontSize(12), s.TextColor(color))
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 			ui.Text(repo.Name).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			ui.Text(a.githubRepoSubtitleText(repo)).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		})
@@ -265,9 +265,9 @@ func (a *App) githubRepoPopoverRow(repo model.Repo, i int) {
 func (a *App) githubSegments() {
 	// The design's segmented control: one washi track, the chosen item a
 	// white slider inside it, and the counts riding the labels.
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Height(48), s.Padding(0, 16), s.Gap(8), s.Align(s.Center), s.BorderColor(s.Palette.
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Height(48), s.Padding(0, jui.Space16), s.Gap(jui.Space8), s.Align(s.Center), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
-		ui.Row().Style(s.Gap(2), s.Height(28), s.Padding(4), s.Radius(6), s.Background(s.Palette.
+		ui.Row().Style(s.Gap(jui.SpaceTight), s.Height(28), s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.
 			SurfaceHover)).Label("github segments track").Children(func() {
 			a.githubSegment(githubTabPullRequests, "Pull Requests", "github segment pull requests")
 			a.githubSegment(githubTabActions, "Actions", "github segment actions")
@@ -285,7 +285,7 @@ func (a *App) githubSegment(tab githubTab, text, label string) {
 	t := c.Theme()
 	active := sel(a, func() bool { return a.github.tab == tab })
 	count := sel(a, func() int { return githubSegmentCount(tab, a.github.data) })
-	b := ui.ButtonBase().Style(s.Height(22), s.Padding(0, 10), s.Radius(4),
+	b := ui.ButtonBase().Style(s.Height(22), s.Padding(0, jui.Space12), s.Radius(jui.RadiusXS),
 		// The slider is the only white in the track, so the choice reads at
 		// a glance without a border.
 		s.When(active, s.Background(jui.RaisedSurface(t))),
@@ -383,7 +383,7 @@ func (a *App) githubBody() {
 			a.githubErrorState()
 			return
 		case githubBodyLoading:
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 				a.spinner("github-body", s.Palette.TextMuted)
 				ui.Text("正在读取 GitHub…").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 			})
@@ -416,8 +416,8 @@ func (a *App) githubQuietState() {
 	c := ui.Current()
 	t := c.Theme()
 	hint := sel(a, func() string { return a.githubRepoLabel() + " · " + a.githubBranchLabel() + " 已推送" })
-	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.Padding(0, 24)).Children(func() {
-		ui.Box().Style(s.Width(32), s.Height(32), s.Radius(16), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8), s.Padding(0, jui.Space24)).Children(func() {
+		ui.Box().Style(s.Width(32), s.Height(32), s.Radius(jui.RadiusLG), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			ui.Icon(jui.IconCheck).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 		})
 		ui.Text("当前没有打开的 Pull Request").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(500), s.TextColor(s.Palette.
@@ -493,12 +493,12 @@ func (a *App) githubPullRequestsView() {
 
 func (a *App) githubPRCard(pr *model.PullRequest) {
 	c := ui.Current()
-	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 12, 0, 12)).Children(func() {
-		card := ui.Column().Style(s.Width(s.Fill), s.Padding(11, 12), s.Gap(7), s.Radius(8), s.Background(s.Palette.
+	ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, 0, jui.Space12)).Children(func() {
+		card := ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12), s.Gap(jui.Space8), s.Radius(jui.RadiusSM), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 			Border))
 		card.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconBranch).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 				ui.Text(pr.HeadRefName).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				githubPill(githubPRPill(pr), func() s.Color { return githubPRPillColor(ui.Current().Theme(), pr) })
@@ -513,7 +513,7 @@ func (a *App) githubPRCard(pr *model.PullRequest) {
 			}
 			ui.Text(meta).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			a.githubCheckSummaryRow()
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Wrap(true)).Children(func() {
 				actionButton(actionPrimary, "在 GitHub 打开", "open pull request in browser",
 					"在默认浏览器中打开", false, func() {
 						a.openGitHubURL(pr.URL)
@@ -548,7 +548,7 @@ func githubPill(text string, color func() s.Color) {
 	if text == "" {
 		return
 	}
-	ui.Text(text).Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(600), s.TextColor(color), s.Padding(1, 6), s.Radius(999), s.Background(func() s.Color { return color().Alpha(0.12) }), s.NoShrink(true))
+	ui.Text(text).Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(600), s.TextColor(color), s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusPill), s.Background(func() s.Color { return color().Alpha(0.12) }), s.NoShrink(true))
 }
 
 func (a *App) githubCheckSummaryRow() {
@@ -577,7 +577,7 @@ func (a *App) githubCheckSummaryRow() {
 		default:
 			glyph, color = jui.IconCheck, s.Palette.Success
 		}
-		row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, 0), s.Gap(6),
+		row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, 0), s.Gap(jui.Space8),
 			s.Hover(s.Background(s.Palette.SurfaceHover))).Label("toggle github checks").
 			Tooltip("展开或收起 checks").Children(func() {
 			ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color))
@@ -614,9 +614,9 @@ func (a *App) githubChecksView(pr *model.PullRequest) {
 					pending++
 				}
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 12, 6, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Text("Checks").Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
-				ui.Text(strconv.Itoa(len(cs))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, 5), s.Radius(999), s.Background(s.Palette.
+				ui.Text(strconv.Itoa(len(cs))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, jui.Space4), s.Radius(jui.RadiusPill), s.Background(s.Palette.
 					SurfaceHover))
 				ui.Spacer()
 				switch {
@@ -653,12 +653,12 @@ func (a *App) githubCheckRow(check model.Check) {
 	case "skipping":
 		glyph, color = jui.IconMinus, s.Palette.TextMuted
 	}
-	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(8, 12), s.Gap(8), s.BorderColor(s.Palette.
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("github check " + check.Name).
 		Tooltip(check.Link).Children(func() {
 		ui.Icon(glyph).Style(s.FontSize(14), s.TextColor(color), s.NoShrink(true))
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 			ui.Text(check.Name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			sub := check.Event
 			if sub == "" {
@@ -694,9 +694,9 @@ func (a *App) githubActionsView() {
 			a.githubEmpty(jui.IconPlay, "没有最近的 Actions 运行", "这个仓库还没有可显示的运行记录。")
 			return
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Padding(12, 12, 6, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Text("Actions").Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
-			ui.Text(strconv.Itoa(len(rs))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, 5), s.Radius(999), s.Background(s.Palette.
+			ui.Text(strconv.Itoa(len(rs))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, jui.Space4), s.Radius(jui.RadiusPill), s.Background(s.Palette.
 				SurfaceHover))
 		})
 		for _, run := range rs {
@@ -715,11 +715,11 @@ func (a *App) githubRunRow(run model.WorkflowRun) {
 	case "进行中", "等待中":
 		glyph, color = jui.IconClock, s.Palette.Warning
 	}
-	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(8, 12), s.Gap(8), s.BorderColor(s.Palette.
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("github run " + run.Name).
 		Tooltip(run.URL).Children(func() {
 		ui.Icon(glyph).Style(s.FontSize(13), s.TextColor(color), s.NoShrink(true))
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 			ui.Text(run.Name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			title := run.DisplayTitle
 			if title == "" {
@@ -770,9 +770,9 @@ func (a *App) githubIssuesView() {
 			a.githubEmpty(jui.IconIssue, "没有打开的 Issues", "这个仓库目前没有 open issue。")
 			return
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Padding(12, 12, 6, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Text("Issues").Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
-			ui.Text(strconv.Itoa(len(is))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, 5), s.Radius(999), s.Background(s.Palette.
+			ui.Text(strconv.Itoa(len(is))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, jui.Space4), s.Radius(jui.RadiusPill), s.Background(s.Palette.
 				SurfaceHover))
 		})
 		for _, issue := range is {
@@ -782,15 +782,15 @@ func (a *App) githubIssuesView() {
 }
 
 func (a *App) githubIssueRow(issue model.Issue) {
-	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(8, 12), s.Gap(8), s.BorderColor(s.Palette.
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("github issue " + strconv.Itoa(issue.Number)).
 		Tooltip(issue.URL).Children(func() {
 		ui.Icon(jui.IconIssue).Style(s.FontSize(13), s.TextColor(s.Palette.Success), s.NoShrink(true))
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.Space4)).Children(func() {
 			ui.Text("#"+strconv.Itoa(issue.Number)+"  "+issue.Title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.
 				Text), s.SingleLine(true))
 			if len(issue.Labels) > 0 {
-				ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space4), s.Wrap(true)).Children(func() {
 					for i, label := range issue.Labels {
 						if i == githubIssueLabelLimit {
 							break
@@ -801,7 +801,7 @@ func (a *App) githubIssueRow(issue model.Issue) {
 			}
 		})
 		if issue.Comments > 0 {
-			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Icon(jui.IconComment).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 				ui.Text(strconv.Itoa(issue.Comments)).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
 			})
@@ -813,7 +813,7 @@ func (a *App) githubIssueRow(issue model.Issue) {
 }
 
 func githubLabelChip(label string) {
-	ui.Text(label).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, 5), s.Radius(999), s.Background(s.Palette.
+	ui.Text(label).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, jui.Space4), s.Radius(jui.RadiusPill), s.Background(s.Palette.
 		SurfaceHover), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.SingleLine(true))
 }
@@ -829,8 +829,8 @@ func (a *App) githubMissingState() {
 	ui.Dynamic(func() {
 		err := errText.Peek()
 		host := remoteHost.Get()
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(14, 12), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconAlert).Style(s.FontSize(14), s.TextColor(s.Palette.Warning))
 				ui.Text("未找到 gh").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			})
@@ -846,7 +846,7 @@ func (a *App) githubMissingState() {
 			}
 			ui.Text("安装 GitHub CLI，或在设置里指定 gh 路径。").
 				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
-			ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
 				actionButton(actionPrimary, "打开设置", "open settings from github missing",
 					"设置 gh 路径", false, a.openSettings)
 				actionButton(actionNeutral, "重试", "retry github", "重新检测 gh", false, a.refreshGitHub).
@@ -863,8 +863,8 @@ func (a *App) githubLoginState() {
 	ui.Dynamic(func() {
 		host := remoteHost.Get()
 		err := errText.Peek()
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(14, 12), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconGithub).Style(s.FontSize(14), s.TextColor(s.Palette.Warning))
 				ui.Text("gh 未登录").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			})
@@ -873,7 +873,7 @@ func (a *App) githubLoginState() {
 				hint = "在 " + host + " 上运行以下命令登录 GitHub，然后刷新："
 			}
 			ui.Text(hint).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
-			ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, 4, 0, 8), s.Gap(6), s.Radius(6), s.Background(s.Palette.
+			ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Padding(0, jui.Space4, 0, jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusSM), s.Background(s.Palette.
 				Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 				Border), s.Align(s.Center)).
 				Children(func() {
@@ -887,7 +887,7 @@ func (a *App) githubLoginState() {
 				ui.Text(err).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(s.Palette.
 					TextMuted), s.Width(s.Fill)).Selectable()
 			}
-			ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
 				actionButton(actionPrimary, "登录后刷新", "refresh github after login",
 					"重新读取 GitHub", false, a.refreshGitHub)
 				if host == "" {
@@ -902,8 +902,8 @@ func (a *App) githubLoginState() {
 // githubDisabledState is the one body a host-bound GitHub tab draws when the
 // host cannot serve it: an older interface, or a host without the domain.
 func (a *App) githubDisabledState(title, hint string) {
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(14, 12), s.Gap(6)).Children(func() {
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Icon(jui.IconGithub).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 			ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text))
 		})
@@ -917,8 +917,8 @@ func (a *App) githubOfflineState() {
 	hostLabel := sel(a, func() string { return a.remoteGitHubHostLabel() })
 	ui.Dynamic(func() {
 		host := hostLabel.Get()
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(14, 12), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconGithub).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 				ui.Text("主机离线").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			})
@@ -947,13 +947,13 @@ func (a *App) githubNoReposState() {
 		if remote.Get() {
 			host := hostLabel.Get()
 			err := reposErr.Get()
-			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(14, 12), s.Gap(6)).Children(func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					ui.Icon(jui.IconRepo).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 					ui.Text(title.Peek()).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 				})
 				if reposLoading.Peek() {
-					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 						a.spinner("github-empty-repos", s.Palette.TextMuted)
 						ui.Text("正在读取主机仓库…").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 					})
@@ -973,13 +973,13 @@ func (a *App) githubNoReposState() {
 			return
 		}
 		err := reposErr.Get()
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(14, 12), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconRepo).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 				ui.Text("没有找到本地仓库").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			})
 			if reposLoading.Peek() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					a.spinner("github-empty-repos", s.Palette.TextMuted)
 					ui.Text("正在扫描仓库…").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 				})
@@ -992,7 +992,7 @@ func (a *App) githubNoReposState() {
 				TextMuted), s.Width(s.Fill)).Selectable()
 			ui.Text("把包含 .git 的仓库放在这个文件夹下，或选择一个本地项目。").
 				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
-			ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
 				actionButton(actionPrimary, "刷新", "refresh github repos", "重新扫描仓库",
 					false, a.refreshGitHub)
 				actionButton(actionNeutral, "打开设置", "open settings from github repos",
@@ -1007,8 +1007,8 @@ func (a *App) githubNoRemoteState() {
 	host := sel(a, func() string { return strings.TrimSpace(a.github.data.remoteHost) })
 	ui.Dynamic(func() {
 		h := host.Get()
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(14, 12), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconRepo).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 				ui.Text("没有 GitHub remote").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			})
@@ -1019,7 +1019,7 @@ func (a *App) githubNoRemoteState() {
 				hint = h + " 上的仓库没有 origin，或 origin 不是 github.com。"
 			}
 			ui.Text(hint).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
-			ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
 				actionButton(actionNeutral, "选择仓库", "choose another github repo",
 					"打开仓库切换器", false, func() {
 						a.github.repoOpen = true
@@ -1037,8 +1037,8 @@ func (a *App) githubErrorState() {
 	errText := sel(a, func() string { return a.github.data.errText })
 	ui.Dynamic(func() {
 		h := host.Get()
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(14, 12), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconAlert).Style(s.FontSize(14), s.TextColor(s.Palette.Danger))
 				ui.Text("读取 GitHub 失败").Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			})
@@ -1054,11 +1054,11 @@ func (a *App) githubErrorState() {
 }
 
 func (a *App) githubInlineError(title, text string) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 12, 0, 12)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Gap(3), s.Radius(7), s.Background(s.Palette.
+	ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, 0, jui.Space12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12), s.Gap(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 			Border)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 				ui.Text(title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Danger))
 			})
@@ -1072,11 +1072,11 @@ func (a *App) githubEmpty(glyph *ui.SVG, title, hint string) {
 }
 
 func (a *App) githubEmptyWithAction(glyph *ui.SVG, title, hint, code, action string, fn func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 12, 0, 12)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(11, 12), s.Gap(5), s.Radius(8), s.Background(s.Palette.
+	ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, 0, jui.Space12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12), s.Gap(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 			Border)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(glyph).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 				ui.Text(title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			})
@@ -1110,7 +1110,7 @@ func (a *App) githubAllReposView() {
 						// so the GitHub/local split would be a guess.
 						a.githubRepoGroup("主机仓库", jui.IconRepo, fs, selPath, a.selectGitHubRepo)
 						if len(fs) == 0 {
-							ui.Column().Style(s.Width(s.Fill), s.Padding(14, 12), s.Gap(5)).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space4)).Children(func() {
 								ui.Text("没有匹配的仓库").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
 								ui.Text("修改搜索，或刷新主机仓库。").
 									Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
@@ -1122,7 +1122,7 @@ func (a *App) githubAllReposView() {
 					a.githubRepoGroup("GitHub", jui.IconGithub, remote, selPath, a.selectGitHubRepo)
 					a.githubRepoGroup("仅本地", jui.IconRepo, local, selPath, a.selectGitHubRepo)
 					if len(remote) == 0 && len(local) == 0 {
-						ui.Column().Style(s.Width(s.Fill), s.Padding(14, 12), s.Gap(5)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space4)).Children(func() {
 							ui.Text("没有匹配的仓库").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
 							ui.Text("修改搜索，或刷新仓库列表。").
 								Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
@@ -1132,22 +1132,22 @@ func (a *App) githubAllReposView() {
 			})
 		})
 		ui.Show(sel(a, func() bool { return a.github.reposLoading }), func() {
-			ui.Row().Style(s.NoShrink(true), s.Padding(6, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.NoShrink(true), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				a.spinner("github-all-repos", s.Palette.TextMuted)
 				ui.Text(sel(a, func() string { return a.githubReposLoadingText() })).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
 			})
 		})
 		ui.Show(sel(a, func() bool { return a.github.reposErr != "" }), func() {
-			ui.Text(sel(a, func() string { return a.github.reposErr })).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.Padding(0, 12, 8, 12)).Tooltip(a.github.reposErr)
+			ui.Text(sel(a, func() string { return a.github.reposErr })).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.Padding(0, jui.Space12, jui.Space8, jui.Space12)).Tooltip(a.github.reposErr)
 		})
 	})
 }
 
 func (a *App) githubAllReposHeader() {
 	query := a.bindString(&a.github.repoQuery)
-	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Height(64), s.Padding(4, 12), s.Gap(3), s.Justify(s.Center), s.BorderColor(s.Palette.
+	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Height(64), s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space4), s.Justify(s.Center), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			jui.IconButton(jui.IconArrowLeft, "github all repos back", "返回当前仓库", false, func() {
 				a.github.allRepos = false
 				a.github.repoQuery = ""
@@ -1162,7 +1162,7 @@ func (a *App) githubAllReposHeader() {
 				a.publishUI()
 			})
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Gap(6), s.Radius(6), s.Background(s.Palette.
+		ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusSM), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 			Border), s.Align(s.Center)).Children(func() {
 			ui.Icon(jui.IconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -1183,19 +1183,19 @@ func (a *App) githubRepoGroup(title string, glyph *ui.SVG, repos []model.Repo, s
 	}
 
 	ui.Column().Style(s.Width(s.Fill)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12, 4, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Icon(glyph).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			ui.Text(title).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
-			ui.Text(strconv.Itoa(len(repos))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, 5), s.Radius(999), s.Background(s.Palette.
+			ui.Text(strconv.Itoa(len(repos))).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.Padding(0, jui.Space4), s.Radius(jui.RadiusPill), s.Background(s.Palette.
 				SurfaceHover))
 		})
 		ui.For(repos, func(repo model.Repo) string { return repo.Path }, func(repo model.Repo) {
 			selected := sel(a, func() bool { return samePath(repo.Path, a.github.selected.Path) })
-			row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Height(38), s.Padding(0, 12), s.Gap(8),
+			row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Height(38), s.Padding(0, jui.Space12), s.Gap(jui.Space8),
 				s.When(selected, s.Background(s.Palette.Accent.Alpha(0.10))),
 				s.When(func() bool { return !selected.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 				Label("github all repo " + repo.Path).Tooltip(repo.Path).Children(func() {
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 					ui.Icon(jui.IconRepo).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
 						if selected.Get() {
 							return s.TextColor(s.Palette.Accent)

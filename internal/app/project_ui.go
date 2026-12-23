@@ -20,7 +20,7 @@ func inlineFieldError(label, text string) {
 		return
 	}
 
-	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Label(label).Children(func() {
+	ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Label(label).Children(func() {
 		ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(text)
 	})
@@ -62,8 +62,8 @@ func (a *App) projectPathEditPanel() {
 	ready, _ := a.projectTargetReady(d.machine, d.hostID)
 	pathErr := sel(a, func() string { return a.projectPathEdit.err })
 
-	ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.NoShrink(true)).Children(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(s.Gap(jui.Space12), s.Width(s.Fill), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Icon(jui.IconPencil).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true)).Tooltip("编辑路径")
 			ui.Text(p.Name).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(p.Name)
 			ui.Icon(jui.IconServer).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).Tooltip("机器")
@@ -74,7 +74,7 @@ func (a *App) projectPathEditPanel() {
 		ui.Dynamic(func() {
 			inlineFieldError("project path error", pathErr.Get())
 		})
-		ui.Row().Style(s.Gap(6), s.Justify(s.End)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Justify(s.End)).Children(func() {
 			jui.IconButton(jui.IconEsc, "cancel project path", "取消",
 				a.projectSaving, func() {
 					a.closeProjectPathEdit()
@@ -113,9 +113,9 @@ func (a *App) settingsProjects() {
 		}
 	})
 	ui.DynamicOn(pageKey.Get, func(string) {
-		panel := ui.Column().Style(s.Width(s.Fill), s.Gap(24)).Label("projects page")
+		panel := ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space24)).Label("projects page")
 		panel.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(i18n.Tf("%d projects", "%d 个项目", len(a.workProjects()))).
 					Style(s.FontSize(14), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true)).
 					Label("project count")
@@ -126,7 +126,7 @@ func (a *App) settingsProjects() {
 						a.projectCreating = true
 						a.publishUI()
 					})
-				btn.Style(s.Height(36), s.Padding(0, 12), s.Radius(8), s.Background(settingsAccent(t)))
+				btn.Style(s.Height(36), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM), s.Background(settingsAccent(t)))
 			})
 			switch {
 			case a.projectPathEdit.open:
@@ -144,7 +144,7 @@ func (a *App) settingsProjects() {
 // projectEditorCard frames the one inline form the page shows cleanly without
 // nested borders or card shadows.
 func (a *App) projectEditorCard(title string, body func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(16, 0)).
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space16, 0)).
 		Label("project editor " + title).Children(func() {
 		settingsGroupHeading(title)
 		body()
@@ -154,10 +154,10 @@ func (a *App) projectEditorCard(title string, body func()) {
 // projectList draws the rows or the empty state. The settings content is
 // already a scroll view, so a long list scrolls with the page.
 func (a *App) projectList() {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Label("settings project list").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Label("settings project list").Children(func() {
 		projects := a.filteredProjects()
 		if len(projects) == 0 {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(24, 16), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space24, jui.Space16), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 				switch {
 				case a.projectsLoading:
 					a.spinner("projects", s.Palette.TextMuted)
@@ -165,7 +165,7 @@ func (a *App) projectList() {
 					ui.Icon(jui.IconSearch).Style(s.FontSize(20), s.TextColor(s.Palette.TextMuted)).Label("no matching projects")
 					ui.Text("没有匹配的项目").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 					ui.Button("清空过滤").Label("clear project filter").
-						Style(s.FontSize(textSize(textInterface, 0)), s.Padding(3, 8), s.Radius(6)).OnClick(func() {
+						Style(s.FontSize(textSize(textInterface, 0)), s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusSM)).OnClick(func() {
 						a.sidebarFilter = ""
 						a.publishUI()
 					})
@@ -197,9 +197,9 @@ func (a *App) projectCreateForm(t *ui.Theme) {
 	nameErr := sel(a, func() string { return a.projectCreateNameError() })
 	pathErr := sel(a, func() string { return a.projectCreatePathError() })
 	reason := sel(a, func() string { return a.projectCreateReason() })
-	ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.NoShrink(true)).Label("new project form").Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(s.Gap(jui.Space12), s.Width(s.Fill), s.NoShrink(true)).Label("new project form").Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconHash).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true)).Tooltip("名称")
 				ui.TextInput(nameSig).Placeholder("目录名").OnChange(func() {
 					a.projectPathEdit.createNameTouched = true
@@ -215,13 +215,13 @@ func (a *App) projectCreateForm(t *ui.Theme) {
 				inlineFieldError("project name error", nameErr.Get())
 			})
 		})
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Icon(jui.IconServer).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true)).Tooltip("机器")
 			a.projectTargetChooser()
 			status, statusTip := a.projectTargetStatus(a.projectForm.Machine, a.projectForm.HostID)
 			ui.Text(status).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(a.projectTargetStatusColor(t, a.projectForm.Machine, a.projectForm.HostID)), s.NoShrink(true), s.SingleLine(true)).Tooltip(statusTip)
 		})
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 			a.projectDirectoryRow("project path", "browse project path",
 				a.projectForm.Machine, a.projectForm.HostID, a.openCreatePathPicker)
 			ui.Dynamic(func() {
@@ -233,7 +233,7 @@ func (a *App) projectCreateForm(t *ui.Theme) {
 			if r == "" && a.projectSaving {
 				r = "正在创建项目"
 			}
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				if a.projectSaving {
 					a.spinner("saving-project", s.Palette.TextMuted)
 				}
@@ -277,9 +277,9 @@ func (a *App) projectRenamePanel() {
 		return a.projectRenameError() != "" || a.projectPathEdit.renameErr != ""
 	})
 	reason := sel(a, func() string { return a.projectRenameReason() })
-	ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.NoShrink(true)).Label("rename project form").Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(s.Gap(jui.Space12), s.Width(s.Fill), s.NoShrink(true)).Label("rename project form").Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconPencil).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true)).Tooltip("重命名")
 				ui.TextInput(nameSig).OnChange(func() {
 					st.renameErr = ""
@@ -293,7 +293,7 @@ func (a *App) projectRenamePanel() {
 					AutoFocus().Disabled(a.projectSaving)
 			})
 			ui.Show(hasErr, func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 					ui.Text(errText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Tooltip(errText)
 				})
@@ -301,7 +301,7 @@ func (a *App) projectRenamePanel() {
 		})
 		ui.Dynamic(func() {
 			r := reason.Get()
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				if a.projectSaving {
 					a.spinner("saving-project", s.Palette.TextMuted)
 				}
@@ -332,7 +332,7 @@ func (a *App) projectRenamePanel() {
 // The browse action is only offered where the directory can actually be
 // read: this machine, an hc machine, or a paired host that is online.
 func (a *App) projectDirectoryRow(label, browseLabel, machine, hostID string, browse func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Height(34), s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(34), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconFolder).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true))
 		summary, summaryTip := a.projectTargetSummary(machine, hostID)
 		tip := strings.TrimSpace(a.projectForm.Path)
@@ -340,7 +340,7 @@ func (a *App) projectDirectoryRow(label, browseLabel, machine, hostID string, br
 			tip = "选择目录\n" + summary
 		}
 		ui.TextInputBase(a.bindString(&a.projectForm.Path)).ReadOnly(true).Label(label).
-			Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.Padding(5, 0), s.MinWidth(0), s.Grow(1)).Tooltip(tip)
+			Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, 0), s.MinWidth(0), s.Grow(1)).Tooltip(tip)
 		ready, reason := a.projectTargetReady(machine, hostID)
 		browseTip := "选择目录\n" + summary
 		if detail := strings.TrimSpace(summaryTip); detail != "" {
@@ -378,12 +378,12 @@ func (a *App) projectTargetChooser() {
 		a.publishUI()
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(jui.PopoverIn, s.Padding(4), s.Radius(6), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverIn, s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		row := 0
 		ui.For(a.projectTargetOptions(), func(opt projectTargetOption) string { return opt.key }, func(opt projectTargetOption) {
 			i := row
 			row++
-			item := sel.Item(opt.key).Style(s.Padding(4, 6), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(func() bool {
+			item := sel.Item(opt.key).Style(s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(func() bool {
 				return choice.Get() == opt.key
 			}, s.Background(s.Palette.SurfaceHover)), jui.ItemStagger(i), jui.ItemColorMotion()).
 				Label("project target " + opt.key).Tooltip(opt.label)
@@ -431,16 +431,16 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 	rowTip += "\n" + p.Path
 
 	ui.Row().Key("settings-project:"+p.ID).Style(tr).
-		Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Padding(4)).Group().Children(func() {
-		b := ui.ButtonBase().Style(s.MinWidth(0), s.Grow(1), s.Padding(6, 4), s.Radius(4), s.Gap(10), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center), s.Padding(jui.Space4)).Group().Children(func() {
+		b := ui.ButtonBase().Style(s.MinWidth(0), s.Grow(1), s.Padding(jui.Space8, jui.Space4), s.Radius(jui.RadiusXS), s.Gap(jui.Space12), s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("project row " + p.Name).Tooltip(rowTip).Children(func() {
 			glyph := jui.IconFolder
 			if selected {
 				glyph = jui.IconCheck
 			}
 			ui.Icon(glyph).Style(s.FontSize(14), s.TextColor(color), s.NoShrink(true))
-			ui.Column().Style(s.Gap(5), s.MinWidth(0), s.Grow(1)).Children(func() {
-				ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Gap(jui.Space4), s.MinWidth(0), s.Grow(1)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 					ui.Text(p.Name).Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 					host := ui.Text(hostText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(hostWidth)).Tooltip(hostTip)
 					// "local" also names the composer's host; give this
@@ -473,7 +473,7 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 			a.selectProject(p.ID)
 			a.publishUI()
 		})
-		actions := ui.Row().Style(s.Gap(2), s.NoShrink(true),
+		actions := ui.Row().Style(s.Gap(jui.SpaceTight), s.NoShrink(true),
 			s.Opacity(0),
 			s.GroupHover(s.Opacity(1)),
 			s.GroupFocusWithin(s.Opacity(1)),

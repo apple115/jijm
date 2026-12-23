@@ -69,8 +69,8 @@ func themeValue(label string) string {
 }
 
 func appearanceSection(m Model, dispatch func(Command)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space24)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
 			groupHeading(m, "模型与主题")
 			choices(m, dispatch)
 		})
@@ -81,7 +81,7 @@ func appearanceSection(m Model, dispatch func(Command)) {
 
 func choices(m Model, dispatch func(Command)) {
 	t := ui.Current().Theme()
-	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
 		formRow(m, "model", "模型", func() {
 			label := ui.NewSignal(modelLabel(m.ModelChoice))
 			color := pageTextPrimary(t)
@@ -89,12 +89,12 @@ func choices(m Model, dispatch func(Command)) {
 				color = pageTextSecondary(t)
 			}
 			ui.Select(label, modelLabels).Label("model").Tooltip("模型").
-				Style(s.FontSize(14), s.TextColor(color), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36)).
+				Style(s.FontSize(14), s.TextColor(color), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36)).
 				OnChange(func() { dispatch(SetModelChoice{Value: modelValue(label.Peek())}) })
 		})
 		if m.ModelChoice == "custom" {
 			formRow(m, "model id row", "模型 id", func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					draft := ui.NewSignal(m.ModelCustom)
 					ui.TextInput(draft).
 						OnChange(func() { dispatch(SetModelCustom{Value: draft.Peek()}) }).
@@ -108,7 +108,7 @@ func choices(m Model, dispatch func(Command)) {
 								dispatch(SetModelFocus{Focused: focused})
 							}
 						}).
-						Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36))
+						Style(s.FontSize(14), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 					revealActions(func() {
 						iconButton(jui.IconCheck, "apply model", "应用模型", m.ModelApplied, func() {
 							dispatch(ApplyModel{})
@@ -123,7 +123,7 @@ func choices(m Model, dispatch func(Command)) {
 		formRow(m, "theme", "外观", func() {
 			label := ui.NewSignal(themeLabel(m.Theme))
 			ui.Select(label, themeLabels).Label("theme").Tooltip("外观").
-				Style(s.FontSize(14), s.TextColor(pageTextPrimary(t)), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36)).
+				Style(s.FontSize(14), s.TextColor(pageTextPrimary(t)), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36)).
 				OnChange(func() { dispatch(SetTheme{Value: themeValue(label.Peek())}) })
 		})
 	})
@@ -134,7 +134,7 @@ func RenderFonts(m Model, dispatch func(Command)) {
 }
 
 func fontsSection(m Model, dispatch func(Command)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("font settings").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("font settings").Children(func() {
 		groupHeading(m, "字体")
 		fontRow(m, FontInterface, "界面字体", "interface font", dispatch)
 		fontRow(m, FontBody, "正文字体", "body font", dispatch)
@@ -150,7 +150,7 @@ func fontRow(m Model, target FontTarget, title, label string, dispatch func(Comm
 		initial = m.Fonts.options(target)[0]
 	}
 	formRow(m, label+" row", title, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			color := pageTextPrimary(t)
 			if choice.Default || initial == firstOption(m.Fonts.options(target)) {
 				color = pageTextSecondary(t)
@@ -158,7 +158,7 @@ func fontRow(m Model, target FontTarget, title, label string, dispatch func(Comm
 			value := ui.NewSignal(initial)
 			ui.Combobox(value, m.Fonts.options(target)).Label(label).Tooltip(title).
 				OnChange(func() { dispatch(SetFont{Target: target, Choice: value.Peek()}) }).
-				Style(s.FontSize(14), s.TextColor(color), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(8), s.Padding(0, 12), s.MinWidth(0), s.Grow(1), s.Height(36))
+				Style(s.FontSize(14), s.TextColor(color), s.BorderWidth(0), s.Background(pageSurface(t)), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space12), s.MinWidth(0), s.Grow(1), s.Height(36))
 			revealActions(func() {
 				iconButton(jui.IconRefresh, "reset "+label, "恢复系统默认", choice.Default, func() {
 					dispatch(ResetFont{Target: target})
@@ -171,7 +171,7 @@ func fontRow(m Model, target FontTarget, title, label string, dispatch func(Comm
 		} else if target == FontTerminal {
 			category = TextTerminal
 		}
-		ui.Text(fontSample(target)).Style(s.FontSize(m.textSize(category, 0)), s.Font(m.textFamily(category)), s.TextColor(pageTextSecondary(t)), s.SingleLine(true), s.Padding(4, 0, 0, 0))
+		ui.Text(fontSample(target)).Style(s.FontSize(m.textSize(category, 0)), s.Font(m.textFamily(category)), s.TextColor(pageTextSecondary(t)), s.SingleLine(true), s.Padding(jui.Space4, 0, 0, 0))
 	})
 }
 
@@ -196,7 +196,7 @@ func fontSample(target FontTarget) string {
 var textSizeLabels = [...]string{"小", "标准", "大", "特大"}
 
 func textSizesSection(m Model, dispatch func(Command)) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Label("text size settings").Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("text size settings").Children(func() {
 		groupHeading(m, "文字大小")
 		textSizeRow(m, TextInterface, "界面", "interface", dispatch)
 		textSizeRow(m, TextBody, "正文", "body", dispatch)
@@ -209,9 +209,9 @@ func textSizeRow(m Model, category TextCategory, title, label string, dispatch f
 	t := ui.Current().Theme()
 	selected := m.textSelected(category)
 	formRow(m, label+" text size", title, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 			for preset, name := range textSizeLabels {
-				attrs := []s.Attr{s.Height(32), s.Padding(0, 12), s.Radius(8)}
+				attrs := []s.Attr{s.Height(32), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM)}
 				color := pageTextSecondary(t)
 				weight := s.Weight(400)
 				if uint8(preset) == selected {
@@ -230,7 +230,7 @@ func textSizeRow(m Model, category TextCategory, title, label string, dispatch f
 				})
 			}
 		})
-		ui.Text(textSizeSample(category)).Style(s.Font(m.textFamily(category)), s.FontSize(m.textSize(category, 0)), s.TextColor(pageTextSecondary(t)), s.SingleLine(true), s.Padding(4, 0, 0, 0)).
+		ui.Text(textSizeSample(category)).Style(s.Font(m.textFamily(category)), s.FontSize(m.textSize(category, 0)), s.TextColor(pageTextSecondary(t)), s.SingleLine(true), s.Padding(jui.Space4, 0, 0, 0)).
 			Label(label + " text size sample")
 	})
 }

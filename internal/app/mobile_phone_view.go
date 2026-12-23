@@ -71,10 +71,10 @@ func (a *App) mobileOnboardingView() {
 
 	ui.ScrollView().Label("onboarding view").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(56, 24, 32, 24), s.Gap(18), s.Align(s.Center),
+			s.Width(s.Fill), s.Padding(jui.Space64, jui.Space24, jui.Space32, jui.Space24), s.Gap(jui.Space20), s.Align(s.Center),
 		).Children(func() {
 			ui.Box().Style(
-				s.Width(64), s.Height(64), s.Radius(16),
+				s.Width(64), s.Height(64), s.Radius(jui.RadiusLG),
 				s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				s.Align(s.Center), s.Justify(s.Center),
 			).Children(func() {
@@ -89,10 +89,10 @@ func (a *App) mobileOnboardingView() {
 				a.publishUI()
 			}).Style(s.Width(s.Fill), s.MaxWidth(360), s.Height(44))
 
-			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(360), s.Gap(8), s.Padding(8, 0, 0, 0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(360), s.Gap(jui.Space8), s.Padding(jui.Space8, 0, 0, 0)).Children(func() {
 				ui.Text(i18n.T("Or paste a jijm://pair URI", "或粘贴 jijm://pair 配对链接")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 				ui.TextInput(pairSig).Label("onboarding.pairField").Placeholder("jijm://pair?...").
-					Style(s.Width(s.Fill), s.Height(40), s.Padding(0, 12), s.Radius(9),
+					Style(s.Width(s.Fill), s.Height(40), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						s.FontSize(13))
 				ui.Show(sel(a, func() bool { return errText.Get() != "" }), func() {
@@ -141,14 +141,14 @@ func (a *App) mobilePhoneListView() {
 			}
 			ui.Row().Style(
 				s.Width(s.Fill), s.NoShrink(true),
-				s.Padding(6, 16, 2, 16), s.Gap(8), s.Align(s.Center),
+				s.Padding(jui.Space8, jui.Space16, jui.SpaceTight, jui.Space16), s.Gap(jui.Space8), s.Align(s.Center),
 				s.Background(s.Palette.Background),
 			).Children(func() {
 				switch {
 				case mode == "archive":
 					ui.Text(i18n.T("Archived", "已归档对话")).Style(s.Grow(1), s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 					exit := ui.ButtonBase().Label("phone.exitArchive").Style(
-						s.Height(26), s.Padding(0, 10), s.Radius(13), s.NoShrink(true),
+						s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD), s.NoShrink(true),
 						s.Align(s.Center), s.Justify(s.Center),
 						s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 					)
@@ -170,7 +170,7 @@ func (a *App) mobilePhoneListView() {
 						name = p.Name
 					}
 					openBtn := ui.ButtonBase().Label("phone.projectFilterPill").Style(
-						s.Height(26), s.Padding(0, 10), s.Radius(13), s.Gap(4), s.NoShrink(true),
+						s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.Space4), s.NoShrink(true),
 						s.Align(s.Center), s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 					)
 					openBtn.Children(func() {
@@ -182,7 +182,7 @@ func (a *App) mobilePhoneListView() {
 						a.publishUI()
 					})
 					clr := ui.ButtonBase().Label("phone.clearProjectFilter").Style(
-						s.Height(26), s.Padding(0, 9), s.Radius(13), s.NoShrink(true),
+						s.Height(26), s.Padding(0, jui.Space8), s.Radius(jui.RadiusMD), s.NoShrink(true),
 						s.Align(s.Center), s.Justify(s.Center),
 						s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 					)
@@ -210,9 +210,9 @@ func (a *App) mobilePhoneListView() {
 
 		// Thumb-reachable search bar directly above bottom dock.
 		ui.Show(searchOn, func() {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(4, 10, 2, 10)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space12, jui.SpaceTight, jui.Space12)).Children(func() {
 				ui.Row().Style(
-					s.Width(s.Fill), s.Height(38), s.Padding(0, 10), s.Gap(8), s.Radius(19),
+					s.Width(s.Fill), s.Height(38), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Radius(20),
 					s.Align(s.Center), s.Background(s.Palette.Surface),
 					s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				).Children(func() {
@@ -221,7 +221,7 @@ func (a *App) mobilePhoneListView() {
 						Style(s.Grow(1), s.MinWidth(0), s.Height(34), s.BorderWidth(0), s.Background(s.Transparent), s.FontSize(14)).
 						OnChange(a.publishUI)
 					clr := ui.ButtonBase().Label("phone.searchClose").Style(
-						s.Width(24), s.Height(24), s.Radius(12), s.NoShrink(true),
+						s.Width(24), s.Height(24), s.Radius(jui.RadiusMD), s.NoShrink(true),
 						s.Align(s.Center), s.Justify(s.Center),
 					)
 					clr.Children(func() {
@@ -240,11 +240,11 @@ func (a *App) mobilePhoneListView() {
 		// high-frequency Chats / Activity / Search / New Chat clustered right.
 		ui.Row().Label("phone.dock").Style(
 			s.Width(s.Fill), s.NoShrink(true),
-			s.Padding(4, 10, 2, 10), s.Gap(8), s.Align(s.Center),
+			s.Padding(jui.Space4, jui.Space12, jui.SpaceTight, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 			s.Background(s.Palette.Background),
 		).Children(func() {
 			more := ui.ButtonBase().Label("phone.more").Tooltip(i18n.T("More", "更多")).Style(
-				s.Width(38), s.Height(38), s.Radius(19), s.NoShrink(true),
+				s.Width(38), s.Height(38), s.Radius(20), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 			).PopoverMenuButton(func(m *ui.Menu) {
@@ -286,14 +286,14 @@ func (a *App) mobilePhoneListView() {
 
 			ui.Spacer()
 
-			ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.NoShrink(true), s.Align(s.Center)).Children(func() {
 				ui.Row().Style(
-					s.NoShrink(true), s.Height(44), s.Padding(4), s.Radius(22), s.Gap(2),
+					s.NoShrink(true), s.Height(44), s.Padding(jui.Space4), s.Radius(jui.RadiusXL), s.Gap(jui.SpaceTight),
 					s.Align(s.Center), s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 				).Children(func() {
 					seg := func(t phoneTab, label, text string, badge bool) {
 						b := ui.ButtonBase().Label(label).Style(
-							s.MinWidth(60), s.Height(36), s.Padding(0, 12), s.Radius(18), s.Gap(4),
+							s.MinWidth(60), s.Height(36), s.Padding(0, jui.Space12), s.Radius(20), s.Gap(jui.Space4),
 							s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 							s.Background(func() s.Color {
 								if tab.Get() == t {
@@ -317,7 +317,7 @@ func (a *App) mobilePhoneListView() {
 							}), s.TextColor(fg), s.SingleLine(true))
 							if badge {
 								ui.Show(sel(a, func() bool { return needCount.Get() > 0 }), func() {
-									ui.Box().Style(s.Padding(1, 5), s.Radius(8), s.Background(s.Palette.Danger), s.NoShrink(true)).Children(func() {
+									ui.Box().Style(s.Padding(jui.SpaceTight, jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Danger), s.NoShrink(true)).Children(func() {
 										ui.Text(func() string { return fmt.Sprintf("%d", needCount.Get()) }).Style(s.FontSize(10), s.FontWeight(600), s.TextColor(s.Palette.Background))
 									})
 								})
@@ -333,7 +333,7 @@ func (a *App) mobilePhoneListView() {
 				})
 
 				searchBtn := ui.ButtonBase().Label("phone.searchToggle").Tooltip(i18n.T("Search", "搜索")).Style(
-					s.Width(38), s.Height(38), s.Radius(19), s.NoShrink(true),
+					s.Width(38), s.Height(38), s.Radius(20), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center),
 					s.Background(func() s.Color {
 						if searchOn.Get() {
@@ -488,20 +488,20 @@ func (a *App) mobilePhoneChatList() {
 	showBreathing := sel(a, func() bool {
 		return !a.mobileUI.phoneArchive && !a.mobileUI.phoneSearchOn && len(a.historyGroups()) > 0
 	})
-	ui.ScrollView().Label("phone.chatList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
+	ui.ScrollView().Label("phone.chatList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, jui.Space8, 0)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			ui.Show(archived, func() {
-				ui.Text(i18n.T("Archived", "已归档")).Style(s.Padding(12, 16, 4, 16), s.FontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("Archived", "已归档")).Style(s.Padding(jui.Space12, jui.Space16, jui.Space4, jui.Space16), s.FontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 			})
 			ui.Show(showBreathing, a.mobilePhoneOneUIHeader)
 			ui.Show(showEmpty, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(48, 16), s.Gap(12), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space48, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 					ui.Text(i18n.T("No chats yet", "暂无对话")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 					a.mobilePillButton(i18n.T("New chat", "新建对话"), "phone.emptyNewChat", true, func() {
 						a.mobileNewChat("")
 					})
 					if projects := a.workProjects(); len(projects) > 0 {
-						ui.Row().Style(s.Wrap(true), s.Justify(s.Center), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Wrap(true), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 							for _, p := range projects {
 								projID := p.ID
 								a.mobilePillButton("+ "+p.Name, "phone.emptyProjectNewChat."+projID, false, func() {
@@ -563,13 +563,13 @@ func (a *App) mobilePhoneOneUIHeader() {
 	})
 	ui.Column().Label("phone.oneuiHeader").Style(
 		s.Width(s.Fill), s.Height(196), s.NoShrink(true),
-		s.Padding(0, 16, 16, 16), s.Justify(s.End), s.Gap(4),
+		s.Padding(0, jui.Space16, jui.Space16, jui.Space16), s.Justify(s.End), s.Gap(jui.Space4),
 		s.Background(s.Palette.Background),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {
 			ui.Show(hasFilter, func() {
 				openBtn := ui.ButtonBase().Label("phone.projectFilterPill").Style(
-					s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Baseline), s.Justify(s.Start), s.Radius(8),
+					s.Grow(1), s.MinWidth(0), s.Gap(jui.Space8), s.Align(s.Baseline), s.Justify(s.Start), s.Radius(jui.RadiusSM),
 				)
 				openBtn.Children(func() {
 					ui.Text(title).Style(s.FontSize(28), s.FontWeight(700), s.TextColor(s.Palette.Text), s.SingleLine(true))
@@ -580,7 +580,7 @@ func (a *App) mobilePhoneOneUIHeader() {
 					a.publishUI()
 				})
 				clr := ui.ButtonBase().Label("phone.clearProjectFilter").Style(
-					s.Height(26), s.Padding(0, 12), s.Radius(12), s.NoShrink(true),
+					s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center),
 					s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 				)
@@ -607,7 +607,7 @@ func (a *App) mobilePhoneProjectHeader(projID string) {
 		return strings.TrimSpace(a.mobileUI.phoneSearch) == "" && a.mobileUI.phoneCollapsed[key]
 	})
 	row := ui.ButtonBase().Label("phone.group."+key).Tooltip(i18n.T("Collapse or expand group", "折叠或展开分组")).Style(
-		s.Width(s.Fill), s.Padding(12, 16, 8, 16), s.Gap(8),
+		s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16, jui.Space8, jui.Space16), s.Gap(jui.Space8),
 		s.Align(s.Center), s.Justify(s.Start),
 		s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 	)
@@ -617,7 +617,7 @@ func (a *App) mobilePhoneProjectHeader(projID string) {
 		}, func() {
 			ui.Icon(jui.IconChevronDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		})
-		ui.Row().Style(s.Gap(4), s.Align(s.Baseline)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Baseline)).Children(func() {
 			ui.Text(name).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			ui.Textf("%d", count).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		})
@@ -677,7 +677,7 @@ func (a *App) mobilePhoneChatRow(chatID string) {
 	}, func(x, y mobileChatDot) bool { return x == y })
 	actionActive := sel(a, func() bool { return a.mobileUI.phoneChatActionID == chatID })
 	row := ui.ButtonBase().Label("phone.chat."+chatID).Style(
-		s.Width(s.Fill), s.Padding(11, 16),
+		s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16),
 		s.Background(func() s.Color {
 			if actionActive.Get() {
 				return jui.ControlSurface(ui.Current().Theme())
@@ -687,9 +687,9 @@ func (a *App) mobilePhoneChatRow(chatID string) {
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	)
 	row.Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.Space8), s.Align(s.Baseline)).Children(func() {
 					ui.Text(title).Style(s.Grow(1), s.MinWidth(0), s.FontSize(15.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 					ui.Show(sel(a, func() bool { return age.Get() != "" }), func() {
 						ui.Text(age).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -697,9 +697,9 @@ func (a *App) mobilePhoneChatRow(chatID string) {
 				})
 				ui.Show(sel(a, func() bool { return dot.Get().show }), func() {
 					ui.Show(sel(a, func() bool { return dot.Get().ring }), func() {
-						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true), s.BorderWidth(1.2), s.BorderColor(func() s.Color { return dot.Get().color }))
+						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.BorderWidth(1.2), s.BorderColor(func() s.Color { return dot.Get().color }))
 					}, func() {
-						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true), s.Background(func() s.Color { return dot.Get().color }))
+						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color { return dot.Get().color }))
 					})
 				})
 			})
@@ -736,10 +736,10 @@ func (a *App) mobilePhoneActivityList() {
 		}
 		return workbenchActivityRow{}
 	}
-	ui.ScrollView().Label("phone.activityList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
+	ui.ScrollView().Label("phone.activityList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, jui.Space8, 0)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			ui.Show(sel(a, func() bool { return len(ids.Get()) == 0 }), func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(48, 16), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space48, jui.Space16), s.Align(s.Center)).Children(func() {
 					ui.Text(i18n.T("All quiet right now", "当前没有待处理动态")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 				})
 			})
@@ -749,13 +749,13 @@ func (a *App) mobilePhoneActivityList() {
 				preview := sel(a, func() string { return rowOf(chatID).preview })
 				dot := selFunc(a, func() workbenchActivityRow { return rowOf(chatID) }, func(x, y workbenchActivityRow) bool { return x == y })
 				card := ui.ButtonBase().Label("phone.activity."+chatID).Style(
-					s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.Align(s.Center),
+					s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center),
 					s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 				)
 				card.Children(func() {
-					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true), s.Background(func() s.Color { return dot.Get().dot }))
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Row().Style(s.Gap(6), s.Align(s.Baseline)).Children(func() {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color { return dot.Get().dot }))
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
+						ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Baseline)).Children(func() {
 							ui.Text(title).Style(s.FontSize(15), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 							ui.Text(age).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 						})
@@ -789,10 +789,10 @@ func (a *App) mobilePhoneBotList() {
 		}
 		return sidebarBotEntry{}
 	}
-	ui.ScrollView().Label("phone.botList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
+	ui.ScrollView().Label("phone.botList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, jui.Space8, 0)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			ui.Show(sel(a, func() bool { return len(keys.Get()) == 0 }), func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(48, 16), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space48, jui.Space16), s.Align(s.Center)).Children(func() {
 					ui.Text(i18n.T("No bots configured", "暂无 Bot")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 				})
 			})
@@ -805,12 +805,12 @@ func (a *App) mobilePhoneBotList() {
 				name := sel(a, func() string { return entryOf(key).name })
 				projName := sel(a, func() string { return entryOf(key).project.Name })
 				row := ui.ButtonBase().Label("phone.bot."+labelName).Style(
-					s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.Align(s.Center),
+					s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center),
 					s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 				)
 				row.Children(func() {
 					ui.Icon(jui.IconBot).Style(s.FontSize(18), s.TextColor(s.Palette.Text), s.NoShrink(true))
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 						ui.Text(name).Style(s.FontSize(15.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 						ui.Text(projName).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					})
@@ -852,15 +852,15 @@ func (a *App) mobilePhoneChatView() {
 		termSummary := sel(a, a.chatTerminalToggleSummary)
 		ui.Row().Style(
 			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-			s.Padding(0, 8, 0, 14), s.Gap(6), s.Align(s.Center),
+			s.Padding(0, jui.Space8, 0, jui.Space16), s.Gap(jui.Space8), s.Align(s.Center),
 			s.Background(s.Palette.Surface),
 			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 		).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 				ui.Text(title).Style(s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
-				ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 					ui.Show(sel(a, func() bool { return termSummary.Get().count > 0 }), func() {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Success), s.NoShrink(true))
+						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(s.Palette.Success), s.NoShrink(true))
 					})
 					ui.Show(sel(a, func() bool { return subtitle.Get() != "" }), func() {
 						ui.Text(subtitle).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -868,7 +868,7 @@ func (a *App) mobilePhoneChatView() {
 				})
 			})
 			more := ui.ButtonBase().Label("chat.more").Style(
-				s.Width(34), s.Height(34), s.Radius(8), s.Align(s.Center), s.Justify(s.Center),
+				s.Width(34), s.Height(34), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
 			).Menu(func(m *ui.Menu) {
 				m.Item(i18n.T("Workbench (Changes / Files)", "工作区（变更 / 文件）")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() {
 					a.mobileUI.phoneWBTab = wbTabGit
@@ -939,16 +939,16 @@ func (a *App) mobilePhoneProjectSheet() {
 			})
 			ui.Column().Style(
 				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
-				s.MaxHeight(460), s.Padding(10, 14, 18, 14), s.Gap(8),
+				s.MaxHeight(460), s.Padding(jui.Space12, jui.Space16, jui.Space20, jui.Space16), s.Gap(jui.Space8),
 				s.Radius(20, 20, 0, 0), s.Background(s.Palette.Surface),
 			).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, 0, 2, 0)).Children(func() {
-					ui.Box().Style(s.Width(36), s.Height(4), s.Radius(2), s.Background(s.Palette.Border))
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, 0, jui.SpaceTight, 0)).Children(func() {
+					ui.Box().Style(s.Width(36), s.Height(4), s.Radius(jui.RadiusXS), s.Background(s.Palette.Border))
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 2)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, jui.SpaceTight)).Children(func() {
 					ui.Text(i18n.T("Switch project", "切换项目")).Style(s.Grow(1), s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
 					closeBtn := ui.ButtonBase().Label("phone.projectSheet.close").Style(
-						s.Width(30), s.Height(30), s.Radius(15),
+						s.Width(30), s.Height(30), s.Radius(jui.RadiusLG),
 						s.Align(s.Center), s.Justify(s.Center),
 						s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 					)
@@ -963,7 +963,7 @@ func (a *App) mobilePhoneProjectSheet() {
 				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill)).Children(func() {
 						allRow := ui.ButtonBase().Label("phone.projectSheet.all").Style(
-							s.Width(s.Fill), s.MinHeight(46), s.Padding(0, 10), s.Radius(10), s.Gap(10), s.Align(s.Center),
+							s.Width(s.Fill), s.MinHeight(46), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.Space12), s.Align(s.Center),
 							s.Hover(s.Background(s.Palette.SurfaceHover)),
 						)
 						allRow.Children(func() {
@@ -987,9 +987,9 @@ func (a *App) mobilePhoneProjectSheet() {
 							count := sel(a, func() int { return a.mobileChatGroupTotal(projID) })
 							checked := sel(a, func() bool { return a.mobileUI.phoneProjectFilter == gk })
 							mobileHairline(34)
-							ui.Row().Style(s.Width(s.Fill), s.MinHeight(46), s.Padding(0, 4, 0, 10), s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.MinHeight(46), s.Padding(0, jui.Space4, 0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 								pick := ui.ButtonBase().Label("phone.projectSheet.item."+gk).Style(
-									s.Grow(1), s.MinWidth(0), s.MinHeight(46), s.Gap(10), s.Align(s.Center),
+									s.Grow(1), s.MinWidth(0), s.MinHeight(46), s.Gap(jui.Space12), s.Align(s.Center),
 								)
 								pick.Children(func() {
 									ui.Icon(jui.IconFolder).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -1004,7 +1004,7 @@ func (a *App) mobilePhoneProjectSheet() {
 									a.mobileSetPhoneProjectFilter(gk)
 								})
 								addBtn := ui.ButtonBase().Label("phone.projectSheet.new."+gk).Tooltip(i18n.T("New chat", "新建对话")).Style(
-									s.Width(32), s.Height(32), s.Radius(16), s.NoShrink(true),
+									s.Width(32), s.Height(32), s.Radius(jui.RadiusLG), s.NoShrink(true),
 									s.Align(s.Center), s.Justify(s.Center),
 									s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 								)
@@ -1092,13 +1092,13 @@ func (a *App) mobilePhoneChatActionSheet() {
 
 				ui.Column().Label("phone.chatActionMenu").Style(
 					s.Position(s.Absolute), s.Right(16), s.Top(top),
-					s.Width(218), s.Padding(8), s.Gap(2), s.Radius(16),
+					s.Width(218), s.Padding(jui.Space8), s.Gap(jui.SpaceTight), s.Radius(jui.RadiusLG),
 					s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
 					s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 					s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.Palette.Text.Alpha(0.18)}),
 				).Children(func() {
 					ui.Text(mobileChatTitle(chat)).Style(
-						s.Width(s.Fill), s.Padding(8, 12, 8, 12),
+						s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12, jui.Space8, jui.Space12),
 						s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
 					)
 					mobileHairline(0)
@@ -1109,8 +1109,8 @@ func (a *App) mobilePhoneChatActionSheet() {
 							justify = s.Center
 						}
 						b := ui.ButtonBase().Label(label).Style(
-							s.Width(s.Fill), s.Height(42), s.Padding(0, 12), s.Radius(12),
-							s.Gap(12), s.Align(s.Center), s.Justify(justify),
+							s.Width(s.Fill), s.Height(42), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD),
+							s.Gap(jui.Space12), s.Align(s.Center), s.Justify(justify),
 							s.Background(bg), s.Hover(s.Background(s.Palette.SurfaceHover)),
 						)
 						b.Children(func() {
@@ -1156,7 +1156,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 						}
 					}
 
-					ui.Box().Style(s.Width(s.Fill), s.Padding(2, 8)).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Padding(jui.SpaceTight, jui.Space8)).Children(func() {
 						jui.Hairline(s.Palette.Border, false)
 					})
 
@@ -1181,7 +1181,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 					} else {
 						dangerBg := func() s.Color { return s.Palette.Danger }
 						b := ui.ButtonBase().Label("phone.chatAction.delete").Style(
-							s.Width(s.Fill), s.Height(42), s.Padding(0, 12), s.Radius(12),
+							s.Width(s.Fill), s.Height(42), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(dangerBg),
 						)
@@ -1200,7 +1200,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 							a.publishUI()
 						})
 						if impact != "" {
-							ui.Text(impact).Style(s.Padding(2, 8, 4, 8), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+							ui.Text(impact).Style(s.Padding(jui.SpaceTight, jui.Space8, jui.Space4, jui.Space8), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 						}
 					}
 				})
@@ -1226,7 +1226,7 @@ func (a *App) mobilePhoneWorkbenchView() {
 	ui.Column().Label("phone.workbench").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-			s.Padding(0, 8), s.Gap(4), s.Align(s.Center),
+			s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center),
 			s.Background(s.Palette.Surface),
 		).Children(func() {
 			a.mobileIconButton(jui.IconChevronLeft, "wb.back", i18n.T("Back", "返回"), nil, a.phonePop)
@@ -1249,7 +1249,7 @@ func (a *App) mobilePhoneWorkbenchView() {
 		mobileHairline(0)
 		ui.Row().Style(
 			s.Width(s.Fill), s.NoShrink(true),
-			s.Padding(4, 10, 2, 10), s.Align(s.Center),
+			s.Padding(jui.Space4, jui.Space12, jui.SpaceTight, jui.Space12), s.Align(s.Center),
 			s.Background(s.Palette.Background),
 		).Children(func() {
 			choices := []mobileChoice{
@@ -1288,7 +1288,7 @@ func (a *App) mobilePhoneBotView() {
 	ui.Column().Label("phone.botView").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-			s.Padding(0, 8), s.Gap(4), s.Align(s.Center),
+			s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center),
 			s.Background(s.Palette.Surface),
 			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 		).Children(func() {
@@ -1305,7 +1305,7 @@ func (a *App) mobilePhoneSimplePage(title string, body func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-			s.Padding(0, 8), s.Gap(4), s.Align(s.Center),
+			s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center),
 			s.Background(s.Palette.Surface),
 			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 		).Children(func() {

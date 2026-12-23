@@ -75,7 +75,7 @@ func (a *App) mobileIPadStageHeader() {
 	})
 	ui.Row().Label("ipad stage header").Style(
 		s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-		s.Padding(0, 12), s.Gap(8), s.Align(s.Center),
+		s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 	).Children(func() {
@@ -131,13 +131,13 @@ func (a *App) mobileIPadSidebar() {
 		s.BorderWidth(0, 0.5, 0, 0), s.BorderColor(s.Palette.Border),
 	).Children(func() {
 		// Host pill + new chat.
-		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12, 6, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			pill := ui.ButtonBase().Label("pad.hostPill").Style(
-				s.Grow(1), s.MinWidth(0), s.Height(34), s.Padding(0, 10), s.Radius(8), s.Gap(7), s.Align(s.Center),
+				s.Grow(1), s.MinWidth(0), s.Height(34), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 				s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 			)
 			pill.Children(func() {
-				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(func() s.Color {
+				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color {
 					if connected.Get() > 0 {
 						return s.Hex("#16a34a")
 					}
@@ -161,9 +161,9 @@ func (a *App) mobileIPadSidebar() {
 		})
 
 		// Filter box.
-		ui.Row().Style(s.Width(s.Fill), s.Padding(2, 12, 8, 12)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.SpaceTight, jui.Space12, jui.Space8, jui.Space12)).Children(func() {
 			ui.TextInput(filterSig).Label("pad.filter").Placeholder(i18n.T("Filter chats…", "搜索对话…")).
-				Style(s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Radius(8),
+				Style(s.Width(s.Fill), s.Height(32), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 					s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 					s.FontSize(13)).
 				OnChange(a.publishUI)
@@ -206,7 +206,7 @@ func (a *App) mobileIPadSidebar() {
 			return keyFromMod(activeMod.Get()) == ""
 		}
 		ui.Row().Label("pad.moduleBar").Style(
-			s.Width(s.Fill), s.Padding(0, 10, 8, 10), s.Gap(6), s.Align(s.Center),
+			s.Width(s.Fill), s.Padding(0, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 		).Children(func() {
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				mobileSegmentedTrack("pad.mod", primaryMods, func() string {
@@ -216,7 +216,7 @@ func (a *App) mobileIPadSidebar() {
 				})
 			})
 			more := ui.ButtonBase().Label("pad.mod.more").Tooltip(i18n.T("More modules", "更多功能")).Style(
-				s.Width(36), s.Height(36), s.Radius(10), s.NoShrink(true),
+				s.Width(36), s.Height(36), s.Radius(jui.RadiusMD), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(func() s.Color {
 					if moreActive() {
@@ -246,14 +246,14 @@ func (a *App) mobileIPadSidebar() {
 
 		// Grouped chats and bots list.
 		rev := a.mobileUIRev()
-		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(6, 8)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8)).Children(func() {
 			ui.Dynamic(func() {
 				rev.Get()
 				q := strings.ToLower(strings.TrimSpace(a.mobileUI.ipadFilter))
 				if showArchive.Get() {
 					archived := mobileArchivedChats(a.chats)
 					if len(archived) == 0 {
-						ui.Text(i18n.T("No archived chats", "暂无归档对话")).Style(s.Padding(12, 8), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+						ui.Text(i18n.T("No archived chats", "暂无归档对话")).Style(s.Padding(jui.Space12, jui.Space8), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 						return
 					}
 					for _, ch := range archived {
@@ -267,7 +267,7 @@ func (a *App) mobileIPadSidebar() {
 				}
 				groups := a.historyGroups()
 				if len(groups) == 0 {
-					ui.Text(i18n.T("No conversations yet", "暂无对话")).Style(s.Padding(12, 8), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("No conversations yet", "暂无对话")).Style(s.Padding(jui.Space12, jui.Space8), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 					return
 				}
 				for _, g := range groups {
@@ -287,16 +287,16 @@ func (a *App) mobileIPadSidebar() {
 						continue
 					}
 					projID := g.projectID
-					ui.Row().Style(s.Width(s.Fill), s.Padding(8, 6, 4, 6), s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8), s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
 						ui.Text(g.name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-						plus := ui.ButtonBase().Label("pad.projectNewChat").Style(s.Width(22), s.Height(22), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+						plus := ui.ButtonBase().Label("pad.projectNewChat").Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 						plus.Children(func() { ui.Icon(jui.IconPlus).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
 						plus.OnClick(func() { a.mobileNewChat(projID) })
 					})
 					for _, b := range matchedBots {
 						entry := b
 						row := ui.ButtonBase().Label("pad.bot."+entry.name).Style(
-							s.Width(s.Fill), s.Height(34), s.Padding(0, 8), s.Radius(8), s.Gap(7), s.Align(s.Center),
+							s.Width(s.Fill), s.Height(34), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 							s.Hover(s.Background(s.Palette.SurfaceHover)),
 						)
 						row.Children(func() {
@@ -317,9 +317,9 @@ func (a *App) mobileIPadSidebar() {
 		})
 
 		// Archived toggle footer.
-		ui.Row().Style(s.Width(s.Fill), s.Padding(8, 12), s.BorderWidth(0.5, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.BorderWidth(0.5, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			toggle := ui.ButtonBase().Label("pad.toggleArchive").Style(
-				s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Radius(7), s.Gap(6), s.Align(s.Center),
+				s.Width(s.Fill), s.Height(30), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 			)
 			toggle.Children(func() {
@@ -346,7 +346,7 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 	id := chat.meta.ID
 	selected := a.activeChatID == id && a.mobileUI.activeMod == mobileModChat
 	row := ui.ButtonBase().Label("pad.chat."+id).Style(
-		s.Width(s.Fill), s.MinHeight(36), s.Padding(6, 8), s.Radius(8), s.Gap(7), s.Align(s.Center),
+		s.Width(s.Fill), s.MinHeight(36), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 		s.Background(func() s.Color {
 			if selected {
 				return jui.SidebarSelectedFill(ui.Current().Theme())
@@ -373,7 +373,7 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 		} else if group, clr, _ := a.workbenchActivityGroupFor(chat); group == activityNeedYou {
 			dotColor = clr
 		}
-		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(dotColor))
+		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(dotColor))
 		ui.Text(mobileChatTitle(chat)).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
 	})
 	row.OnClick(func() {
@@ -425,7 +425,7 @@ func (a *App) mobileBotBody(tabPtr *int) {
 			if botChat == nil {
 				entries := a.sidebarBotEntries()
 				if len(entries) == 0 {
-					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(jui.Space24), s.Gap(jui.Space8)).Children(func() {
 						ui.Icon(jui.IconBot).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted))
 						ui.Text(i18n.T("No bots available yet", "暂无可用 Bot")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 					})
@@ -435,12 +435,12 @@ func (a *App) mobileBotBody(tabPtr *int) {
 					for _, e := range entries {
 						entry := e
 						row := ui.ButtonBase().Label("bot.pick."+entry.name).Style(
-							s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.Align(s.Center),
+							s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center),
 							s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 						)
 						row.Children(func() {
 							ui.Icon(jui.IconBot).Style(s.FontSize(18), s.TextColor(s.Palette.Text), s.NoShrink(true))
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 								ui.Text(entry.name).Style(s.FontSize(14.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 								ui.Text(entry.project.Name).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 							})
@@ -464,7 +464,7 @@ func (a *App) mobileBotBody(tabPtr *int) {
 			}
 			ui.Row().Style(
 				s.Width(s.Fill), s.NoShrink(true),
-				s.Padding(6, 12), s.Align(s.Center),
+				s.Padding(jui.Space8, jui.Space12), s.Align(s.Center),
 			).Children(func() {
 				mobileSegmentedTrack("bot.tab", choices, func() string {
 					return strconv.Itoa(tab.Get())
@@ -489,7 +489,7 @@ func (a *App) mobileBotBody(tabPtr *int) {
 				a.workbenchBotBoard(botChat)
 			case 2:
 				a.ensureBotGoalsLoaded(botChat.meta.ProjectID, botChat.meta.BotID)
-				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(jui.Space12)).Children(func() {
 					a.botGoalsBody(botChat.meta.ProjectID, botChat.meta.BotID, 0, false)
 				})
 			case 3:

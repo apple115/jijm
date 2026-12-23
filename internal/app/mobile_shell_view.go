@@ -69,7 +69,7 @@ func (a *App) mobileNoticeBanner() {
 	ui.Show(sel(a, func() bool { return top.Get() != "" }), func() {
 		ui.Row().Label("mobile notice banner").Style(
 			s.Position(s.Absolute), s.Top(8), s.Left(12), s.Right(12),
-			s.Padding(10, 14), s.Radius(10), s.Gap(8), s.Align(s.Center),
+			s.Padding(jui.Space12, jui.Space16), s.Radius(jui.RadiusMD), s.Gap(jui.Space8), s.Align(s.Center),
 			s.Background(func() s.Color {
 				if isErr.Get() {
 					return s.Palette.Danger
@@ -97,7 +97,7 @@ func (a *App) mobileOfflineBanner() {
 	})
 	ui.Show(offline, func() {
 		ui.Row().Label("mobile offline banner").Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
+			s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 			s.Background(s.Palette.SurfaceHover),
 			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 		).Children(func() {
@@ -106,7 +106,7 @@ func (a *App) mobileOfflineBanner() {
 				s.Grow(1), s.MinWidth(0), s.FontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true),
 			)
 			b := ui.ButtonBase().Label("mobile reconnect").Style(
-				s.Height(26), s.Padding(0, 10), s.Radius(6),
+				s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 				s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			)
@@ -134,7 +134,7 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Background(s.Palette.Surface)).Children(func() {
 		ui.Row().Label("mobile.terminal.tabBar").Style(
 			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-			s.Padding(0, 8), s.Gap(6), s.Align(s.Center),
+			s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center),
 		).Children(func() {
 			if showBack {
 				a.mobileIconButton(jui.IconChevronLeft, "term.back", i18n.T("Back", "返回"), nil, a.phonePop)
@@ -142,13 +142,13 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 			ui.ScrollView().Style(
 				s.Grow(1), s.MinWidth(0), s.Height(36),
 				s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
-				s.Gap(6), s.Align(s.Center),
+				s.Gap(jui.Space8), s.Align(s.Center),
 			).Children(func() {
 				ui.Dynamic(func() {
 					state := tabs.Get()
 					if len(state.items) == 0 {
 						ui.Text(i18n.T("Terminal", "终端")).Style(
-							s.Padding(0, 4), s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true),
+							s.Padding(0, jui.Space4), s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true),
 						)
 						return
 					}
@@ -164,7 +164,7 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 							dotColor = s.Palette.TextMuted
 						}
 						pill := ui.Row().Label("terminal tab "+name).Style(
-							s.Height(30), s.Padding(0, 5, 0, 10), s.Radius(15), s.Gap(5),
+							s.Height(30), s.Padding(0, jui.Space4, 0, jui.Space12), s.Radius(jui.RadiusLG), s.Gap(jui.Space4),
 							s.Align(s.Center), s.NoShrink(true),
 							s.Background(func() s.Color {
 								if selected {
@@ -175,10 +175,10 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 						)
 						pill.Children(func() {
 							selBtn := ui.ButtonBase().KeepFocus().Label("select terminal "+entry.Address).Tooltip(entry.Cwd).Style(
-								s.Height(30), s.Gap(5), s.Align(s.Center),
+								s.Height(30), s.Gap(jui.Space4), s.Align(s.Center),
 							)
 							selBtn.Children(func() {
-								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dotColor), s.NoShrink(true))
+								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(dotColor), s.NoShrink(true))
 								fg := s.Palette.TextMuted
 								weight := 500
 								if selected {
@@ -191,7 +191,7 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 
 							closeBtn := ui.ButtonBase().KeepFocus().Label("close terminal "+entry.Address).
 								Tooltip(i18n.T("Close terminal", "关闭终端")).Style(
-								s.Width(20), s.Height(20), s.Radius(10), s.NoShrink(true),
+								s.Width(20), s.Height(20), s.Radius(jui.RadiusMD), s.NoShrink(true),
 								s.Align(s.Center), s.Justify(s.Center),
 								s.Hover(s.Background(s.Palette.SurfacePressed)),
 							)
@@ -212,7 +212,7 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 				disabled := state.creating || len(state.items) >= maxChatTerminals
 				b := ui.ButtonBase().KeepFocus().Label("new chat terminal").
 					Tooltip(i18n.T("New terminal", "新建终端")).Disabled(disabled).Style(
-					s.Width(32), s.Height(32), s.Radius(16), s.NoShrink(true),
+					s.Width(32), s.Height(32), s.Radius(jui.RadiusLG), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center),
 					s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 					s.Hover(s.Background(s.Palette.SurfacePressed)),
@@ -259,15 +259,15 @@ func (a *App) mobileTerminalAccessoryBar() {
 		mobileHairline(0)
 		ui.Row().Label("terminal accessory bar").Style(
 			s.Width(s.Fill), s.Height(42), s.NoShrink(true),
-			s.Padding(0, 10, 0, 8), s.Gap(8), s.Align(s.Center),
+			s.Padding(0, jui.Space12, 0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center),
 		).Children(func() {
 			ui.ScrollView().Style(
 				s.Grow(1), s.MinWidth(0), s.Height(40),
 				s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
-				s.Padding(5, 2), s.Gap(12), s.Align(s.Center),
+				s.Padding(jui.Space4, jui.SpaceTight), s.Gap(jui.Space12), s.Align(s.Center),
 			).Children(func() {
 				for _, group := range clusters {
-					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 						for _, item := range group {
 							entry := item
 							mobileKeyChip(entry.label, "term key "+entry.key, true, func() {
@@ -278,7 +278,7 @@ func (a *App) mobileTerminalAccessoryBar() {
 				}
 			})
 			kbBtn := ui.ButtonBase().Label("term key focus").Tooltip(i18n.T("Keyboard", "键盘")).Style(
-				s.Height(30), s.Padding(0, 12), s.Radius(15), s.NoShrink(true),
+				s.Height(30), s.Padding(0, jui.Space12), s.Radius(jui.RadiusLG), s.NoShrink(true),
 				s.Background(s.Palette.Text),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Opacity(0.88)),
@@ -308,15 +308,15 @@ func mobileHairline(insetLeft float32) {
 // optional quiet heading above. Inside a column with 4px horizontal padding,
 // its 12px inner padding keeps text aligned on the screen's 16px left edge.
 func mobileSectionGroup(title string, build func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 		if title != "" {
 			ui.Text(title).Style(
-				s.Padding(0, 12),
+				s.Padding(0, jui.Space12),
 				s.FontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted),
 			)
 		}
 		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(12), s.Radius(12), s.Gap(10),
+			s.Width(s.Fill), s.Padding(jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.Space12),
 			s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 		).Children(build)
 	})
@@ -330,7 +330,7 @@ func mobileSegmentedTrack(labelPrefix string, choices []mobileChoice, current fu
 
 func mobileSegmentedTrackStyled(labelPrefix string, choices []mobileChoice, current func() string, pick func(string), grow bool) {
 	trackStyle := s.Of(
-		s.Radius(10), s.Padding(3), s.Gap(2), s.Align(s.Center),
+		s.Radius(jui.RadiusMD), s.Padding(jui.Space4), s.Gap(jui.SpaceTight), s.Align(s.Center),
 		s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 	)
 	if grow {
@@ -342,7 +342,7 @@ func mobileSegmentedTrackStyled(labelPrefix string, choices []mobileChoice, curr
 		for _, ch := range choices {
 			entry := ch
 			btnStyle := s.Of(
-				s.Height(30), s.Padding(0, 10), s.Radius(7),
+				s.Height(30), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(func() s.Color {
 					if current() == entry.value {
@@ -386,7 +386,7 @@ func mobileChoiceChip(text, label string, selected bool, fn func()) {
 		fg = s.Palette.Background
 	}
 	b := ui.ButtonBase().KeepFocus().Label(label).Style(
-		s.Height(28), s.Padding(0, 10), s.Radius(14), s.NoShrink(true),
+		s.Height(28), s.Padding(0, jui.Space12), s.Radius(jui.RadiusLG), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Background(func() s.Color {
 			if selected {
@@ -405,7 +405,7 @@ func mobileChoiceChip(text, label string, selected bool, fn func()) {
 
 func mobileKeyChip(text, label string, mono bool, fn func()) {
 	b := ui.ButtonBase().Label(label).Style(
-		s.Height(30), s.Padding(0, 10), s.Radius(7),
+		s.Height(30), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 		s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 		s.Hover(s.Background(s.Palette.SurfacePressed)),
 		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
@@ -471,7 +471,7 @@ func (a *App) mobileNewChatButtonWith(label string, size, radius float32, primar
 
 func (a *App) mobileIconButton(icon *ui.SVG, label, tip string, active func() bool, fn func()) ui.Element {
 	b := ui.ButtonBase().Label(label).Tooltip(tip).Style(
-		s.Width(34), s.Height(34), s.Radius(8),
+		s.Width(34), s.Height(34), s.Radius(jui.RadiusSM),
 		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 		s.Background(func() s.Color {
 			if active != nil && active() {
@@ -498,7 +498,7 @@ func (a *App) mobilePillButtonDyn(text func() string, label string, primary bool
 		fg = s.Palette.Background
 	}
 	b := ui.ButtonBase().Label(label).Style(
-		s.Height(36), s.Padding(0, 14), s.Radius(9),
+		s.Height(36), s.Padding(0, jui.Space16), s.Radius(jui.RadiusSM),
 		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 		s.Background(func() s.Color {
 			if primary {

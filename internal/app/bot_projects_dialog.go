@@ -145,7 +145,7 @@ func (a *App) botProjectsListBody(d *botProjectsDialogState) {
 	}
 	dialogHeader(jui.IconBot, i18n.T("Bot projects", "Bot 的项目"), "",
 		"cancel bot projects", func() { a.closeBotProjects() })
-	ui.Column().Label("manage bot projects").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	ui.Column().Label("manage bot projects").Style(s.Width(s.Fill), s.Gap(jui.Space12)).Children(func() {
 		ui.Text(i18n.Tf(
 			"Assign local projects to %s. Each project keeps its own chats, files and memory.",
 			"把本地项目交给 %s 负责。每个项目保留自己的对话、文件和记忆。", botEntryName(bot, nil))).
@@ -153,11 +153,11 @@ func (a *App) botProjectsListBody(d *botProjectsDialogState) {
 		choices := a.botProjectChoices(d.homeID)
 		if len(choices) == 0 {
 			ui.Text(i18n.T("No local projects to assign.", "没有可分配的本地项目。")).
-				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(6, 0))
+				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space8, 0))
 			return
 		}
 		ui.ScrollView().Label("bot project list").Style(s.Width(s.Fill), s.MaxHeight(330), s.MinHeight(0)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 				for _, project := range choices {
 					a.botProjectRow(d, project)
 				}
@@ -192,10 +192,10 @@ func (a *App) botProjectRow(d *botProjectsDialogState, project Project) {
 		ownerText = i18n.T("Current owner: "+ownerName, "当前负责人："+ownerName)
 	}
 	ui.Column().Label("bot project "+project.ID).
-		Style(s.Width(s.Fill), s.Gap(4), s.Padding(8, 9), s.Radius(8),
+		Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM),
 			s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
 		Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconFolder).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 				ui.Text(project.Name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500),
 					s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
@@ -203,7 +203,7 @@ func (a *App) botProjectRow(d *botProjectsDialogState, project Project) {
 				actionButton(actionNeutral, actionText, "change bot owner "+project.ID, actionTip,
 					false, func() { a.requestBotOwnerChange(d, project) })
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Text(project.Path).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)),
 					s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				ui.Spacer()
@@ -242,7 +242,7 @@ func (a *App) botOwnerConfirmBody(d *botProjectsDialogState) {
 		d.confirm = nil
 		a.publishUI()
 	})
-	ui.Column().Label("confirm bot owner").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+	ui.Column().Label("confirm bot owner").Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 		ui.Text(detail).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(500), s.TextColor(s.Palette.Text))
 	})
 	ui.Show(func() bool { return d.err != "" }, func() {

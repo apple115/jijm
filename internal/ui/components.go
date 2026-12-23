@@ -80,8 +80,8 @@ func HoverIcon(ic *ui.SVG, size float32, hovered *ui.Signal[bool]) ui.Element {
 func IconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	hovered := ui.NewSignal(false)
 	b := ui.ButtonBase().Style(
-		s.Padding(5),
-		s.Radius(6),
+		s.Padding(Space4),
+		s.Radius(RadiusSM),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfaceHover), s.Scale(0.94)),
 		s.Disabled(s.Opacity(0.35)),
@@ -128,9 +128,9 @@ func ManagementDialog(open *ui.Signal[bool], label string, body func(width, heig
 				DialogPanelIn,
 				s.Width(width),
 				s.MaxHeight(height),
-				s.Padding(20),
-				s.Gap(12),
-				s.Radius(12),
+				s.Padding(Space20),
+				s.Gap(Space12),
+				s.Radius(RadiusMD),
 				s.Background(RaisedSurface(t)),
 				s.BorderWidth(0.5),
 				s.BorderColor(s.Palette.Border),

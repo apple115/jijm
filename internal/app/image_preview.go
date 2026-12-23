@@ -243,7 +243,7 @@ func (a *App) imagePreviewView() {
 		})
 		ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Right(8)).Children(func() {
 			b := ui.ButtonBase().Label("close image preview").Tooltip("关闭图片 (Esc)").Style(
-				s.Padding(5), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)),
+				s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover)),
 			)
 			b.Children(func() {
 				ui.Icon(jui.IconEsc).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), jui.PreviewButtonMotion())
@@ -261,7 +261,7 @@ func (a *App) previewableImage(src ui.ImageSource, label string, draw func()) ui
 		return ui.Element{}
 	}
 
-	box := ui.Box().Style(s.Padding(2), s.Radius(6), s.AlignSelf(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	box := ui.Box().Style(s.Padding(jui.SpaceTight), s.Radius(jui.RadiusSM), s.AlignSelf(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	box.Children(draw)
 	var pressX, pressY float32
 	box.OnPointer(func(ev ui.PointerEvent) {

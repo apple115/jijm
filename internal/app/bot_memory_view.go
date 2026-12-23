@@ -786,7 +786,7 @@ func (a *App) botMemoryPage() {
 	loaded := sel(a, func() bool { return s.memoryLoaded })
 	ui.Column().Label("bot memory page").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
 		ui.Show(func() bool { return errText.Get() != "" }, func() {
-			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(0, 24)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(jui.Space8), style.Padding(0, jui.Space24)).Children(func() {
 				ui.Icon(jui.IconAlert).Style(style.FontSize(20), style.TextColor(style.Palette.Danger))
 				ui.Text(errText).Label("memory error").
 					Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.Width(style.Fill)).Tooltip(errText)
@@ -820,7 +820,7 @@ func (a *App) botMemoryPage() {
 									}
 								}
 								tr := a.listExitTransition("memory-list:"+filter.Get(), keys, jui.ListRowExitTransition)
-								ui.Column().Key("memory-list:"+filter.Get()).Style(style.Width(style.Fill), style.Padding(10, 8), style.Gap(8)).Children(func() {
+								ui.Column().Key("memory-list:"+filter.Get()).Style(style.Width(style.Fill), style.Padding(jui.Space12, jui.Space8), style.Gap(jui.Space8)).Children(func() {
 									for _, group := range rows {
 										a.botMemoryGroupView(group, tr, selKey)
 									}
@@ -831,12 +831,12 @@ func (a *App) botMemoryPage() {
 					jui.Hairline(style.Palette.Border, true)
 					editing := sel(a, func() bool { return a.botSurface.memoryEditing })
 					ui.Show(editing, func() {
-						ui.Column().Label("memory edit pane").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Padding(18, 24)).Children(func() {
+						ui.Column().Label("memory edit pane").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Padding(jui.Space20, jui.Space24)).Children(func() {
 							a.botMemoryEditForm()
 						})
 					}, func() {
 						ui.ScrollView().Label("memory detail scroll").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-							ui.Column().Style(style.Width(style.Fill), style.Padding(18, 24), style.Gap(8)).Children(func() {
+							ui.Column().Style(style.Width(style.Fill), style.Padding(jui.Space20, jui.Space24), style.Gap(jui.Space8)).Children(func() {
 								ui.Dynamic(func() {
 									selected.Get()
 									groups.Get()
@@ -888,11 +888,11 @@ func (a *App) botMemoryEditForm() {
 		if st.id != "" {
 			title = "编辑记忆"
 		}
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(12)).Label("memory edit form").Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(jui.Space12)).Label("memory edit form").Children(func() {
 			ui.Text(title).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(600), style.TextColor(style.Palette.Text))
 			ui.Show(st.id == "", func() {
 				botMemoryFormRow("范围", func() {
-					ui.Row().Style(style.Padding(2), style.Radius(7), style.Background(style.Palette.SurfaceHover), style.Gap(2), style.NoShrink(true)).
+					ui.Row().Style(style.Padding(jui.SpaceTight), style.Radius(jui.RadiusSM), style.Background(style.Palette.SurfaceHover), style.Gap(jui.SpaceTight), style.NoShrink(true)).
 						Children(func() {
 							for _, opt := range []struct {
 								scope memory.Scope
@@ -905,10 +905,10 @@ func (a *App) botMemoryEditForm() {
 								active := st.scope == opt.scope || (opt.scope == memory.ScopeProject && (st.scope == "" || st.scope == memory.ScopeBot))
 								var b ui.Element
 								if active {
-									b = ui.ButtonBase().Style(style.Padding(3, 10), style.Height(26), style.Radius(5), style.Background(jui.RaisedSurface(t)), style.TextColor(style.Palette.Text)).
+									b = ui.ButtonBase().Style(style.Padding(jui.Space4, jui.Space12), style.Height(26), style.Radius(jui.RadiusXS), style.Background(jui.RaisedSurface(t)), style.TextColor(style.Palette.Text)).
 										Label("memory edit scope " + string(opt.scope))
 								} else {
-									b = ui.ButtonBase().Style(style.Padding(3, 10), style.Height(26), style.Radius(5), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))).
+									b = ui.ButtonBase().Style(style.Padding(jui.Space4, jui.Space12), style.Height(26), style.Radius(jui.RadiusXS), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))).
 										Label("memory edit scope " + string(opt.scope))
 								}
 								b.Children(func() {
@@ -923,17 +923,17 @@ func (a *App) botMemoryEditForm() {
 				})
 			})
 			botMemoryFormRow("类型", func() {
-				ui.Row().Style(style.Padding(2), style.Radius(7), style.Background(style.Palette.SurfaceHover), style.Gap(2), style.NoShrink(true)).
+				ui.Row().Style(style.Padding(jui.SpaceTight), style.Radius(jui.RadiusSM), style.Background(style.Palette.SurfaceHover), style.Gap(jui.SpaceTight), style.NoShrink(true)).
 					Children(func() {
 						for _, label := range botMemoryEditKinds {
 							label := label
 							active := st.kind == label
 							var b ui.Element
 							if active {
-								b = ui.ButtonBase().Style(style.Padding(3, 10), style.Height(26), style.Radius(5), style.Background(jui.RaisedSurface(t)), style.TextColor(style.Palette.Text)).
+								b = ui.ButtonBase().Style(style.Padding(jui.Space4, jui.Space12), style.Height(26), style.Radius(jui.RadiusXS), style.Background(jui.RaisedSurface(t)), style.TextColor(style.Palette.Text)).
 									Label("memory edit kind " + label)
 							} else {
-								b = ui.ButtonBase().Style(style.Padding(3, 10), style.Height(26), style.Radius(5), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))).
+								b = ui.ButtonBase().Style(style.Padding(jui.Space4, jui.Space12), style.Height(26), style.Radius(jui.RadiusXS), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))).
 									Label("memory edit kind " + label)
 							}
 							b.Children(func() {
@@ -956,7 +956,7 @@ func (a *App) botMemoryEditForm() {
 					Style(style.FontSize(textSize(textBody, 0)), style.Grow(1), style.MinWidth(0), style.Height(168), style.MinHeight(0))
 			})
 			ui.Text("标题会作为列表里的第一行；保存后立即写入 memory/。").
-				Style(style.FontSize(textSize(textInterface, -2)), style.TextColor(style.Palette.TextMuted), style.Padding(0, 0, 0, 56))
+				Style(style.FontSize(textSize(textInterface, -2)), style.TextColor(style.Palette.TextMuted), style.Padding(0, 0, 0, jui.Space64))
 			if e, ok := a.botMemoryEntryByID(st.id); ok && st.id != "" {
 				botMemoryMetaLine("来源 " + e.Source)
 				botMemoryMetaLine("置信 · " + botMemoryConfidenceLabel(e.Confidence))
@@ -966,7 +966,7 @@ func (a *App) botMemoryEditForm() {
 					Danger), style.Width(style.Fill))
 			})
 			ui.Spacer()
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 				ui.Show(st.id != "", func() {
 					actionButton(actionDanger, "删除", "memory delete", "", false, a.botMemoryRequestDelete)
 				})
@@ -983,8 +983,8 @@ func (a *App) botMemoryEditForm() {
 }
 
 func botMemoryFormRow(label string, field func()) {
-	ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start)).Children(func() {
-		ui.Text(label).Style(style.Width(44), style.NoShrink(true), style.Padding(8, 0, 0, 0), style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.
+	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Start)).Children(func() {
+		ui.Text(label).Style(style.Width(44), style.NoShrink(true), style.Padding(jui.Space8, 0, 0, 0), style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.
 			TextMuted), style.SingleLine(true))
 		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(field)
 	})
@@ -1007,10 +1007,10 @@ func (a *App) botMemoryDeleteDialog() {
 			jui.DialogPanelIn,
 			style.Width(func() float32 { return min(float32(420), size.Get().Width-32) }),
 			style.MaxHeight(func() float32 { return min(float32(360), size.Get().Height-32) }),
-			style.Padding(18), style.Gap(10), style.Radius(12), style.Background(jui.RaisedSurface(t)),
+			style.Padding(jui.Space20), style.Gap(jui.Space12), style.Radius(jui.RadiusMD), style.Background(jui.RaisedSurface(t)),
 			style.BorderWidth(0.5), style.BorderColor(style.Palette.Border)).Label("memory delete dialog")
 		panel.Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 				ui.Icon(jui.IconAlert).Style(style.FontSize(14), style.TextColor(style.Palette.Warning))
 				ui.Text("删除这条记忆？").Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(600), style.TextColor(style.Palette.
 					Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
@@ -1038,7 +1038,7 @@ func (a *App) botMemoryDeleteDialog() {
 func (a *App) botMemoryTabControl() {
 	t := ui.Current().Theme()
 	active := sel(a, func() string { return a.botSurface.memoryTab })
-	ui.Row().Label("memory tabs").Style(style.Padding(2), style.Radius(7), style.Background(style.Palette.SurfaceHover), style.Gap(2), style.NoShrink(true)).Children(func() {
+	ui.Row().Label("memory tabs").Style(style.Padding(jui.SpaceTight), style.Radius(jui.RadiusSM), style.Background(style.Palette.SurfaceHover), style.Gap(jui.SpaceTight), style.NoShrink(true)).Children(func() {
 		ui.Dynamic(func() {
 			tab := active.Get()
 			for _, def := range []struct{ key, label string }{
@@ -1048,10 +1048,10 @@ func (a *App) botMemoryTabControl() {
 				def := def
 				var b ui.Element
 				if tab == def.key {
-					b = ui.ButtonBase().Style(style.Padding(3, 8), style.Radius(5), style.NoShrink(true), style.Background(jui.RaisedSurface(t)), style.TextColor(style.Palette.Text)).
+					b = ui.ButtonBase().Style(style.Padding(jui.Space4, jui.Space8), style.Radius(jui.RadiusXS), style.NoShrink(true), style.Background(jui.RaisedSurface(t)), style.TextColor(style.Palette.Text)).
 						Label("memory tab " + def.key)
 				} else {
-					b = ui.ButtonBase().Style(style.Padding(3, 8), style.Radius(5), style.NoShrink(true), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))).
+					b = ui.ButtonBase().Style(style.Padding(jui.Space4, jui.Space8), style.Radius(jui.RadiusXS), style.NoShrink(true), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))).
 						Label("memory tab " + def.key)
 				}
 				b.Children(func() {
@@ -1069,8 +1069,8 @@ func (a *App) botMemoryTabControl() {
 // botMemoryFilterRow is the page's single-select chip row and its new action.
 func (a *App) botMemoryFilterRow() {
 	active := sel(a, func() string { return a.botSurface.memoryFilter })
-	ui.Row().Label("memory filters").Style(style.Width(style.Fill), style.Height(botMemoryFilterHeight), style.Padding(0, 14), style.NoShrink(true), style.Align(style.Center)).Children(func() {
-		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+	ui.Row().Label("memory filters").Style(style.Width(style.Fill), style.Height(botMemoryFilterHeight), style.Padding(0, jui.Space16), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Gap(jui.Space4), style.Align(style.Center)).Children(func() {
 			ui.Dynamic(func() {
 				filter := active.Get()
 				for _, def := range botMemoryFilterDefs {
@@ -1087,10 +1087,10 @@ func (a *App) botMemoryFilterChip(activeFilter, key, label string) {
 	active := activeFilter == key
 	var b ui.Element
 	if active {
-		b = ui.ButtonBase().Style(style.Padding(3, 6), style.Radius(5), style.Background(style.Palette.SurfacePressed), style.TextColor(style.Palette.Text)).
+		b = ui.ButtonBase().Style(style.Padding(jui.Space4, jui.Space8), style.Radius(jui.RadiusXS), style.Background(style.Palette.SurfacePressed), style.TextColor(style.Palette.Text)).
 			Label("memory filter " + key).Tooltip(label)
 	} else {
-		b = ui.ButtonBase().Style(style.Padding(3, 6), style.Radius(5), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))).
+		b = ui.ButtonBase().Style(style.Padding(jui.Space4, jui.Space8), style.Radius(jui.RadiusXS), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))).
 			Label("memory filter " + key).Tooltip(label)
 	}
 	b.Children(func() {
@@ -1105,7 +1105,7 @@ func (a *App) botMemoryFilterChip(activeFilter, key, label string) {
 // botMemoryGroupView is one heading with its count, then its rows.
 func (a *App) botMemoryGroupView(group botMemoryGroup, tr style.Attr, selected string) {
 	ui.Row().Key("memory-group:"+group.title).Style(tr).
-		Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Padding(8, 8, 4, 8)).
+		Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center), style.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8)).
 		Label("memory group " + group.title + " " + strconv.Itoa(len(group.rows))).Children(func() {
 		ui.Text(group.title).Style(style.FontSize(textSize(textInterface, -1.5)), style.FontWeight(400), style.TextColor(style.Palette.
 			TextMuted), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
@@ -1130,10 +1130,10 @@ func (a *App) botMemoryRowView(row botMemoryRow, tr style.Attr, selected string)
 		bg = style.Palette.SurfaceHover
 	}
 	b := ui.ButtonBase().Key("memory-row:"+row.key).Style(tr).
-		Style(style.Width(style.Fill), style.Padding(4, 8), style.Radius(5), style.Background(bg), style.Hover(style.Background(style.Palette.SurfaceHover))).Label("memory row " + row.key).
+		Style(style.Width(style.Fill), style.Padding(jui.Space4, jui.Space8), style.Radius(jui.RadiusXS), style.Background(bg), style.Hover(style.Background(style.Palette.SurfaceHover))).Label("memory row " + row.key).
 		Tooltip(tip).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(jui.SpaceTight)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 				ui.Text(row.title).Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).Tooltip(row.title)
 				ui.Text(row.tag).Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.NoShrink(true))
 			})
@@ -1182,7 +1182,7 @@ func (a *App) botMemorySelectedRow() (botMemoryRow, bool) {
 
 // botMemoryDetailHeader is the detail's title and its type tag.
 func botMemoryDetailHeader(title, tag string) {
-	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 		ui.Text(title).Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(600), style.TextColor(style.Palette.
 			Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).Tooltip(title)
 		botMemoryTag(tag)
@@ -1191,7 +1191,7 @@ func botMemoryDetailHeader(title, tag string) {
 
 // botMemoryTag is the small bordered kind tag.
 func botMemoryTag(tag string) {
-	ui.Row().Style(style.Padding(1, 6), style.Radius(4), style.BorderWidth(0.5), style.BorderColor(style.Palette.Border), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+	ui.Row().Style(style.Padding(jui.SpaceTight, jui.Space8), style.Radius(jui.RadiusXS), style.BorderWidth(0.5), style.BorderColor(style.Palette.Border), style.NoShrink(true), style.Align(style.Center)).Children(func() {
 		ui.Text(tag).Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 	})
 }
@@ -1204,7 +1204,7 @@ func botMemoryMetaLine(text string) {
 func botMemoryMetaRow(label, value string) {
 	c := ui.Current()
 	t := c.Theme()
-	ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Start)).Children(func() {
 		ui.Text(label).Style(style.Width(56), style.NoShrink(true), style.FontSize(textSize(textInterface, -1)), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
 		ui.Text(value).Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).Tooltip(value)
 	})
@@ -1216,7 +1216,7 @@ func botMemorySourceLine(source string) {
 		return
 	}
 
-	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Start)).Children(func() {
 		ui.Text("来源").Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		ui.Text(source).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.
 			TextMuted), style.Width(style.Fill), style.MinWidth(0)).Tooltip(source)
@@ -1228,8 +1228,8 @@ func botMemorySourceLine(source string) {
 func (a *App) botMemoryEntryDetail(row botMemoryRow) {
 	e := row.entry
 
-	ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Label("memory detail " + row.key).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space12)).Label("memory detail " + row.key).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 			ui.Text(botMemoryEntryTitle(e)).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(600), style.TextColor(style.Palette.
 				Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0)).Tooltip(botMemoryEntryTitle(e))
 			if a.botMemoryEntryEditable(e) {
@@ -1241,7 +1241,7 @@ func (a *App) botMemoryEntryDetail(row botMemoryRow) {
 			ui.Text(botMemoryEntryRest(e.Body)).Style(style.FontSize(textSize(textBody, 0)), style.TextColor(style.Palette.
 				Text), style.Width(style.Fill), style.MaxWidth(680))
 		})
-		ui.Column().Style(style.Width(style.Fill), style.Gap(7), style.Padding(12, 0, 0, 0), style.BorderColor(style.Palette.
+		ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Padding(jui.Space12, 0, 0, 0), style.BorderColor(style.Palette.
 			Border), style.BorderWidth(0.5, 0, 0, 0)).Children(func() {
 			botMemoryMetaRow("来源", e.Source)
 			botMemoryMetaRow("置信", botMemoryConfidenceLabel(e.Confidence))
@@ -1259,9 +1259,9 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 	t := c.Theme()
 	done, total := goalPlanCounts(goal.Plan)
 	open := len(goal.OpenSteps())
-	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Label("memory detail " + row.key).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Label("memory detail " + row.key).Children(func() {
 		botMemoryDetailHeader(goal.Title, "目标")
-		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
 			ui.Text("状态 "+goalStatusLabel(goal.Status)).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(goalStatusColor(t, goal.Status)), style.SingleLine(true), style.NoShrink(true))
 			ui.Show(total > 0, func() {
 				ui.Textf("计划 %d/%d", done, total).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.
@@ -1274,12 +1274,12 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 			ui.Text("计划").Style(style.FontSize(textSize(textInterface, 0)), style.FontWeight(600), style.TextColor(style.Palette.
 				TextMuted), style.SingleLine(true))
 			for _, step := range goal.Plan {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 					if step.Done {
 						ui.Icon(jui.IconCheck).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted)).
 							Label("memory goal step done " + goal.ID)
 					} else {
-						ui.Box().Style(style.Width(11), style.Height(11), style.NoShrink(true), style.Radius(2), style.BorderWidth(0.5), style.BorderColor(style.Palette.
+						ui.Box().Style(style.Width(11), style.Height(11), style.NoShrink(true), style.Radius(jui.RadiusXS), style.BorderWidth(0.5), style.BorderColor(style.Palette.
 							Border)).
 							Label("memory goal step open " + goal.ID)
 					}
@@ -1295,7 +1295,7 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 			ui.Text("进度").Style(style.FontSize(textSize(textInterface, 0)), style.FontWeight(600), style.TextColor(style.Palette.
 				TextMuted), style.SingleLine(true))
 			for _, progress := range goal.Progress {
-				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Start)).Children(func() {
 					at := botMemoryTime(progress.At)
 					ui.Show(at != "未知", func() {
 						ui.Text(at).Style(style.Font("monospace"), style.FontSize(textSize(textCode, -2)), style.TextColor(style.Palette.
@@ -1316,7 +1316,7 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 // botMemoryPendingDetail is one extraction candidate waiting for approval.
 func (a *App) botMemoryPendingDetail(row botMemoryRow) {
 	candidate := row.pending
-	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Label("memory detail " + row.key).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Label("memory detail " + row.key).Children(func() {
 		botMemoryDetailHeader(botMemoryOneLine(candidate.Body, 80), "待确认")
 		ui.Text(candidate.Body).Style(style.FontSize(textSize(textBody, 0)), style.TextColor(style.Palette.
 			Text), style.Width(style.Fill))
@@ -1330,7 +1330,7 @@ func (a *App) botMemoryPendingDetail(row botMemoryRow) {
 func (a *App) botMemoryTombstoneDetail(row botMemoryRow) {
 	tomb := row.tomb
 
-	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Label("memory detail " + row.key).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Label("memory detail " + row.key).Children(func() {
 		botMemoryDetailHeader(tomb.ID, "已删除")
 		reason := strings.TrimSpace(tomb.Reason)
 		if reason == "" {
@@ -1347,7 +1347,7 @@ func (a *App) botMemoryTombstoneDetail(row botMemoryRow) {
 func (a *App) botMemoryEmpty() {
 	title, detail := botMemoryEmptyCopy(a.botSurface.memoryFilter)
 
-	ui.Column().Style(style.Width(style.Fill), style.Padding(0, 24), style.Gap(8), style.Align(style.Center), style.Justify(style.Center)).
+	ui.Column().Style(style.Width(style.Fill), style.Padding(0, jui.Space24), style.Gap(jui.Space8), style.Align(style.Center), style.Justify(style.Center)).
 		Label("memory empty " + a.botSurface.memoryFilter).Children(func() {
 		ui.Icon(jui.IconMemory).Style(style.FontSize(24), style.TextColor(style.Palette.TextMuted))
 		ui.Text(title).Style(style.FontSize(textSize(textInterface, 1)), style.TextColor(style.Palette.Text))

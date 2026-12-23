@@ -116,9 +116,9 @@ func (a *App) assistantLinkRows(item ChatItem) {
 		return
 	}
 
-	ui.Row().Style(s.Width(s.Fill), s.MaxWidth(jui.ChatContentWidth), s.Wrap(true), s.Gap(6), s.Align(s.Center)).Label("chat links").Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.MaxWidth(jui.ChatContentWidth), s.Wrap(true), s.Gap(jui.Space8), s.Align(s.Center)).Label("chat links").Children(func() {
 		ui.For(refs, func(ref chatLinkRef) string { return ref.url }, func(ref chatLinkRef) {
-			chip := ui.ButtonBase().Style(s.Height(20), s.Padding(0, 7), s.Radius(4), s.Gap(5), s.Background(s.Palette.
+			chip := ui.ButtonBase().Style(s.Height(20), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Gap(jui.Space4), s.Background(s.Palette.
 				SurfaceHover), s.MaxWidth(240)).
 				Label("chat link " + ref.url).Tooltip(ref.url)
 			chip.Children(func() {

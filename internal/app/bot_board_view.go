@@ -236,8 +236,8 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 	}, func() {
 		botID := botChatScopeID(chat)
 		a.botHeaderAvatar(projectID, botID)
-		ui.Column().Style(s.Gap(1), s.MinWidth(0), s.Shrink(1)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Column().Style(s.Gap(jui.SpaceTight), s.MinWidth(0), s.Shrink(1)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string { return state.Get().name }).Label(func() string { return "bot header name " + state.Get().name }).
 					Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true)).Tooltip(func() string { return state.Get().name })
 				ui.Text(func() string { return botStatusEnglish(state.Get().status) }).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(func() s.Color { return state.Get().statusColor }), s.SingleLine(true))
@@ -248,7 +248,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 			})
 		})
 		ui.Spacer()
-		projectsBtn := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, 9), s.Gap(5), s.Background(s.Palette.
+		projectsBtn := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Background(s.Palette.
 			SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("bot projects header").Tooltip(i18n.T("Manage projects", "管理项目")).
 			Children(func() {
 				ui.Icon(iconFolder).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -262,7 +262,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 		projectsBtn.OnClick(func() {
 			a.openBotProjects(projectID, botID)
 		})
-		mem := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, 9), s.Gap(5), s.Background(s.Palette.
+		mem := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Background(s.Palette.
 			SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("open memory").Tooltip("View project memory").
 			Children(func() {
 				ui.Icon(iconMemory).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -286,7 +286,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 // botMemoryHeaderContent is the Memory page's header row: the way back to the
 // conversation, the page's name, its project and the same host chip.
 func (a *App) botMemoryHeaderContent(chat *chatState, projectName string) {
-	back := ui.ButtonBase().Style(s.Padding(3, 8), s.Radius(6), s.Gap(5), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+	back := ui.ButtonBase().Style(s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space4), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("memory back").Tooltip("Back to conversation").Children(func() {
 		ui.Icon(iconArrowLeft).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Back").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))

@@ -30,7 +30,7 @@ func runActionButton(ic *ui.SVG, label, tip, reason string, disabled bool, fn fu
 	}
 	var row ui.Element
 	row = ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Tooltip(shown).Children(func() {
-		b := ui.ButtonBase().Style(s.Padding(5), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Disabled(s.Opacity(0.35))).Label(label).Disabled(disabled).Children(func() {
+		b := ui.ButtonBase().Style(s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Disabled(s.Opacity(0.35))).Label(label).Disabled(disabled).Children(func() {
 			ui.Icon(ic).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 		})
 		b.OnClick(func() {
@@ -101,7 +101,7 @@ func (a *App) runActionRow(r Run) {
 			a.publishUI()
 		}
 
-		ui.Row().Style(s.Gap(4), s.Padding(2, 0, 0, 0)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space4), s.Padding(jui.SpaceTight, 0, 0, 0)).Children(func() {
 			runActionButton(jui.IconRefresh, "refresh worker screen", "读取屏幕", reason, !ops, refreshScreen)
 			// The same glyph opens and puts the composer away, so a second click
 			// never throws away what is being typed.
@@ -125,7 +125,7 @@ func (a *App) runActionRow(r Run) {
 					a.publishUI()
 				})
 
-			more := ui.ButtonBase().Style(s.Padding(5), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+			more := ui.ButtonBase().Style(s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("more worker actions").Tooltip("更多操作")
 			more.Children(func() {
 				ui.Text("…").Style(s.FontSize(textSize(textInterface, 2)), s.TextColor(s.Palette.TextMuted))

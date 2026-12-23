@@ -183,7 +183,7 @@ func (a *App) settingsRail(base *ui.Theme) {
 	ui.Themed(workbenchRailAppearance(base)).Label("settings rail").
 		Style(style.Width(workbenchRailWidth), style.NoShrink(true), style.Height(style.Fill)).
 		Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10, 10, 12, 10)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(jui.Space12, jui.Space12, jui.Space12, jui.Space12)).Children(func() {
 				a.settingsRailBody()
 			})
 		})
@@ -196,7 +196,7 @@ func (a *App) settingsRailBody() {
 	activeSection := sel(a, func() settingsSection { return a.settingsForm.section })
 	activeAbout := sel(a, func() bool { return a.settingsForm.section == settingsSectionAbout })
 	activeLang := sel(a, func() string { return string(i18n.Current()) })
-	back := ui.ButtonBase().Label("close settings").Style(style.Width(style.Fill), style.Height(30), style.Radius(6), style.Padding(0, 8), style.Gap(8), style.Align(style.Center), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t)))).Tooltip(func() string {
+	back := ui.ButtonBase().Label("close settings").Style(style.Width(style.Fill), style.Height(30), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t)))).Tooltip(func() string {
 		_ = activeLang.Get()
 		return i18n.T("Back to app (Esc)", "返回应用 (Esc)")
 	})
@@ -212,8 +212,8 @@ func (a *App) settingsRailBody() {
 		a.publishUI()
 	})
 
-	ui.ScrollView().Label("settings nav").Style(style.Grow(1), style.MinHeight(0), style.Padding(12, 0, 0, 0)).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+	ui.ScrollView().Label("settings nav").Style(style.Grow(1), style.MinHeight(0), style.Padding(jui.Space12, 0, 0, 0)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(jui.SpaceTight)).Children(func() {
 			ui.Dynamic(func() {
 				_ = activeLang.Get()
 				section := activeSection.Get()
@@ -238,7 +238,7 @@ func (a *App) settingsRailBody() {
 		ui.Dynamic(func() {
 			_ = activeLang.Get()
 			active := activeAbout.Get()
-			b := ui.ButtonBase().Label("settings nav about").Style(style.Width(style.Fill), style.Height(30), style.NoShrink(true), style.Radius(6), style.Padding(0, 8), style.Gap(8), style.Align(style.Center))
+			b := ui.ButtonBase().Label("settings nav about").Style(style.Width(style.Fill), style.Height(30), style.NoShrink(true), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center))
 			if active {
 				b.Style(style.Background(settingsSurface(t)))
 			} else {
@@ -265,7 +265,7 @@ func (a *App) settingsRailBody() {
 func (a *App) settingsNavRow(section settingsSection, active bool) {
 	t := ui.Current().Theme()
 	b := ui.ButtonBase().Label("settings nav "+section.navLabel()).
-		Style(style.Width(style.Fill), style.Height(30), style.Radius(6), style.Padding(0, 8), style.Gap(8), style.Align(style.Center))
+		Style(style.Width(style.Fill), style.Height(30), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center))
 	if active {
 		b.Style(style.Background(settingsSurface(t)))
 	} else {
@@ -304,7 +304,7 @@ func (a *App) settingsFrame() {
 					horiz = 12
 				}
 				return style.Pad(24, horiz, 36, horiz)
-			}), style.Gap(20)).Children(func() {
+			}), style.Gap(jui.Space20)).Children(func() {
 				ui.Dynamic(func() {
 					_ = activeLang.Get()
 					t := ui.Current().Theme()
@@ -321,22 +321,22 @@ func (a *App) settingsFrame() {
 // separated by 0.5px hairline dividers.
 func settingsCard(build func()) {
 	t := ui.Current().Theme()
-	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(0), style.Padding(0), style.Radius(8), style.Background(jui.GroupSurface(t)), style.Overflow(style.Clip)).Children(build)
+	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(0), style.Padding(0), style.Radius(jui.RadiusSM), style.Background(jui.GroupSurface(t)), style.Overflow(style.Clip)).Children(build)
 }
 
 func (a *App) settingsSectionView(section settingsSection) {
-	ui.Column().Key("settings-section-"+section.navLabel()).Style(jui.PageInMotion(), style.Width(style.Fill), style.Gap(20)).Children(func() {
+	ui.Column().Key("settings-section-"+section.navLabel()).Style(jui.PageInMotion(), style.Width(style.Fill), style.Gap(jui.Space20)).Children(func() {
 		switch section {
 		case settingsSectionAppearance:
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Language & theme", "语言与外观"))
 				settingsCard(func() { a.settingsChoices() })
 			})
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Fonts", "字体"))
 				settingsCard(func() { a.settingsFonts() })
 			})
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Font size", "字号"))
 				settingsCard(func() { a.settingsTextSizes() })
 			})
@@ -345,25 +345,25 @@ func (a *App) settingsSectionView(section settingsSection) {
 		case settingsSectionProjects:
 			a.settingsProjects()
 		case settingsSectionPaths:
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Program paths", "程序位置"))
 				settingsCard(func() { a.settingsProgramPaths() })
 			})
 		case settingsSectionConnections:
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Mobile", "移动端"))
 				settingsCard(func() { a.settingsMobile() })
 			})
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Screen casting permissions", "投屏权限"))
 				settingsCard(func() { a.settingsCastingPermissions() })
 			})
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Remote hosts", "远端 host"))
 				settingsCard(func() { a.settingsRemoteHosts() })
 			})
 		case settingsSectionDeveloper:
-			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Developer mode", "开发者模式"))
 				settingsCard(func() { a.settingsDeveloper() })
 			})
@@ -382,9 +382,9 @@ func settingsGroupHeading(text string) {
 // separated by a hairline divider matching Linear's settings rows.
 func (a *App) settingsFormRow(id, label string, control func()) {
 	t := ui.Current().Theme()
-	ui.Row().Style(style.Width(style.Fill), style.Gap(16), style.Align(style.Center), style.MinHeight(44), style.Padding(10, 16), style.BorderWidth(0, 0, 0.5, 0), style.BorderColor(t.Border)).Group().Label(id).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space16), style.Align(style.Center), style.MinHeight(44), style.Padding(jui.Space12, jui.Space16), style.BorderWidth(0, 0, 0.5, 0), style.BorderColor(t.Border)).Group().Label(id).Children(func() {
 		ui.Text(label).Label(id+" label").Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(500), style.TextColor(settingsTextPrimary(t)), style.Width(func() float32 { return a.settingsFormLabelWidth() }), style.NoShrink(true), style.SingleLine(true))
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(control)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(jui.Space8)).Children(control)
 	})
 }
 
@@ -410,10 +410,10 @@ func (a *App) settingsAbout() {
 			Label(func() string { return "settings version " + versionText() })
 	})
 	a.settingsFormRow("settings update", i18n.T("Update", "更新"), func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
 			btn := actionButton(actionNeutral, i18n.T("Check for updates", "检查更新"), "check for updates",
 				i18n.Tf("Check for updates · current version %s", "检查更新 · 当前版本 %s", version.Peek()), st.checking || st.installing || st.installed, func() { a.checkUpdates(st) })
-			btn.Style(style.Height(28), style.Padding(0, 12), style.Radius(6), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t))))
+			btn.Style(style.Height(28), style.Padding(0, jui.Space12), style.Radius(jui.RadiusSM), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t))))
 			btn.Disabled(sel(a, func() bool { return st.checking || st.installing || st.installed }))
 			a.updateStatusRow(st, version.Peek())
 		})
@@ -427,12 +427,12 @@ func (a *App) settingsCastingPermissions() {
 	t := ui.Current().Theme()
 	row := func(id, title, detail, permission string) {
 		a.settingsFormRow(id, title, func() {
-			ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
 				ui.Text(detail).Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(settingsTextSecondary(t)), style.Grow(1), style.MinWidth(0))
 				btn := actionButton(actionNeutral, i18n.T("Open guide", "引导授权"), id+" guide", detail, false, func() {
 					a.openHostPermissionGuide(permission)
 				})
-				btn.Style(style.Height(28), style.Padding(0, 12), style.Radius(6), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t))))
+				btn.Style(style.Height(28), style.Padding(0, jui.Space12), style.Radius(jui.RadiusSM), style.Background(settingsSurface(t)), style.Hover(style.Background(settingsSurfaceHover(t))))
 			})
 		})
 	}

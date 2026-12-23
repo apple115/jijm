@@ -147,7 +147,7 @@ func (a *App) mobileScreenCastBody() {
 		var stageBox ui.Element
 		stageStyle := s.Of(s.Width(s.Fill), s.Background(s.Hex("#09090b")), s.Overflow(s.Clip))
 		if split {
-			stageStyle = s.Of(stageStyle, s.Grow(1), s.MinHeight(180), s.Radius(16))
+			stageStyle = s.Of(stageStyle, s.Grow(1), s.MinHeight(180), s.Radius(jui.RadiusLG))
 		} else {
 			stageStyle = s.Of(stageStyle, s.Grow(1), s.MinHeight(0))
 		}
@@ -358,7 +358,7 @@ func (a *App) mobileScreenCastBody() {
 						pic := st.camera.image(st.sourceAspect, sw, sh)
 						return float32(pic.Y + st.pointerY*pic.H - 5)
 					}),
-					s.Width(10), s.Height(10), s.Radius(5),
+					s.Width(10), s.Height(10), s.Radius(jui.RadiusXS),
 					s.Background(s.Hex("#ffffff")),
 					s.BorderWidth(1.5), s.BorderColor(s.Hex("#111110")),
 				)
@@ -368,7 +368,7 @@ func (a *App) mobileScreenCastBody() {
 			ui.Show(sel(a, func() bool { return phase.Get() != castPlaying }), func() {
 				ui.Column().Style(
 					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-					s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(24),
+					s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space12), s.Padding(jui.Space24),
 				).Children(func() {
 					ui.Text(func() string {
 						if errMsg.Get() != "" {
@@ -401,10 +401,10 @@ func (a *App) mobileScreenCastBody() {
 			}
 			ui.ScrollView().Style(
 				s.Width(s.Fill), s.Height(40), s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
-				s.Padding(5, 10), s.Gap(14), s.Align(s.Center),
+				s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space16), s.Align(s.Center),
 			).Children(func() {
 				for _, group := range clusters {
-					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 						for _, qk := range group {
 							entry := qk
 							mobileKeyChip(entry.label, "cast.key."+entry.key, true, func() {
@@ -414,9 +414,9 @@ func (a *App) mobileScreenCastBody() {
 					})
 				}
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.TextInput(keySig).Label("cast.textInput").Placeholder(i18n.T("Type text to send…", "输入要发送到 Mac 的文字…")).
-					Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, 12), s.Radius(18),
+					Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, jui.Space12), s.Radius(20),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						s.FontSize(13))
 				a.mobilePillButton(i18n.T("Send", "发送"), "cast.sendText", true, func() {
@@ -424,7 +424,7 @@ func (a *App) mobileScreenCastBody() {
 					st.keyInput = ""
 					a.castSendText(text)
 					a.publishUI()
-				}).Style(s.Height(36), s.Padding(0, 14), s.Radius(18))
+				}).Style(s.Height(36), s.Padding(0, jui.Space16), s.Radius(20))
 				a.mobileIconButton(jui.IconChevronDown, "cast.keyboardHide", i18n.T("Hide keyboard", "收起键盘"), nil, func() {
 					st.keyboardOpen = false
 					a.publishUI()
@@ -436,7 +436,7 @@ func (a *App) mobileScreenCastBody() {
 	// Shared toolbar chips/buttons for middle action strip (portrait) or top floating bar (landscape/iPad).
 	renderAppsButton := func() {
 		b := ui.ButtonBase().Label("cast.apps").Tooltip(i18n.T("Switch App", "切换 App")).Style(
-			s.Height(34), s.Padding(0, 11), s.Radius(17), s.Gap(5), s.Align(s.Center), s.NoShrink(true),
+			s.Height(34), s.Padding(0, jui.Space12), s.Radius(jui.RadiusLG), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true),
 			s.Background(func() s.Color { return jui.ControlSurface(c.Theme()) }),
 			s.Hover(s.Background(s.Palette.SurfacePressed)),
 		)
@@ -454,7 +454,7 @@ func (a *App) mobileScreenCastBody() {
 
 	renderCircleToggle := func(label, tip string, ic *ui.SVG, active bool, fn func()) {
 		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(
-			s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
+			s.Width(34), s.Height(34), s.Radius(jui.RadiusLG), s.NoShrink(true),
 			s.Align(s.Center), s.Justify(s.Center),
 			s.Background(func() s.Color {
 				if active {
@@ -477,7 +477,7 @@ func (a *App) mobileScreenCastBody() {
 
 	renderCloseButton := func() {
 		b := ui.ButtonBase().Label("cast.close").Tooltip(i18n.T("Close", "结束投屏")).Style(
-			s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
+			s.Width(34), s.Height(34), s.Radius(jui.RadiusLG), s.NoShrink(true),
 			s.Align(s.Center), s.Justify(s.Center),
 			s.Background(func() s.Color { return jui.ControlSurface(c.Theme()) }),
 			s.Hover(s.Background(s.Palette.SurfacePressed)),
@@ -549,7 +549,7 @@ func (a *App) mobileScreenCastBody() {
 		reserve := castPortraitBottomReserve(float64(sz.Height))
 		slab := ui.Box().Label("cast.trackpad").Style(
 			s.Width(s.Fill), s.Height(float32(reserve)), s.NoShrink(true),
-			s.Radius(22, 22, 0, 0), s.Overflow(s.Clip),
+			s.Radius(jui.RadiusXL, jui.RadiusXL, 0, 0), s.Overflow(s.Clip),
 			s.Background(func() s.Color { return jui.GroupSurface(c.Theme()) }),
 			s.Align(s.Center), s.Justify(s.Center),
 		)
@@ -800,7 +800,7 @@ func (a *App) mobileScreenCastBody() {
 					b := slab.Bounds()
 					return float32(castScrollZoneWidth(float64(b.W)) + 8)
 				}),
-				s.Width(36), s.Height(36), s.Radius(18),
+				s.Width(36), s.Height(36), s.Radius(20),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(func() s.Color {
 					camRev.Get()
@@ -865,10 +865,10 @@ func (a *App) mobileScreenCastBody() {
 		ui.Show(appsOpen, func() {
 			ui.Column().Label("cast.appPicker").Style(
 				s.Position(s.Absolute), s.Top(12), s.Left(12), s.Right(12), s.MaxHeight(420),
-				s.Radius(14), s.Padding(12), s.Gap(8),
+				s.Radius(jui.RadiusLG), s.Padding(jui.Space12), s.Gap(jui.Space8),
 				s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {
 					ui.Text(i18n.T("Switch App", "切换 App")).Style(s.Grow(1), s.FontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text))
 					a.mobileIconButton(jui.IconRefresh, "cast.apps.refresh", i18n.T("Refresh", "刷新"), nil, a.loadScreenCastApps)
 					a.mobileIconButton(jui.IconClose, "cast.apps.close", i18n.T("Close", "关闭"), nil, func() {
@@ -877,7 +877,7 @@ func (a *App) mobileScreenCastBody() {
 					})
 				})
 				ui.TextInput(searchSig).Label("cast.apps.search").Placeholder(i18n.T("Search apps or windows…", "搜索 App 或窗口…")).
-					Style(s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(9),
+					Style(s.Width(s.Fill), s.Height(34), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						s.FontSize(13)).
 					OnChange(a.publishUI)
@@ -920,18 +920,18 @@ func (a *App) mobileScreenCastBody() {
 					}
 					ui.ScrollView().Style(s.Grow(1), s.MaxHeight(300)).Children(func() {
 						if len(wins) > 0 {
-							ui.Text(i18n.T("Open windows", "当前窗口")).Style(s.Padding(4, 4, 2, 4), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.T("Open windows", "当前窗口")).Style(s.Padding(jui.Space4, jui.Space4, jui.SpaceTight, jui.Space4), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 							for i, item := range wins {
 								if i > 0 {
 									mobileHairline(0)
 								}
 								win := st.windows[item.idx]
 								b := ui.ButtonBase().Label("cast.window."+win.Owner).Style(
-									s.Width(s.Fill), s.Padding(9, 6), s.Radius(6),
+									s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM),
 									s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 								)
 								b.Children(func() {
-									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 										ui.Text(win.Owner).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
 										if win.Title != "" {
 											ui.Text(win.Title).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -942,14 +942,14 @@ func (a *App) mobileScreenCastBody() {
 							}
 						}
 						if len(apps) > 0 {
-							ui.Text(i18n.T("Mac apps", "Mac 应用")).Style(s.Padding(10, 4, 2, 4), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.T("Mac apps", "Mac 应用")).Style(s.Padding(jui.Space12, jui.Space4, jui.SpaceTight, jui.Space4), s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 							for pos, idx := range apps {
 								if pos > 0 {
 									mobileHairline(0)
 								}
 								app := st.installedApps[idx]
 								b := ui.ButtonBase().Label("cast.app."+app.Name).Style(
-									s.Width(s.Fill), s.Padding(9, 6), s.Radius(6), s.Gap(8), s.Align(s.Center),
+									s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 									s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 								)
 								b.Children(func() {
@@ -957,7 +957,7 @@ func (a *App) mobileScreenCastBody() {
 									if app.Running {
 										dot = s.Palette.Success
 									}
-									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(dot))
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(dot))
 									ui.Text(app.Name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 								})
 								b.OnClick(func() { a.openAppOnCast(app) })
@@ -973,20 +973,20 @@ func (a *App) mobileScreenCastBody() {
 		ui.DynamicOn(isSplitPortrait.Get, func(split bool) {
 			if split {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
-					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(180), s.Padding(4, 6, 0, 6)).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(180), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8)).Children(func() {
 						renderStage(true)
 						renderAppPicker()
 					})
 					// Middle action bar.
 					ui.Row().Style(
 						s.Width(s.Fill), s.Height(48), s.NoShrink(true),
-						s.Padding(4, 10), s.Gap(6), s.Align(s.Center),
+						s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 					).Children(func() {
 						renderAppsButton()
 						ui.ScrollView().Style(
 							s.Grow(1), s.MinWidth(0), s.Height(36),
 							s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
-							s.Gap(6), s.Align(s.Center),
+							s.Gap(jui.Space8), s.Align(s.Center),
 						).Children(func() {
 							renderActionControls(true)
 						})
@@ -1002,7 +1002,7 @@ func (a *App) mobileScreenCastBody() {
 					renderStage(false)
 					ui.Row().Style(
 						s.Position(s.Absolute), s.Top(10), s.Left(10), s.Right(10),
-						s.Gap(8), s.Align(s.Center),
+						s.Gap(jui.Space8), s.Align(s.Center),
 					).Children(func() {
 						renderAppsButton()
 						ui.Spacer()

@@ -18,7 +18,7 @@ func (a *App) mobileSettingsBody() {
 	notifSig := ui.NewSignal(a.cfg.notificationsEnabled())
 
 	ui.ScrollView().Label("mobile.settings").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(640), s.Padding(16, 4, 36, 4), s.Gap(20)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MaxWidth(640), s.Padding(jui.Space16, jui.Space4, jui.Space40, jui.Space4), s.Gap(jui.Space20)).Children(func() {
 			// Paired hosts.
 			rev := a.mobileUIRev()
 			mobileSectionGroup(i18n.T("Paired Macs", "已配对主机"), func() {
@@ -38,11 +38,11 @@ func (a *App) mobileSettingsBody() {
 							name = host.HostID
 						}
 						addr := strings.Join(host.Addrs, ", ")
-						ui.Column().Style(s.Width(s.Fill), s.Padding(2, 0), s.Gap(4)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Padding(jui.SpaceTight, 0), s.Gap(jui.Space4)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 								ui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
-								ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-									ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true), s.Background(func() s.Color {
+								ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+									ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color {
 										if host.Connected {
 											return s.Palette.Success
 										}
@@ -55,8 +55,8 @@ func (a *App) mobileSettingsBody() {
 									ui.Text(statusText).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 								})
 							})
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 									if addr != "" {
 										ui.Text(addr).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 									}
@@ -65,7 +65,7 @@ func (a *App) mobileSettingsBody() {
 									}
 								})
 								more := ui.ButtonBase().Label("settings.host.more."+host.HostID).Tooltip(i18n.T("Host actions", "主机操作")).Style(
-									s.Width(30), s.Height(30), s.Radius(7), s.NoShrink(true),
+									s.Width(30), s.Height(30), s.Radius(jui.RadiusSM), s.NoShrink(true),
 									s.Align(s.Center), s.Justify(s.Center),
 									s.Hover(s.Background(s.Palette.SurfacePressed)),
 								).PopoverMenuButton(func(m *ui.Menu) {
@@ -83,17 +83,17 @@ func (a *App) mobileSettingsBody() {
 							})
 							if a.mobileUI.confirmRemoveHostID == host.HostID {
 								ui.Column().Style(
-									s.Width(s.Fill), s.Padding(10), s.Radius(8), s.Gap(8),
+									s.Width(s.Fill), s.Padding(jui.Space12), s.Radius(jui.RadiusSM), s.Gap(jui.Space8),
 									s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 								).Children(func() {
 									ui.Text(i18n.Tf("Remove %s from this device?", "从此设备移除「%s」？", name)).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text))
-									ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+									ui.Row().Style(s.Gap(jui.Space8), s.Justify(s.End)).Children(func() {
 										a.mobilePillButton(i18n.T("Cancel", "取消"), "settings.host.removeCancel", false, func() {
 											a.mobileUI.confirmRemoveHostID = ""
 											a.publishUI()
-										}).Style(s.Height(30), s.Padding(0, 12))
+										}).Style(s.Height(30), s.Padding(0, jui.Space12))
 										confirmBtn := ui.ButtonBase().Label("settings.host.removeConfirm").Style(
-											s.Height(30), s.Padding(0, 12), s.Radius(8), s.NoShrink(true),
+											s.Height(30), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM), s.NoShrink(true),
 											s.Align(s.Center), s.Justify(s.Center),
 											s.Background(s.Palette.Danger),
 										)
@@ -112,15 +112,15 @@ func (a *App) mobileSettingsBody() {
 					}
 				})
 				mobileHairline(0)
-				ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
 					a.mobilePillButton(i18n.T("Scan QR Code", "扫码配对"), "settings.scanQR", true, func() {
 						a.mobileUI.qrOpen = true
 						a.publishUI()
 					})
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					ui.TextInput(pairSig).Label("settings.pairField").Placeholder("jijm://pair?...").
-						Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, 10), s.Radius(8),
+						Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 							s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 							s.FontSize(13))
 					a.mobilePillButton(i18n.T("Pair", "配对"), "settings.pairSubmit", false, func() {
@@ -134,7 +134,7 @@ func (a *App) mobileSettingsBody() {
 
 			// Preferences (merged Appearance, Language, Notifications).
 			mobileSectionGroup(i18n.T("Preferences", "偏好设置"), func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 					ui.Text(i18n.T("Appearance", "外观")).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 					mobileSegmentedTrack("settings.theme", []mobileChoice{
 						{"light", i18n.T("Light", "浅色")},
@@ -143,7 +143,7 @@ func (a *App) mobileSettingsBody() {
 					}, themePref.Get, a.mobileSetTheme)
 				})
 				mobileHairline(0)
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 					ui.Text(i18n.T("Language", "语言")).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 					mobileSegmentedTrack("settings.lang", []mobileChoice{
 						{"zh-CN", "中文"},
@@ -153,7 +153,7 @@ func (a *App) mobileSettingsBody() {
 				})
 				mobileHairline(0)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 						ui.Icon(jui.IconBell).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 						ui.Text(i18n.T("Local notifications", "本地通知")).Style(s.FontSize(14), s.TextColor(s.Palette.Text))
 					})
@@ -164,7 +164,7 @@ func (a *App) mobileSettingsBody() {
 			})
 
 			// Quiet About footer (no box, no heading).
-			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 12), s.Gap(3)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, jui.Space12), s.Gap(jui.Space4)).Children(func() {
 				ui.Text("jijm mobile · Unified MyGo Client").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 				ui.Text(i18n.T("Shared Go core & UI across macOS, iPadOS, and iOS.", "macOS、iPadOS 与 iOS 共享 Go 核心与界面。")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			})

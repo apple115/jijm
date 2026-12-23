@@ -217,16 +217,16 @@ func (a *App) newWorkerView() {
 		dialogHeader(jui.IconBot, "新建 worker", "", "cancel", func() { a.newWorkerOpen = false })
 		if width < 560 {
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(jui.Space12), s.Width(s.Fill)).Children(func() {
 					a.newWorkerConfig()
 					jui.DialogRule()
 					a.newWorkerTask().Style(s.Height(140))
 				})
 			})
 		} else {
-			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(20)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(jui.Space20)).Children(func() {
 				ui.ScrollView().Style(s.Width(230), s.NoShrink(true), s.Height(s.Fill), s.BorderColor(s.Palette.
-					Border), s.Padding(0, 16, 0, 0), s.BorderWidth(0, 0.5, 0, 0)).Children(func() {
+					Border), s.Padding(0, jui.Space16, 0, 0), s.BorderWidth(0, 0.5, 0, 0)).Children(func() {
 					a.newWorkerConfig()
 				})
 				a.newWorkerTask().Style(s.Grow(1), s.Height(s.Fill))
@@ -257,28 +257,28 @@ func (a *App) newWorkerConfig() {
 	fieldLabel := func(text string) {
 		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Width(52), s.NoShrink(true))
 	}
-	ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Label("worker configuration").Children(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(s.Gap(jui.Space12), s.Width(s.Fill)).Label("worker configuration").Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			fieldLabel("名称")
 			ui.TextInput(a.bindString(&f.Name)).OnChange(func() {
 				a.syncBindings()
 				a.publishUI()
 			}).Label("name").Style(s.FontSize(textSize(textInterface, 0)), s.MinWidth(0), s.Grow(1)).AutoFocus()
 		})
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			fieldLabel("类型")
 			ui.Select(a.bindString(&f.Kind), []string{"claude", "codex", "pi"}).Label("kind").Style(s.MinWidth(0), s.Grow(1)).OnChange(func() {
 				a.publishUI()
 			})
 		})
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			fieldLabel("机器")
 			ui.Select(a.bindString(&f.On), a.workerMachineOptions()).Label("host").Style(s.MinWidth(0), s.Grow(1)).OnChange(func() {
 				f.Cwd = ""
 				a.publishUI()
 			})
 		})
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			fieldLabel("工作目录")
 			a.pathField(pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd).Style(s.Grow(1))
 		})
@@ -288,15 +288,15 @@ func (a *App) newWorkerConfig() {
 // newWorkerTask is the first message: a labeled area with a placeholder
 // that says what belongs in it, sized by its caller.
 func (a *App) newWorkerTask() ui.Element {
-	task := ui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Gap(4)).Label("worker task")
+	task := ui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Gap(jui.Space4)).Label("worker task")
 	task.Children(func() {
 		ui.Text("任务").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		ui.TextArea(a.bindString(&a.newWorker.Task)).Lines(4, 8).OnChange(func() {
 			a.syncBindings()
 			a.publishUI()
 		}).
-			Placeholder("描述交给 worker 的第一条消息：要做什么、验收标准").Label("task").Style(s.FontSize(textSize(textBody, 0)), s.MinWidth(0), s.MinHeight(0), s.Grow(1), s.Width(s.Fill), s.Padding(12), s.Background(s.Palette.
-			Surface), s.BorderWidth(0), s.Radius(7))
+			Placeholder("描述交给 worker 的第一条消息：要做什么、验收标准").Label("task").Style(s.FontSize(textSize(textBody, 0)), s.MinWidth(0), s.MinHeight(0), s.Grow(1), s.Width(s.Fill), s.Padding(jui.Space12), s.Background(s.Palette.
+			Surface), s.BorderWidth(0), s.Radius(jui.RadiusSM))
 	})
 	return task
 }
@@ -499,7 +499,7 @@ func (a *App) renameView() {
 		dialogBody(dialogWidthForm, func() {
 			limit := a.renameLimit()
 			dialogHeader(jui.IconPencil, "重命名", "", "cancel rename", a.cancelRename)
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(jui.IconHash).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted)).Tooltip("name")
 				ui.TextInput(nameSig).OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEnter {
@@ -513,12 +513,12 @@ func (a *App) renameView() {
 				}).Label("rename name").Style(s.Grow(1)).AutoFocus()
 			})
 			ui.Show(hasErr, func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 					ui.Text(errText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 				})
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
 				ui.Textf("%d / %d", nameCount, limit).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(func() s.Color {
 					if nameCount.Get() > limit || hasErr.Get() {
 						return s.Palette.Danger
@@ -761,10 +761,10 @@ func (a *App) confirmDeleteView() {
 		return no
 	})
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
-		panel.Style(s.BorderWidth(0), s.Padding(16, 20), s.Radius(12), s.Background(s.Palette.Background))
+		panel.Style(s.BorderWidth(0), s.Padding(jui.Space16, jui.Space20), s.Radius(jui.RadiusMD), s.Background(s.Palette.Background))
 		dialogBody(dialogWidthConfirm, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					ui.Icon(jui.IconTrash).Style(s.FontSize(14), s.TextColor(s.Palette.Danger), s.NoShrink(true)).Label("confirm delete")
 					ui.Text("删除「"+d.name+"」？").Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 				})

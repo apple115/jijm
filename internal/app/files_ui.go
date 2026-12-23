@@ -31,7 +31,7 @@ func filesIconButtonReason(ic *ui.SVG, label, tip, reason string, disabled bool,
 	var row ui.Element
 	row = ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Tooltip(shown).Children(func() {
 		hovered := ui.NewSignal(false)
-		b := ui.ButtonBase().Style(s.Width(26), s.Height(26), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label)
+		b := ui.ButtonBase().Style(s.Width(26), s.Height(26), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label)
 		b.OnHover(func(in bool) { hovered.Set(in) })
 		b.Children(func() {
 			jui.HoverIcon(ic, 13, hovered)
@@ -88,7 +88,7 @@ func filesRow(row filesListRow, selected func() bool, t *ui.Theme) {
 	if row.caption {
 		// The caption is a section head: it stays put while the files below
 		// scroll under it, so it paints the panel's own surface.
-		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, 10), s.Background(jui.InspectorSurface(t))).Label("files section caption").
+		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, jui.Space12), s.Background(jui.InspectorSurface(t))).Label("files section caption").
 			Children(func() {
 				ui.Text(row.name).Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(600), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 			})
@@ -105,7 +105,7 @@ func filesRow(row filesListRow, selected func() bool, t *ui.Theme) {
 		ic, glyphSize, height = jui.IconChevronRight, 11, 26
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Height(height), s.Align(s.Center)).Label("path entry " + row.name).Children(func() {
-		ui.Row().Style(s.Grow(1), s.Height(s.Fill), s.Padding(0, 8), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Height(s.Fill), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Icon(ic).Style(s.FontSize(glyphSize), s.TextColor(iconColor), s.NoShrink(true))
 			ui.Text(row.name).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.TextColor(func() s.Color {
 				if selected() {
@@ -276,7 +276,7 @@ func (a *App) filesStatusBar(path, text func() string) {
 		return "LF"
 	})
 	lines := sel(a, func() int { return filesLineCount(text()) })
-	ui.Row().Style(s.Height(24), s.Width(s.Fill), s.Padding(0, 12), s.Gap(10), s.Align(s.Center), s.BorderColor(s.Palette.
+	ui.Row().Style(s.Height(24), s.Width(s.Fill), s.Padding(0, jui.Space12), s.Gap(jui.Space12), s.Align(s.Center), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0.5, 0, 0, 0)).Label("files status").Children(func() {
 		ui.Text(language).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		ui.Text("UTF-8").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))

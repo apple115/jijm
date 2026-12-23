@@ -6,6 +6,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	jui "jijm/internal/ui"
 )
 
 // slidingHighlightAnimation is a critically damped spring: the highlight
@@ -88,7 +90,7 @@ func (h *slidingListHighlight) box() ui.Element {
 			s.Top(func() float32 { return h.y.Get() }),
 			s.Width(func() float32 { return h.w.Get() }),
 			s.Height(func() float32 { return h.h.Get() }),
-			s.Radius(8),
+			s.Radius(jui.RadiusSM),
 			sidebarActiveRow(h.theme),
 			s.ZIndex(-1),
 			ui.LiveOpacity(h.opacity),

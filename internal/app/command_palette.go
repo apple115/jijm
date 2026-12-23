@@ -259,8 +259,8 @@ func (a *App) commandPaletteView() {
 				panelStyle = append(panelStyle, jui.DialogPanelIn)
 			}
 			panelStyle = append(panelStyle,
-				s.Width(width), s.MaxHeight(maxH), s.Padding(10), s.Gap(8),
-				s.Radius(12), s.Background(jui.RaisedSurface(t)),
+				s.Width(width), s.MaxHeight(maxH), s.Padding(jui.Space12), s.Gap(jui.Space8),
+				s.Radius(jui.RadiusMD), s.Background(jui.RaisedSurface(t)),
 				s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			)
 			panel.Style(panelStyle...).Label("command palette")
@@ -272,8 +272,8 @@ func (a *App) commandPaletteView() {
 
 			// Search row
 			ui.Row().Style(
-				s.Width(s.Fill), s.Height(36), s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
-				s.Radius(8), s.Background(s.Palette.Background),
+				s.Width(s.Fill), s.Height(36), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
+				s.Radius(jui.RadiusSM), s.Background(s.Palette.Background),
 				s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				s.FocusWithin(s.BorderColor(s.Palette.Focus)),
 			).Children(func() {
@@ -317,13 +317,13 @@ func (a *App) commandPaletteView() {
 				in.Placeholder(i18n.T("Type a command or jump to a chat, project…", "输入指令，或搜索对话、项目快速跳转…")).
 					Label("command palette input").
 					AutoFocus().
-					Style(s.Grow(1), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(2, 0), s.FontSize(textSize(textInterface, 1)))
+					Style(s.Grow(1), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(jui.SpaceTight, 0), s.FontSize(textSize(textInterface, 1)))
 				ui.Text("esc").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 			})
 
 			// Results list
 			if len(items) == 0 {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(24, 12), s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space24, jui.Space12), s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {
 					ui.Icon(jui.IconSearch).Style(s.FontSize(18), s.TextColor(s.Palette.TextMuted))
 					ui.Text(i18n.T("No matching commands or items", "没有匹配的指令或项目")).
 						Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
@@ -332,12 +332,12 @@ func (a *App) commandPaletteView() {
 			}
 
 			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.MaxHeight(maxH-92)).ScrollbarStyle(jui.MenuScrollbar).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Children(func() {
 					for idx, it := range items {
 						item := it
 						isSel := idx == a.commandPalette.selected
 						row := ui.ButtonBase().Style(
-							s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Gap(8), s.Radius(7), s.Align(s.Center),
+							s.Width(s.Fill), s.Height(34), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Radius(jui.RadiusSM), s.Align(s.Center),
 							s.When(isSel, s.Background(s.Palette.SurfaceHover)),
 							s.Hover(s.Background(s.Palette.SurfaceHover)),
 						).Label("palette item " + item.id)
@@ -364,7 +364,7 @@ func (a *App) commandPaletteView() {
 			})
 
 			// Footer hint
-			ui.Row().Style(s.Width(s.Fill), s.Padding(4, 6, 0, 6), s.Gap(12), s.Align(s.Center),
+			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8), s.Gap(jui.Space12), s.Align(s.Center),
 				s.BorderColor(s.Palette.Border), s.BorderWidth(0.5, 0, 0, 0)).Children(func() {
 				ui.Text(i18n.T("↑↓ select · Enter run · Esc close", "↑↓ 选择 · Enter 执行 · Esc 关闭")).
 					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))

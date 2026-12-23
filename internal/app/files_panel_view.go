@@ -32,7 +32,7 @@ type filesPanelViewState struct {
 }
 
 func (a *App) filesEmptyState() {
-	ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6), s.Padding(0, 24)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8), s.Padding(0, jui.Space24)).Children(func() {
 		ui.Icon(jui.IconFolder).Style(s.FontSize(26), s.TextColor(s.Palette.TextMuted)).
 			Label("no files target").Tooltip("选择一个运行或项目")
 		ui.Text("文件").Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.Text)).Tooltip("选择一个运行或项目")
@@ -41,7 +41,7 @@ func (a *App) filesEmptyState() {
 }
 
 func (a *App) filesErrorState() {
-	ui.Row().Style(s.Gap(6), s.Padding(8, 12), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space12), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconAlert).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 		ui.Text(a.files.data.err).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.Grow(1)).Tooltip(a.files.data.err)
 		jui.IconButton(jui.IconRefresh, "retry files", "重试", false, a.retryFiles)
@@ -68,7 +68,7 @@ func (a *App) filesListBody(loading bool) {
 	rows := selFunc(a, a.filesRows, filesListRowsEqual)
 	empty := sel(a, func() bool { return len(a.filesRows()) == 0 })
 	ui.Show(empty, func() {
-		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 			ui.Icon(jui.IconFolder).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Tooltip("空目录")
 			ui.Text("空目录").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		})
@@ -137,14 +137,14 @@ func (a *App) filesLoadingView() {
 	})
 	ui.Show(withRows, func() {
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
-			ui.Row().Style(s.Height(28), s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Height(28), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				a.spinner("files loading", s.Palette.TextMuted)
 				ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(tip)
 			})
 			a.filesListBody(true)
 		})
 	}, func() {
-		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 			a.spinner("files loading", s.Palette.TextMuted)
 			ui.Text("正在读取…").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		})
@@ -169,12 +169,12 @@ func (a *App) filesPreviewView() {
 		return filesMarkdownPath(a.files.data.file) && !a.files.workspace.markdownSource
 	})
 	ui.Show(func() bool { return image.Get() != nil }, func() {
-		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12)).Children(func() {
-			ui.Image(image).Fit(ui.Contain).Style(s.Width(s.Fill), s.Grow(1), s.Radius(4)).Label("image preview")
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(jui.Space12)).Children(func() {
+			ui.Image(image).Fit(ui.Contain).Style(s.Width(s.Fill), s.Grow(1), s.Radius(jui.RadiusXS)).Label("image preview")
 		})
 	}, func() {
 		ui.Show(binary, func() {
-			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 				ui.Icon(jui.IconFile).Style(s.FontSize(26), s.TextColor(s.Palette.TextMuted)).
 					Tooltip("二进制文件（含 NUL 字节）")
 				ui.Text(sizeLabel).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
@@ -186,7 +186,7 @@ func (a *App) filesPreviewView() {
 			})
 		}, func() {
 			ui.Show(emptyText, func() {
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 					ui.Icon(jui.IconFile).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Tooltip("空文件")
 					ui.Text("空文件").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 				})

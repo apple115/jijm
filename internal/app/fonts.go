@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+
+	jui "jijm/internal/ui"
 )
 
 // Empty preferences follow the system independently of the other two fonts.
@@ -132,7 +134,7 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 	// field the row is taller than the picker, so a lookup by the control's
 	// name must not land on the row's middle, which is the sample.
 	a.settingsFormRow(label+" row", title, func() {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 			choice := resolvedFont(*a.cfg.Fonts.value(target), target)
 			if choice == "" {
 				choice = fontDefaultLabel
@@ -144,7 +146,7 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 						return settingsTextSecondary(t)
 					}
 					return settingsTextPrimary(t)
-				}), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(6), style.Padding(0, 10), style.MinWidth(0), style.Grow(1), style.Height(28))
+				}), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space12), style.MinWidth(0), style.Grow(1), style.Height(28))
 			cb.OnChange(func() {
 				chosen := choiceSig.Peek()
 				if chosen != fontDefaultLabel && resolvedFont(chosen, target) == "" {
@@ -170,7 +172,7 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 		} else if target == fontTerminal {
 			category = textTerminal
 		}
-		ui.Text(fontSample(target)).Style(style.FontSize(textSize(category, 0)), style.Font(family), style.TextColor(settingsTextSecondary(t)), style.SingleLine(true), style.Padding(4, 0, 0, 0))
+		ui.Text(fontSample(target)).Style(style.FontSize(textSize(category, 0)), style.Font(family), style.TextColor(settingsTextSecondary(t)), style.SingleLine(true), style.Padding(jui.Space4, 0, 0, 0))
 	})
 }
 

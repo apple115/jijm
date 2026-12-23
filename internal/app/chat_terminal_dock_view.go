@@ -33,7 +33,7 @@ func (a *App) chatTerminalToggle() {
 		Tooltip(i18n.T("Toggle terminal (⌘J)", "切换终端 (⌘J)")).
 		Style(
 			s.Height(24), s.NoShrink(true),
-			s.Padding(0, 8), s.Gap(5), s.Radius(6),
+			s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusSM),
 			s.Align(s.Center), s.Background(s.Transparent),
 			s.Hover(s.Background(s.Palette.SurfaceHover)),
 		)
@@ -46,7 +46,7 @@ func (a *App) chatTerminalToggle() {
 			ui.Icon(iconTerminal).Style(s.FontSize(12), s.TextColor(color))
 			ui.Text(i18n.T("Terminal", "终端")).Style(s.FontSize(10.5), s.TextColor(color), s.SingleLine(true))
 			if v.count > 0 {
-				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(s.Palette.Success), s.NoShrink(true))
+				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(s.Palette.Success), s.NoShrink(true))
 				if v.count > 1 {
 					ui.Textf("%d", v.count).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 				}
@@ -81,7 +81,7 @@ func (a *App) chatTerminalDockView() {
 			s.Height(heightSig.Get),
 			s.NoShrink(true),
 			s.Background(s.Palette.Background),
-			s.Radius(22, 22, 0, 0),
+			s.Radius(jui.RadiusXL, jui.RadiusXL, 0, 0),
 			s.BorderColor(s.Palette.Border),
 			s.BorderWidth(0.5, 0.5, 0, 0.5),
 			s.Overflow(s.Clip),
@@ -99,12 +99,12 @@ func (a *App) chatTerminalDockGrip(heightSig *ui.Signal[float32]) {
 	hover, dragging := ui.NewSignal(false), ui.NewSignal(false)
 	grip := ui.Box().Label("chat terminal resize").KeepFocus().Style(
 		s.Width(s.Fill), s.Height(7), s.NoShrink(true),
-		s.Padding(1, 0, 0, 0),
+		s.Padding(jui.SpaceTight, 0, 0, 0),
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorResizeNS),
 	).Tooltip(i18n.T("Drag to resize, double-click to reset", "拖动调整高度，双击恢复默认"))
 	grip.Children(func() {
 		ui.Box().Style(
-			s.Width(28), s.Height(3), s.Radius(1.5),
+			s.Width(28), s.Height(3), s.Radius(jui.RadiusXS),
 			s.Background(t.Text.Alpha(.18)),
 			s.When(func() bool { return hover.Get() || dragging.Get() }, s.Background(t.Text.Alpha(.5))),
 		)
@@ -149,7 +149,7 @@ func sameChatTerminalTabList(x, y chatTerminalTabList) bool {
 func terminalHeaderIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	t := ui.Current().Theme()
 	b := ui.ButtonBase().KeepFocus().Style(
-		s.Width(24), s.Height(24), s.NoShrink(true), s.Padding(0), s.Radius(12),
+		s.Width(24), s.Height(24), s.NoShrink(true), s.Padding(0), s.Radius(jui.RadiusMD),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Hover(s.Background(t.SurfaceHover)),
 		s.Pressed(s.Scale(0.94)),
@@ -182,7 +182,7 @@ func (a *App) chatTerminalDockHeader() {
 
 	ui.Row().Label("chat terminal header").Style(
 		s.Width(s.Fill), s.Height(29), s.NoShrink(true),
-		s.Padding(0, 10), s.Gap(4), s.Align(s.Center),
+		s.Padding(0, jui.Space12), s.Gap(jui.Space4), s.Align(s.Center),
 	).Children(func() {
 		ui.Dynamic(func() {
 			state := tabs.Get()
@@ -190,7 +190,7 @@ func (a *App) chatTerminalDockHeader() {
 				item := item
 				selected := item.Address == state.active
 				tab := ui.Row().Label("terminal tab "+item.Name).Style(
-					s.Height(26), s.Padding(0, 6, 0, 8), s.Gap(5), s.Radius(13),
+					s.Height(26), s.Padding(0, jui.Space8, 0, jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusMD),
 					s.Align(s.Center), s.NoShrink(true),
 				)
 				tab.Children(func() {
@@ -204,9 +204,9 @@ func (a *App) chatTerminalDockHeader() {
 					}
 					selectBtn := ui.ButtonBase().KeepFocus().Label("select terminal "+item.Address).
 						Tooltip(item.Cwd).
-						Style(s.Position(s.Relative), s.Height(26), s.Gap(5), s.Align(s.Center)).
+						Style(s.Position(s.Relative), s.Height(26), s.Gap(jui.Space4), s.Align(s.Center)).
 						Children(func() {
-							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dotColor), s.NoShrink(true))
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(dotColor), s.NoShrink(true))
 							textColor := s.Palette.TextMuted
 							if selected {
 								textColor = s.Palette.Text
@@ -233,7 +233,7 @@ func (a *App) chatTerminalDockHeader() {
 					closeBtn := ui.ButtonBase().KeepFocus().Label("close terminal "+item.Address).
 						Tooltip(i18n.T("End terminal", "结束终端")).
 						Style(
-							s.Width(16), s.Height(16), s.Radius(8),
+							s.Width(16), s.Height(16), s.Radius(jui.RadiusSM),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Hover(s.Background(t.SurfaceHover)),
 							s.Pressed(s.Scale(0.9)),
@@ -276,7 +276,7 @@ func (a *App) chatTerminalDockBody() {
 	})
 
 	ui.Column().Label("chat terminal body").Style(
-		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, 12, 8, 12),
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(0, jui.Space12, jui.Space8, jui.Space12),
 	).Children(func() {
 		ui.DynamicOn(key.Get, func(k chatTerminalDockKey) {
 			if k.bucketErr != "" {
@@ -288,7 +288,7 @@ func (a *App) chatTerminalDockBody() {
 				return
 			}
 			if k.loading || k.creating || k.attaching {
-				ui.Row().Style(s.Gap(6), s.Padding(8, 6), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space8), s.Align(s.Center)).Children(func() {
 					a.spinner("chat-terminal", s.Palette.TextMuted)
 					ui.Text(i18n.T("Starting terminal…", "正在启动终端…")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 				})
@@ -334,10 +334,10 @@ func (a *App) chatTerminalMessageRow(text string, danger bool, actionLabel strin
 	if danger {
 		color = s.Palette.Danger
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(6, 4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Text(text).Style(s.FontSize(11.5), s.TextColor(color), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Tooltip(text)
 		btn := ui.ButtonBase().KeepFocus().Label("terminal action "+actionLabel).
-			Style(s.Height(22), s.Padding(0, 8), s.Radius(6), s.Align(s.Center), s.Background(s.Palette.SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).
+			Style(s.Height(22), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Background(s.Palette.SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).
 			Children(func() {
 				ui.Text(actionLabel).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			})

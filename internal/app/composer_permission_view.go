@@ -41,7 +41,7 @@ func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 		return t
 	})
 	chip := ui.ButtonBase().Key("permission chip").KeepFocus().Label("chat permission").
-		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(3))
+		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
 		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, -1.5)), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
 		ui.Dynamic(func() {
@@ -90,7 +90,7 @@ func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 			ui.Dynamic(func() {
 				v := snap.Get()
 				for i, value := range permissionModeChoices {
-					rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(9, 10), style.Radius(6), style.Gap(8)}
+					rowStyle := []style.Attr{style.Width(style.Fill), style.Padding(jui.Space8, jui.Space12), style.Radius(jui.RadiusSM), style.Gap(jui.Space8)}
 					if i == v.cursor {
 						rowStyle = append(rowStyle, style.Background(style.Palette.SurfaceHover))
 					} else {
@@ -101,7 +101,7 @@ func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 					row.Children(func() {
 						// The label alone is jargon; the description under it says
 						// what the mode actually changes before it is chosen.
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(jui.SpaceTight)).Children(func() {
 							ui.Text(permissionModeName(value)).Style(style.FontSize(textSize(textInterface, 0)))
 							ui.Text(permissionModeDescription(value)).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
 								TextMuted), style.Width(style.Fill))
@@ -150,9 +150,9 @@ func (a *App) permissionMessage(item ChatItem) {
 		}
 	}
 	ui.Row().Children(func() {
-		ui.Column().Style(style.Grow(1), style.MaxWidth(jui.ChatContentWidth), style.Padding(10, 12), style.Radius(10), style.Background(style.Palette.
-			Surface), style.BorderWidth(0.5), style.BorderColor(border), style.Gap(6)).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MaxWidth(jui.ChatContentWidth), style.Padding(jui.Space12, jui.Space12), style.Radius(jui.RadiusMD), style.Background(style.Palette.
+			Surface), style.BorderWidth(0.5), style.BorderColor(border), style.Gap(jui.Space8)).Children(func() {
+			ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 				ui.Icon(jui.IconLock).Style(style.FontSize(12), style.TextColor(style.Palette.Warning))
 				ui.Text(requester+" 请求权限").Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Text), style.Grow(1), style.SingleLine(true))
 				ui.Text(permissionStateName(state)).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
@@ -173,9 +173,9 @@ func (a *App) permissionMessage(item ChatItem) {
 			if state != permissionPending {
 				return
 			}
-			ui.Row().Style(style.Gap(6)).Children(func() {
+			ui.Row().Style(style.Gap(jui.Space8)).Children(func() {
 				allow := ui.ButtonBase().Key("permission allow "+strconv.Itoa(item.PermissionID)).KeepFocus().
-					Style(style.Padding(5, 10), style.Radius(6), style.Hover(style.Background(style.Palette.SurfaceHover))).
+					Style(style.Padding(jui.Space4, jui.Space12), style.Radius(jui.RadiusSM), style.Hover(style.Background(style.Palette.SurfaceHover))).
 					Label("permission allow").Tooltip("仅允许这一次调用，不创建持久规则")
 				allow.Children(func() {
 					ui.Text("允许一次").Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Accent))
@@ -184,7 +184,7 @@ func (a *App) permissionMessage(item ChatItem) {
 					a.decidePermission(chat, item, true)
 				})
 				deny := ui.ButtonBase().Key("permission deny "+strconv.Itoa(item.PermissionID)).KeepFocus().
-					Style(style.Padding(5, 10), style.Radius(6), style.Hover(style.Background(style.Palette.SurfaceHover))).
+					Style(style.Padding(jui.Space4, jui.Space12), style.Radius(jui.RadiusSM), style.Hover(style.Background(style.Palette.SurfaceHover))).
 					Label("permission deny").Tooltip("拒绝这次调用，Claude 会收到拒绝原因")
 				deny.Children(func() {
 					ui.Text("拒绝").Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger))
