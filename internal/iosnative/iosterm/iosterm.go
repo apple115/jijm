@@ -27,6 +27,11 @@ type TermView interface {
 	Focus()
 	// Blur hides the software keyboard from this terminal.
 	Blur()
+	// ToggleFocus hides the software keyboard when this terminal holds
+	// first responder, and shows it otherwise. Deciding on the native
+	// side keeps the toggle correct when the terminal itself was tapped
+	// to focus, which Go never sees.
+	ToggleFocus()
 	// SendActionKey sends a named mobile shortcut key (esc, tab, shiftTab, enter,
 	// up, down, left, right, home, end, pageUp, pageDown, ctrlC, ctrlD, ctrlL, ctrlZ).
 	SendActionKey(key string)

@@ -87,4 +87,4 @@ func newRemoteTerminalEmulator(conn io.ReadWriteCloser) (terminalScreen, error) 
 }
 
 func (a *App) sendActiveTerminalActionKey(string) {}
-func (a *App) focusActiveTerminal()               {}
+func (a *App) toggleActiveTerminalKeyboard()      {}

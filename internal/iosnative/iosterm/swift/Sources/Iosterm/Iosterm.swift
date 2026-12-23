@@ -76,6 +76,14 @@ final class IosTermViewImpl: UIView, TermView, TerminalViewDelegate {
         _ = terminal.resignFirstResponder()
     }
 
+    func toggleFocus() {
+        if terminal.isFirstResponder {
+            _ = terminal.resignFirstResponder()
+        } else {
+            _ = terminal.becomeFirstResponder()
+        }
+    }
+
     func sendActionKey(key: String) {
         switch key {
         case "esc": terminal.send([0x1B])

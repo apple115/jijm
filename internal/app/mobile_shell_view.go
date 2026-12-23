@@ -277,7 +277,7 @@ func (a *App) mobileTerminalAccessoryBar() {
 					})
 				}
 			})
-			kbBtn := ui.ButtonBase().Label("term key focus").Tooltip(i18n.T("Keyboard", "键盘")).Style(
+			kbBtn := ui.ButtonBase().KeepFocus().Label("term key focus").Tooltip(i18n.T("Show or hide keyboard", "显示或隐藏键盘")).Style(
 				s.Height(30), s.Padding(0, jui.Space12), s.Radius(jui.RadiusLG), s.NoShrink(true),
 				s.Background(s.Palette.Text),
 				s.Align(s.Center), s.Justify(s.Center),
@@ -286,7 +286,7 @@ func (a *App) mobileTerminalAccessoryBar() {
 			kbBtn.Children(func() {
 				ui.Text(i18n.T("Keyboard", "键盘")).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Background), s.SingleLine(true))
 			})
-			kbBtn.OnClick(a.focusActiveTerminal)
+			kbBtn.OnClick(a.toggleActiveTerminalKeyboard)
 		})
 	})
 }
