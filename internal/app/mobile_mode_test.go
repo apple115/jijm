@@ -360,28 +360,90 @@ func TestMobilePhoneBottomDockAndCollapsibleFlatList(t *testing.T) {
 	if newRect, ok := tt.Find("phone.newChat"); !ok || newRect.X <= 320 {
 		t.Fatalf("expected phone.newChat rightmost (X > 320), got ok=%v rect=%+v", ok, newRect)
 	}
-	swRect, ok := tt.Find("phone.projectSwitch.p1")
+	swRect, ok := tt.Find("phone.group.p1")
 	if !ok {
-		t.Fatal("expected left-aligned project switcher phone.projectSwitch.p1")
+		t.Fatal("expected left-aligned project group header phone.group.p1")
 	}
 	if swRect.X > 24 {
-		t.Fatalf("expected phone.projectSwitch.p1 left-aligned (X <= 24), got %+v", swRect)
+		t.Fatalf("expected phone.group.p1 left-aligned (X <= 24), got %+v", swRect)
 	}
 	if _, ok := tt.Find("phone.projectNewChat.p1"); ok {
 		t.Fatal("per-project inline '+' button phone.projectNewChat.p1 should be removed")
 	}
-	if _, ok := tt.Find("phone.chat." + c1.meta.ID); !ok {
+	hdrRect, ok := tt.Find("phone.oneuiHeader")
+	if !ok || hdrRect.H < 180 {
+		t.Fatalf("expected One UI breathing header phone.oneuiHeader (H >= 180), got ok=%v rect=%+v", ok, hdrRect)
+	}
+	c1Rect, ok := tt.Find("phone.chat." + c1.meta.ID)
+	if !ok {
 		t.Fatalf("expected chat row %s to be visible", c1.meta.ID)
 	}
+	if c1Rect.Y < 200 {
+		t.Fatalf("expected first chat row pushed into reachable zone (Y >= 200), got %+v", c1Rect)
+	}
 
-	// Opening the bottom project sheet via the group header filters projects cleanly.
+	// Breathing header collapses automatically while searching or viewing Archive.
+	a.mobileUI.phoneSearchOn = true
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("phone.oneuiHeader"); ok {
+		t.Fatal("phone.oneuiHeader must collapse while search is active")
+	}
+	a.mobileUI.phoneSearchOn = false
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("phone.oneuiHeader"); !ok {
+		t.Fatal("expected phone.oneuiHeader restored after closing search")
+	}
+	a.mobileUI.phoneArchive = true
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("phone.oneuiHeader"); ok {
+		t.Fatal("phone.oneuiHeader must collapse while viewing archive")
+	}
+	a.mobileUI.phoneArchive = false
+	a.publishUI()
+	tt.Frame()
+	if _, ok := tt.Find("phone.oneuiHeader"); !ok {
+		t.Fatal("expected phone.oneuiHeader restored after exiting archive")
+	}
+
+	// Tapping a group header collapses/expands that group instead of opening the sheet.
 	a.projects = append(a.projects, Project{ID: "p2", Name: "Beta"})
 	c3 := newChatState("Beta chat", "p2")
 	a.chats = append(a.chats, c3)
 	a.viewSerial++
-	if err := tt.Click("phone.projectSwitch.p1"); err != nil {
-		t.Fatalf("open project sheet: %v", err)
+	tt.Frame()
+	if err := tt.Click("phone.group.p1"); err != nil {
+		t.Fatalf("collapse p1 group: %v", err)
 	}
+	tt.Frame()
+	if a.mobileUI.phoneProjectSheet {
+		t.Fatal("group header click must not open phone.projectSheet")
+	}
+	if !a.mobileUI.phoneCollapsed["p1"] {
+		t.Fatal("expected p1 group collapsed after clicking phone.group.p1")
+	}
+	if _, ok := tt.Find("phone.chat." + c1.meta.ID); ok {
+		t.Fatal("expected p1 chat hidden while p1 group is collapsed")
+	}
+	if _, ok := tt.Find("phone.chat." + c3.meta.ID); !ok {
+		t.Fatal("expected p2 chat to remain visible while p1 group is collapsed")
+	}
+	if err := tt.Click("phone.group.p1"); err != nil {
+		t.Fatalf("expand p1 group: %v", err)
+	}
+	tt.Frame()
+	if a.mobileUI.phoneCollapsed["p1"] {
+		t.Fatal("expected p1 group expanded after second click")
+	}
+	if _, ok := tt.Find("phone.chat." + c1.meta.ID); !ok {
+		t.Fatal("expected p1 chat visible again after expanding p1 group")
+	}
+
+	// Opening the bottom project sheet programmatically still filters projects cleanly.
+	a.mobileUI.phoneProjectSheet = true
+	a.publishUI()
 	tt.Frame()
 	if _, ok := tt.Find("phone.projectSheet"); !ok {
 		t.Fatal("expected phone.projectSheet to open")
@@ -878,27 +940,79 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 }
 
 func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
-	// Pure hit-testing: 4 items centered at scrubEdgeCenterY (56) span [-36, 148].
-	if idx, reason := mobileScrubResolve(-60, -30, 4); idx != 0 || reason != "" {
-		t.Fatalf("slot 0 = (%d, %q), want (0, \"\")", idx, reason)
+	// Pure vertical column geometry: Level 1 puts items above bottom × cancel.
+	m1 := mobileVMenuLayout(620, 390, 844, 4, false)
+	if m1.Right != 380 || m1.Left != 204 || m1.Top < 66 || m1.Top+m1.Height > 758 {
+		t.Fatalf("unexpected L1 menu rect: %+v", m1)
 	}
-	if idx, reason := mobileScrubResolve(-60, 20, 4); idx != 1 || reason != "" {
-		t.Fatalf("slot 1 = (%d, %q), want (1, \"\")", idx, reason)
+	midX := (m1.Left + m1.Right) / 2
+	for i := 0; i < 4; i++ {
+		ry := m1.Top + scrubMenuPad + float32(i)*scrubRowHeight + scrubRowHeight/2
+		if got := mobileVMenuResolve(midX, ry, m1); got != i {
+			t.Fatalf("L1 resolve row %d at y=%v = %d, want %d", i, ry, got, i)
+		}
 	}
-	if idx, reason := mobileScrubResolve(-60, 70, 4); idx != 2 || reason != "" {
-		t.Fatalf("slot 2 = (%d, %q), want (2, \"\")", idx, reason)
+	cancelY1 := m1.Top + scrubMenuPad + 4*scrubRowHeight + scrubSepHeight + scrubRowHeight/2
+	if got := mobileVMenuResolve(midX, cancelY1, m1); got != -1 {
+		t.Fatalf("L1 bottom cancel row = %d, want -1", got)
 	}
-	if idx, reason := mobileScrubResolve(-60, 120, 4); idx != 3 || reason != "" {
-		t.Fatalf("slot 3 = (%d, %q), want (3, \"\")", idx, reason)
+	if got := mobileVMenuResolve(m1.Left-scrubHorizCancelLeft-10, m1.Top+20, m1); got != -1 {
+		t.Fatalf("L1 far-left cancel = %d, want -1", got)
 	}
-	if idx, reason := mobileScrubResolve(2, 56, 4); idx != -1 || reason != "right" {
-		t.Fatalf("push-back right cancel = (%d, %q), want (-1, \"right\")", idx, reason)
+
+	// Level 2 puts neutral × cancel header at top when short, sub-items below.
+	m2 := mobileVMenuLayout(460, 390, 844, 4, true)
+	cancelY2 := m2.Top + scrubMenuPad + scrubRowHeight/2
+	if got := mobileVMenuResolve(midX, cancelY2, m2); got != -1 {
+		t.Fatalf("L2 top cancel header = %d, want -1", got)
 	}
-	if idx, reason := mobileScrubResolve(-210, 56, 4); idx != -1 || reason != "outside" {
-		t.Fatalf("far-left cancel = (%d, %q), want (-1, \"outside\")", idx, reason)
+	for i := 0; i < 4; i++ {
+		ry := m2.Top + scrubMenuPad + scrubRowHeight + scrubSepHeight + float32(i)*scrubRowHeight + scrubRowHeight/2
+		if got := mobileVMenuResolve(midX, ry, m2); got != i {
+			t.Fatalf("L2 resolve row %d at y=%v = %d, want %d", i, ry, got, i)
+		}
 	}
-	if idx, reason := mobileScrubResolve(-60, -80, 4); idx != -1 || reason != "outside" {
-		t.Fatalf("above-stack cancel = (%d, %q), want (-1, \"outside\")", idx, reason)
+
+	// Tall Level-2 menu (11 items) grows across the screen and anchors neutral
+	// × cancel in the middle right under the finger.
+	mTall := mobileVMenuLayout(450, 390, 844, 11, true)
+	if mTall.Top < 58 || mTall.Top+mTall.Height > 786 {
+		t.Fatalf("tall L2 menu out of screen bounds: %+v", mTall)
+	}
+	if mTall.CancelSlot <= 0 || mTall.CancelSlot >= 11 {
+		t.Fatalf("expected middle CancelSlot for tall L2 menu, got %+v", mTall)
+	}
+	if got := mobileVMenuResolve(midX, 450, mTall); got != -1 {
+		t.Fatalf("finger position on tall L2 menu should resolve to neutral cancel (-1), got %d", got)
+	}
+	_, _, afterStart := mobileVMenuCancelBounds(mTall)
+	for i := 0; i < 11; i++ {
+		var ry float32
+		if i < mTall.CancelSlot {
+			ry = mTall.Top + scrubMenuPad + float32(i)*scrubRowHeight + scrubRowHeight/2
+		} else {
+			ry = mTall.Top + scrubMenuPad + afterStart + float32(i-mTall.CancelSlot)*scrubRowHeight + scrubRowHeight/2
+		}
+		if got := mobileVMenuResolve(midX, ry, mTall); got != i {
+			t.Fatalf("tall L2 resolve item %d at y=%v = %d, want %d (menu=%+v)", i, ry, got, i, mTall)
+		}
+	}
+
+	// Home proj submenu lists more than 3 projects (All + default General + 8 projects = 10 items).
+	aMany := NewMobile()
+	aMany.mobileUI.scrubber.viewH = 844
+	for i := 1; i <= 8; i++ {
+		pid := fmt.Sprintf("pm%d", i)
+		aMany.projects = append(aMany.projects, Project{ID: pid, Name: fmt.Sprintf("Proj %d", i)})
+		aMany.chats = append(aMany.chats, newChatState(fmt.Sprintf("Chat %d", i), pid))
+	}
+	homeItems := aMany.mobileScrubItemsForRoute(phoneRoute{kind: phoneRouteList})
+	if len(homeItems) == 0 || homeItems[0].subItems == nil {
+		t.Fatalf("expected Home proj item with subItems, got %+v", homeItems)
+	}
+	wantSubs := 1 + len(aMany.historyGroups())
+	if subs := homeItems[0].subItems(); len(subs) != wantSubs || wantSubs < 9 {
+		t.Fatalf("expected %d Level-2 project items (All + %d groups), got %d", wantSubs, len(aMany.historyGroups()), len(subs))
 	}
 
 	a := NewMobile()
@@ -910,42 +1024,99 @@ func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
 		{id: "back", label: "返回列表", run: func() { fired = "back" }},
 	}
 
-	// Pure vertical slide locks out expansion so transcript/list scrolling never mis-fires.
-	a.mobileScrubBegin(20, 56, items)
-	a.mobileScrubMove(18, 90, items)
-	if a.mobileUI.scrubber.expanded || !a.mobileUI.scrubber.scrollLocked {
-		t.Fatalf("vertical slide should scroll-lock without expanding: %+v", a.mobileUI.scrubber)
+	// Instant press-to-open: begins expanded at bottom × cancel.
+	a.mobileScrubBegin(380, 620, 390, 844, items)
+	if !a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.level != 1 || a.mobileUI.scrubber.activeIdx != -1 {
+		t.Fatalf("expected instant expanded L1 at bottom cancel, got %+v", a.mobileUI.scrubber)
 	}
-	a.mobileScrubEnd(items, false)
-	if fired != "" {
-		t.Fatalf("scroll-locked gesture fired %q", fired)
+	// Sliding up onto row 1 and releasing executes "term" and resets state.
+	m := a.mobileUI.scrubber.menu
+	row1Y := m.Top + scrubMenuPad + scrubRowHeight + scrubRowHeight/2
+	a.mobileScrubMove(m.Left+40, row1Y)
+	if a.mobileUI.scrubber.activeIdx != 1 {
+		t.Fatalf("expected activeIdx 1 at row 1, got %+v", a.mobileUI.scrubber)
 	}
-
-	// Left pull >= 14pt expands; scrubbing to slot 1 and releasing triggers "term".
-	a.mobileScrubBegin(20, 56, items)
-	a.mobileScrubMove(-60, 20, items)
-	if !a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.activeIdx != 1 {
-		t.Fatalf("expected expanded slot 1, got %+v", a.mobileUI.scrubber)
-	}
-	a.mobileScrubEnd(items, false)
+	a.mobileScrubEnd(false)
 	if fired != "term" {
-		t.Fatalf("release on slot 1 fired %q, want \"term\"", fired)
+		t.Fatalf("release on row 1 fired %q, want \"term\"", fired)
 	}
 	if a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.dragging {
 		t.Fatalf("expected scrubber reset after release: %+v", a.mobileUI.scrubber)
 	}
 
-	// Expanding then pushing back right cancels cleanly without executing any action.
+	// Sliding up then back down to bottom × cancel aborts cleanly.
 	fired = ""
-	a.mobileScrubBegin(20, 56, items)
-	a.mobileScrubMove(-60, 20, items)
-	a.mobileScrubMove(10, 56, items)
-	if a.mobileUI.scrubber.cancelReason != "right" || a.mobileUI.scrubber.activeIdx != -1 {
-		t.Fatalf("expected right-edge cancel state, got %+v", a.mobileUI.scrubber)
+	a.mobileScrubBegin(380, 620, 390, 844, items)
+	m = a.mobileUI.scrubber.menu
+	a.mobileScrubMove(m.Left+40, m.Top+scrubMenuPad+scrubRowHeight/2)
+	a.mobileScrubMove(m.Left+40, m.Top+m.Height-scrubMenuPad-scrubRowHeight/2)
+	if a.mobileUI.scrubber.activeIdx != -1 {
+		t.Fatalf("expected bottom cancel (-1), got %+v", a.mobileUI.scrubber)
 	}
-	a.mobileScrubEnd(items, false)
+	a.mobileScrubEnd(false)
 	if fired != "" {
 		t.Fatalf("cancelled scrub must not fire any action, fired %q", fired)
+	}
+
+	// End-to-end dwell Level-2 project switching on Home (one continuous gesture).
+	dir := t.TempDir()
+	core.SetAppDataDir(dir)
+	t.Cleanup(func() { core.SetAppDataDir("") })
+
+	a = NewMobile()
+	a.projects = []Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}}
+	c1 := newChatState("Alpha chat", "p1")
+	c2 := newChatState("Beta chat", "p2")
+	a.chats = []*chatState{c1, c2}
+	a.activeChatID = c1.meta.ID
+	a.loadActiveMirror(c1)
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+
+	edge, ok := tt.Find("phone.scrubber.edge")
+	if !ok {
+		t.Fatal("expected right-edge scrubber on Home view")
+	}
+	ec := edge.Center()
+	tt.FingerDown(ec)
+	tt.Frame()
+	if !a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.level != 1 || a.mobileUI.scrubber.activeIdx != -1 {
+		t.Fatalf("expected instant expanded L1 on FingerDown, got %+v", a.mobileUI.scrubber)
+	}
+	if _, ok := tt.Find("phone.scrubber.menu"); !ok {
+		t.Fatal("expected phone.scrubber.menu vertical column")
+	}
+	if _, ok := tt.Find("phone.scrubber.cancel"); !ok {
+		t.Fatal("expected phone.scrubber.cancel row")
+	}
+	projRect, ok := tt.Find("phone.scrubber.item.proj")
+	if !ok {
+		t.Fatal("expected phone.scrubber.item.proj in L1 vertical menu")
+	}
+	tt.FingerMove(projRect.Center())
+	tt.Frame()
+	if a.mobileUI.scrubber.activeIdx != 0 || a.mobileUI.scrubber.dwellIdx != 0 {
+		t.Fatalf("expected dwelling on item 0 (proj), got active=%d dwell=%d", a.mobileUI.scrubber.activeIdx, a.mobileUI.scrubber.dwellIdx)
+	}
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if a.mobileUI.scrubber.level != 2 || a.mobileUI.scrubber.activeIdx != -1 {
+		t.Fatalf("expected L2 neutral cancel header after dwell, got level=%d active=%d", a.mobileUI.scrubber.level, a.mobileUI.scrubber.activeIdx)
+	}
+	betaRect, ok := tt.Find("phone.scrubber.item.p:p2")
+	if !ok {
+		t.Fatalf("expected Beta project row in L2 vertical menu, items=%+v", a.mobileUI.scrubber.items)
+	}
+	tt.FingerMove(betaRect.Center())
+	tt.Frame()
+	tt.FingerUp(betaRect.Center())
+	tt.Frame()
+	if a.mobileUI.phoneProjectFilter != "p2" {
+		t.Fatalf("expected project filter p2 after one-swipe dwell switch, got %q", a.mobileUI.phoneProjectFilter)
+	}
+	if a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.dragging {
+		t.Fatalf("expected scrubber reset after L2 release: %+v", a.mobileUI.scrubber)
 	}
 }
 
@@ -999,17 +1170,18 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 		}
 	}
 
-	// Expand from the edge, push back to the cancel rail, release: the
-	// scrubber must reset and the page must take taps again.
+	// Expand instantly on press, drag up into the menu, return to bottom
+	// cancel row, release: the scrubber must reset and the page must take taps again.
 	tt.FingerDown(ec)
-	tt.FingerMove(ui.Point{X: ec.X - 60, Y: ec.Y})
 	tt.Frame()
 	if !a.mobileUI.scrubber.expanded {
-		t.Fatalf("expected scrubber expanded after edge pull, got %+v", a.mobileUI.scrubber)
+		t.Fatalf("expected scrubber expanded immediately on edge press, got %+v", a.mobileUI.scrubber)
 	}
-	tt.FingerMove(ui.Point{X: ec.X + 10, Y: ec.Y})
+	tt.FingerMove(ui.Point{X: ec.X - 60, Y: ec.Y - 80})
 	tt.Frame()
-	tt.FingerUp(ui.Point{X: ec.X + 10, Y: ec.Y})
+	tt.FingerMove(ec)
+	tt.Frame()
+	tt.FingerUp(ec)
 	tt.Frame()
 	if a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.dragging {
 		t.Fatalf("scrubber stuck after release: %+v", a.mobileUI.scrubber)
@@ -1029,17 +1201,149 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 	tt.CloseMenu()
 	tt.Frame()
 	tt.FingerDown(ec)
-	tt.FingerMove(ui.Point{X: ec.X - 60, Y: ec.Y - 20})
 	tt.Frame()
 	if !a.mobileUI.scrubber.expanded {
-		t.Fatalf("expected scrubber expanded after second pull, got %+v", a.mobileUI.scrubber)
+		t.Fatalf("expected scrubber expanded immediately on second press, got %+v", a.mobileUI.scrubber)
 	}
+	tt.FingerMove(ui.Point{X: ec.X - 60, Y: ec.Y - 20})
+	tt.Frame()
 	tt.FingerCancel()
 	tt.Frame()
 	if a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.dragging {
 		t.Fatalf("scrubber stuck after cancel: %+v", a.mobileUI.scrubber)
 	}
 	tapStarter("after scrubber cancel")
+}
+
+func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
+	// Near the bottom of the viewport, popover flips above the pressed row.
+	if top := mobileChatActionPopoverTop(740, 800, 844, 180); top >= 740 {
+		t.Fatalf("expected bottom-row popover to flip above rowTop=740, got top=%v", top)
+	}
+
+	dir := t.TempDir()
+	core.SetAppDataDir(dir)
+	t.Cleanup(func() { core.SetAppDataDir("") })
+
+	a := NewMobile()
+	a.projects = []Project{{ID: "p1", Name: "Alpha"}}
+	c1 := newChatState("Alpha chat 1", "p1")
+	c2 := newChatState("Alpha chat 2", "p1")
+	a.chats = []*chatState{c1, c2}
+	a.activeChatID = c1.meta.ID
+	a.loadActiveMirror(c1)
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+
+	// Short tap opens Chat.
+	row1, ok := tt.Find("phone.chat." + c1.meta.ID)
+	if !ok {
+		t.Fatal("expected row for c1")
+	}
+	tt.FingerDown(row1.Center())
+	tt.Frame()
+	tt.FingerUp(row1.Center())
+	tt.Advance(time.Second)
+	tt.Frame()
+	if a.phoneTopRoute().kind != phoneRouteChat {
+		t.Fatalf("short tap should open Chat, got route=%+v", a.phoneTopRoute())
+	}
+	a.phonePop()
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	// Long press opens action sheet without navigating into Chat.
+	longPressRow := func(chatID string) {
+		t.Helper()
+		r, ok := tt.Find("phone.chat." + chatID)
+		if !ok {
+			t.Fatalf("row for %s not found", chatID)
+		}
+		tt.FingerDown(r.Center())
+		tt.Advance(600 * time.Millisecond)
+		tt.Frame()
+		tt.FingerUp(r.Center())
+		tt.Frame()
+		if a.phoneTopRoute().kind != phoneRouteList {
+			t.Fatalf("long press should stay on Home list, got route=%+v", a.phoneTopRoute())
+		}
+		if a.mobileUI.phoneChatActionID != chatID {
+			t.Fatalf("expected action sheet for %s, got %q", chatID, a.mobileUI.phoneChatActionID)
+		}
+		if _, ok := tt.Find("phone.chatActionSheet"); !ok {
+			t.Fatal("expected phone.chatActionSheet overlay")
+		}
+		menuRect, ok := tt.Find("phone.chatActionMenu")
+		if !ok {
+			t.Fatal("expected anchored phone.chatActionMenu popover")
+		}
+		if menuRect.Y < r.Y+r.H || menuRect.Y > r.Y+r.H+16 {
+			t.Fatalf("expected popover anchored right below pressed row (%+v), got %+v", r, menuRect)
+		}
+	}
+
+	// Archive active chat.
+	longPressRow(c1.meta.ID)
+	if err := tt.Click("phone.chatAction.archive"); err != nil {
+		t.Fatalf("click archive: %v", err)
+	}
+	tt.Frame()
+	if !chatArchived(c1) {
+		t.Fatal("expected c1 to be archived")
+	}
+	if a.mobileUI.phoneChatActionID != "" {
+		t.Fatalf("expected action sheet closed after archive, got %q", a.mobileUI.phoneChatActionID)
+	}
+
+	// Switch to archive view and restore c1.
+	a.mobileUI.phoneArchive = true
+	a.publishUI()
+	tt.Frame()
+	longPressRow(c1.meta.ID)
+	if err := tt.Click("phone.chatAction.archive"); err != nil {
+		t.Fatalf("click restore: %v", err)
+	}
+	tt.Frame()
+	if chatArchived(c1) {
+		t.Fatal("expected c1 to be restored")
+	}
+
+	// Switch back to active list and verify 2-step delete on c2.
+	a.mobileUI.phoneArchive = false
+	a.publishUI()
+	tt.Frame()
+	longPressRow(c2.meta.ID)
+	if err := tt.Click("phone.chatAction.delete"); err != nil {
+		t.Fatalf("click delete step 1: %v", err)
+	}
+	tt.Frame()
+	if !a.mobileUI.phoneChatConfirmDelete || a.deleting[c2.meta.ID] != nil {
+		t.Fatalf("expected delete confirmation state before second tap: confirm=%v deleting=%v", a.mobileUI.phoneChatConfirmDelete, a.deleting[c2.meta.ID] != nil)
+	}
+	if err := tt.Click("phone.chatAction.delete"); err != nil {
+		t.Fatalf("click delete step 2: %v", err)
+	}
+	tt.Frame()
+	if a.deleting[c2.meta.ID] == nil {
+		t.Fatal("expected c2 deletion started on second tap")
+	}
+	if a.mobileUI.phoneChatActionID != "" || a.mobileUI.phoneChatConfirmDelete {
+		t.Fatalf("expected action sheet reset after delete: id=%q confirm=%v", a.mobileUI.phoneChatActionID, a.mobileUI.phoneChatConfirmDelete)
+	}
+
+	// Long press c1 and open Rename dialog.
+	longPressRow(c1.meta.ID)
+	if err := tt.Click("phone.chatAction.rename"); err != nil {
+		t.Fatalf("click rename: %v", err)
+	}
+	tt.Frame()
+	if !a.renameDialog.open || a.renameDialog.id != c1.meta.ID {
+		t.Fatalf("expected rename dialog for %s, got %+v", c1.meta.ID, a.renameDialog)
+	}
+	if a.mobileUI.phoneChatActionID != "" {
+		t.Fatalf("expected action sheet closed after rename, got %q", a.mobileUI.phoneChatActionID)
+	}
 }
 
 // TestMobileListTapSurvivesRepublishMidTap guards the eaten-tap bug: the
@@ -1093,9 +1397,8 @@ func TestMobileListTapSurvivesRepublishMidTap(t *testing.T) {
 	tt.Frame()
 
 	// Project sheet item: same press/republish/release shape.
-	if err := tt.Click("phone.projectSwitch.p1"); err != nil {
-		t.Fatalf("open project sheet: %v", err)
-	}
+	a.mobileUI.phoneProjectSheet = true
+	a.publishUI()
 	tt.Frame()
 	fingerTapWithRepublish("phone.projectSheet.item.p2")
 	tt.Frame()
