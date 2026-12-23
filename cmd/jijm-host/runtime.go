@@ -70,6 +70,7 @@ type hostRuntime struct {
 	localHost             *host.LocalHost
 	chatTerms             *host.HCChatTerminals
 	botTools              *hostcore.BotTools
+	parkWake              *parkWakeTracker
 	settings              runtimeSettings
 	cwd                   string
 	state                 hc.State
@@ -527,6 +528,11 @@ func (r *hostRuntime) blobWanted(author string, ids []string) {
 }
 
 func (r *hostRuntime) startHC() {
+	if r.parkWake == nil {
+		r.parkWake = newParkWakeTracker(func(chatID, text string) error {
+			return r.ChatRuntime.Send(chatID, text, "", nil, nil)
+		}, func(msg string, fields map[string]any) { r.logInfo(msg, fields) })
+	}
 	root, err := core.WorkflowDirForDocs(r.docs.Dir())
 	if err != nil {
 		r.notice("编排目录不可用："+err.Error(), true)
@@ -536,7 +542,9 @@ func (r *hostRuntime) startHC() {
 	r.client.SetHandlers(hc.Handlers{
 		OnSnapshot: func(snapshot hc.Snapshot) {
 			r.post(func() {
-				r.installHCState(hc.StateFrom(snapshot.Seq, snapshot.Terminals))
+				state := hc.StateFrom(snapshot.Seq, snapshot.Terminals)
+				r.installHCState(state)
+				r.parkWake.Seed(state)
 				r.workflows.Wake()
 			})
 		},
@@ -545,7 +553,9 @@ func (r *hostRuntime) startHC() {
 				if event.Seq <= r.state.Seq {
 					return
 				}
-				r.installHCState(r.state.Apply(event))
+				before := r.state
+				r.installHCState(before.Apply(event))
+				r.parkWake.OnEvent(before, event)
 				if event.Type == "finished" || event.Type == "lost" || event.Type == "turn" {
 					r.workflows.Wake()
 				}
