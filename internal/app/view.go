@@ -346,6 +346,21 @@ func (a *App) conversationColumn() {
 						messages.FollowEnd()
 					}
 					messages.FollowAnimation(ui.Smooth)
+					// FollowEnd() re-engages following on every call, so
+					// chatFollowEnd must tell the truth between rebuilds:
+					// track whether the list actually shows its end, or a
+					// rebuild after the person scrolled up (a resize, a
+					// remount) snaps the transcript back to the end.
+					followChatID := a.activeChatID
+					ui.Effect(func() {
+						atEnd := messages.AtEnd()
+						if a.activeChatID == followChatID {
+							a.chatFollowEnd = atEnd
+							if c := a.chatByID(followChatID); c != nil {
+								c.list.FollowEnd = atEnd
+							}
+						}
+					})
 					// Escape belongs to the transcript while the focus is in
 					// it. Scoping it here, rather than to the window, leaves a
 					// text field elsewhere its own Escape handling.

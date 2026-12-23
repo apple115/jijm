@@ -8,6 +8,8 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/core"
 )
 
 func longAssistant(id, marker string) ChatItem {
@@ -109,5 +111,92 @@ func TestScrolledUpTranscriptStaysWhileRunning(t *testing.T) {
 	settleFrames(tt, 6)
 	if !strings.Contains(joined(), "turn1 user marker") {
 		t.Fatalf("ScrollTo(0) did not hold across rebuilds: %q", tt.Texts())
+	}
+}
+
+// TestMobileFingerScrollUpStopsFollowing: on iPhone the transcript is
+// scrolled with a finger, and the app must notice the list left its end.
+// FollowEnd() re-engages following on every call, so if chatFollowEnd
+// stayed true, any rebuild of the list section would snap the view back
+// to the end and the page would feel unscrollable while rows stream in.
+func TestMobileFingerScrollUpStopsFollowing(t *testing.T) {
+	dir := t.TempDir()
+	core.SetAppDataDir(dir)
+	t.Cleanup(func() { core.SetAppDataDir("") })
+
+	a := NewMobile()
+	c := newChatState("Follow chat", "")
+	for turn := 1; turn <= 4; turn++ {
+		reply := longAssistant(fmt.Sprintf("a%d", turn), fmt.Sprintf("turn%d assistant marker", turn))
+		if turn == 4 {
+			reply.Text = "turn4 assistant marker\nshort reply\n"
+		}
+		c.items = append(c.items,
+			ChatItem{ID: fmt.Sprintf("u%d", turn), Kind: ChatUser, Text: fmt.Sprintf("turn%d user marker", turn)},
+			reply,
+		)
+	}
+	c.touchItems()
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: c.meta.ID})
+	a.publishChatRows()
+	a.publishUI()
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	settleFrames(tt, 12)
+	if !a.chatFollowEnd {
+		t.Fatal("at the end on open: chatFollowEnd must be true")
+	}
+	markY := func() float32 {
+		r, ok := tt.Find("turn4 user marker")
+		if !ok {
+			t.Fatalf("turn4 user marker not shown: %q", tt.Texts()[:min(8, len(tt.Texts()))])
+		}
+		return r.Y
+	}
+	y0 := markY()
+
+	tt.FingerDown(ui.Point{X: 150, Y: 350})
+	for i := 1; i <= 8; i++ {
+		tt.FingerMove(ui.Point{X: 150, Y: 350 + float32(i)*20})
+		tt.Frame()
+	}
+	tt.FingerUp(ui.Point{X: 150, Y: 510})
+	glideFrames(tt, 14)
+	settleFrames(tt, 4)
+	if y := markY(); y < y0+40 {
+		t.Fatalf("finger drag did not scroll up: marker Y %v -> %v", y0, y)
+	}
+	if a.chatFollowEnd {
+		t.Fatal("scrolled up by finger: chatFollowEnd must be false so rebuilds do not re-engage FollowEnd")
+	}
+	if a.chatByID(c.meta.ID).list.FollowEnd {
+		t.Fatal("scrolled up: the chat's saved follow state must be false")
+	}
+
+	// Rows streaming in while scrolled up must not snap back to the end.
+	for i := 0; i < 4; i++ {
+		c.items = append(c.items, toolItem(fmt.Sprintf("live%d", i), fmt.Sprintf("echo step %d", i), true, true))
+		c.touchItems()
+		a.mirrorActive(c)
+		a.publishChatRows()
+		a.publishUI()
+		tt.Frame()
+	}
+	settleFrames(tt, 6)
+	if y := markY(); y < y0+40 {
+		t.Fatalf("streamed rows snapped scrolled-up view back to end: marker Y %v -> %v", y0, y)
+	}
+	if a.chatFollowEnd {
+		t.Fatal("still scrolled up after streamed rows: chatFollowEnd must stay false")
+	}
+
+	// Back at the end, following resumes.
+	a.chatList.ScrollToEnd()
+	settleFrames(tt, 6)
+	if !a.chatFollowEnd {
+		t.Fatal("back at the end: chatFollowEnd must be true again")
 	}
 }
