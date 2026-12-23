@@ -34,4 +34,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/egoist/mygo => github.com/apple115/mygo v1.0.0-beta.13.0.20261217101733-0592050d615e
+replace github.com/egoist/mygo => github.com/apple115/mygo v1.0.0-beta.13.0.20261223014602-968f8cb7bc32
