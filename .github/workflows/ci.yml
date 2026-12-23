@@ -67,6 +67,7 @@ jobs:
 
   checks:
     name: Go checks
+    needs: [lint]
     # jijm is a macOS native MyGo app. A macOS runner can compile and test
     # every package, including the darwin-only UI paths.
     runs-on: macos-latest

@@ -54,14 +54,18 @@ func (t *motionTunerState) rowSignal(key string, initial float64) *ui.Signal[flo
 	return sig
 }
 
+type motionToastState struct {
+	ctx *ui.Context
+}
+
 // installMotionToasts replaces the default toaster once per window context
 // with one that gives every toast the edge spring and lets the stack shift
 // on the same spring.
 func (a *App) installMotionToasts(c *ui.Context) {
-	if a.toastCtx == c {
+	if a.toast.ctx == c {
 		return
 	}
-	a.toastCtx = c
+	a.toast.ctx = c
 	ui.ToastViewportBase(func(v ui.Element) {
 		v.Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(16), s.Align(s.Center), s.Gap(8))
 	}, func(t ui.ToastParts) {

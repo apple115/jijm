@@ -446,7 +446,7 @@ type App struct {
 	// edits it and queues the same patch to disk. UI thread only.
 	cfg          settingsState
 	motionTuner  motionTunerState
-	toastCtx     *ui.Context
+	toast        motionToastState
 	settingsOpen bool
 	settingsForm settingsFormState
 	unread       map[string]bool

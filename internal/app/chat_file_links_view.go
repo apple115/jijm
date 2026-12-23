@@ -404,7 +404,7 @@ func (a *App) mobileChatChangeRow(itemID string, origin chatFileOrigin, ref chat
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 		dir, name := splitChatChangePath(ref.Path)
-		row := ui.ButtonBase().Label("chat file " + ref.Path).
+		row := ui.ButtonBase().Label("chat file "+ref.Path).
 			Style(s.Width(s.Fill), s.MinHeight(40), s.Padding(6, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 		row.Children(func() {
 			ui.Icon(jui.IconDown).Style(

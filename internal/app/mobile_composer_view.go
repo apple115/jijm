@@ -7,7 +7,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/chatengine"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -23,11 +22,11 @@ func (a *App) mobileShortModelLabel(chat *chatState) string {
 	}
 	label = strings.ReplaceAll(label, " (1M)", " 1M")
 	if label == "" || strings.EqualFold(label, "default") {
-		if id := chatEngineID(chat.meta); id == chatengine.Claude {
+		name := chatEngineDisplayName(chatEngineID(chat.meta))
+		if name == "Claude Code" {
 			return "Claude"
-		} else {
-			return chatEngineDisplayName(id)
 		}
+		return name
 	}
 	return label
 }

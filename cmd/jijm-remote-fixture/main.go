@@ -252,16 +252,16 @@ func saveRelayIdentity(dir string, id fixtureRelayIdentity) error {
 type fixtureBackend struct {
 	mu sync.Mutex
 
-	version      uint64
-	nextID       int
-	chats        []remote.ChatSummary
-	runs         []remote.RunSummary
-	projects     []remote.ProjectSummary
-	items        map[string][]remote.ChatItem
-	chatVersions map[string]uint64
-	terminals    map[string]string
-	settings     fixtureSettings
-	images       map[fixtureImageKey]remote.ChatImageResult
+	version         uint64
+	nextID          int
+	chats           []remote.ChatSummary
+	runs            []remote.RunSummary
+	projects        []remote.ProjectSummary
+	items           map[string][]remote.ChatItem
+	chatVersions    map[string]uint64
+	terminals       map[string]string
+	settings        fixtureSettings
+	images          map[fixtureImageKey]remote.ChatImageResult
 	shellText       string
 	denseBoard      bool
 	chatIDMap       map[string]string

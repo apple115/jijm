@@ -9,7 +9,7 @@ permissions:
 jobs:
   chat-e2e:
     name: Chat E2E
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:

@@ -68,17 +68,17 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/engine":     LayerInfra,
 
 	// L3: Delivery / Wiring (entrypoints and GUI shell)
-	"jijm":                            LayerDelivery,
-	"jijm/internal/app":               LayerDelivery,
-	"jijm/internal/i18n":              LayerDelivery,
-	"jijm/internal/ui":                LayerDelivery,
-	"jijm/internal/ui/pages/settings": LayerDelivery,
+	"jijm":                              LayerDelivery,
+	"jijm/internal/app":                 LayerDelivery,
+	"jijm/internal/i18n":                LayerDelivery,
+	"jijm/internal/ui":                  LayerDelivery,
+	"jijm/internal/ui/pages/settings":   LayerDelivery,
 	"jijm/internal/iosnative/ioscast":   LayerDelivery,
 	"jijm/internal/iosnative/iosterm":   LayerDelivery,
 	"jijm/internal/iosnative/iosspeech": LayerDelivery,
 	"jijm/internal/iosnative/iossketch": LayerDelivery,
 	"jijm/cmd/jijm-host":                LayerDelivery,
-	"jijm/cmd/jijm-remote-fixture":    LayerDelivery,
+	"jijm/cmd/jijm-remote-fixture":      LayerDelivery,
 }
 
 // DomainAllowedInfra lists the narrow set of shared utility packages that L0

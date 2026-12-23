@@ -13,9 +13,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Never cancel a run while it is uploading a release.
+  # Cancel superseded branch runs so macOS runners do not pile up into queue
+  # timeouts; never cancel a tagged release run.
   group: preview-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   # owner/repo of the public repository that hosts preview releases.
@@ -242,7 +243,8 @@ jobs:
             echo "::error::no signing identity was imported; the build must not fall back to an ad-hoc signature"
             exit 1
           fi
-          go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
+          MYGO_BIN="$(sh scripts/build-mygo-cli.sh)"
+          "$MYGO_BIN" build \
             -platform darwin/arm64 \
             -skip-dmg \
             -skip-notarize \

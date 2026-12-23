@@ -448,7 +448,7 @@ func (a *App) mobileNewChatButtonWith(label string, size, radius float32, primar
 		if opts := a.newChatHostOptions(); len(opts) > 1 {
 			for _, opt := range opts {
 				hostID := opt.HostID
-				m.Item(generalChatName()+" · "+opt.Name).Icon(jui.MenuIcon(jui.IconChat)).OnClick(func() {
+				m.Item(generalChatName() + " · " + opt.Name).Icon(jui.MenuIcon(jui.IconChat)).OnClick(func() {
 					a.mobileNewChatOnHost("", hostID)
 				})
 			}
