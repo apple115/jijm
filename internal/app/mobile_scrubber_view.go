@@ -659,7 +659,7 @@ func (a *App) mobileScrubEnd(canceled bool) {
 // input, and the route has scrub actions.
 func (a *App) mobileScrubberEdgeActive(focusTakesText func() bool) bool {
 	if a.mobileUI.castOpen || a.mobileUI.sketchOpen || a.mobileUI.qrOpen ||
-		a.mobileUI.phoneProjectSheet || a.mobileUI.phoneChatActionID != "" {
+		a.mobileUI.phoneProjectSheet || a.anyPhoneChatMenuOpen() {
 		return false
 	}
 	if focusTakesText() {

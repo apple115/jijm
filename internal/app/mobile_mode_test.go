@@ -1232,11 +1232,6 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 }
 
 func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
-	// Near the bottom of the viewport, popover flips above the pressed row.
-	if top := mobileChatActionPopoverTop(740, 800, 844, 180); top >= 740 {
-		t.Fatalf("expected bottom-row popover to flip above rowTop=740, got top=%v", top)
-	}
-
 	dir := t.TempDir()
 	core.SetAppDataDir(dir)
 	t.Cleanup(func() { core.SetAppDataDir("") })
@@ -1269,7 +1264,7 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 
-	// Long press opens action sheet without navigating into Chat.
+	// Long press opens the row's popover menu without navigating into Chat.
 	longPressRow := func(chatID string) {
 		t.Helper()
 		r, ok := tt.Find("phone.chat." + chatID)
@@ -1280,41 +1275,34 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		// The row answers at two thirds of the system long-press delay on a
 		// real clock, before the finger lifts (the click guard then keeps
 		// the release from opening the chat).
-		waitFor(t, "chat action sheet", 2*time.Second, func() bool {
+		waitFor(t, "chat row menu", 2*time.Second, func() bool {
 			tt.Frame()
-			return a.mobileUI.phoneChatActionID == chatID
+			return a.phoneChatMenuOpenSig(chatID).Peek()
 		})
 		tt.FingerUp(r.Center())
 		tt.Frame()
 		if a.phoneTopRoute().kind != phoneRouteList {
 			t.Fatalf("long press should stay on Home list, got route=%+v", a.phoneTopRoute())
 		}
-		if a.mobileUI.phoneChatActionID != chatID {
-			t.Fatalf("expected action sheet for %s, got %q", chatID, a.mobileUI.phoneChatActionID)
+		if !tt.HasText("Rename") {
+			t.Fatal("expected the row menu to be drawn")
 		}
-		if _, ok := tt.Find("phone.chatActionSheet"); !ok {
-			t.Fatal("expected phone.chatActionSheet overlay")
-		}
-		menuRect, ok := tt.Find("phone.chatActionMenu")
-		if !ok {
-			t.Fatal("expected anchored phone.chatActionMenu popover")
-		}
-		if menuRect.Y < r.Y+r.H || menuRect.Y > r.Y+r.H+16 {
-			t.Fatalf("expected popover anchored right below pressed row (%+v), got %+v", r, menuRect)
-		}
+	}
+	menuClosed := func(chatID string) bool {
+		return !a.phoneChatMenuOpenSig(chatID).Peek()
 	}
 
 	// Archive active chat.
 	longPressRow(c1.meta.ID)
-	if err := tt.Click("phone.chatAction.archive"); err != nil {
+	if err := tt.Click("Archive chat"); err != nil {
 		t.Fatalf("click archive: %v", err)
 	}
 	tt.Frame()
 	if !chatArchived(c1) {
 		t.Fatal("expected c1 to be archived")
 	}
-	if a.mobileUI.phoneChatActionID != "" {
-		t.Fatalf("expected action sheet closed after archive, got %q", a.mobileUI.phoneChatActionID)
+	if !menuClosed(c1.meta.ID) {
+		t.Fatal("expected row menu closed after archive")
 	}
 
 	// Switch to archive view and restore c1.
@@ -1322,7 +1310,7 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	a.publishUI()
 	tt.Frame()
 	longPressRow(c1.meta.ID)
-	if err := tt.Click("phone.chatAction.archive"); err != nil {
+	if err := tt.Click("Restore to active chats"); err != nil {
 		t.Fatalf("click restore: %v", err)
 	}
 	tt.Frame()
@@ -1330,56 +1318,56 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		t.Fatal("expected c1 to be restored")
 	}
 
-	// Switch back to active list and verify 2-step delete on c2.
+	// Switch back to active list and delete c2 through the confirmation.
 	a.mobileUI.phoneArchive = false
 	a.publishUI()
 	tt.Frame()
 	longPressRow(c2.meta.ID)
-	if err := tt.Click("phone.chatAction.delete"); err != nil {
-		t.Fatalf("click delete step 1: %v", err)
+	if err := tt.Click("Delete chat"); err != nil {
+		t.Fatalf("click delete: %v", err)
 	}
 	tt.Frame()
-	if !a.mobileUI.phoneChatConfirmDelete || a.deleting[c2.meta.ID] != nil {
-		t.Fatalf("expected delete confirmation state before second tap: confirm=%v deleting=%v", a.mobileUI.phoneChatConfirmDelete, a.deleting[c2.meta.ID] != nil)
+	if !menuClosed(c2.meta.ID) {
+		t.Fatal("expected row menu closed after delete picked")
 	}
-	if err := tt.Click("phone.chatAction.delete"); err != nil {
-		t.Fatalf("click delete step 2: %v", err)
-	}
-	tt.Frame()
 	if a.deleting[c2.meta.ID] == nil {
-		t.Fatal("expected c2 deletion started on second tap")
+		if !a.confirmDialog.open || a.confirmDialog.id != c2.meta.ID || a.confirmDialog.kind != deleteChatKind {
+			t.Fatalf("expected delete confirmation for c2, got %+v", a.confirmDialog)
+		}
+		if err := tt.Click("confirm delete action"); err != nil {
+			t.Fatalf("click confirm delete: %v", err)
+		}
+		tt.Frame()
 	}
-	if a.mobileUI.phoneChatActionID != "" || a.mobileUI.phoneChatConfirmDelete {
-		t.Fatalf("expected action sheet reset after delete: id=%q confirm=%v", a.mobileUI.phoneChatActionID, a.mobileUI.phoneChatConfirmDelete)
+	if a.deleting[c2.meta.ID] == nil {
+		t.Fatal("expected c2 deletion started")
 	}
 
 	// Long press c1 and open Rename dialog.
 	longPressRow(c1.meta.ID)
-	if err := tt.Click("phone.chatAction.rename"); err != nil {
+	if err := tt.Click("Rename"); err != nil {
 		t.Fatalf("click rename: %v", err)
 	}
 	tt.Frame()
 	if !a.renameDialog.open || a.renameDialog.id != c1.meta.ID {
 		t.Fatalf("expected rename dialog for %s, got %+v", c1.meta.ID, a.renameDialog)
 	}
-	if a.mobileUI.phoneChatActionID != "" {
-		t.Fatalf("expected action sheet closed after rename, got %q", a.mobileUI.phoneChatActionID)
+	if !menuClosed(c1.meta.ID) {
+		t.Fatal("expected row menu closed after rename")
 	}
 
-	// The pink Cancel pill below the panel dismisses the sheet.
+	// Tapping outside the menu dismisses it.
 	a.renameDialog.open = false
 	a.publishUI()
 	tt.Frame()
 	longPressRow(c1.meta.ID)
-	if err := tt.Click("phone.chatAction.cancel"); err != nil {
-		t.Fatalf("click cancel: %v", err)
-	}
+	tt.ClickAt(ui.Point{X: 30, Y: 30})
 	tt.Frame()
-	if a.mobileUI.phoneChatActionID != "" {
-		t.Fatalf("expected action sheet closed after cancel, got %q", a.mobileUI.phoneChatActionID)
+	if !menuClosed(c1.meta.ID) {
+		t.Fatal("expected row menu closed after outside tap")
 	}
 
-	// Moving the held finger past the slop cancels the pending sheet: the
+	// Moving the held finger past the slop cancels the pending menu: the
 	// press is a scroll, not a hold.
 	r, ok := tt.Find("phone.chat." + c1.meta.ID)
 	if !ok {
@@ -1389,8 +1377,8 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	tt.FingerMove(ui.Point{X: r.Center().X, Y: r.Center().Y + 40})
 	time.Sleep(450 * time.Millisecond)
 	tt.Frame()
-	if a.mobileUI.phoneChatActionID != "" {
-		t.Fatalf("expected no action sheet after move, got %q", a.mobileUI.phoneChatActionID)
+	if !menuClosed(c1.meta.ID) {
+		t.Fatal("expected no row menu after move")
 	}
 	tt.FingerUp(ui.Point{X: r.Center().X, Y: r.Center().Y + 40})
 	tt.Frame()

@@ -82,28 +82,26 @@ type mobileUIState struct {
 	ipadBotTab      int // 0=chat, 1=board, 2=goals, 3=memory
 
 	// iPhone compact stack state.
-	phoneTab               phoneTab
-	phoneRouter            *ui.Router
-	phoneProjectFilter     string
-	phoneProjectSheet      bool
-	phoneSearchOn          bool
-	phoneSearch            string
-	phoneWBTab             workbenchTab
-	phoneBotTab            int // 0=chat, 1=board, 2=goals, 3=memory
-	phoneMoreOpen          bool
-	phoneArchive           bool
-	phoneHostSheet         bool
-	phoneChatActionID      string
-	phoneChatActionRect    ui.Rect
-	phoneChatConfirmDelete bool
-	phoneChatPressTimer    *time.Timer
-	phoneChatPressGen      int
-	phoneChatPressX        float32
-	phoneChatPressY        float32
-	phoneCollapsed         map[string]bool
-	chatChangeOpen         map[string]bool
-	confirmRemoveHostID    string
-	scrubber               mobileScrubState
+	phoneTab              phoneTab
+	phoneRouter           *ui.Router
+	phoneProjectFilter    string
+	phoneProjectSheet     bool
+	phoneSearchOn         bool
+	phoneSearch           string
+	phoneWBTab            workbenchTab
+	phoneBotTab           int // 0=chat, 1=board, 2=goals, 3=memory
+	phoneMoreOpen         bool
+	phoneArchive          bool
+	phoneHostSheet        bool
+	phoneChatMenuOpenSigs map[string]*ui.Signal[bool]
+	phoneChatPressTimer   *time.Timer
+	phoneChatPressGen     int
+	phoneChatPressX       float32
+	phoneChatPressY       float32
+	phoneCollapsed        map[string]bool
+	chatChangeOpen        map[string]bool
+	confirmRemoveHostID   string
+	scrubber              mobileScrubState
 
 	// Overlays.
 	qrOpen           bool
@@ -365,9 +363,7 @@ func (a *App) mobileReconnectAll() {
 func (a *App) mobileOpenChat(chatID string) {
 	a.mobileUI.composerOptsOpen = false
 	a.mobileUI.phoneProjectSheet = false
-	a.mobileUI.phoneChatActionID = ""
-	a.mobileUI.phoneChatActionRect = ui.Rect{}
-	a.mobileUI.phoneChatConfirmDelete = false
+	a.closePhoneChatMenus()
 	a.mobileResetScrubber()
 	a.selectChat(chatID)
 	a.mobileUI.activeMod = mobileModChat
@@ -387,9 +383,7 @@ func (a *App) mobileNewChat(projectID string) {
 func (a *App) mobileNewChatOnHost(projectID, hostID string) {
 	a.mobileUI.composerOptsOpen = false
 	a.mobileUI.phoneProjectSheet = false
-	a.mobileUI.phoneChatActionID = ""
-	a.mobileUI.phoneChatActionRect = ui.Rect{}
-	a.mobileUI.phoneChatConfirmDelete = false
+	a.closePhoneChatMenus()
 	a.mobileResetScrubber()
 	prevID := a.activeChatID
 	if projectID != "" {
@@ -514,9 +508,7 @@ func (a *App) mobilePhoneRouter() *ui.Router {
 		}
 		a.mobileUI.composerOptsOpen = false
 		a.mobileUI.phoneProjectSheet = false
-		a.mobileUI.phoneChatActionID = ""
-		a.mobileUI.phoneChatActionRect = ui.Rect{}
-		a.mobileUI.phoneChatConfirmDelete = false
+		a.closePhoneChatMenus()
 		a.mobileResetScrubber()
 		to := parsePhoneRoute(ev.To)
 		if to.kind == phoneRouteChat && to.chatID != "" && to.chatID != a.activeChatID {
@@ -687,9 +679,7 @@ func (a *App) mobileSetPhoneProjectFilter(key string) {
 func (a *App) phonePop() {
 	a.mobileUI.composerOptsOpen = false
 	a.mobileUI.phoneProjectSheet = false
-	a.mobileUI.phoneChatActionID = ""
-	a.mobileUI.phoneChatActionRect = ui.Rect{}
-	a.mobileUI.phoneChatConfirmDelete = false
+	a.closePhoneChatMenus()
 	a.mobileResetScrubber()
 	a.mobilePhoneRouter().Back()
 	a.publishUI()
