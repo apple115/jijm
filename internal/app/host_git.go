@@ -14,6 +14,8 @@ import (
 	"jijm/internal/git"
 	"jijm/internal/host"
 	"jijm/internal/review"
+
+	"jijm/internal/i18n"
 )
 
 // localGitHost is the host a local target reads through. execOverride makes
@@ -178,7 +180,7 @@ func (a *App) gitCanReview() bool {
 func (a *App) runRemoteGitWrite(ctx context.Context, target gitRequest, op host.WriteOp) string {
 	panel, ok := a.remoteGitPanelTarget()
 	if !ok || panel.link.State() != remoteChatOnline {
-		return "远端 host 未连接"
+		return i18n.T("Remote host not connected", "远端 host 未连接")
 	}
 	res, err := a.remoteHost(panel).Git().Write(ctx, host.ProjectRef{
 		ProjectID: panel.projectID,
@@ -435,10 +437,10 @@ const remoteReviewDiffContext = 3
 
 func captureRemoteGitReview(ctx context.Context, g host.Git, files host.Files, ref host.ProjectRef, projectRoot, repoRoot string, req review.Request) (*review.ReviewSnapshot, error) {
 	if req.Mode != review.Workspace && req.Mode != review.Staged {
-		return nil, errors.New("远端 host 缺少 git.review RPC：只能审查工作区或暂存区")
+		return nil, errors.New(i18n.T("Remote host lacks the git.review RPC: only working-tree or staged review is supported", "远端 host 缺少 git.review RPC：只能审查工作区或暂存区"))
 	}
 	if strings.TrimSpace(projectRoot) == "" || strings.TrimSpace(repoRoot) == "" {
-		return nil, errors.New("无法确定 host 上的项目或仓库目录")
+		return nil, errors.New(i18n.T("Cannot determine the project or repository directory on the host", "无法确定 host 上的项目或仓库目录"))
 	}
 	projectRoot, repoRoot = filepath.Clean(projectRoot), filepath.Clean(repoRoot)
 	repoArg := ""
@@ -488,7 +490,7 @@ func captureRemoteGitReview(ctx context.Context, g host.Git, files host.Files, r
 		captured = append(captured, file)
 	}
 	if len(captured) == 0 {
-		return nil, errors.New("没有可审查的改动")
+		return nil, errors.New(i18n.T("No changes to review", "没有可审查的改动"))
 	}
 	cov := review.Coverage{Complete: true}
 	for i := range captured {
@@ -507,13 +509,13 @@ func captureRemoteGitReview(ctx context.Context, g host.Git, files host.Files, r
 			}
 		}
 		if reason == "" {
-			reason = "远端 host 未完整返回此文件"
+			reason = i18n.T("Remote host did not fully return this file", "远端 host 未完整返回此文件")
 		}
 		cov.Omitted = append(cov.Omitted, review.Omission{FileID: f.ID, Reason: reason})
 	}
 	if dropped > 0 {
 		cov.Complete = false
-		cov.Omitted = append(cov.Omitted, review.Omission{Reason: fmt.Sprintf("远端审查一次最多 %d 个文件", remoteReviewFileLimit)})
+		cov.Omitted = append(cov.Omitted, review.Omission{Reason: fmt.Sprintf(i18n.T("Remote review supports at most %d files at once", "远端审查一次最多 %d 个文件"), remoteReviewFileLimit)})
 	}
 	snapshot := &review.ReviewSnapshot{
 		Request:  req,
@@ -541,11 +543,11 @@ func captureRemoteGitReview(ctx context.Context, g host.Git, files host.Files, r
 func (a *App) remoteReviewCapture(request review.Request) (func(context.Context) (*review.ReviewSnapshot, error), string) {
 	panel, ok := a.remoteGitPanelTarget()
 	if !ok || panel.link.State() != remoteChatOnline {
-		return nil, "host 未连接，无法采集快照"
+		return nil, i18n.T("Host not connected; cannot capture snapshot", "host 未连接，无法采集快照")
 	}
 	p, ok := a.projectByID(request.Owner.ProjectID)
 	if !ok || strings.TrimSpace(p.Path) == "" {
-		return nil, "无法确定 host 上的项目目录"
+		return nil, i18n.T("Cannot determine the project directory on the host", "无法确定 host 上的项目目录")
 	}
 	h := a.remoteHost(panel)
 	gitHost, filesHost := h.Git(), h.Files()
@@ -600,11 +602,11 @@ func buildRemoteReviewFile(ctx context.Context, g host.Git, files host.Files, re
 		return file
 	}
 	if patch.Truncated || patch.Staged.Truncated || patch.Work.Truncated {
-		file.Omission = "host git.diff 输出被截断"
+		file.Omission = i18n.T("host git.diff output was truncated", "host git.diff 输出被截断")
 		file.PatchComplete = false
 	}
 	if !workOK {
-		file.Omission = "host files.read 未返回完整内容"
+		file.Omission = i18n.T("host files.read returned incomplete content", "host files.read 未返回完整内容")
 		file.PatchComplete = false
 		return file
 	}
@@ -616,14 +618,14 @@ func buildRemoteReviewFile(ctx context.Context, g host.Git, files host.Files, re
 		} else {
 			if hasWorkChange(entry) {
 				if text, err := applyReviewPatchReverse(patch.Work.Text, oldText); err != nil {
-					file.Omission = "无法从 host diff 还原改动前内容：" + err.Error()
+					file.Omission = i18n.T("Cannot reconstruct pre-change content from host diff: ", "无法从 host diff 还原改动前内容：") + err.Error()
 				} else {
 					oldText = text
 				}
 			}
 			if file.Omission == "" && hasIndexChange(entry) {
 				if text, err := applyReviewPatchReverse(patch.Staged.Text, oldText); err != nil {
-					file.Omission = "无法从 host diff 还原改动前内容：" + err.Error()
+					file.Omission = i18n.T("Cannot reconstruct pre-change content from host diff: ", "无法从 host diff 还原改动前内容：") + err.Error()
 				} else {
 					oldText = text
 				}
@@ -632,14 +634,14 @@ func buildRemoteReviewFile(ctx context.Context, g host.Git, files host.Files, re
 	} else {
 		if hasWorkChange(entry) {
 			if text, err := applyReviewPatchReverse(patch.Work.Text, newText); err != nil {
-				file.Omission = "无法从 host diff 还原暂存区内容：" + err.Error()
+				file.Omission = i18n.T("Cannot reconstruct staged content from host diff: ", "无法从 host diff 还原暂存区内容：") + err.Error()
 			} else {
 				newText = text
 			}
 		}
 		if file.Omission == "" {
 			if text, err := applyReviewPatchReverse(patch.Staged.Text, newText); err != nil {
-				file.Omission = "无法从 host diff 还原 HEAD 内容：" + err.Error()
+				file.Omission = i18n.T("Cannot reconstruct HEAD content from host diff: ", "无法从 host diff 还原 HEAD 内容：") + err.Error()
 			} else {
 				oldText = text
 			}
@@ -652,7 +654,7 @@ func buildRemoteReviewFile(ctx context.Context, g host.Git, files host.Files, re
 	file.New = remoteReviewVersion(newPath, newText, file.Omission)
 
 	if patch.Untracked && patch.Staged.Note != "" && strings.Contains(patch.Staged.Note, "untracked directory") {
-		file.Omission = "未跟踪目录"
+		file.Omission = i18n.T("Untracked directory", "未跟踪目录")
 		file.PatchComplete = false
 		return file
 	}
@@ -670,20 +672,20 @@ func remoteReviewReadFile(ctx context.Context, files host.Files, ref host.Projec
 	abs := filepath.Join(repoRoot, filepath.FromSlash(repoPath))
 	rel, err := filepath.Rel(projectRoot, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false, "文件在 host 项目外，无法读取"
+		return "", false, i18n.T("File is outside the host project; cannot read it", "文件在 host 项目外，无法读取")
 	}
 	res, err := files.Read(ctx, ref, filepath.ToSlash(rel))
 	if err != nil {
 		if strings.Contains(err.Error(), "no such file") || strings.Contains(err.Error(), "不存在") || strings.Contains(err.Error(), "not exist") {
 			return "", true, ""
 		}
-		return "", false, "host files.read 失败：" + err.Error()
+		return "", false, i18n.T("host files.read failed: ", "host files.read 失败：") + err.Error()
 	}
 	if res.Binary {
-		return "", false, "二进制文件没有可引用的文本内容"
+		return "", false, i18n.T("Binary files have no quotable text content", "二进制文件没有可引用的文本内容")
 	}
 	if res.Truncated {
-		return "", false, "host files.read 输出被截断"
+		return "", false, i18n.T("host files.read output was truncated", "host files.read 输出被截断")
 	}
 	return res.Text, true, ""
 }
@@ -776,7 +778,7 @@ func applyReviewPatchReverse(patch, newText string) (string, error) {
 			start = hunk.NewStart
 		}
 		if start < at || start > len(newLines) {
-			return "", fmt.Errorf("hunk 位置无效")
+			return "", errors.New(i18n.T("Invalid hunk position", "hunk 位置无效"))
 		}
 		old = append(old, newLines[at:start]...)
 		at = start
@@ -788,7 +790,7 @@ func applyReviewPatchReverse(patch, newText string) (string, error) {
 			switch line[0] {
 			case ' ':
 				if at >= len(newLines) || newLines[at] != text {
-					return "", fmt.Errorf("hunk 上下文与 host 内容不一致")
+					return "", errors.New(i18n.T("Hunk context does not match host content", "hunk 上下文与 host 内容不一致"))
 				}
 				old = append(old, text)
 				at++
@@ -796,7 +798,7 @@ func applyReviewPatchReverse(patch, newText string) (string, error) {
 				old = append(old, text)
 			case '+':
 				if at >= len(newLines) || newLines[at] != text {
-					return "", fmt.Errorf("hunk 新增行与 host 内容不一致")
+					return "", errors.New(i18n.T("Hunk added lines do not match host content", "hunk 新增行与 host 内容不一致"))
 				}
 				at++
 			case '\\':
