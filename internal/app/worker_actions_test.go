@@ -212,7 +212,7 @@ func TestWorkerSendSuccessUsesNoForceAndReconciles(t *testing.T) {
 	if a.worker.send.runID != "" {
 		t.Fatal("a successful send should put the composer away")
 	}
-	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "已发送") {
+	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "Message sent") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 
@@ -467,7 +467,7 @@ func TestWorkerActionFailuresAreNotSilent(t *testing.T) {
 	runWorkerPost(t, posted) // the failed reconcile
 	found := false
 	for _, n := range a.notices {
-		if n.isErr && strings.Contains(n.text, "刷新 run 列表失败") {
+		if n.isErr && strings.Contains(n.text, "Failed to refresh run list") {
 			found = true
 		}
 	}
@@ -770,7 +770,7 @@ func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
 		t.Fatal("a stale reply must not reopen the composer")
 	}
 	if len(a.notices) != 1 || a.notices[0].isErr ||
-		!strings.Contains(a.notices[0].text, "已发送") {
+		!strings.Contains(a.notices[0].text, "Message sent") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 	runWorkerPost(t, posted) // reconcile
@@ -799,10 +799,10 @@ func TestKillConfirmationReportsRunNoLongerLive(t *testing.T) {
 		t.Fatalf("kill ran after the run finished: %d", kills)
 	}
 	line, ok := a.workerLine(r.ID)
-	if !ok || !strings.Contains(line.text, "不在运行") {
+	if !ok || !strings.Contains(line.text, "no longer running") {
 		t.Fatalf("kill no-op was silent: line %+v", line)
 	}
-	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "不在运行") {
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "no longer running") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 }
@@ -833,10 +833,10 @@ func TestRemoveConfirmationReportsRunStillLive(t *testing.T) {
 		t.Fatalf("rm ran on a live run: %d", rms)
 	}
 	line, ok := a.workerLine(r.ID)
-	if !ok || !line.isErr || !strings.Contains(line.text, "仍在运行") {
+	if !ok || !line.isErr || !strings.Contains(line.text, "still running") {
 		t.Fatalf("rm no-op was silent: line %+v", line)
 	}
-	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "仍在运行") {
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "still running") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 }

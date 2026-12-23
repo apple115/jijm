@@ -6,6 +6,8 @@ import (
 
 	"jijm/internal/hc"
 	"jijm/internal/remote"
+
+	"jijm/internal/i18n"
 )
 
 // The run card's controls are the person's explicit actions on a worker:
@@ -111,7 +113,7 @@ func (a *App) workerLine(id string) (workerLine, bool) {
 // workerUnavailable reports a missing hc instead of leaving the click
 // without an answer.
 func (a *App) workerUnavailable(id string) {
-	text := "hc 未连接"
+	text := i18n.T("hc not connected", "hc 未连接")
 	a.setWorkerLine(id, text, true)
 	a.notify(text, true)
 }
@@ -162,7 +164,7 @@ func (a *App) sendWorkerMessage() {
 	}
 	ops := a.workerRPC()
 	if ops == nil {
-		s.err = "hc 未连接"
+		s.err = i18n.T("hc not connected", "hc 未连接")
 		a.workerUnavailable(s.runID)
 		return
 	}
@@ -189,10 +191,10 @@ func (a *App) finishWorkerSend(seq int, runID, address string, err error) {
 		// must stay readable and actionable.
 		msg := err.Error()
 		a.setWorkerLine(runID, msg, true)
-		a.notify("发送失败："+msg, true)
+		a.notify(i18n.T("Send failed: ", "发送失败：")+msg, true)
 	} else {
 		a.clearWorkerLine(runID)
-		a.notify("消息已发送", false)
+		a.notify(i18n.T("Message sent", "消息已发送"), false)
 	}
 	a.reconcileRuns()
 
@@ -241,13 +243,13 @@ func (a *App) finishInterruptRun(runID, address string, result hc.InterruptResul
 	case err != nil:
 		msg := err.Error()
 		a.setWorkerLine(runID, msg, true)
-		a.notify("中断失败："+msg, true)
+		a.notify(i18n.T("Interrupt failed: ", "中断失败：")+msg, true)
 	case result.Outcome == "still_working":
-		a.setWorkerLine(runID, "中断结果："+result.Outcome, true)
-		a.notify("仍在运行", true)
+		a.setWorkerLine(runID, i18n.T("Interrupt result: ", "中断结果：")+result.Outcome, true)
+		a.notify(i18n.T("Still running", "仍在运行"), true)
 	default:
-		a.setWorkerLine(runID, "中断结果："+result.Outcome, false)
-		a.notify("中断结果："+result.Outcome, false)
+		a.setWorkerLine(runID, i18n.T("Interrupt result: ", "中断结果：")+result.Outcome, false)
+		a.notify(i18n.T("Interrupt result: ", "中断结果：")+result.Outcome, false)
 	}
 	a.readLater(address, 0)
 	a.reconcileRuns()
@@ -284,7 +286,7 @@ func (a *App) finishRunKeys(runID, address string, err error) {
 	if err != nil {
 		msg := err.Error()
 		a.setWorkerLine(runID, msg, true)
-		a.notify("按键失败："+msg, true)
+		a.notify(i18n.T("Key send failed: ", "按键失败：")+msg, true)
 	} else {
 		a.clearWorkerLine(runID)
 	}
@@ -319,7 +321,7 @@ func (a *App) confirmRunAction() {
 	a.worker.confirm = workerConfirmState{}
 	r, ok := a.runByID(c.runID)
 	if !ok {
-		text := "worker 已不在列表"
+		text := i18n.T("Worker no longer listed", "worker 已不在列表")
 		a.setWorkerLine(c.runID, text, true)
 		a.notify(text, true)
 		return
@@ -338,7 +340,7 @@ func (a *App) killRun(r Run) {
 	if r.State != "live" {
 		// The run left live between the confirmation and the click; say
 		// so instead of dropping the click silently.
-		text := "worker 已不在运行"
+		text := i18n.T("Worker no longer running", "worker 已不在运行")
 		a.setWorkerLine(r.ID, text, false)
 		a.notify(text, false)
 		return
@@ -365,13 +367,13 @@ func (a *App) finishKillRun(runID, address string, term hc.Terminal, err error) 
 	if err != nil {
 		msg := err.Error()
 		a.setWorkerLine(runID, msg, true)
-		a.notify("结束失败："+msg, true)
+		a.notify(i18n.T("Stop failed: ", "结束失败：")+msg, true)
 	} else {
 		state := strings.TrimSpace(term.State)
 		if state == "" {
 			state = "finished"
 		}
-		text := "已结束：" + state
+		text := i18n.T("Ended: ", "已结束：") + state
 		a.setWorkerLine(runID, text, false)
 		a.notify(text, false)
 	}
@@ -385,7 +387,7 @@ func (a *App) rmRun(r Run) {
 	if r.State == "live" {
 		// The run came back live between the confirmation and the click;
 		// it cannot be removed while it is running.
-		text := "worker 仍在运行，先结束再移除"
+		text := i18n.T("Worker is still running; stop it before removing", "worker 仍在运行，先结束再移除")
 		a.setWorkerLine(r.ID, text, true)
 		a.notify(text, true)
 		return
@@ -412,10 +414,10 @@ func (a *App) finishRmRun(runID string, removed hc.RemoveResult, err error) {
 	if err != nil {
 		msg := err.Error()
 		a.setWorkerLine(runID, msg, true)
-		a.notify("移除失败："+msg, true)
+		a.notify(i18n.T("Remove failed: ", "移除失败：")+msg, true)
 	} else {
 		a.clearWorkerLine(runID)
-		a.notify("已移除 "+removed.Removed, false)
+		a.notify(i18n.T("Removed ", "已移除 ")+removed.Removed, false)
 	}
 	a.reconcileRuns()
 }
@@ -439,7 +441,7 @@ func (a *App) reconcileRuns() {
 		result, err := ops.List(ctx)
 		a.submit(func() {
 			if err != nil {
-				a.notify("刷新 run 列表失败："+err.Error(), true)
+				a.notify(i18n.T("Failed to refresh run list: ", "刷新 run 列表失败：")+err.Error(), true)
 				return
 			}
 			// The client that answered may have been replaced by a
