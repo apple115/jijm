@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image/color"
 	"math"
 	"testing"
 	"time"
@@ -74,5 +75,63 @@ func TestSidebarSelectionHighlightSlidesBetweenChats(t *testing.T) {
 	targetFinal := find("chat row " + other.meta.ID)
 	if !closeTo(final, targetFinal) {
 		t.Fatalf("settled highlight %+v does not cover target row %+v", final, targetFinal)
+	}
+}
+
+// Folding the active chat's project takes its row out of the list. The
+// highlight must fade with the row instead of keeping its old rectangle:
+// after the fold reflows the list, that rectangle sits on whatever
+// covered the spot (a project header, say), not on a selected row.
+func TestSidebarHighlightHidesWhenActiveRowFoldedAway(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	openProjectRail(t, tt)
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	pill, ok := tt.Find("list highlight history")
+	if !ok {
+		t.Fatalf("highlight missing before folding: %q", tt.Texts())
+	}
+	// Sample a strip inside the pill's top-right, clear of the row's text:
+	// pill fill there, dock colour once the pill is gone.
+	sample := func() color.RGBA {
+		img := tt.Image()
+		scale := float32(img.Bounds().Dx()) / 1512
+		return img.RGBAAt(int((pill.X+pill.W-24)*scale), int((pill.Y+4)*scale))
+	}
+	if got := sample(); got.R < 250 {
+		t.Fatalf("highlight does not cover its row before folding: %+v", got)
+	}
+
+	if err := tt.Click("project toggle p1"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("chat row " + a.active().meta.ID) {
+		t.Fatalf("folding kept the active row drawn: %q", tt.Texts())
+	}
+	tt.Advance(time.Second)
+	tt.Frame()
+	if got := sample(); got.R >= 250 {
+		t.Fatalf("highlight still paints over the folded spot at %+v: %+v", pill, got)
+	}
+
+	// Unfolding brings the row back, and the highlight settles on it again.
+	if err := tt.Click("project toggle p1"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	tt.Frame()
+	row, ok := tt.Find("chat row " + a.active().meta.ID)
+	if !ok {
+		t.Fatalf("active row missing after unfolding: %q", tt.Texts())
+	}
+	back, ok := tt.Find("list highlight history")
+	if !ok {
+		t.Fatalf("highlight missing after unfolding: %q", tt.Texts())
+	}
+	const eps = 0.6
+	if math.Abs(float64(back.Y-row.Y)) > eps || math.Abs(float64(back.H-row.H)) > eps {
+		t.Fatalf("highlight %+v does not cover active row %+v after unfolding", back, row)
 	}
 }

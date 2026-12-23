@@ -433,7 +433,7 @@ func (a *App) chatHistory() {
 	chatsView := sel(a, func() bool { return !a.workbenchActivity })
 	activityNeeds := sel(a, a.workbenchActivityNeedCount)
 	filterSig := a.bindString(&a.workbenchChatFilter)
-	historyHighlight := newSlidingListHighlight("history", t, a.activeChatHighlightKey, true)
+	historyHighlight := newSlidingListHighlight("history", t, a.activeChatHighlightKey)
 	ui.Row().Label("workbench chat list header").DragWindow().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Padding(0, 6), s.Gap(5), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconClock).Label("history icon").Tooltip(i18n.T("Chat history", "历史对话")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 		ui.Text(func() string {
@@ -635,7 +635,7 @@ func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *sl
 func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 	t := ui.Current().Theme()
 	collapsed := sel(a, func() bool { return a.sidebarView().collapsedBots["_standalone"] })
-	highlight := newSlidingListHighlight("bots-tray", t, a.activeChatHighlightKey, false)
+	highlight := newSlidingListHighlight("bots-tray", t, a.activeChatHighlightKey)
 	ui.Column().Label("bots tray").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 0, 6, 0), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 		ui.Dynamic(func() {
 			highlight.begin()

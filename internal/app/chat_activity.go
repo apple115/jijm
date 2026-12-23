@@ -181,7 +181,7 @@ func activityRowsIn(rows []workbenchActivityRow, group chatActivityGroup) []work
 func (a *App) workbenchActivityView() {
 	t := ui.Current().Theme()
 	rows := selFunc(a, func() []workbenchActivityRow { return a.workbenchActivityFeed(t) }, sameWorkbenchActivityRows)
-	highlight := newSlidingListHighlight("activity", t, a.activeChatHighlightKey, false)
+	highlight := newSlidingListHighlight("activity", t, a.activeChatHighlightKey)
 	ui.ScrollView().Label("activity scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, historyScrollGutter, 0, 0)).Children(func() {
 		ui.Dynamic(func() {
 			highlight.begin()

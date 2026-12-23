@@ -27,13 +27,8 @@ type slidingListHighlight struct {
 	id        string
 	theme     *ui.Theme
 	activeKey func() string
-	// holdHidden keeps the highlight where it last was while the active row
-	// is temporarily absent from the list (for example, its project folded),
-	// then moves it to the row once it returns.
-	holdHidden bool
 
 	rows       map[string]slidingHighlightRow
-	prevKeys   map[string]bool
 	gen        uint64
 	container  ui.Element
 	x, y, w, h *ui.Animated
@@ -44,32 +39,25 @@ type slidingListHighlight struct {
 	target     ui.Rect
 }
 
-func newSlidingListHighlight(id string, t *ui.Theme, activeKey func() string, holdHidden bool) *slidingListHighlight {
+func newSlidingListHighlight(id string, t *ui.Theme, activeKey func() string) *slidingListHighlight {
 	h := &slidingListHighlight{
-		id:         id,
-		theme:      t,
-		activeKey:  activeKey,
-		holdHidden: holdHidden,
-		rows:       make(map[string]slidingHighlightRow),
-		prevKeys:   make(map[string]bool),
-		x:          ui.NewAnimated(0, slidingHighlightAnimation),
-		y:          ui.NewAnimated(0, slidingHighlightAnimation),
-		w:          ui.NewAnimated(0, slidingHighlightAnimation),
-		h:          ui.NewAnimated(0, slidingHighlightAnimation),
-		opacity:    ui.NewAnimated(0, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}),
+		id:        id,
+		theme:     t,
+		activeKey: activeKey,
+		rows:      make(map[string]slidingHighlightRow),
+		x:         ui.NewAnimated(0, slidingHighlightAnimation),
+		y:         ui.NewAnimated(0, slidingHighlightAnimation),
+		w:         ui.NewAnimated(0, slidingHighlightAnimation),
+		h:         ui.NewAnimated(0, slidingHighlightAnimation),
+		opacity:   ui.NewAnimated(0, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}),
 	}
 	ui.AfterFrame(h.sync)
 	return h
 }
 
-// begin starts a rebuilt list: rows registered after this belong to the new
-// build, while the previous build's keys tell a temporarily hidden row from
-// a list the active item never belonged to.
+// begin starts a rebuilt list: only rows registered after this belong to
+// the new build.
 func (h *slidingListHighlight) begin() {
-	clear(h.prevKeys)
-	for key := range h.rows {
-		h.prevKeys[key] = true
-	}
 	clear(h.rows)
 	h.gen++
 }
@@ -81,8 +69,7 @@ func (h *slidingListHighlight) register(key string, el ui.Element) {
 	h.rows[key] = slidingHighlightRow{el: el, gen: h.gen}
 }
 
-// unregister drops a row that left the list, keeping the highlight where it
-// last showed while the active row is hidden or moving away.
+// unregister drops a row that left the list.
 func (h *slidingListHighlight) unregister(key string, el ui.Element) {
 	if row, ok := h.rows[key]; ok && row.el == el {
 		delete(h.rows, key)
@@ -125,9 +112,10 @@ func (h *slidingListHighlight) sync() {
 			return
 		}
 	}
-	if h.visible && h.holdHidden && (key == h.shownKey || h.prevKeys[key]) {
-		return
-	}
+	// The active row is not in the list (its project folded, a filter
+	// excludes it): fade out rather than keep the old rectangle, which
+	// after the reflow sits on whatever row moved into its place. When
+	// the row returns, moveTo places the pill on it directly.
 	if h.visible {
 		h.visible = false
 		h.opacity.Set(0)
