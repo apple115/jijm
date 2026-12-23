@@ -166,7 +166,7 @@ func TestRemoteGitHubPanelOfflineClearsAndReloadsOnce(t *testing.T) {
 
 	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
-	if !tt.HasText("主机离线") || !tt.HasText("host") {
+	if !tt.HasText("Host offline") || !tt.HasText("host") {
 		t.Fatalf("offline state = %q, want the host named", tt.Texts())
 	}
 	if tt.HasText("~/Develop") || tt.HasText("仓库文件夹") {
@@ -191,7 +191,7 @@ func TestRemoteGitHubPanelOfflineClearsAndReloadsOnce(t *testing.T) {
 
 // TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote pins the first remote
 // read: discovery names a repository but its remote is unknown until the
-// snapshot lands, so the panel shows the loader, not "没有 GitHub remote".
+// snapshot lands, so the panel shows the loader, not "No GitHub remote".
 func TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -208,10 +208,10 @@ func TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote(t *testing.T) {
 
 	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
-	if !tt.HasText("正在读取 GitHub…") {
+	if !tt.HasText("Reading GitHub…") {
 		t.Fatalf("first read = %q, want the loader", tt.Texts())
 	}
-	if tt.HasText("没有 GitHub remote") {
+	if tt.HasText("No GitHub remote") {
 		t.Fatalf("first read claimed no remote before the host answered: %q", tt.Texts())
 	}
 	release()
@@ -484,13 +484,13 @@ func TestRemoteGitHubPanelSurfacesDiscoveryFailure(t *testing.T) {
 
 	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
-	if !tt.HasText("读取主机仓库失败") {
+	if !tt.HasText("Failed to read host repositories") {
 		t.Fatalf("discovery state = %q, want it labelled as a failure", tt.Texts())
 	}
 	if !tt.HasText("host") || !tt.HasText("host discovery timed out") {
 		t.Fatalf("discovery state = %q, want the host and its error", tt.Texts())
 	}
-	if tt.HasText("没有找到主机仓库") || tt.HasText("没有 GitHub remote") {
+	if tt.HasText("No host repositories found") || tt.HasText("No GitHub remote") {
 		t.Fatalf("discovery state = %q, want neither a no-repos nor a no-remote claim", tt.Texts())
 	}
 }
@@ -516,7 +516,7 @@ func TestRemoteGitHubPanelNoRemoteNamesHost(t *testing.T) {
 
 	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
-	if !tt.HasText("没有 GitHub remote") || !tt.HasText("host") {
+	if !tt.HasText("No GitHub remote") || !tt.HasText("host") {
 		t.Fatalf("no_remote state = %q, want the host named", tt.Texts())
 	}
 	if tt.HasText("本机") {
@@ -547,7 +547,7 @@ func TestRemoteGitHubPanelGenericErrorNamesHost(t *testing.T) {
 	if !tt.HasText("host") || !tt.HasText("主机上未找到 git") {
 		t.Fatalf("generic state = %q, want the host and its error", tt.Texts())
 	}
-	if tt.HasText("本机") || tt.HasText("没有 GitHub remote") {
+	if tt.HasText("本机") || tt.HasText("No GitHub remote") {
 		t.Fatalf("generic state = %q, want no this-Mac or no-remote claim", tt.Texts())
 	}
 }

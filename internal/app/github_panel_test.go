@@ -55,10 +55,10 @@ func TestGitHubRelativeTime(t *testing.T) {
 		when time.Time
 		want string
 	}{
-		{now.Add(-30 * time.Second), "刚刚"},
-		{now.Add(-2 * time.Minute), "2 分钟前"},
-		{now.Add(-3 * time.Hour), "3 小时前"},
-		{now.Add(-50 * time.Hour), "2 天前"},
+		{now.Add(-30 * time.Second), "just now"},
+		{now.Add(-2 * time.Minute), "2 min ago"},
+		{now.Add(-3 * time.Hour), "3 h ago"},
+		{now.Add(-50 * time.Hour), "2 d ago"},
 		{time.Date(2026, 10, 1, 9, 0, 0, 0, time.Local), "2026-10-01"},
 		{time.Time{}, ""},
 	}
@@ -78,21 +78,21 @@ func TestGitHubFormatting(t *testing.T) {
 	if got := githubCheckSummary(checks); got != "1/3 checks" {
 		t.Fatalf("summary = %q", got)
 	}
-	if got := githubCheckStatus(checks[0]); got != "通过" {
+	if got := githubCheckStatus(checks[0]); got != "Passing" {
 		t.Fatalf("pass = %q", got)
 	}
-	if got := githubCheckStatus(checks[1]); got != "失败" {
+	if got := githubCheckStatus(checks[1]); got != "Failed" {
 		t.Fatalf("fail = %q", got)
 	}
-	if got := githubCheckStatus(checks[2]); got != "进行中" {
+	if got := githubCheckStatus(checks[2]); got != "In progress" {
 		t.Fatalf("pending = %q", got)
 	}
 	run := githubpkg.WorkflowRun{Status: "in_progress", Conclusion: ""}
-	if got := githubRunStatus(run); got != "进行中" {
+	if got := githubRunStatus(run); got != "In progress" {
 		t.Fatalf("run = %q", got)
 	}
 	run = githubpkg.WorkflowRun{Status: "completed", Conclusion: "failure"}
-	if got := githubRunStatus(run); got != "失败" {
+	if got := githubRunStatus(run); got != "Failed" {
 		t.Fatalf("failed run = %q", got)
 	}
 	pr := &githubpkg.PullRequest{State: "OPEN"}

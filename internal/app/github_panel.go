@@ -10,6 +10,8 @@ import (
 
 	githubpkg "jijm/internal/github"
 	"jijm/internal/host"
+
+	"jijm/internal/i18n"
 )
 
 const (
@@ -152,18 +154,18 @@ func githubRelativeTime(when, now time.Time) string {
 		return ""
 	}
 	if when.After(now) {
-		return "刚刚"
+		return i18n.T("just now", "刚刚")
 	}
 	d := now.Sub(when)
 	switch {
 	case d < time.Minute:
-		return "刚刚"
+		return i18n.T("just now", "刚刚")
 	case d < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(d.Minutes()))
+		return fmt.Sprintf(i18n.T("%d min ago", "%d 分钟前"), int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("%d 小时前", int(d.Hours()))
+		return fmt.Sprintf(i18n.T("%d h ago", "%d 小时前"), int(d.Hours()))
 	case d < 7*24*time.Hour:
-		return fmt.Sprintf("%d 天前", int(d.Hours()/24))
+		return fmt.Sprintf(i18n.T("%d d ago", "%d 天前"), int(d.Hours()/24))
 	default:
 		return when.Format("2006-01-02")
 	}
@@ -171,7 +173,7 @@ func githubRelativeTime(when, now time.Time) string {
 
 func githubCheckSummary(checks []githubpkg.Check) string {
 	if len(checks) == 0 {
-		return "没有 checks"
+		return i18n.T("No checks", "没有 checks")
 	}
 	passed := 0
 	for _, check := range checks {
@@ -185,15 +187,15 @@ func githubCheckSummary(checks []githubpkg.Check) string {
 func githubCheckStatus(check githubpkg.Check) string {
 	switch check.Bucket {
 	case "pass":
-		return "通过"
+		return i18n.T("Passing", "通过")
 	case "fail":
-		return "失败"
+		return i18n.T("Failed", "失败")
 	case "skipping":
-		return "已跳过"
+		return i18n.T("Skipped", "已跳过")
 	case "cancel":
-		return "已取消"
+		return i18n.T("Cancelled", "已取消")
 	default:
-		return "进行中"
+		return i18n.T("In progress", "进行中")
 	}
 }
 
@@ -201,26 +203,26 @@ func githubRunStatus(run githubpkg.WorkflowRun) string {
 	if run.Conclusion != "" {
 		switch strings.ToLower(run.Conclusion) {
 		case "success":
-			return "成功"
+			return i18n.T("Success", "成功")
 		case "failure", "timed_out", "startup_failure":
-			return "失败"
+			return i18n.T("Failed", "失败")
 		case "cancelled", "canceled":
-			return "已取消"
+			return i18n.T("Cancelled", "已取消")
 		case "skipped":
-			return "已跳过"
+			return i18n.T("Skipped", "已跳过")
 		case "neutral":
-			return "完成"
+			return i18n.T("Done", "完成")
 		default:
 			return run.Conclusion
 		}
 	}
 	switch strings.ToLower(run.Status) {
 	case "in_progress", "inprogress":
-		return "进行中"
+		return i18n.T("In progress", "进行中")
 	case "queued", "requested", "waiting", "pending":
-		return "等待中"
+		return i18n.T("Waiting", "等待中")
 	case "completed":
-		return "完成"
+		return i18n.T("Done", "完成")
 	default:
 		return run.Status
 	}
@@ -799,9 +801,9 @@ func githubRepoSubtitle(repo githubpkg.Repo) string {
 		return repo.Remote.Owner + " · " + branch
 	}
 	if repo.HasRemote {
-		return branch + " · 非 GitHub remote"
+		return branch + i18n.T(" · non-GitHub remote", " · 非 GitHub remote")
 	}
-	return branch + " · 无 remote"
+	return branch + i18n.T(" · no remote", " · 无 remote")
 }
 
 // githubPullRequestQuiet is the design's centered empty page: the branch is
@@ -848,7 +850,7 @@ func (a *App) remoteGitHubHostLabel() string {
 			return name
 		}
 	}
-	return "主机"
+	return i18n.T("Host", "主机")
 }
 
 func (a *App) githubFilteredRepos() []githubpkg.Repo {
