@@ -14,6 +14,7 @@ import (
 	"jijm/internal/claude"
 	"jijm/internal/fsutil"
 	"jijm/internal/localstore"
+	"jijm/internal/remote"
 )
 
 // The chat engine controller. A chat belongs to jijm; each engine keeps its
@@ -298,10 +299,6 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 	}
 	c.engineSeq++
 	seq, chatID, gen := c.engineSeq, c.meta.ID, c.generation
-	projectID, title := c.meta.ProjectID, c.meta.Title
-	createSettings := newChatSettings(c.meta)
-	engineValue := storedChatEngine(id)
-	createSettings.Engine = &engineValue
 	c.enginePending, c.engineError, c.engineTarget = true, "", string(id)
 	a.mirrorActive(c)
 	previous := c.engineWriteDone
@@ -314,10 +311,18 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		settings, settledID, err := a.callChatSetting(ctx, l, "chat.set_engine", chatID, projectID, title, string(id), createSettings)
-		chatID = settledID
+		var settings remote.ChatSettings
+		err := l.Call(ctx, "chat.set_engine", map[string]any{
+			"chat_id": chatID,
+			"value":   string(id),
+		}, &settings)
+		draft := isRemoteUnknownChatError(err)
 		a.submit(func() {
 			if c.meta.ID != chatID || c.generation != gen || c.engineSeq != seq {
+				return
+			}
+			if draft {
+				a.applyDraftChatEngine(c, id)
 				return
 			}
 			c.enginePending = false
@@ -332,4 +337,15 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 		})
 	}()
 	return nil
+}
+
+func (a *App) applyDraftChatEngine(c *chatState, id chatengine.ID) {
+	if c == nil {
+		return
+	}
+	a.applyChatSettingsProjection(c, remote.ChatSettings{Engine: string(id)})
+	c.meta.Model = ""
+	a.adoptEngineCatalog(c)
+	a.saveChats()
+	a.mirrorActive(c)
 }

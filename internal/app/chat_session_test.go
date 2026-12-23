@@ -140,11 +140,10 @@ func TestRemoteChatEngineSwitchNeedsTheLiveLink(t *testing.T) {
 	}
 }
 
-// TestRemoteChatEngineSwitchCreatesTheUnknownChat covers a chat that exists
+// TestRemoteChatEngineSwitchOnUnknownChatStaysLocal covers a chat that exists
 // only in this window's projection: the host answers chat.set_engine with
-// unknown_chat until the switch materializes the chat there, then the retried
-// switch lands.
-func TestRemoteChatEngineSwitchCreatesTheUnknownChat(t *testing.T) {
+// unknown_chat, so the choice stays a draft edit and no host row is created.
+func TestRemoteChatEngineSwitchOnUnknownChatStaysLocal(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setUnknownChat(f.chatID, true)
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -156,14 +155,6 @@ func TestRemoteChatEngineSwitchCreatesTheUnknownChat(t *testing.T) {
 		}
 	})
 
-	waitFor(t, "the host to create the chat", 10*time.Second, func() bool {
-		created := f.backend.createdChatCalls()
-		return len(created) == 1 && created[0].ChatID == f.chatID
-	})
-	waitFor(t, "the retried engine choice", 10*time.Second, func() bool {
-		calls := f.backend.engineCalls()
-		return len(calls) == 1 && calls[0] == "codex"
-	})
 	waitFor(t, "the reply to settle the engine chip", 10*time.Second, func() bool {
 		var pending bool
 		var engine, engineErr string
@@ -173,6 +164,12 @@ func TestRemoteChatEngineSwitchCreatesTheUnknownChat(t *testing.T) {
 		})
 		return !pending && engine == "codex" && engineErr == ""
 	})
+	if created := f.backend.createdChatCalls(); len(created) != 0 {
+		t.Fatalf("chat.new calls = %+v, want none", created)
+	}
+	if calls := f.backend.engineCalls(); len(calls) != 0 {
+		t.Fatalf("host engine calls = %v, want none", calls)
+	}
 }
 
 // TestRemoteChatModelSwitchCreatesTheUnknownChat covers a model choice sent
