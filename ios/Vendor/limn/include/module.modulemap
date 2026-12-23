@@ -1,4 +1,0 @@
-module LimnC {
-    header "limn.h"
-    export *
-}

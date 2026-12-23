@@ -1,8 +1,0 @@
-build/
-build-device/
-.artifacts/
-JijmMobile.xcodeproj/
-DerivedData/
-xcuserdata/
-*.xcuserstate
-.DS_Store

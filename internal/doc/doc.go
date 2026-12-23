@@ -1,7 +1,6 @@
 // Package doc implements the local-first CRDT document core shared by the
 // desktop, hosts and the iOS client. It is deliberately pure Go: no cgo, no
-// database driver, no UI or network dependency. The same operation and
-// snapshot shapes are implemented in Swift under ios/JijmMobile/Doc.
+// database driver, no UI or network dependency.
 //
 // A document is a set of LWW fields, append-only text chunks, grow-only
 // tombstones and a per-device version vector. Ops are idempotent and may
