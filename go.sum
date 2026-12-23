@@ -6,6 +6,8 @@ github.com/apple115/mygo v1.0.0-beta.13.0.20261217101733-0592050d615e h1:BbtN//j
 github.com/apple115/mygo v1.0.0-beta.13.0.20261217101733-0592050d615e/go.mod h1:Ix43RZN0SpQ1RvK34nomLe0t/cbZ68/qaPB0TQ0tirA=
 github.com/apple115/mygo v1.0.0-beta.13.0.20261223014602-968f8cb7bc32 h1:wpXDAtsA2r8xIAJCKyRRsiSI19EpMh2eBnUQ5jBIql4=
 github.com/apple115/mygo v1.0.0-beta.13.0.20261223014602-968f8cb7bc32/go.mod h1:Ix43RZN0SpQ1RvK34nomLe0t/cbZ68/qaPB0TQ0tirA=
+github.com/apple115/mygo v1.0.0-beta.13.0.20261223164057-d452afb27092 h1:lHWt+YCvK5MjSTZvJTIIFsnfgRr9TOloXNr05SsrDD0=
+github.com/apple115/mygo v1.0.0-beta.13.0.20261223164057-d452afb27092/go.mod h1:Ix43RZN0SpQ1RvK34nomLe0t/cbZ68/qaPB0TQ0tirA=
 github.com/cloudflare/circl v1.6.2 h1:hL7VBpHHKzrV5WTfHCaBsgx/HGbBYlgrwvNXEVDYYsQ=
 github.com/cloudflare/circl v1.6.2/go.mod h1:2eXP6Qfat4O/Yhh8BznvKnJ+uzEoTQ6jVKJRn81BiS4=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
