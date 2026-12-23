@@ -240,6 +240,84 @@ func TestMobileComposerSummaryAndCompactLayout(t *testing.T) {
 	}
 }
 
+func TestMobileComposerExpandedDecision(t *testing.T) {
+	cases := []struct {
+		name  string
+		draft string
+		width float32
+		font  float32
+		want  bool
+	}{
+		{"empty", "", 390, 13, false},
+		{"short CJK fits the single row", strings.Repeat("优化", 5), 390, 13, false},
+		{"long CJK wraps the single row", strings.Repeat("那我觉得需要优化一下", 8), 390, 13, true},
+		{"short ASCII", strings.Repeat("hello ", 3), 390, 13, false},
+		{"long ASCII", strings.Repeat("hello world ", 6), 390, 13, true},
+		{"explicit newline", "a\nb", 390, 13, true},
+		{"same draft fits a wide window", strings.Repeat("那我觉得需要优化一下", 2), 800, 13, false},
+		{"unknown window stays single row", strings.Repeat("那我觉得需要优化一下", 8), 0, 13, false},
+	}
+	for _, tc := range cases {
+		if got := mobileComposerExpanded(tc.draft, tc.width, tc.font); got != tc.want {
+			t.Errorf("%s: mobileComposerExpanded(%q, %v, %v) = %v, want %v", tc.name, tc.draft, tc.width, tc.font, got, tc.want)
+		}
+	}
+}
+
+// A long draft must not wrap inside the left-hand column the trailing
+// controls leave behind: the capsule stacks, the field takes the full
+// width, and the controls move below it. Clearing the draft returns to the
+// single row.
+func TestMobileComposerLongDraftStacksFullWidth(t *testing.T) {
+	a := NewMobile()
+	sonnet := newChatState("Sonnet", "")
+	sonnet.modelsLoaded = true
+	sonnet.models = []claude.ModelInfo{{Value: "claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5"}}
+	sonnet.meta.Model = "claude-sonnet-4-5"
+	sonnet.meta.Effort = "high"
+	a.chats = []*chatState{sonnet}
+	a.activeChatID = sonnet.meta.ID
+	a.loadActiveMirror(sonnet)
+	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: sonnet.meta.ID})
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	a.draft = strings.Repeat("那我觉得需要优化一下的", 8)
+	tt.Frame()
+
+	field, ok := tt.Find("message")
+	if !ok {
+		t.Fatal("expected composer text field to be rendered")
+	}
+	send, ok := tt.Find("send")
+	if !ok {
+		t.Fatal("expected send button to be rendered")
+	}
+	if field.W <= 300 {
+		t.Fatalf("expected long draft field to take the full capsule width (W > 300), got %+v", field)
+	}
+	if send.Y <= field.Y {
+		t.Fatalf("expected send button below the stacked field, field %+v send %+v", field, send)
+	}
+	if send.X <= 300 {
+		t.Fatalf("expected send button in the right-hand zone below the field, got %+v", send)
+	}
+
+	a.draft = ""
+	tt.Frame()
+	capsule, ok := tt.Find("mobile composer capsule")
+	if !ok {
+		t.Fatal("expected mobile composer capsule to be rendered after clearing draft")
+	}
+	if capsule.H > 56 {
+		t.Fatalf("expected cleared draft to return to the single-row capsule (H <= 56), got %+v", capsule)
+	}
+	field, _ = tt.Find("message")
+	send, _ = tt.Find("send")
+	if send.Y < field.Y || send.Y > field.Y+field.H {
+		t.Fatalf("expected send button beside the field in single-row mode, field %+v send %+v", field, send)
+	}
+}
+
 func TestMobilePhoneBottomDockAndCollapsibleFlatList(t *testing.T) {
 	dir := t.TempDir()
 	core.SetAppDataDir(dir)
@@ -903,6 +981,11 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 	tapStarter := func(step string) {
 		t.Helper()
 		a.draft = ""
+		// Clearing the draft settles the composer height (a long draft stacks
+		// its controls below the text), which recentres the empty-chat
+		// column; frame once so the tap below aims at settled rects, as a
+		// real tap after a send would.
+		tt.Frame()
 		r, ok := tt.Find("starter Explore codebase")
 		if !ok {
 			t.Fatalf("%s: starter chip not found", step)

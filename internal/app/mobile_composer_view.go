@@ -70,6 +70,73 @@ func (a *App) mobileComposerSummary(chat *chatState) string {
 	return base
 }
 
+// mobileComposerExpanded reports whether the draft outgrows the single-row
+// capsule, so the capsule stacks: the text takes the full width on the first
+// row and the trailing controls drop to a right-aligned row below it. In the
+// single row the controls reserve their column for every line, which is why
+// a long draft used to wrap in the left half with the right half empty.
+//
+// The answer depends only on the draft and the window width, never on the
+// current layout, so crossing the threshold while typing flips once and
+// cannot oscillate. The width is estimated (wide runes at a full em, the
+// rest at half) against the single-row text width: the outer 20, the
+// capsule's own 12, the 112 of trailing controls plus their 6 gap, and the
+// text row's 8 left inset. The 0.95 factor leaves room for word wrap
+// breaking a line a little early.
+func mobileComposerExpanded(draft string, windowWidth, fontSize float32) bool {
+	if strings.Contains(draft, "\n") {
+		return true
+	}
+	if windowWidth <= 0 || fontSize <= 0 {
+		return false
+	}
+	avail := windowWidth - 20 - 12 - 112 - 6 - 8
+	if avail < 80 {
+		avail = 80
+	}
+	return mobileDraftTextWidth(draft, fontSize) > avail*0.95
+}
+
+// mobileDraftTextWidth estimates a draft's rendered width: wide (CJK,
+// fullwidth, emoji) runes at one em, combining marks at nothing, and every
+// other rune at half an em.
+func mobileDraftTextWidth(draft string, fontSize float32) float32 {
+	width := float32(0)
+	for _, r := range draft {
+		switch {
+		case r >= 0x0300 && r <= 0x036f:
+			// Combining marks ride on the previous rune.
+		case mobileWideRune(r):
+			width += fontSize
+		default:
+			width += fontSize * 0.5
+		}
+	}
+	return width
+}
+
+func mobileWideRune(r rune) bool {
+	switch {
+	case r >= 0x1100 && r <= 0x11ff,
+		r >= 0x2e80 && r <= 0x303e,
+		r >= 0x3041 && r <= 0x33ff,
+		r >= 0x3400 && r <= 0x4dbf,
+		r >= 0x4e00 && r <= 0x9fff,
+		r >= 0xa000 && r <= 0xa4cf,
+		r >= 0xac00 && r <= 0xd7a3,
+		r >= 0xf900 && r <= 0xfaff,
+		r >= 0xfe30 && r <= 0xfe4f,
+		r >= 0xff00 && r <= 0xff60,
+		r >= 0xffe0 && r <= 0xffe6,
+		r >= 0x1f300 && r <= 0x1f64f,
+		r >= 0x1f900 && r <= 0x1f9ff,
+		r >= 0x20000 && r <= 0x2fffd,
+		r >= 0x30000 && r <= 0x3fffd:
+		return true
+	}
+	return false
+}
+
 func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 	ready, note := a.composerSendReady(chat)
 	tip := i18n.T("Send", "发送")
@@ -96,9 +163,12 @@ func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 	})
 }
 
-// mobileComposer renders the low-slung single-row stadium capsule composer
-// (Radius 22, 5px vertical padding, concentric 34x34 Radius 17 circular end
-// controls) so the transcript keeps maximum vertical breathing room on phones.
+// mobileComposer renders the low-slung stadium capsule composer (Radius 22,
+// 5px vertical padding, concentric 34x34 Radius 17 circular end controls) so
+// the transcript keeps maximum vertical breathing room on phones. A draft
+// that would wrap in the single row stacks the capsule instead (see
+// mobileComposerExpanded): only styles change, the same elements stay put,
+// so typing across the threshold never rebuilds the text field.
 func (a *App) mobileComposer() {
 	ui.Column().Label("composer").Style(
 		s.Width(s.Fill), s.Padding(0, 10, 4, 10), s.Gap(6), s.NoShrink(true),
@@ -108,8 +178,26 @@ func (a *App) mobileComposer() {
 			return c == nil || !c.btw.open
 		}), func() { a.draftImageView(); a.draftAttachmentView() })
 
+		c := ui.Current()
+		expanded := sel(a, func() bool {
+			return mobileComposerExpanded(a.draft, c.Size().Get().Width, textSize(textBody, 0))
+		})
+		stackedAxis := func() s.Axis {
+			if expanded.Get() {
+				return s.Vertical
+			}
+			return s.Horizontal
+		}
+
 		capsule := ui.Row().Label("mobile composer capsule").Style(
-			s.Width(s.Fill), s.Padding(5, 6), s.Gap(6), s.Radius(22), s.Align(s.End),
+			s.Width(s.Fill), s.Padding(5, 6), s.Gap(6), s.Radius(22),
+			s.Direction(stackedAxis),
+			s.Align(func() s.Alignment {
+				if expanded.Get() {
+					return s.Stretch
+				}
+				return s.End
+			}),
 			s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
 			s.BorderWidth(func() float32 {
 				if c := a.active(); c != nil && c.btw.open {
@@ -199,7 +287,15 @@ func (a *App) mobileComposer() {
 				}
 				return ""
 			}).Get, func(string) {
-				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 0, 0, 8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(
+					s.Grow(func() float32 {
+						if expanded.Get() {
+							return 0
+						}
+						return 1
+					}),
+					s.MinWidth(0), s.Padding(0, 0, 0, 8), s.Align(s.Center),
+				).Children(func() {
 					a.composerInput(capsule, 34, 7)
 				})
 			})
@@ -209,7 +305,10 @@ func (a *App) mobileComposer() {
 				rightSig.Get()
 				chat := a.active()
 				btwOpen := chat != nil && chat.btw.open
-				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+				// Justify End is a no-op in the single row (the row hugs its
+				// buttons at the end); stacked, the capsule stretches this row
+				// to the full width and End puts the buttons back at the right.
+				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 					if !btwOpen && chat != nil {
 						addBtn := ui.ButtonBase().Label("composer.mobile.add").Tooltip(i18n.T("Add", "添加")).Style(
 							s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
