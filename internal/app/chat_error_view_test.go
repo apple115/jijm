@@ -24,26 +24,26 @@ func TestParseErrorNotice(t *testing.T) {
 		{
 			name:      "short interrupted",
 			raw:       "Pi 错误：interrupted",
-			wantTitle: "Pi 已中断",
+			wantTitle: "Pi Interrupted",
 		},
 		{
 			name:        "connection lost EOF",
 			raw:         "Pi 错误：error_during_execution\nOpenCode Go: connection lost mid-reply (unexpected EOF)",
-			wantTitle:   "Pi 连接中断",
+			wantTitle:   "Pi Connection lost",
 			wantSummary: "OpenCode Go: connection lost mid-reply (unexpected EOF)",
 			wantDetail:  false,
 		},
 		{
 			name:        "429 JSON quota extracts clean message and folds raw JSON",
 			raw:         quota429,
-			wantTitle:   "Pi 请求受限 (429)",
+			wantTitle:   "Pi Rate limited (429)",
 			wantSummary: "OpenCode Go: Free usage limit reached. This workspace has OpenCode Go: switch to an OpenCode Go model to keep going (in OpenCode, /connect -> OpenCode Go, then /models). Details: https://opencode.ai/console/wrk_01KZWGR867Z49CQ87PG7PZPMG7/go (HTTP 429, FreeLimitGoActiveError)",
 			wantDetail:  true,
 		},
 		{
 			name:        "generic engine execution error",
 			raw:         "Claude 错误：error_during_execution\nNo conversation found with session ID missing-session",
-			wantTitle:   "Claude 执行失败",
+			wantTitle:   "Claude Execution failed",
 			wantSummary: "No conversation found with session ID missing-session",
 			wantDetail:  false,
 		},
@@ -55,14 +55,14 @@ func TestParseErrorNotice(t *testing.T) {
 		{
 			name:        "api 429 without engine header",
 			raw:         "magpie API error (429): usage limit reached",
-			wantTitle:   "请求受限 (429)",
+			wantTitle:   "Rate limited (429)",
 			wantSummary: "magpie API error (429): usage limit reached",
 			wantDetail:  false,
 		},
 		{
 			name:        "nested json error payload",
 			raw:         `{"error":{"message":"invalid api key provided"}}`,
-			wantTitle:   "认证失败",
+			wantTitle:   "Authentication failed",
 			wantSummary: "invalid api key provided",
 			wantDetail:  true,
 		},
@@ -91,7 +91,7 @@ func TestErrorNoticeFoldsVerboseDetailAndCopiesRaw(t *testing.T) {
 	tt := renderNotice(t, ChatItem{ID: "err-429", Kind: ChatNotice, Text: raw429, IsErr: true})
 	tt.Frame()
 
-	if !tt.HasText("Pi 请求受限 (429)") {
+	if !tt.HasText("Pi Rate limited (429)") {
 		t.Fatalf("missing parsed title: %q", tt.Texts())
 	}
 	if !tt.HasText("OpenCode Go: Free usage limit reached.") {
@@ -105,7 +105,7 @@ func TestErrorNoticeFoldsVerboseDetailAndCopiesRaw(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText(`"insufficient_quota"`) || !tt.HasText("收起") {
+	if !tt.HasText(`"insufficient_quota"`) || !tt.HasText("Collapse") {
 		t.Fatalf("expanding did not reveal raw detail: %q", tt.Texts())
 	}
 
@@ -128,7 +128,7 @@ func TestErrorNoticeFoldsVerboseDetailAndCopiesRaw(t *testing.T) {
 func TestErrorNoticeShortInterruptedHasNoDetailToggle(t *testing.T) {
 	tt := renderNotice(t, ChatItem{ID: "err-int", Kind: ChatNotice, Text: "Pi 错误：interrupted", IsErr: true})
 	tt.Frame()
-	if !tt.HasText("Pi 已中断") {
+	if !tt.HasText("Pi Interrupted") {
 		t.Fatalf("missing interrupted headline: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("error detail err-int"); ok {
@@ -189,7 +189,7 @@ func TestErrorNoticeAlignsWithReadingColumn(t *testing.T) {
 	if diff := errBox.X - assist.X; diff < -2 || diff > 2 {
 		t.Fatalf("error notice X = %.1f, assistant X = %.1f (want left-aligned within 2 DIP)", errBox.X, assist.X)
 	}
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Pi 请求受限 (429)") {
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Pi Rate limited (429)") {
 		t.Fatalf("expected structured 429 title in thread: %q", tt.Texts())
 	}
 }
