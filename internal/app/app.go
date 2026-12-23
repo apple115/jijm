@@ -643,7 +643,7 @@ func (a *App) loadConfig() {
 func (a *App) applyConfig(cfg settingsState, err error) {
 	if err != nil {
 		cfg = settingsState{}
-		a.notify("设置文件损坏，已使用默认值", true)
+		a.notify(i18n.T("Settings file is corrupted; using defaults", "设置文件损坏，已使用默认值"), true)
 	}
 	a.cfg = cfg
 	i18n.Set(i18n.Resolve(cfg.Language))
@@ -1282,7 +1282,7 @@ func (a *App) send(text string) {
 	if ChatRoleOf(c.meta) != ChatRoleBot {
 		if c.btw.open {
 			if len(attachments) > 0 {
-				a.notify("旁白不支持附件", true)
+				a.notify(i18n.T("Asides do not support attachments", "旁白不支持附件"), true)
 				return
 			}
 			if q, ok := parseBtwCommand(text); ok {
@@ -1298,7 +1298,7 @@ func (a *App) send(text string) {
 		if len(attachments) == 0 {
 			if q, ok := parseBtwCommand(text); ok {
 				if q == "" {
-					a.notify("请在 /btw 后输入想顺手问的问题", true)
+					a.notify(i18n.T("Type your aside question after /btw", "请在 /btw 后输入想顺手问的问题"), true)
 					return
 				}
 				a.clearDraft(c)
@@ -1336,26 +1336,26 @@ func (a *App) send(text string) {
 // sidecar is involved (spec 9, 11.2).
 func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if chat == nil {
-		return false, "没有打开的聊天"
+		return false, i18n.T("No open chat", "没有打开的聊天")
 	}
 	if chat.btw.open {
 		if chat.btw.working {
-			return false, "旁白还在回复中"
+			return false, i18n.T("Aside is still replying", "旁白还在回复中")
 		}
 		return true, ""
 	}
 	if chat.sending {
-		return false, "上一条消息还在处理，稍后再发送"
+		return false, i18n.T("Previous message is still processing; send again shortly", "上一条消息还在处理，稍后再发送")
 	}
 	if a.localDocs == nil || a.chatHostID(chat) == "" {
-		return false, "等待工作区连接后再发送"
+		return false, i18n.T("Wait for the workspace connection, then send", "等待工作区连接后再发送")
 	}
 	text, images, attachments := chat.draft, chat.images, chat.attachments
 	if chat.meta.ID == a.activeChatID {
 		text, images, attachments = a.draft, a.draftImages, a.draftAttachments
 	}
 	if strings.TrimSpace(text) == "" && len(images) == 0 && len(attachments) == 0 {
-		return false, "输入消息后发送"
+		return false, i18n.T("Type a message to send", "输入消息后发送")
 	}
 	if len(attachments) > remote.MaxChatAttachments {
 		return false, errAttachmentCount.Error()
@@ -1384,16 +1384,16 @@ func (a *App) stopActiveChatTurn() {
 // this chat's projection before the control can promise anything.
 func (a *App) composerStopReady(chat *chatState) (bool, string) {
 	if chat == nil {
-		return false, "没有打开的聊天"
+		return false, i18n.T("No open chat", "没有打开的聊天")
 	}
 	l := a.remoteChatLinkForHost(chat.meta.HostID)
 	if l == nil || l.ChatID() != chat.meta.ID || l.State() != remoteChatOnline {
-		return false, "host 未连接，无法中断"
+		return false, i18n.T("Host not connected; cannot interrupt", "host 未连接，无法中断")
 	}
 	if !l.projected() {
-		return false, "等待 host 同步，无法中断"
+		return false, i18n.T("Waiting for host sync; cannot interrupt", "等待 host 同步，无法中断")
 	}
-	return true, "中断 host 上正在运行的任务"
+	return true, i18n.T("Interrupt the task running on the host", "中断 host 上正在运行的任务")
 }
 
 // launchSpec is one worker startup, from the composer or the form.
@@ -1630,9 +1630,9 @@ func (a *App) loadMachines() {
 func runError(kind string, err error) string {
 	var rpc *hc.RPCError
 	if errors.As(err, &rpc) && strings.Contains(rpc.Message, "not_found") {
-		return "缺少模板 jijm-" + kind + "（~/.config/herdr-core/templates）"
+		return i18n.T("Missing template jijm-", "缺少模板 jijm-") + kind + i18n.T(" (~/.config/herdr-core/templates)", "（~/.config/herdr-core/templates）")
 	}
-	return "启动失败：" + err.Error()
+	return i18n.T("Startup failed: ", "启动失败：") + err.Error()
 }
 
 func (a *App) notify(text string, isErr bool) {
@@ -1673,10 +1673,10 @@ func (a *App) connHint() (label, hint string) {
 		if a.hcResolveErr != nil {
 			return "hc", a.hcResolveErr.Error()
 		}
-		return "hc", "未安装 hc；安装 herdr-core 后重启 jijm"
+		return "hc", i18n.T("hc is not installed; install herdr-core and restart jijm", "未安装 hc；安装 herdr-core 后重启 jijm")
 	}
 	if a.conn.Err != nil {
 		return "hc", a.conn.Err.Error()
 	}
-	return "hc", "在终端运行 hc server start"
+	return "hc", i18n.T("Run hc server start in a terminal", "在终端运行 hc server start")
 }

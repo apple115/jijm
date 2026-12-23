@@ -188,7 +188,7 @@ func TestMissingHCStatusIsOnTheIcon(t *testing.T) {
 		t.Fatalf("the connection icon is missing: %q", tt.Texts())
 	}
 	_, hint := a.connHint()
-	if !strings.Contains(hint, "未安装 hc") {
+	if !strings.Contains(hint, "hc is not installed") {
 		t.Fatalf("hint %q", hint)
 	}
 }

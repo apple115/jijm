@@ -546,15 +546,15 @@ func TestRemoteChatLiveInterrupt(t *testing.T) {
 func TestRemoteChatComposerStopReady(t *testing.T) {
 	a, c, l := remoteStatusFixture(t)
 	l.state = remoteChatOffline
-	if ready, tip := a.composerStopReady(c); ready || !strings.Contains(tip, "host 未连接") {
+	if ready, tip := a.composerStopReady(c); ready || !strings.Contains(tip, "Host not connected") {
 		t.Fatalf("offline remote stop reported %v %q", ready, tip)
 	}
 	l.state = remoteChatOnline
-	if ready, tip := a.composerStopReady(c); ready || !strings.Contains(tip, "等待 host 同步") {
+	if ready, tip := a.composerStopReady(c); ready || !strings.Contains(tip, "Waiting for host sync") {
 		t.Fatalf("an unprojected remote stop reported %v %q", ready, tip)
 	}
 	pushRemoteExec(t, l, 1, "running")
-	if ready, tip := a.composerStopReady(c); !ready || !strings.Contains(tip, "中断 host") {
+	if ready, tip := a.composerStopReady(c); !ready || !strings.Contains(tip, "Interrupt the task") {
 		t.Fatalf("a projected remote stop reported %v %q", ready, tip)
 	}
 	l.state = remoteChatOffline
