@@ -107,7 +107,7 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 	}}
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if err := tt.Click("turn process 执行过程 1 步"); err != nil {
+	if err := tt.Click("turn process 1 steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
@@ -140,7 +140,7 @@ func TestInlineProcessDetailFolds(t *testing.T) {
 	a.chat[3].ToolSummary = "beta-detail"
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if err := tt.Click("turn process 执行过程 4 步"); err != nil {
+	if err := tt.Click("turn process 4 steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
@@ -158,14 +158,14 @@ func TestInlineProcessDetailFolds(t *testing.T) {
 		t.Fatalf("step details are missing: %q", tt.Texts())
 	}
 
-	if err := tt.Click("turn process 执行过程 4 步"); err != nil {
+	if err := tt.Click("turn process 4 steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if tt.HasText("alpha-1") || tt.HasText("beta-detail") {
 		t.Fatalf("closed timeline still shows steps: %q", tt.Texts())
 	}
-	if err := tt.Click("turn process 执行过程 4 步"); err != nil {
+	if err := tt.Click("turn process 4 steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -215,7 +215,7 @@ func TestUserTurnKeepsOneTimestamp(t *testing.T) {
 	if stamps != 1 {
 		t.Fatalf("turn has %d timestamps, want one: %q", stamps, tt.Texts())
 	}
-	if !tt.HasText("可以了") || !tt.HasText("已执行 2 个步骤") {
+	if !tt.HasText("可以了") || !tt.HasText("2 steps executed") {
 		t.Fatalf("turn or process summary missing: %q", tt.Texts())
 	}
 }

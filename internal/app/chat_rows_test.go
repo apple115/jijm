@@ -168,7 +168,7 @@ func TestTurnProcessRendersInlineStepsAndDetails(t *testing.T) {
 	tt.Frame()
 
 	// Collapsed by default: only the quiet summary and final reply are visible.
-	if !tt.HasText("已执行 2 个步骤") || !tt.HasText("· 1 项失败") {
+	if !tt.HasText("2 steps executed") || !tt.HasText("· 1 failed") {
 		t.Fatalf("process summary missing: %q", tt.Texts())
 	}
 	if tt.HasText("先看下仓库状态") || tt.HasText("git status") {
@@ -179,7 +179,7 @@ func TestTurnProcessRendersInlineStepsAndDetails(t *testing.T) {
 	}
 
 	before, _ := tt.Find("最终结论：测试失败")
-	if err := tt.Click("turn process 执行过程 2 步 · 1 项失败"); err != nil {
+	if err := tt.Click("turn process 2 steps · 1 failed"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
@@ -190,7 +190,7 @@ func TestTurnProcessRendersInlineStepsAndDetails(t *testing.T) {
 		t.Fatalf("failed tool summary should be visible inline: %q", tt.Texts())
 	}
 	after, ok := tt.Find("最终结论：测试失败")
-	if !ok || after.Y <= before.Y || tt.HasExactText("执行过程") {
+	if !ok || after.Y <= before.Y || tt.HasExactText("turn process 7 steps") {
 		t.Fatalf("steps must expand in the transcript above the reply: before=%v after=%v", before, after)
 	}
 
@@ -229,17 +229,17 @@ func TestProcessEarlierStepsAndFailures(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	const chip = "turn process 执行过程 7 步 · 1 项失败"
+	const chip = "turn process 7 steps · 1 failed"
 	click(chip)
 	if tt.HasText("old-success") || tt.HasText("old-failure") || !tt.HasText("one") || !tt.HasText("five") || !tt.HasText("recent note") {
 		t.Fatalf("expected only the last five calls with narration: %q", tt.Texts())
 	}
-	click("查看更早的 2 步")
+	click("View 2 earlier steps")
 	if !tt.HasText("old-success") || !tt.HasText("old-failure") {
 		t.Fatalf("older calls missing: %q", tt.Texts())
 	}
 	click(chip)
-	click("查看失败步骤")
+	click("View failed steps")
 	if !tt.HasText("old-failure") || tt.HasText("old-success") {
 		t.Fatalf("failed call not isolated: %q", tt.Texts())
 	}
@@ -268,7 +268,7 @@ func TestInlineProcessAcrossChatSwitchAndReplay(t *testing.T) {
 
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if err := tt.Click("turn process 执行过程 2 步"); err != nil {
+	if err := tt.Click("turn process 2 steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
@@ -384,7 +384,7 @@ func TestToolGroupRenderSmoke(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("run the checks") || !tt.HasText("执行已中断 · 1 步未完成") {
+	if !tt.HasText("run the checks") || !tt.HasText("Interrupted · 1 step unfinished") {
 		t.Fatalf("chat rows missing: %q", tt.Texts())
 	}
 }

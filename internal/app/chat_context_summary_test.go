@@ -166,7 +166,7 @@ func TestChatDocContextSummaryAndFailureFoldIndependently(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(960))
 	tt.Frame()
 	const summary = "上下文摘要"
-	proc := "turn process 执行过程 1 步 · 1 项失败"
+	proc := "turn process 1 steps · 1 failed"
 	if _, ok := tt.Find(summary); !ok {
 		t.Fatalf("context summary is missing: %q", tt.Texts())
 	}

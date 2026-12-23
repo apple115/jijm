@@ -112,11 +112,11 @@ func TestSidebarUXToolGroupShowsFailuresAndAge(t *testing.T) {
 	alpha.touchItems()
 	a.loadActiveMirror(alpha)
 	tt.Frame()
-	header := "turn process 执行过程 2 步 · 1 项失败"
+	header := "turn process 2 steps · 1 failed"
 	if _, ok := tt.Find(header); !ok {
 		t.Fatalf("%s missing: %q", header, tt.Texts())
 	}
-	if !tt.HasText("已执行 2 个步骤") || !tt.HasText("· 1 项失败") {
+	if !tt.HasText("2 steps executed") || !tt.HasText("· 1 failed") {
 		t.Fatalf("process failure summary missing: %q", tt.Texts())
 	}
 	if tt.HasText("true-cmd") {

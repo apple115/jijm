@@ -139,7 +139,7 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 		t.Fatalf("an unchanged frame read %d items", visits)
 	}
 
-	if err := tt.Click("turn process 执行过程 2 步"); err != nil {
+	if err := tt.Click("turn process 2 steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)

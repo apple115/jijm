@@ -20,7 +20,7 @@ func TestBotConversationViewHidesSubagentRows(t *testing.T) {
 	bot.touchItems()
 	a.loadActiveMirror(bot)
 	tt.Frame()
-	if err := tt.Click("turn process 执行过程 1 步"); err != nil {
+	if err := tt.Click("turn process 1 steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)

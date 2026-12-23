@@ -55,7 +55,7 @@ func TestTurnProcessExpandKeepsChipFixedAndSlidesFollowingContent(t *testing.T) 
 	a.mirrorActive(c)
 	tt.Frame()
 
-	const chip = "turn process 执行过程 7 步"
+	const chip = "turn process 7 steps"
 	chipBefore, ok := tt.Find(chip)
 	if !ok {
 		t.Fatalf("missing process chip: %q", tt.Texts())
@@ -94,7 +94,7 @@ func TestTurnProcessExpandKeepsChipFixedAndSlidesFollowingContent(t *testing.T) 
 	if !tt.HasText("cmd-3") || !tt.HasText("cmd-7") {
 		t.Fatalf("recent window missing calls: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("查看更早的 2 步"); !ok {
+	if _, ok := tt.Find("View 2 earlier steps"); !ok {
 		t.Fatalf("earlier node missing: %q", tt.Texts())
 	}
 
@@ -125,14 +125,14 @@ func TestTurnProcessExpandKeepsChipFixedAndSlidesFollowingContent(t *testing.T) 
 
 func TestTurnProcessEarlierNodeIsCompactAndUnfoldsRows(t *testing.T) {
 	_, tt := processMotionTester(t, 7, false)
-	const chip = "turn process 执行过程 7 步"
+	const chip = "turn process 7 steps"
 	if err := tt.Click(chip); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
 	tt.Frame()
 
-	node, ok := tt.Find("查看更早的 2 步")
+	node, ok := tt.Find("View 2 earlier steps")
 	if !ok {
 		t.Fatalf("earlier node missing: %q", tt.Texts())
 	}
@@ -147,7 +147,7 @@ func TestTurnProcessEarlierNodeIsCompactAndUnfoldsRows(t *testing.T) {
 		t.Fatal("invalid node position")
 	}
 
-	if err := tt.Click("查看更早的 2 步"); err != nil {
+	if err := tt.Click("View 2 earlier steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -158,7 +158,7 @@ func TestTurnProcessEarlierNodeIsCompactAndUnfoldsRows(t *testing.T) {
 	if !ok {
 		t.Fatalf("recent row vanished while earlier rows unfold: %q", tt.Texts())
 	}
-	nodeMid, _ := tt.Find("收起更早的 2 步")
+	nodeMid, _ := tt.Find("Collapse 2 earlier steps")
 	if nodeMid.Y != node.Y {
 		t.Fatalf("earlier node moved while unfolding rows: %v -> %v", node.Y, nodeMid.Y)
 	}
@@ -172,7 +172,7 @@ func TestTurnProcessEarlierNodeIsCompactAndUnfoldsRows(t *testing.T) {
 		t.Fatalf("earlier calls did not appear: %q", tt.Texts())
 	}
 
-	if err := tt.Click("收起更早的 2 步"); err != nil {
+	if err := tt.Click("Collapse 2 earlier steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -181,14 +181,14 @@ func TestTurnProcessEarlierNodeIsCompactAndUnfoldsRows(t *testing.T) {
 	if tt.HasText("cmd-1") || tt.HasText("cmd-2") {
 		t.Fatalf("earlier calls did not fold back: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("查看更早的 2 步"); !ok {
+	if _, ok := tt.Find("View 2 earlier steps"); !ok {
 		t.Fatalf("node did not return to view-earlier state: %q", tt.Texts())
 	}
 }
 
 func TestTurnProcessLiveStepsTickerAnimate(t *testing.T) {
 	a, tt := processMotionTester(t, 7, true)
-	const chip = "turn process 执行过程 7 步"
+	const chip = "turn process 7 steps"
 	chipBefore, _ := tt.Find(chip)
 	if !tt.HasText("bash cmd-5") || !tt.HasText("bash cmd-7") {
 		t.Fatalf("preview missing recent calls: %q", tt.Texts())
@@ -215,7 +215,7 @@ func TestTurnProcessLiveStepsTickerAnimate(t *testing.T) {
 	}
 	tt.Advance(90 * time.Millisecond)
 	tt.Frame()
-	chipMid, ok := tt.Find("turn process 执行过程 8 步")
+	chipMid, ok := tt.Find("turn process 8 steps")
 	if !ok {
 		t.Fatalf("ticker count did not update: %q", tt.Texts())
 	}
@@ -236,18 +236,18 @@ func TestTurnProcessLiveStepsTickerAnimate(t *testing.T) {
 	if replyEnd, _ := tt.Find("后续通知"); replyEnd.Y != replyBefore.Y {
 		t.Fatalf("preview ticker left the drawer at a different height: reply %v -> %v", replyBefore.Y, replyEnd.Y)
 	}
-	if err := tt.Click("turn process 执行过程 8 步"); err != nil {
+	if err := tt.Click("turn process 8 steps"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(320 * time.Millisecond)
 	tt.Frame()
-	if _, ok := tt.Find("查看更早的 3 步"); !ok {
+	if _, ok := tt.Find("View 3 earlier steps"); !ok {
 		t.Fatalf("expanded node missing after opening: %q", tt.Texts())
 	}
 	if !tt.HasText("bash cmd-4") || tt.HasText("bash cmd-3") {
 		t.Fatalf("expanded recent window should be cmd-4..cmd-8: %q", tt.Texts())
 	}
-	openChip, _ := tt.Find("turn process 执行过程 8 步")
+	openChip, _ := tt.Find("turn process 8 steps")
 	stepBefore, ok := tt.Find("process step bash cmd-8")
 	if !ok {
 		t.Fatalf("expanded last step missing: %q", tt.Texts())
@@ -260,7 +260,7 @@ func TestTurnProcessLiveStepsTickerAnimate(t *testing.T) {
 	tt.Frame()
 	tt.Advance(90 * time.Millisecond)
 	tt.Frame()
-	openChipMid, _ := tt.Find("turn process 执行过程 9 步")
+	openChipMid, _ := tt.Find("turn process 9 steps")
 	if openChipMid.Y != openChip.Y {
 		t.Fatalf("expanded ticker moved the chip: %v -> %v", openChip.Y, openChipMid.Y)
 	}
@@ -272,7 +272,7 @@ func TestTurnProcessLiveStepsTickerAnimate(t *testing.T) {
 	if tt.HasText("bash cmd-4") || !tt.HasText("bash cmd-5") || !tt.HasText("bash cmd-9") {
 		t.Fatalf("expanded recent window did not roll forward: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("查看更早的 4 步"); !ok {
+	if _, ok := tt.Find("View 4 earlier steps"); !ok {
 		t.Fatalf("node count did not update: %q", tt.Texts())
 	}
 }
@@ -290,7 +290,7 @@ func TestTurnProcessReduceMotionJumpsHeightWithBriefFade(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 
-	const chip = "turn process 执行过程 7 步"
+	const chip = "turn process 7 steps"
 	before, ok := tt.Find("最终结论在这里")
 	if !ok {
 		t.Fatalf("missing reply: %q", tt.Texts())

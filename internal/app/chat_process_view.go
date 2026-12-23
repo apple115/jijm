@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	jui "jijm/internal/ui"
+
+	"jijm/internal/i18n"
 )
 
 const (
@@ -30,20 +32,20 @@ func chatProcessTools(steps []ChatItem) []ChatItem {
 }
 
 func chatProcessChipRunning(toolCount int) string {
-	return fmt.Sprintf("执行中 · %d 步", toolCount)
+	return fmt.Sprintf(i18n.T("Running · %d steps", "执行中 · %d 步"), toolCount)
 }
 
 func chatProcessChipInterrupted(unfinished int) string {
 	if unfinished == 1 {
-		return "执行已中断 · 1 步未完成"
+		return i18n.T("Interrupted · 1 step unfinished", "执行已中断 · 1 步未完成")
 	}
-	return fmt.Sprintf("执行已中断 · %d 步未完成", unfinished)
+	return fmt.Sprintf(i18n.T("Interrupted · %d steps unfinished", "执行已中断 · %d 步未完成"), unfinished)
 }
 
 func chatProcessChipLabel(toolCount, failed int) string {
-	label := fmt.Sprintf("turn process 执行过程 %d 步", toolCount)
+	label := fmt.Sprintf(i18n.T("turn process %d steps", "turn process 执行过程 %d 步"), toolCount)
 	if failed > 0 {
-		label += fmt.Sprintf(" · %d 项失败", failed)
+		label += fmt.Sprintf(i18n.T(" · %d failed", " · %d 项失败"), failed)
 	}
 	return label
 }
@@ -267,9 +269,9 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 				return chatProcessChipLabel(st.count, st.failed)
 			}).Tooltip(func() string {
 				if open.Get() && !failures.Get() {
-					return "收起执行过程"
+					return i18n.T("Collapse process", "收起执行过程")
 				}
-				return "查看执行过程"
+				return i18n.T("View process", "查看执行过程")
 			})
 			chip.Children(func() {
 				ui.Dynamic(func() {
@@ -290,7 +292,7 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 					case processStatusInterrupted:
 						return chatProcessChipInterrupted(st.unfinished)
 					default:
-						return fmt.Sprintf("已执行 %d 个步骤", st.count)
+						return fmt.Sprintf(i18n.T("%d steps executed", "已执行 %d 个步骤"), st.count)
 					}
 				}).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 				ui.Show(durationVisible, func() {
@@ -307,10 +309,10 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 			})
 			chip.OnClick(func() { toggle(false) })
 			ui.Show(failedPositive, func() {
-				btn := ui.ButtonBase().Label("查看失败步骤").Style(s.Padding(jui.Space4, jui.Space4), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover)))
+				btn := ui.ButtonBase().Label(i18n.T("View failed steps", "查看失败步骤")).Style(s.Padding(jui.Space4, jui.Space4), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover)))
 				btn.Children(func() {
 					ui.Text(func() string {
-						return fmt.Sprintf("· %d 项失败", status.Get().failed)
+						return fmt.Sprintf(i18n.T("· %d failed", "· %d 项失败"), status.Get().failed)
 					}).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 				})
 				btn.OnClick(func() { toggle(true) })
@@ -419,9 +421,9 @@ func (a *App) chatProcessEarlierNode(key, moreKey string, more *ui.Memo[bool], t
 	label := func() string {
 		n := max(0, len(tools.Get())-processRecentLimit)
 		if more.Get() {
-			return fmt.Sprintf("收起更早的 %d 步", n)
+			return fmt.Sprintf(i18n.T("Collapse %d earlier steps", "收起更早的 %d 步"), n)
 		}
-		return fmt.Sprintf("查看更早的 %d 步", n)
+		return fmt.Sprintf(i18n.T("View %d earlier steps", "查看更早的 %d 步"), n)
 	}
 	ui.Row().Style(
 		s.Width(s.Fill), s.Justify(s.Start), s.Overflow(s.Clip),
@@ -665,7 +667,7 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 				s.Padding(jui.SpaceTight, jui.Space8),
 				s.Radius(jui.RadiusSM),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
-			).Label(label).Tooltip("点击查看 Input / Output")
+			).Label(label).Tooltip(i18n.T("Click to view Input / Output", "点击查看 Input / Output"))
 			btn.Children(func() {
 				ui.Text(badge).Style(
 					s.Font("monospace"),
@@ -758,7 +760,7 @@ func (a *App) chatProcessStepDetail(item ChatItem) {
 		s.Background(t.Surface),
 	).Children(func() {
 		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
-			ui.Text("输入").Style(
+			ui.Text(i18n.T("Input", "输入")).Style(
 				s.FontSize(textSize(textInterface, -1)),
 				s.FontWeight(s.Semibold),
 				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
@@ -784,14 +786,14 @@ func (a *App) chatProcessStepDetail(item ChatItem) {
 				s.MaxLines(30),
 			).Selectable()
 		} else {
-			ui.Text("（未记录到参数）").Style(
+			ui.Text(i18n.T("(no parameters recorded)", "（未记录到参数）")).Style(
 				s.FontSize(textSize(textCode, -1)),
 				s.Font("monospace"),
 				s.TextColor(s.Palette.TextMuted),
 				s.SingleLine(true),
 			)
 		}
-		ui.Text("输出").Style(
+		ui.Text(i18n.T("Output", "输出")).Style(
 			s.FontSize(textSize(textInterface, -1)),
 			s.FontWeight(s.Semibold),
 			s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
@@ -807,11 +809,11 @@ func (a *App) chatProcessStepDetail(item ChatItem) {
 		} else {
 			live := sel(a, func() bool { return a.liveToolID() == item.ID })
 			ui.Dynamic(func() {
-				label := "（未记录到输出）"
+				label := i18n.T("(no output recorded)", "（未记录到输出）")
 				if live.Get() && !item.ToolDone {
-					label = "等待结果…"
+					label = i18n.T("Waiting for result…", "等待结果…")
 				} else if item.ToolDone {
-					label = "（无输出）"
+					label = i18n.T("(no output)", "（无输出）")
 				}
 				ui.Text(label).Style(
 					s.FontSize(textSize(textCode, -1)),
