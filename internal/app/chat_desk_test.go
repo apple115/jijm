@@ -304,6 +304,11 @@ func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 		if face := find("new chat"); face.Center().Y != bar.Center().Y {
 			t.Fatalf("%s New chat center y %.1f != band center %.1f", mode, face.Center().Y, bar.Center().Y)
 		}
+		// The pill's chevron end stays clear of the band's right edge, so
+		// the surface card's corner never reads as covering it.
+		if dest := find("new chat destinations"); bar.X+bar.W-(dest.X+dest.W) < 12 {
+			t.Fatalf("%s New chat pill right edge %v leaves <12 before band right %v", mode, dest.X+dest.W, bar.X+bar.W)
+		}
 	}
 	check("rail")
 	a.sidebarCollapsed = true

@@ -250,6 +250,37 @@ func TestComposerModelLoadingDoesNotSelect(t *testing.T) {
 	requireComposerPopup(t, tt, "model palette", true)
 }
 
+// The model palette preselects the model in force, like the effort and
+// permission palettes do: opening it and pressing Enter keeps that model
+// instead of jumping to the Default row. A chat that never picked a model
+// still runs one (the host reports it as the current model), and that row
+// is the one preselected.
+func TestComposerModelPalettePreselectsTheCurrentModel(t *testing.T) {
+	_, chat, tt := composerFixture(t)
+	chat.meta.Model = "opus"
+	tt.Frame()
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	requireComposerPopup(t, tt, "model palette", true)
+	tt.Key(0, ui.KeyEnter)
+	if chat.meta.Model != "opus" {
+		t.Fatalf("Enter on open switched the model to %q, want the preselected opus", chat.meta.Model)
+	}
+
+	chat.meta.Model = ""
+	chat.currentModel = "opus"
+	tt.Frame()
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	requireComposerPopup(t, tt, "model palette", true)
+	tt.Key(0, ui.KeyEnter)
+	if chat.meta.Model != "opus" {
+		t.Fatalf("Enter on open picked %q, want the running model opus preselected", chat.meta.Model)
+	}
+}
+
 func TestComposerModelKeyboardAndEscapeRestoreFocus(t *testing.T) {
 	a, chat, tt := composerFixture(t)
 	a.draft = "kept draft"

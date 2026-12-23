@@ -85,6 +85,7 @@ type mobileUIState struct {
 	phoneTab            phoneTab
 	phoneRouter         *ui.Router
 	phoneProjectFilter  string
+	phoneProjectSheet   bool
 	phoneSearchOn       bool
 	phoneSearch         string
 	phoneWBTab          workbenchTab
@@ -95,6 +96,7 @@ type mobileUIState struct {
 	phoneCollapsed      map[string]bool
 	chatChangeOpen      map[string]bool
 	confirmRemoveHostID string
+	scrubber            mobileScrubState
 
 	// Overlays.
 	qrOpen           bool
@@ -355,6 +357,8 @@ func (a *App) mobileReconnectAll() {
 // mobileOpenHostSelect picks a chat and opens it on the current layout.
 func (a *App) mobileOpenChat(chatID string) {
 	a.mobileUI.composerOptsOpen = false
+	a.mobileUI.phoneProjectSheet = false
+	a.mobileResetScrubber()
 	a.selectChat(chatID)
 	a.mobileUI.activeMod = mobileModChat
 	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: chatID})
@@ -372,6 +376,8 @@ func (a *App) mobileNewChat(projectID string) {
 // popovers.
 func (a *App) mobileNewChatOnHost(projectID, hostID string) {
 	a.mobileUI.composerOptsOpen = false
+	a.mobileUI.phoneProjectSheet = false
+	a.mobileResetScrubber()
 	prevID := a.activeChatID
 	if projectID != "" {
 		a.newChatWithHost(projectID, "")
@@ -494,6 +500,8 @@ func (a *App) mobilePhoneRouter() *ui.Router {
 			return false
 		}
 		a.mobileUI.composerOptsOpen = false
+		a.mobileUI.phoneProjectSheet = false
+		a.mobileResetScrubber()
 		to := parsePhoneRoute(ev.To)
 		if to.kind == phoneRouteChat && to.chatID != "" && to.chatID != a.activeChatID {
 			a.selectChat(to.chatID)
@@ -662,6 +670,8 @@ func (a *App) mobileSetPhoneProjectFilter(key string) {
 
 func (a *App) phonePop() {
 	a.mobileUI.composerOptsOpen = false
+	a.mobileUI.phoneProjectSheet = false
+	a.mobileResetScrubber()
 	a.mobilePhoneRouter().Back()
 	a.publishUI()
 }

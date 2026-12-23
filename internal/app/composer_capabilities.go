@@ -157,6 +157,27 @@ func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
 	return append(models, base...)
 }
 
+// composerSelectedModelIndex is the row of composerModels(chat) the model
+// palette preselects and ticks. The chat's own choice wins; a chat that
+// never picked one still runs the model the host reported, and that row is
+// preselected instead of the Default row the chip no longer names. Aliases
+// match their resolved id, as in composerModelName.
+func (a *App) composerSelectedModelIndex(chat *chatState) int {
+	choices := a.composerModels(chat)
+	for _, value := range []string{a.chatModel(chat), chat.currentModel} {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		for i, model := range choices {
+			if model.Value == value || (model.ResolvedModel != "" && model.ResolvedModel == value) {
+				return i
+			}
+		}
+	}
+	return 0
+}
+
 func (a *App) composerModelsFailure(chat *chatState) string {
 	if chat == nil || chat.modelsLoaded {
 		return ""

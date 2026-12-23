@@ -179,48 +179,17 @@ func (a *App) mobileComposer() {
 					})
 					return
 				}
-				if chat == nil {
+				if chat == nil || !a.mobileUI.dictating {
 					return
 				}
-				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					addBtn := ui.ButtonBase().Label("composer.mobile.add").Tooltip(i18n.T("Add", "添加")).Style(
-						s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
-						s.Hover(s.Background(s.Palette.SurfacePressed)),
-					)
-					addBtn.Children(func() {
-						ui.Icon(jui.IconPlus).Style(s.FontSize(16), s.TextColor(s.Palette.Text))
-					})
-					addBtn.PopoverMenuButton(func(m *ui.Menu) {
-						m.Style(jui.MenuStyle())
-						m.Item(i18n.T("Camera", "拍照")).Icon(jui.MenuIcon(jui.IconEye)).OnClick(a.pickCameraPhoto)
-						m.Item(i18n.T("Photos", "相册图片")).Icon(jui.MenuIcon(jui.IconImage)).OnClick(a.pickImages)
-						m.Item(i18n.T("Files", "添加文件")).Icon(jui.MenuIcon(jui.IconPaperclip)).OnClick(a.pickAttachments)
-						m.Item(i18n.T("Paste image", "粘贴图片")).Icon(jui.MenuIcon(jui.IconClipboard)).OnClick(a.pasteClipboardImage)
-						m.Item(i18n.T("Sketch", "手绘草图")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() {
-							a.mobileUI.sketchOpen = true
-							a.publishUI()
-						})
-						m.Separator()
-						dictLabel := i18n.T("Voice dictation", "语音输入")
-						if a.mobileUI.dictating {
-							dictLabel = i18n.T("Stop dictation", "停止语音输入")
-						}
-						m.Item(dictLabel).Icon(jui.MenuIcon(jui.IconPrompt)).OnClick(a.toggleMobileDictation)
-					}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: s.Start}})
-
-					if a.mobileUI.dictating {
-						stopDict := ui.ButtonBase().Label("composer.mobile.stopDictation").Style(
-							s.Height(30), s.Padding(0, 10), s.Radius(15), s.NoShrink(true),
-							s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger),
-						)
-						stopDict.Children(func() {
-							ui.Text(i18n.T("Stop", "停止语音")).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Background), s.SingleLine(true))
-						})
-						stopDict.OnClick(a.toggleMobileDictation)
-					}
+				stopDict := ui.ButtonBase().Label("composer.mobile.stopDictation").Style(
+					s.Height(30), s.Padding(0, 10), s.Radius(15), s.NoShrink(true),
+					s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger),
+				)
+				stopDict.Children(func() {
+					ui.Text(i18n.T("Stop", "停止语音")).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Background), s.SingleLine(true))
 				})
+				stopDict.OnClick(a.toggleMobileDictation)
 			})
 
 			// Expanding center text area.
@@ -230,18 +199,45 @@ func (a *App) mobileComposer() {
 				}
 				return ""
 			}).Get, func(string) {
-				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 0, 0, 8), s.Align(s.Center)).Children(func() {
 					a.composerInput(capsule, 34, 7)
 				})
 			})
 
-			// Trailing controls inside the stadium pill.
+			// Trailing controls inside the stadium pill (right-hand easy reach).
 			ui.Dynamic(func() {
 				rightSig.Get()
 				chat := a.active()
 				btwOpen := chat != nil && chat.btw.open
 				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					if !btwOpen && chat != nil {
+						addBtn := ui.ButtonBase().Label("composer.mobile.add").Tooltip(i18n.T("Add", "添加")).Style(
+							s.Width(34), s.Height(34), s.Radius(17), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
+							s.Hover(s.Background(s.Palette.SurfacePressed)),
+						)
+						addBtn.Children(func() {
+							ui.Icon(jui.IconPlus).Style(s.FontSize(16), s.TextColor(s.Palette.Text))
+						})
+						addBtn.PopoverMenuButton(func(m *ui.Menu) {
+							m.Style(jui.MenuStyle())
+							m.Item(i18n.T("Camera", "拍照")).Icon(jui.MenuIcon(jui.IconEye)).OnClick(a.pickCameraPhoto)
+							m.Item(i18n.T("Photos", "相册图片")).Icon(jui.MenuIcon(jui.IconImage)).OnClick(a.pickImages)
+							m.Item(i18n.T("Files", "添加文件")).Icon(jui.MenuIcon(jui.IconPaperclip)).OnClick(a.pickAttachments)
+							m.Item(i18n.T("Paste image", "粘贴图片")).Icon(jui.MenuIcon(jui.IconClipboard)).OnClick(a.pasteClipboardImage)
+							m.Item(i18n.T("Sketch", "手绘草图")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() {
+								a.mobileUI.sketchOpen = true
+								a.publishUI()
+							})
+							m.Separator()
+							dictLabel := i18n.T("Voice dictation", "语音输入")
+							if a.mobileUI.dictating {
+								dictLabel = i18n.T("Stop dictation", "停止语音输入")
+							}
+							m.Item(dictLabel).Icon(jui.MenuIcon(jui.IconPrompt)).OnClick(a.toggleMobileDictation)
+						}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: s.End}})
+
 						optsOpen := a.mobileUI.composerOptsOpen
 						pending := chat.modelPending || chat.enginePending || chat.effortPending || chat.modePending
 						hasErr := chat.modelError != "" || chat.engineError != "" || chat.effortError != "" || chat.modeError != ""

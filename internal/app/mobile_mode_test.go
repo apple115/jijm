@@ -197,8 +197,12 @@ func TestMobileComposerSummaryAndCompactLayout(t *testing.T) {
 	tt.Frame()
 
 	for _, want := range []string{"composer.mobile.add", "composer.mobile.options", "send"} {
-		if _, ok := tt.Find(want); !ok {
+		rect, ok := tt.Find(want)
+		if !ok {
 			t.Fatalf("expected compact mobile control %q to be rendered", want)
+		}
+		if rect.X <= 200 {
+			t.Fatalf("expected compact control %q grouped in right-hand easy zone (X > 200), got %+v", want, rect)
 		}
 	}
 	capsule, ok := tt.Find("mobile composer capsule")
@@ -251,22 +255,32 @@ func TestMobilePhoneBottomDockAndCollapsibleFlatList(t *testing.T) {
 	tt := ui.NewTester(a.MobileView, 390, 844)
 	tt.Frame()
 
-	for _, want := range []string{"phone.dock", "phone.tab.bot", "phone.tab.chat", "phone.tab.activity"} {
+	for _, want := range []string{"phone.dock", "phone.tab.chat", "phone.tab.activity", "phone.scrubber.edge"} {
 		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("expected bottom dock element %q", want)
+			t.Fatalf("expected element %q", want)
 		}
 	}
-	for _, bottomAction := range []string{"phone.searchToggle", "phone.newChat", "phone.more"} {
-		rect, ok := tt.Find(bottomAction)
+	if _, ok := tt.Find("phone.header"); ok {
+		t.Fatal("headerless Home must not render phone.header")
+	}
+	if _, ok := tt.Find("phone.screenCast"); ok {
+		t.Fatal("phone.screenCast moved into right-edge scrubber, not top header")
+	}
+	moreRect, ok := tt.Find("phone.more")
+	if !ok || moreRect.Y <= 750 || moreRect.X >= 60 {
+		t.Fatalf("expected low-frequency phone.more far bottom-left (X < 60, Y > 750), got ok=%v rect=%+v", ok, moreRect)
+	}
+	for _, rightAction := range []string{"phone.tab.chat", "phone.tab.activity", "phone.searchToggle", "phone.newChat"} {
+		rect, ok := tt.Find(rightAction)
 		if !ok {
-			t.Fatalf("expected dock action %q", bottomAction)
+			t.Fatalf("expected right-aligned dock action %q", rightAction)
 		}
-		if rect.Y <= 750 {
-			t.Fatalf("expected %q lowered in bottom dock (Y > 750), got rect %+v", bottomAction, rect)
+		if rect.Y <= 750 || rect.X < 100 {
+			t.Fatalf("expected %q in right-hand bottom dock (X >= 100, Y > 750), got rect %+v", rightAction, rect)
 		}
 	}
-	if _, ok := tt.Find("phone.screenCast"); !ok {
-		t.Fatal("expected prominent phone.screenCast button in top header")
+	if newRect, ok := tt.Find("phone.newChat"); !ok || newRect.X <= 320 {
+		t.Fatalf("expected phone.newChat rightmost (X > 320), got ok=%v rect=%+v", ok, newRect)
 	}
 	swRect, ok := tt.Find("phone.projectSwitch.p1")
 	if !ok {
@@ -282,20 +296,34 @@ func TestMobilePhoneBottomDockAndCollapsibleFlatList(t *testing.T) {
 		t.Fatalf("expected chat row %s to be visible", c1.meta.ID)
 	}
 
-	// Filtering by another project hides Alpha's chats until cleared.
+	// Opening the bottom project sheet via the group header filters projects cleanly.
 	a.projects = append(a.projects, Project{ID: "p2", Name: "Beta"})
 	c3 := newChatState("Beta chat", "p2")
 	a.chats = append(a.chats, c3)
 	a.viewSerial++
-	a.mobileSetPhoneProjectFilter("p2")
+	if err := tt.Click("phone.projectSwitch.p1"); err != nil {
+		t.Fatalf("open project sheet: %v", err)
+	}
 	tt.Frame()
+	if _, ok := tt.Find("phone.projectSheet"); !ok {
+		t.Fatal("expected phone.projectSheet to open")
+	}
+	if err := tt.Click("phone.projectSheet.item.p2"); err != nil {
+		t.Fatalf("select Beta project in sheet: %v", err)
+	}
+	tt.Frame()
+	if a.mobileUI.phoneProjectSheet {
+		t.Fatal("expected project sheet to close after selecting project")
+	}
 	if _, ok := tt.Find("phone.chat." + c1.meta.ID); ok {
 		t.Fatal("expected p1 chat hidden when filtered to p2")
 	}
 	if _, ok := tt.Find("phone.chat." + c3.meta.ID); !ok {
 		t.Fatal("expected p2 chat visible when filtered to p2")
 	}
-	a.mobileSetPhoneProjectFilter("")
+	if err := tt.Click("phone.clearProjectFilter"); err != nil {
+		t.Fatalf("clear project filter pill: %v", err)
+	}
 	tt.Frame()
 	if _, ok := tt.Find("phone.chat." + c1.meta.ID); !ok {
 		t.Fatal("expected p1 chat visible again after clearing project filter")
@@ -420,7 +448,7 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	})
 	a.remoteHosts = newRemoteHostManager(reg, nil, remoteHostManagerConfig{})
 
-	// 1. Standalone multi-tab Terminal route (separate from Workbench).
+	// 1. Standalone headerless Terminal route (tabs live in right-edge scrubber, Keyboard pinned right).
 	bucket := a.chatTerminalBucketFor(c1.meta.ID)
 	bucket.open = true
 	bucket.active = "term-1"
@@ -431,23 +459,35 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	a.phonePush(phoneRoute{kind: phoneRouteTerminal, chatID: c1.meta.ID})
 	tt := ui.NewTester(a.MobileView, 390, 844)
 	tt.Advance(time.Second)
-	for _, want := range []string{
-		"term.back",
-		"select terminal term-1",
-		"close terminal term-1",
-		"select terminal term-2",
-		"close terminal term-2",
-		"new chat terminal",
-		"term key esc",
-	} {
-		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("expected standalone terminal control %q", want)
+	for _, removed := range []string{"mobile.terminal.tabBar", "term.back", "wb.tab.0", "wb.tab.1", "wb.tab.2", "wb.tab.3"} {
+		if _, ok := tt.Find(removed); ok {
+			t.Fatalf("element %q must not appear inside headerless phone Terminal view", removed)
 		}
 	}
-	for _, wbID := range []string{"wb.tab.0", "wb.tab.1", "wb.tab.2", "wb.tab.3"} {
-		if _, ok := tt.Find(wbID); ok {
-			t.Fatalf("workbench tab %q must not appear inside standalone Terminal view", wbID)
+	if _, ok := tt.Find("term key esc"); !ok {
+		t.Fatal("expected term key esc in terminal accessory bar")
+	}
+	kbRect, ok := tt.Find("term key focus")
+	if !ok || kbRect.X <= 290 {
+		t.Fatalf("expected term key focus pinned far right (X > 290), got ok=%v rect=%+v", ok, kbRect)
+	}
+	if _, ok := tt.Find("phone.scrubber.edge"); !ok {
+		t.Fatal("expected right-edge scrubber on Terminal view")
+	}
+
+	// 1a. Chat header keeps only low-frequency chat.more (switching lives in right-edge scrubber).
+	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: c1.meta.ID})
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("chat.more"); !ok {
+		t.Fatal("expected low-frequency chat.more in Chat header")
+	}
+	for _, removed := range []string{"chat.back", "chat.terminal", "chat.screenCast"} {
+		if _, ok := tt.Find(removed); ok {
+			t.Fatalf("high-frequency control %q should move off Chat header into right-edge scrubber", removed)
 		}
+	}
+	if _, ok := tt.Find("phone.scrubber.edge"); !ok {
+		t.Fatal("expected right-edge scrubber on Chat view")
 	}
 
 	// 1b. Workbench holds Changes / Files / Cron only (no Terminal tab).
@@ -566,6 +606,9 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 		if _, ok := tt.Find(want); !ok {
 			t.Fatalf("expected mobile settings control %q", want)
 		}
+	}
+	if _, ok := tt.Find("phone.scrubber.edge"); ok {
+		t.Fatal("right-edge scrubber must stay hidden on Settings")
 	}
 
 	// 4. iPad 4 primary module tabs + More menu + inline Bot Goals tab.
@@ -753,5 +796,230 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 	tt.Frame()
 	if a.phoneTopRoute().kind != phoneRouteWorkbench || a.mobileUI.phoneWBTab != wbTabFiles {
 		t.Fatalf("expected navigation to Workbench Files, route=%+v wbTab=%v", a.phoneTopRoute(), a.mobileUI.phoneWBTab)
+	}
+}
+
+func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
+	// Pure hit-testing: 4 items centered at scrubEdgeCenterY (56) span [-36, 148].
+	if idx, reason := mobileScrubResolve(-60, -30, 4); idx != 0 || reason != "" {
+		t.Fatalf("slot 0 = (%d, %q), want (0, \"\")", idx, reason)
+	}
+	if idx, reason := mobileScrubResolve(-60, 20, 4); idx != 1 || reason != "" {
+		t.Fatalf("slot 1 = (%d, %q), want (1, \"\")", idx, reason)
+	}
+	if idx, reason := mobileScrubResolve(-60, 70, 4); idx != 2 || reason != "" {
+		t.Fatalf("slot 2 = (%d, %q), want (2, \"\")", idx, reason)
+	}
+	if idx, reason := mobileScrubResolve(-60, 120, 4); idx != 3 || reason != "" {
+		t.Fatalf("slot 3 = (%d, %q), want (3, \"\")", idx, reason)
+	}
+	if idx, reason := mobileScrubResolve(2, 56, 4); idx != -1 || reason != "right" {
+		t.Fatalf("push-back right cancel = (%d, %q), want (-1, \"right\")", idx, reason)
+	}
+	if idx, reason := mobileScrubResolve(-210, 56, 4); idx != -1 || reason != "outside" {
+		t.Fatalf("far-left cancel = (%d, %q), want (-1, \"outside\")", idx, reason)
+	}
+	if idx, reason := mobileScrubResolve(-60, -80, 4); idx != -1 || reason != "outside" {
+		t.Fatalf("above-stack cancel = (%d, %q), want (-1, \"outside\")", idx, reason)
+	}
+
+	a := NewMobile()
+	fired := ""
+	items := []mobileScrubItem{
+		{id: "wb", label: "工作区", run: func() { fired = "wb" }},
+		{id: "term", label: "终端", run: func() { fired = "term" }},
+		{id: "cast", label: "远程控制", run: func() { fired = "cast" }},
+		{id: "back", label: "返回列表", run: func() { fired = "back" }},
+	}
+
+	// Pure vertical slide locks out expansion so transcript/list scrolling never mis-fires.
+	a.mobileScrubBegin(20, 56, items)
+	a.mobileScrubMove(18, 90, items)
+	if a.mobileUI.scrubber.expanded || !a.mobileUI.scrubber.scrollLocked {
+		t.Fatalf("vertical slide should scroll-lock without expanding: %+v", a.mobileUI.scrubber)
+	}
+	a.mobileScrubEnd(items, false)
+	if fired != "" {
+		t.Fatalf("scroll-locked gesture fired %q", fired)
+	}
+
+	// Left pull >= 14pt expands; scrubbing to slot 1 and releasing triggers "term".
+	a.mobileScrubBegin(20, 56, items)
+	a.mobileScrubMove(-60, 20, items)
+	if !a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.activeIdx != 1 {
+		t.Fatalf("expected expanded slot 1, got %+v", a.mobileUI.scrubber)
+	}
+	a.mobileScrubEnd(items, false)
+	if fired != "term" {
+		t.Fatalf("release on slot 1 fired %q, want \"term\"", fired)
+	}
+	if a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.dragging {
+		t.Fatalf("expected scrubber reset after release: %+v", a.mobileUI.scrubber)
+	}
+
+	// Expanding then pushing back right cancels cleanly without executing any action.
+	fired = ""
+	a.mobileScrubBegin(20, 56, items)
+	a.mobileScrubMove(-60, 20, items)
+	a.mobileScrubMove(10, 56, items)
+	if a.mobileUI.scrubber.cancelReason != "right" || a.mobileUI.scrubber.activeIdx != -1 {
+		t.Fatalf("expected right-edge cancel state, got %+v", a.mobileUI.scrubber)
+	}
+	a.mobileScrubEnd(items, false)
+	if fired != "" {
+		t.Fatalf("cancelled scrub must not fire any action, fired %q", fired)
+	}
+}
+
+// TestMobileScrubberEdgeReleaseDoesNotStick guards the stuck-expanded bug:
+// the edge capture element used to live inside the overlay Dynamic, so the
+// republish on expand rebuilt it mid-touch, the finger's release never
+// reached the handler, and the expanded scrubber (PassThrough off, scrim
+// over the page) stayed up eating taps on the Chat page.
+func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
+	dir := t.TempDir()
+	core.SetAppDataDir(dir)
+	t.Cleanup(func() { core.SetAppDataDir("") })
+
+	a := NewMobile()
+	a.projects = []Project{{ID: "p1", Name: "Alpha"}}
+	c1 := newChatState("Alpha chat", "p1")
+	a.chats = []*chatState{c1}
+	a.activeChatID = c1.meta.ID
+	a.loadActiveMirror(c1)
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+	a.mobileOpenChat(c1.meta.ID)
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	edge, ok := tt.Find("phone.scrubber.edge")
+	if !ok {
+		t.Fatal("expected right-edge scrubber on Chat view")
+	}
+	ec := edge.Center()
+
+	tapStarter := func(step string) {
+		t.Helper()
+		a.draft = ""
+		r, ok := tt.Find("starter Explore codebase")
+		if !ok {
+			t.Fatalf("%s: starter chip not found", step)
+		}
+		tt.FingerDown(r.Center())
+		tt.Frame()
+		tt.FingerUp(r.Center())
+		tt.Frame()
+		if a.draft == "" {
+			t.Fatalf("%s: tap on Chat page content was eaten (scrubber=%+v)", step, a.mobileUI.scrubber)
+		}
+	}
+
+	// Expand from the edge, push back to the cancel rail, release: the
+	// scrubber must reset and the page must take taps again.
+	tt.FingerDown(ec)
+	tt.FingerMove(ui.Point{X: ec.X - 60, Y: ec.Y})
+	tt.Frame()
+	if !a.mobileUI.scrubber.expanded {
+		t.Fatalf("expected scrubber expanded after edge pull, got %+v", a.mobileUI.scrubber)
+	}
+	tt.FingerMove(ui.Point{X: ec.X + 10, Y: ec.Y})
+	tt.Frame()
+	tt.FingerUp(ui.Point{X: ec.X + 10, Y: ec.Y})
+	tt.Frame()
+	if a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.dragging {
+		t.Fatalf("scrubber stuck after release: %+v", a.mobileUI.scrubber)
+	}
+	if got := a.phoneTopRoute().kind; got != phoneRouteChat {
+		t.Fatalf("cancelled scrub left Chat route: %v", got)
+	}
+	tapStarter("after scrubber release")
+
+	// Expand again, then the system takes the finger away (cancel): same
+	// reset, same live page afterwards. The starter tap focused the
+	// composer, which hides the edge by design, so move focus off text
+	// first by tapping the header menu button.
+	if err := tt.Click("chat.more"); err != nil {
+		t.Fatalf("blur composer via chat.more: %v", err)
+	}
+	tt.CloseMenu()
+	tt.Frame()
+	tt.FingerDown(ec)
+	tt.FingerMove(ui.Point{X: ec.X - 60, Y: ec.Y - 20})
+	tt.Frame()
+	if !a.mobileUI.scrubber.expanded {
+		t.Fatalf("expected scrubber expanded after second pull, got %+v", a.mobileUI.scrubber)
+	}
+	tt.FingerCancel()
+	tt.Frame()
+	if a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.dragging {
+		t.Fatalf("scrubber stuck after cancel: %+v", a.mobileUI.scrubber)
+	}
+	tapStarter("after scrubber cancel")
+}
+
+// TestMobileListTapSurvivesRepublishMidTap guards the eaten-tap bug: the
+// phone lists used to render inside Dynamic(rev), which rebuilds every
+// row on any publishUI. A finger-down followed by a publish (host sync,
+// streaming updates — constant for a running chat) destroyed the pressed
+// row node, so the release clicked nothing and the chat could not be
+// tapped into. Rows are now ui.For-keyed with sel-bound content.
+func TestMobileListTapSurvivesRepublishMidTap(t *testing.T) {
+	dir := t.TempDir()
+	core.SetAppDataDir(dir)
+	t.Cleanup(func() { core.SetAppDataDir("") })
+
+	a := NewMobile()
+	a.projects = []Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}}
+	c1 := newChatState("First chat", "p1")
+	c2 := newChatState("Second chat", "p1")
+	c3 := newChatState("Beta chat", "p2")
+	a.chats = []*chatState{c1, c2, c3}
+	a.activeChatID = c1.meta.ID
+	a.loadActiveMirror(c1)
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+
+	fingerTapWithRepublish := func(label string) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("tap %q: not found", label)
+		}
+		tt.FingerDown(r.Center())
+		tt.Frame()
+		a.publishUI()
+		tt.Frame()
+		tt.FingerUp(r.Center())
+		tt.Frame()
+	}
+
+	// Chat row: press, republish (as a sync/stream update would), release.
+	fingerTapWithRepublish("phone.chat." + c2.meta.ID)
+	tt.Advance(time.Second)
+	if a.activeChatID != c2.meta.ID {
+		t.Fatalf("chat row tap across republish opened %q, want %q", a.activeChatID, c2.meta.ID)
+	}
+	if got := a.phoneTopRoute().kind; got != phoneRouteChat {
+		t.Fatalf("route after row tap = %v, want chat", got)
+	}
+	a.phonePop()
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	// Project sheet item: same press/republish/release shape.
+	if err := tt.Click("phone.projectSwitch.p1"); err != nil {
+		t.Fatalf("open project sheet: %v", err)
+	}
+	tt.Frame()
+	fingerTapWithRepublish("phone.projectSheet.item.p2")
+	tt.Frame()
+	if a.mobileUI.phoneProjectSheet {
+		t.Fatal("expected project sheet closed after item tap")
+	}
+	if a.mobileUI.phoneProjectFilter != "p2" {
+		t.Fatalf("project filter = %q, want p2", a.mobileUI.phoneProjectFilter)
 	}
 }

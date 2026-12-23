@@ -257,22 +257,36 @@ func (a *App) mobileTerminalAccessoryBar() {
 	}
 	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Background(s.Palette.Surface)).Children(func() {
 		mobileHairline(0)
-		ui.ScrollView().Label("terminal accessory bar").Style(
-			s.Width(s.Fill), s.Height(40), s.NoShrink(true),
-			s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
-			s.Padding(5, 10), s.Gap(14), s.Align(s.Center),
+		ui.Row().Label("terminal accessory bar").Style(
+			s.Width(s.Fill), s.Height(42), s.NoShrink(true),
+			s.Padding(0, 10, 0, 8), s.Gap(8), s.Align(s.Center),
 		).Children(func() {
-			mobileKeyChip(i18n.T("Keyboard", "键盘"), "term key focus", false, a.focusActiveTerminal)
-			for _, group := range clusters {
-				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					for _, item := range group {
-						entry := item
-						mobileKeyChip(entry.label, "term key "+entry.key, true, func() {
-							a.sendActiveTerminalActionKey(entry.key)
-						})
-					}
-				})
-			}
+			ui.ScrollView().Style(
+				s.Grow(1), s.MinWidth(0), s.Height(40),
+				s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
+				s.Padding(5, 2), s.Gap(12), s.Align(s.Center),
+			).Children(func() {
+				for _, group := range clusters {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						for _, item := range group {
+							entry := item
+							mobileKeyChip(entry.label, "term key "+entry.key, true, func() {
+								a.sendActiveTerminalActionKey(entry.key)
+							})
+						}
+					})
+				}
+			})
+			kbBtn := ui.ButtonBase().Label("term key focus").Tooltip(i18n.T("Keyboard", "键盘")).Style(
+				s.Height(30), s.Padding(0, 12), s.Radius(15), s.NoShrink(true),
+				s.Background(s.Palette.Text),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Hover(s.Opacity(0.88)),
+			)
+			kbBtn.Children(func() {
+				ui.Text(i18n.T("Keyboard", "键盘")).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Background), s.SingleLine(true))
+			})
+			kbBtn.OnClick(a.focusActiveTerminal)
 		})
 	})
 }

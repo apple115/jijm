@@ -247,11 +247,12 @@ func (a *App) commandsPending(chat *chatState) bool {
 
 // composerModelSnap is what the model palette draws.
 type composerModelSnap struct {
-	loaded  bool
-	failure string
-	choices []claude.ModelInfo
-	cursor  int
-	reveal  bool
+	loaded   bool
+	failure  string
+	choices  []claude.ModelInfo
+	cursor   int
+	selected int
+	reveal   bool
 }
 
 func (a *App) composerModelView(chat *chatState, box ui.Element) {
@@ -288,7 +289,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 			if s.modelOpen {
 				s.effortOpen, s.permissionOpen, s.engineOpen = false, false, false
 				s.dismissSlash(a.draft)
-				s.modelCursor, s.modelReveal = 0, true
+				s.modelCursor, s.modelReveal = a.composerSelectedModelIndex(chat), true
 				a.refreshChatModels(chat, false)
 			}
 			a.publishUI()
@@ -307,11 +308,12 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 				})
 				snap := selFunc(a, func() composerModelSnap {
 					return composerModelSnap{
-						loaded:  chat.modelsLoaded,
-						failure: a.composerModelsFailure(chat),
-						choices: append([]claude.ModelInfo(nil), a.composerModels(chat)...),
-						cursor:  chat.composer.modelCursor,
-						reveal:  chat.composer.modelReveal,
+						loaded:   chat.modelsLoaded,
+						failure:  a.composerModelsFailure(chat),
+						choices:  append([]claude.ModelInfo(nil), a.composerModels(chat)...),
+						cursor:   chat.composer.modelCursor,
+						selected: a.composerSelectedModelIndex(chat),
+						reveal:   chat.composer.modelReveal,
 					}
 				}, func(x, y composerModelSnap) bool { return reflect.DeepEqual(x, y) })
 				ui.Dynamic(func() {
@@ -354,7 +356,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 									name = model.Value
 								}
 								ui.Text(name).Style(style.Grow(1), style.FontSize(textSize(textInterface, 0)), style.SingleLine(true))
-								if model.Value == chat.meta.Model {
+								if i == v.selected {
 									ui.Icon(jui.IconCheck).Style(style.FontSize(11), style.TextColor(style.Palette.Accent))
 								}
 							})

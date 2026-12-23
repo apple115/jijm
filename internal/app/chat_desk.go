@@ -206,6 +206,13 @@ func (a *App) chatDeskBar(compact bool) {
 	if compact {
 		bar.Style(s.Padding(0, 12))
 		left = 12
+	} else {
+		// Keep the New chat pill clear of the surface card's corner,
+		// which starts a cardGap past the rail and reads as covering
+		// the pill's end when the pill runs flush to the rail's edge.
+		// Only the right inset: the left keeps the window controls'
+		// shared seat at the rail's edge.
+		bar.Style(s.Padding(0, 12, 0, 0))
 	}
 	bar.Children(func() {
 		windowButtons(left)
