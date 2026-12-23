@@ -126,7 +126,7 @@ func TestPairingResetAsksWithTheDeviceCount(t *testing.T) {
 	if !a.mobilePairing.resetOpen {
 		t.Fatal("reset did not ask first")
 	}
-	if !tt.HasText("移除全部 1 台设备？") {
+	if !tt.HasText("Remove all 1 devices?") {
 		t.Fatalf("confirmation does not name the count: %q", tt.Texts())
 	}
 	if !tt.Focused("cancel reset pairing") {

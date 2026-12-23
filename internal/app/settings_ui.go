@@ -186,13 +186,13 @@ func (a *App) settingsMobile() {
 							return "mobile status " + label
 						})
 					})
-					settingsIconButton(iconKey, "pair devices", "配对设备…", false, a.openMobilePairing).
+					settingsIconButton(iconKey, "pair devices", i18n.T("Pair device…", "配对设备…"), false, a.openMobilePairing).
 						Tooltip(func() string {
 							tick.Get()
 							if !a.mobileListening() {
-								return "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
+								return i18n.T("Mobile is not listening: open to view devices; enable Mobile to add new ones", "移动端未监听：打开可查看设备，启用移动端后才能新建设备")
 							}
-							return "配对设备…"
+							return i18n.T("Pair device…", "配对设备…")
 						})
 					ui.Switch(mobileOn, "").Label("mobile access").
 						Tooltip(i18n.T("Allow phones to connect over LAN or Tailscale", "允许手机通过局域网或 Tailscale 连接")).OnChange(func() {
@@ -234,12 +234,12 @@ func (a *App) settingsMobile() {
 					in.Tooltip(func() string {
 						tick.Get()
 						if len(a.mobile.Devices) > 0 {
-							return "先移除全部配对设备，再修改端口"
+							return i18n.T("Remove all paired devices before changing the port", "先移除全部配对设备，再修改端口")
 						}
-						return "移动端监听端口"
+						return i18n.T("Mobile listening port", "移动端监听端口")
 					})
 					settingsRevealActions(func() {
-						settingsIconButton(iconCheck, "apply mobile port", "应用端口", false, func() {
+						settingsIconButton(iconCheck, "apply mobile port", i18n.T("Apply port", "应用端口"), false, func() {
 							if len(a.mobile.Devices) > 0 {
 								return
 							}
@@ -325,7 +325,7 @@ func (a *App) settingsMobile() {
 					})
 					in.Label("relay url").Style(style.FontSize(textSize(textInterface, -0.5)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space12), style.MinWidth(0), style.Grow(1), style.Height(28))
 					settingsRevealActions(func() {
-						settingsIconButton(iconCheck, "apply relay url", "应用中转地址", false, func() {
+						settingsIconButton(iconCheck, "apply relay url", i18n.T("Apply relay URL", "应用中转地址"), false, func() {
 							f.mobileRelayURL = relayURLSig.Peek()
 							a.applyMobileRelayURL()
 							a.publishUI()
@@ -545,7 +545,7 @@ func (a *App) mobilePairingView() {
 									ui.Text(d.Name).Style(style.FontSize(textSize(textInterface, 0)), style.SingleLine(true), style.MinWidth(0), style.Grow(1))
 									ui.Text(mobileLastSeenLabel(d.LastSeen)).Style(style.Font("monospace"), style.FontFeatures("tnum"), style.FontSize(textSize(textCode, -1)), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 									iconButton(iconTrash, "remove device "+d.Name,
-										"移除 "+d.Name, false, func() {
+										i18n.T("Remove ", "移除 ")+d.Name, false, func() {
 											_ = a.removeMobileDevice(d.ID)
 											a.publishUI()
 										})
@@ -554,8 +554,8 @@ func (a *App) mobilePairingView() {
 						})
 					})
 
-					ui.Text("手机用系统相机扫码。直连需要同一局域网或 Tailscale。").
-						Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill)).Tooltip("配对链接包含密钥，不要发送给他人")
+					ui.Text(i18n.T("Phones scan with the system camera. Direct connections need the same LAN or Tailscale.", "手机用系统相机扫码。直连需要同一局域网或 Tailscale。")).
+						Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill)).Tooltip(i18n.T("The pairing link contains secrets; do not share it.", "配对链接包含密钥，不要发送给他人"))
 				})
 			})
 		})
@@ -566,11 +566,11 @@ func (a *App) mobilePairingView() {
 				style.Width(style.Fill), style.Gap(jui.Space8), style.Padding(jui.Space12, jui.Space12), style.Radius(jui.RadiusSM),
 				style.Background(func() style.Color { return jui.GroupSurface(c.Theme()) }),
 			).Children(func() {
-				ui.Textf("移除全部 %d 台设备？", len(a.mobile.Devices)).
+				ui.Textf(i18n.T("Remove all %d devices?", "移除全部 %d 台设备？"), len(a.mobile.Devices)).
 					Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(style.Bold), style.Width(style.Fill))
-				destructiveFooter("cancel reset pairing", "重置", "confirm reset pairing",
-					"移除全部配对设备，旧连接立即断开",
-					"旧连接会立即断开，需要重新扫码配对", false,
+				destructiveFooter("cancel reset pairing", i18n.T("Reset", "重置"), "confirm reset pairing",
+					i18n.T("Remove all pairings; existing connections drop immediately", "移除全部配对设备，旧连接立即断开"),
+					i18n.T("Existing connections drop immediately; pair again by scanning", "旧连接会立即断开，需要重新扫码配对"), false,
 					func() {
 						p.resetOpen = false
 						a.publishUI()
@@ -582,8 +582,8 @@ func (a *App) mobilePairingView() {
 		}, func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 				ui.Spacer()
-				b := ui.Button("重置配对").Style(style.FontSize(textSize(textInterface, 0)), style.Padding(jui.Space4, jui.Space12), style.Radius(jui.RadiusSM)).
-					Label("reset pairing").Tooltip("移除全部配对设备，旧连接立即断开")
+				b := ui.Button(i18n.T("Reset pairings", "重置配对")).Style(style.FontSize(textSize(textInterface, 0)), style.Padding(jui.Space4, jui.Space12), style.Radius(jui.RadiusSM)).
+					Label("reset pairing").Tooltip(i18n.T("Remove all pairings; existing connections drop immediately", "移除全部配对设备，旧连接立即断开"))
 				b.Disabled(func() bool {
 					tick.Get()
 					return len(a.mobile.Devices) == 0
@@ -892,7 +892,7 @@ func (a *App) filePickerView() {
 						ui.Row().Style(style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 							ui.Icon(iconAlert).Style(style.FontSize(12), style.TextColor(style.Palette.Danger)).Tooltip(func() string { tick.Get(); return p.err })
 							ui.Text(func() string { tick.Get(); return p.err }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Danger), style.SingleLine(true), style.Grow(1))
-							iconButton(iconRefresh, "retry "+name+" listing", "重试", false, func() {
+							iconButton(iconRefresh, "retry "+name+" listing", i18n.T("Retry", "重试"), false, func() {
 								a.requestFilePickerListing()
 								a.publishUI()
 							})
@@ -903,7 +903,7 @@ func (a *App) filePickerView() {
 				})
 
 				ui.Row().Style(style.Gap(jui.Space4), style.Justify(style.End)).Children(func() {
-					iconButton(iconUp, "up "+name+" directory", "上一级", false, func() {
+					iconButton(iconUp, "up "+name+" directory", i18n.T("Up one level", "上一级"), false, func() {
 						if filepath.Dir(p.dir) == p.dir || p.loading {
 							return
 						}
@@ -913,7 +913,7 @@ func (a *App) filePickerView() {
 						tick.Get()
 						return filepath.Dir(p.dir) == p.dir || p.loading
 					})
-					iconButton(iconRefresh, "refresh "+name+" directory", "刷新", false, func() {
+					iconButton(iconRefresh, "refresh "+name+" directory", i18n.T("Refresh", "刷新"), false, func() {
 						if p.loading {
 							return
 						}
@@ -923,7 +923,7 @@ func (a *App) filePickerView() {
 						tick.Get()
 						return p.loading
 					})
-					iconButton(iconCheck, "choose "+name+" file", "选择", false, func() {
+					iconButton(iconCheck, "choose "+name+" file", i18n.T("Select", "选择"), false, func() {
 						if p.loading || p.selected == "" || p.err != "" {
 							return
 						}
@@ -933,7 +933,7 @@ func (a *App) filePickerView() {
 						tick.Get()
 						return p.loading || p.selected == "" || p.err != ""
 					})
-					iconButton(iconEsc, "close "+name+" file picker", "关闭", false,
+					iconButton(iconEsc, "close "+name+" file picker", i18n.T("Close", "关闭"), false,
 						func() { p.open = false })
 				})
 			})
