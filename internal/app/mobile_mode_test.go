@@ -1277,8 +1277,13 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 			t.Fatalf("row for %s not found", chatID)
 		}
 		tt.FingerDown(r.Center())
-		tt.Advance(600 * time.Millisecond)
-		tt.Frame()
+		// The row answers at two thirds of the system long-press delay on a
+		// real clock, before the finger lifts (the click guard then keeps
+		// the release from opening the chat).
+		waitFor(t, "chat action sheet", 2*time.Second, func() bool {
+			tt.Frame()
+			return a.mobileUI.phoneChatActionID == chatID
+		})
 		tt.FingerUp(r.Center())
 		tt.Frame()
 		if a.phoneTopRoute().kind != phoneRouteList {
@@ -1360,6 +1365,35 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	if a.mobileUI.phoneChatActionID != "" {
 		t.Fatalf("expected action sheet closed after rename, got %q", a.mobileUI.phoneChatActionID)
 	}
+
+	// The pink Cancel pill below the panel dismisses the sheet.
+	a.renameDialog.open = false
+	a.publishUI()
+	tt.Frame()
+	longPressRow(c1.meta.ID)
+	if err := tt.Click("phone.chatAction.cancel"); err != nil {
+		t.Fatalf("click cancel: %v", err)
+	}
+	tt.Frame()
+	if a.mobileUI.phoneChatActionID != "" {
+		t.Fatalf("expected action sheet closed after cancel, got %q", a.mobileUI.phoneChatActionID)
+	}
+
+	// Moving the held finger past the slop cancels the pending sheet: the
+	// press is a scroll, not a hold.
+	r, ok := tt.Find("phone.chat." + c1.meta.ID)
+	if !ok {
+		t.Fatal("expected row for c1 after move-cancel setup")
+	}
+	tt.FingerDown(r.Center())
+	tt.FingerMove(ui.Point{X: r.Center().X, Y: r.Center().Y + 40})
+	time.Sleep(450 * time.Millisecond)
+	tt.Frame()
+	if a.mobileUI.phoneChatActionID != "" {
+		t.Fatalf("expected no action sheet after move, got %q", a.mobileUI.phoneChatActionID)
+	}
+	tt.FingerUp(ui.Point{X: r.Center().X, Y: r.Center().Y + 40})
+	tt.Frame()
 }
 
 // TestMobileListTapSurvivesRepublishMidTap guards the eaten-tap bug: the

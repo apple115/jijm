@@ -708,13 +708,32 @@ func (a *App) mobilePhoneChatRow(chatID string) {
 			})
 		})
 	})
-	row.OnClick(func() { a.mobileOpenChat(chatID) })
-	row.OnLongPress(func() {
-		a.mobileUI.phoneChatActionRect = row.Bounds()
-		a.mobileUI.phoneChatActionID = chatID
-		a.mobileUI.phoneChatConfirmDelete = false
-		a.publishUI()
+	row.OnClick(func() {
+		// A press that already turned into the action sheet opened at two
+		// thirds of the system long-press delay must not also open the chat.
+		if a.mobileUI.phoneChatActionID == chatID {
+			return
+		}
+		a.mobileOpenChat(chatID)
 	})
+	row.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				a.armPhoneChatLongPress(chatID, row.Bounds(), ev.X, ev.Y)
+			}
+		case ui.PointerMove:
+			dx, dy := ev.X-a.mobileUI.phoneChatPressX, ev.Y-a.mobileUI.phoneChatPressY
+			if dx*dx+dy*dy > 144 { // moved past ~12pt: it is a scroll, not a hold
+				a.cancelPhoneChatLongPress()
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			a.cancelPhoneChatLongPress()
+		}
+	})
+	// The framework's own long press (500ms) stays as a fallback for presses
+	// the pointer timer somehow missed; the sheet opens once.
+	row.OnLongPress(func() { a.openPhoneChatActionSheet(chatID, row.Bounds()) })
 	mobileHairline(16)
 }
 
@@ -1023,6 +1042,44 @@ func (a *App) mobilePhoneProjectSheet() {
 	})
 }
 
+// phoneChatLongPressDelay is how long a finger must hold a chat row before
+// its action sheet opens: a third sooner than the system's 500ms long
+// press, so the sheet answers while the hold still feels like a press.
+const phoneChatLongPressDelay = 500 * time.Millisecond * 2 / 3
+
+func (a *App) armPhoneChatLongPress(chatID string, rect ui.Rect, x, y float32) {
+	a.cancelPhoneChatLongPress()
+	a.mobileUI.phoneChatPressX, a.mobileUI.phoneChatPressY = x, y
+	gen := a.mobileUI.phoneChatPressGen
+	a.mobileUI.phoneChatPressTimer = time.AfterFunc(phoneChatLongPressDelay, func() {
+		mygo.RunOnMain(func() {
+			if a.mobileUI.phoneChatPressGen != gen {
+				return // the finger lifted or moved before the delay ran out
+			}
+			mygo.Haptics.Medium()
+			a.openPhoneChatActionSheet(chatID, rect)
+		})
+	})
+}
+
+func (a *App) cancelPhoneChatLongPress() {
+	a.mobileUI.phoneChatPressGen++
+	if t := a.mobileUI.phoneChatPressTimer; t != nil {
+		t.Stop()
+		a.mobileUI.phoneChatPressTimer = nil
+	}
+}
+
+func (a *App) openPhoneChatActionSheet(chatID string, rect ui.Rect) {
+	if a.mobileUI.phoneChatActionID == chatID {
+		return
+	}
+	a.mobileUI.phoneChatActionRect = rect
+	a.mobileUI.phoneChatActionID = chatID
+	a.mobileUI.phoneChatConfirmDelete = false
+	a.publishUI()
+}
+
 func mobileChatActionPopoverTop(rowTop, rowBottom, viewH, menuH float32) float32 {
 	if viewH <= 0 {
 		viewH = 844
@@ -1055,7 +1112,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 		overlay.Children(func() {
 			ui.Box().Style(
 				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-				s.Background(s.Palette.Text), s.Opacity(0.18),
+				s.Background(s.Hex("#000000").Alpha(0.45)),
 			).OnClick(dismiss)
 			ui.Dynamic(func() {
 				rev.Get()
@@ -1084,87 +1141,119 @@ func (a *App) mobilePhoneChatActionSheet() {
 				if canArchive {
 					actionCount = 3
 				}
-				menuH := 12 + 30 + 1 + actionCount*42 + 7
+				// Panel padding 16 + 52pt rows with 4pt gaps, then the 10pt
+				// gap and 52pt Cancel pill below it (the popover-menu standard).
+				menuH := 16 + actionCount*52 + (actionCount-1)*4 + 10 + 52
 				if impact != "" {
-					menuH += 24
+					menuH += 26
 				}
 				top := mobileChatActionPopoverTop(rowTop, rowBottom, viewH, menuH)
+				originY := float32(1)
+				if top >= rowBottom-1 {
+					originY = 0 // panel hangs below the row: squash grows from its top
+				}
 
-				ui.Column().Label("phone.chatActionMenu").Style(
+				ui.Column().Style(
 					s.Position(s.Absolute), s.Right(16), s.Top(top),
-					s.Width(218), s.Padding(jui.Space8), s.Gap(jui.SpaceTight), s.Radius(jui.RadiusLG),
-					s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
-					s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-					s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.Palette.Text.Alpha(0.18)}),
+					s.Width(240), s.Gap(10),
 				).Children(func() {
-					ui.Text(mobileChatTitle(chat)).Style(
-						s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12, jui.Space8, jui.Space12),
-						s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
-					)
-					mobileHairline(0)
-
-					actionRow := func(label string, icon *ui.SVG, text string, fg s.Color, bg func() s.Color, center bool, fn func()) {
-						justify := s.Start
-						if center {
-							justify = s.Center
-						}
-						b := ui.ButtonBase().Label(label).Style(
-							s.Width(s.Fill), s.Height(42), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD),
-							s.Gap(jui.Space12), s.Align(s.Center), s.Justify(justify),
-							s.Background(bg), s.Hover(s.Background(s.Palette.SurfaceHover)),
-						)
-						b.Children(func() {
-							if icon != nil {
-								ui.Icon(icon).Style(s.FontSize(14.5), s.TextColor(fg), s.NoShrink(true))
+					ui.Column().Label("phone.chatActionMenu").Style(
+						jui.MenuStyle(), s.Origin(1, originY),
+						s.Width(s.Fill), s.Padding(jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusXL),
+						s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
+						// 1pt light rim, as the popover menus wear: a whisper of
+						// white around the dark panel instead of a dark hairline
+						// that vanishes on the scrim.
+						s.BorderWidth(1), s.BorderColor(func() s.Color {
+							t := ui.Current().Theme()
+							if t.Dark {
+								return t.Text.Alpha(0.2)
 							}
-							weight := s.Weight(500)
+							return t.Border
+						}),
+						s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.Hex("#000000").Alpha(0.4)}),
+					).Children(func() {
+
+						actionRow := func(label string, icon *ui.SVG, text string, fg s.Color, bg func() s.Color, center bool, fn func()) {
+							justify := s.Start
 							if center {
-								weight = s.Weight(600)
+								justify = s.Center
 							}
-							ui.Text(text).Style(s.FontSize(14), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true))
-						})
-						b.OnClick(fn)
-					}
-
-					clearBg := func() s.Color { return s.Transparent }
-
-					actionRow("phone.chatAction.rename", jui.IconPencil, i18n.T("Rename", "重命名"), s.Palette.Text, clearBg, false, func() {
-						id, title := chat.meta.ID, chat.meta.Title
-						a.mobileUI.phoneChatActionID = ""
-						a.mobileUI.phoneChatActionRect = ui.Rect{}
-						a.mobileUI.phoneChatConfirmDelete = false
-						a.openRename("chat", id, title)
-						a.publishUI()
-					})
-
-					if canArchive {
-						if archived {
-							actionRow("phone.chatAction.archive", jui.IconUndo, i18n.T("Restore to active chats", "恢复到活跃对话"), s.Palette.Text, clearBg, false, func() {
-								a.mobileUI.phoneChatActionID = ""
-								a.mobileUI.phoneChatActionRect = ui.Rect{}
-								a.mobileUI.phoneChatConfirmDelete = false
-								a.restoreArchivedChat(chat)
+							b := ui.ButtonBase().Label(label).Style(
+								s.Width(s.Fill), s.Height(52), s.Padding(0, jui.Space16), s.Radius(jui.RadiusMD),
+								s.Gap(14), s.Align(s.Center), s.Justify(justify),
+								s.Background(bg), s.Hover(s.Background(s.Palette.SurfaceHover)),
+							)
+							b.Children(func() {
+								if icon != nil {
+									ui.Icon(icon).Style(s.FontSize(19), s.TextColor(fg), s.NoShrink(true))
+								}
+								ui.Text(text).Style(s.FontSize(16), s.FontWeight(600), s.TextColor(fg), s.SingleLine(true))
 							})
-						} else {
-							actionRow("phone.chatAction.archive", jui.IconArchive, i18n.T("Archive chat", "归档对话"), s.Palette.Text, clearBg, false, func() {
-								a.mobileUI.phoneChatActionID = ""
-								a.mobileUI.phoneChatActionRect = ui.Rect{}
-								a.mobileUI.phoneChatConfirmDelete = false
-								a.archiveChatFromSidebar(chat)
+							b.OnClick(fn)
+						}
+
+						clearBg := func() s.Color { return s.Transparent }
+
+						actionRow("phone.chatAction.rename", jui.IconPencil, i18n.T("Rename", "重命名"), s.Palette.Text, clearBg, false, func() {
+							id, title := chat.meta.ID, chat.meta.Title
+							a.mobileUI.phoneChatActionID = ""
+							a.mobileUI.phoneChatActionRect = ui.Rect{}
+							a.mobileUI.phoneChatConfirmDelete = false
+							a.openRename("chat", id, title)
+							a.publishUI()
+						})
+
+						if canArchive {
+							if archived {
+								actionRow("phone.chatAction.archive", jui.IconUndo, i18n.T("Restore to active chats", "恢复到活跃对话"), s.Palette.Text, clearBg, false, func() {
+									a.mobileUI.phoneChatActionID = ""
+									a.mobileUI.phoneChatActionRect = ui.Rect{}
+									a.mobileUI.phoneChatConfirmDelete = false
+									a.restoreArchivedChat(chat)
+								})
+							} else {
+								actionRow("phone.chatAction.archive", jui.IconArchive, i18n.T("Archive chat", "归档对话"), s.Palette.Text, clearBg, false, func() {
+									a.mobileUI.phoneChatActionID = ""
+									a.mobileUI.phoneChatActionRect = ui.Rect{}
+									a.mobileUI.phoneChatConfirmDelete = false
+									a.archiveChatFromSidebar(chat)
+									a.publishUI()
+								})
+							}
+						}
+
+						if !confirmDel {
+							// A chat nothing was ever sent in needs no second tap.
+							neverSent := a.chatNeverSent(chat)
+							actionRow("phone.chatAction.delete", jui.IconTrash, i18n.T("Delete chat", "删除对话"), s.Palette.Danger, clearBg, false, func() {
+								if neverSent {
+									id := chat.meta.ID
+									a.mobileUI.phoneChatActionID = ""
+									a.mobileUI.phoneChatActionRect = ui.Rect{}
+									a.mobileUI.phoneChatConfirmDelete = false
+									mygo.Haptics.Heavy()
+									a.beginDeleteChat(id)
+									a.publishUI()
+									return
+								}
+								a.mobileUI.phoneChatConfirmDelete = true
+								mygo.Haptics.Warning()
 								a.publishUI()
 							})
-						}
-					}
-
-					ui.Box().Style(s.Width(s.Fill), s.Padding(jui.SpaceTight, jui.Space8)).Children(func() {
-						jui.Hairline(s.Palette.Border, false)
-					})
-
-					if !confirmDel {
-						// A chat nothing was ever sent in needs no second tap.
-						neverSent := a.chatNeverSent(chat)
-						actionRow("phone.chatAction.delete", jui.IconTrash, i18n.T("Delete chat", "删除对话"), s.Palette.Danger, clearBg, false, func() {
-							if neverSent {
+						} else {
+							dangerBg := func() s.Color { return s.Palette.Danger }
+							b := ui.ButtonBase().Label("phone.chatAction.delete").Style(
+								s.Width(s.Fill), s.Height(52), s.Padding(0, jui.Space16), s.Radius(jui.RadiusMD),
+								s.Align(s.Center), s.Justify(s.Center),
+								s.Background(dangerBg),
+							)
+							b.Children(func() {
+								ui.Text(i18n.T("Tap again to delete", "再次点击确认删除")).Style(
+									s.FontSize(16), s.FontWeight(600), s.TextColor(s.Palette.Background), s.SingleLine(true),
+								)
+							})
+							b.OnClick(func() {
 								id := chat.meta.ID
 								a.mobileUI.phoneChatActionID = ""
 								a.mobileUI.phoneChatActionRect = ui.Rect{}
@@ -1172,37 +1261,23 @@ func (a *App) mobilePhoneChatActionSheet() {
 								mygo.Haptics.Heavy()
 								a.beginDeleteChat(id)
 								a.publishUI()
-								return
+							})
+							if impact != "" {
+								ui.Text(impact).Style(s.Padding(jui.SpaceTight, jui.Space8, jui.Space4, jui.Space8), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 							}
-							a.mobileUI.phoneChatConfirmDelete = true
-							mygo.Haptics.Warning()
-							a.publishUI()
-						})
-					} else {
-						dangerBg := func() s.Color { return s.Palette.Danger }
-						b := ui.ButtonBase().Label("phone.chatAction.delete").Style(
-							s.Width(s.Fill), s.Height(42), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD),
-							s.Align(s.Center), s.Justify(s.Center),
-							s.Background(dangerBg),
-						)
-						b.Children(func() {
-							ui.Text(i18n.T("Tap again to delete", "再次点击确认删除")).Style(
-								s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Background), s.SingleLine(true),
-							)
-						})
-						b.OnClick(func() {
-							id := chat.meta.ID
-							a.mobileUI.phoneChatActionID = ""
-							a.mobileUI.phoneChatActionRect = ui.Rect{}
-							a.mobileUI.phoneChatConfirmDelete = false
-							mygo.Haptics.Heavy()
-							a.beginDeleteChat(id)
-							a.publishUI()
-						})
-						if impact != "" {
-							ui.Text(impact).Style(s.Padding(jui.SpaceTight, jui.Space8, jui.Space4, jui.Space8), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 						}
-					}
+					})
+
+					cancelBtn := ui.ButtonBase().Label("phone.chatAction.cancel").Style(
+						s.Width(s.Fill), s.Height(52), s.Radius(26),
+						s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.Center),
+						s.Background(s.Palette.Danger), s.Hover(s.Opacity(0.88)),
+					)
+					cancelBtn.Children(func() {
+						ui.Icon(jui.IconClose).Style(s.FontSize(17), s.TextColor(s.Palette.Background), s.NoShrink(true))
+						ui.Text(i18n.T("Cancel", "取消")).Style(s.FontSize(16), s.FontWeight(600), s.TextColor(s.Palette.Background), s.SingleLine(true))
+					})
+					cancelBtn.OnClick(dismiss)
 				})
 			})
 		})
