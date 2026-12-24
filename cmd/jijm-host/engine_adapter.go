@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 
+	"jijm/internal/chatengine"
+	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/engine"
 	"jijm/internal/model"
@@ -23,4 +25,59 @@ func (engineAdapter) CapabilitiesFor(id model.EngineID) model.EngineCapabilities
 
 func (engineAdapter) DiscoverModels(ctx context.Context, id model.EngineID, cwd string) ([]model.EngineModel, error) {
 	return engine.DiscoverModels(ctx, id, cwd)
+}
+
+// claudeStarterAdapter is the production core.ClaudeStarter over the
+// internal/claude package.
+type claudeStarterAdapter struct{}
+
+func (claudeStarterAdapter) Start(ctx context.Context, opts core.ClaudeOptions) (core.ClaudeSession, error) {
+	return claude.Start(ctx, opts)
+}
+
+func (claudeStarterAdapter) StartBot(ctx context.Context, opts core.ClaudeOptions) (core.ClaudeBotSession, error) {
+	return claude.StartBot(ctx, opts)
+}
+
+func (claudeStarterAdapter) LocalModels() []model.ClaudeModelInfo {
+	return claude.LocalModels()
+}
+
+// nativeFactoryAdapter is the production core.NativeFactory over the
+// internal/chatengine package.
+type nativeFactoryAdapter struct{}
+
+func (nativeFactoryAdapter) Models(ctx context.Context, id model.EngineID, cwd string) ([]model.ChatModel, error) {
+	switch id {
+	case model.Codex:
+		return chatengine.CodexEngine{}.Models(ctx, cwd)
+	case model.Agy:
+		return chatengine.AgyEngine{}.Models(ctx, cwd)
+	case model.Pi:
+		return chatengine.PiEngine{}.Models(ctx, cwd)
+	default:
+		return nil, model.ErrEngineUnsupported
+	}
+}
+
+func (nativeFactoryAdapter) OpenNativeSession(ctx context.Context, id model.EngineID, path string, opts core.ClaudeOptions, resume, handoff string) (core.NativeSession, error) {
+	var native chatengine.Engine
+	switch id {
+	case model.Agy:
+		native = chatengine.AgyEngine{Path: path}
+	case model.Codex:
+		native = chatengine.CodexEngine{Path: path}
+	case model.Pi:
+		native = chatengine.PiEngine{Path: path}
+	default:
+		return nil, model.ErrEngineUnsupported
+	}
+	return chatengine.OpenNativeSessionEngine(ctx, id, native, opts, resume, handoff)
+}
+
+// init wires the concrete session engines into the registry this
+// binary serves through hostcore.
+func init() {
+	engine.SetClaudeStarter(claudeStarterAdapter{})
+	engine.SetNativeFactory(nativeFactoryAdapter{})
 }

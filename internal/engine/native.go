@@ -3,8 +3,7 @@ package engine
 import (
 	"context"
 
-	"jijm/internal/chatengine"
-	"jijm/internal/claude"
+	"jijm/internal/model"
 )
 
 type nativeEngine struct {
@@ -20,17 +19,19 @@ func (e nativeEngine) Capabilities() Capabilities {
 
 // DiscoverModels reads the engine's current catalog without starting a chat turn.
 func DiscoverModels(ctx context.Context, id ID, cwd string) ([]Model, error) {
-	var models []chatengine.Model
+	var models []model.ChatModel
 	var err error
 	switch id {
 	case Claude:
-		return portModels(claude.LocalModels()), nil
-	case Codex:
-		models, err = (chatengine.CodexEngine{}).Models(ctx, cwd)
-	case Agy:
-		models, err = (chatengine.AgyEngine{}).Models(ctx, cwd)
-	case Pi:
-		models, err = (chatengine.PiEngine{}).Models(ctx, cwd)
+		if claudeStarter == nil {
+			return nil, nil
+		}
+		return portModels(claudeStarter.LocalModels()), nil
+	case Codex, Agy, Pi:
+		if nativeFactory == nil {
+			return nil, ErrUnsupported
+		}
+		models, err = nativeFactory.Models(ctx, id, cwd)
 	default:
 		return nil, ErrUnsupported
 	}
@@ -46,18 +47,15 @@ func DiscoverModels(ctx context.Context, id ID, cwd string) ([]Model, error) {
 
 func (e nativeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
 	engineID := e.id
-	var native chatengine.Engine
 	switch engineID {
-	case Agy:
-		native = chatengine.AgyEngine{Path: e.path}
-	case Codex:
-		native = chatengine.CodexEngine{Path: e.path}
-	case Pi:
-		native = chatengine.PiEngine{Path: e.path}
+	case Agy, Codex, Pi:
 	default:
 		return nil, ErrUnsupported
 	}
-	session, err := chatengine.OpenNativeSessionEngine(ctx, engineID, native, claudeOptions(opts), opts.Resume, opts.Handoff)
+	if nativeFactory == nil {
+		return nil, ErrUnsupported
+	}
+	session, err := nativeFactory.OpenNativeSession(ctx, engineID, e.path, claudeOptions(opts), opts.Resume, opts.Handoff)
 	if err != nil {
 		return nil, err
 	}

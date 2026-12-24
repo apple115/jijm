@@ -82,6 +82,20 @@ var (
 	registry   = map[ID]Engine{}
 )
 
+// claudeStarter and nativeFactory are the composition root's wiring
+// for the concrete session engines. jijm-host sets both (its engine
+// adapter init); an unwired registry answers ErrUnsupported.
+var (
+	claudeStarter core.ClaudeStarter
+	nativeFactory core.NativeFactory
+)
+
+// SetClaudeStarter wires the Claude session starter (cmd/jijm-host).
+func SetClaudeStarter(starter core.ClaudeStarter) { claudeStarter = starter }
+
+// SetNativeFactory wires the native-engine factory (cmd/jijm-host).
+func SetNativeFactory(factory core.NativeFactory) { nativeFactory = factory }
+
 func Register(e Engine) {
 	if e == nil {
 		return

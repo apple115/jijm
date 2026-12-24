@@ -9,7 +9,61 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"jijm/internal/chatengine"
+	"jijm/internal/claude"
+	"jijm/internal/core"
+	"jijm/internal/model"
 )
+
+// init wires the real session engines for the conformance scripts, as
+// cmd/jijm-host does in production.
+func init() {
+	SetClaudeStarter(testClaudeStarter{})
+	SetNativeFactory(testNativeFactory{})
+}
+
+type testClaudeStarter struct{}
+
+func (testClaudeStarter) Start(ctx context.Context, opts core.ClaudeOptions) (core.ClaudeSession, error) {
+	return claude.Start(ctx, opts)
+}
+
+func (testClaudeStarter) StartBot(ctx context.Context, opts core.ClaudeOptions) (core.ClaudeBotSession, error) {
+	return claude.StartBot(ctx, opts)
+}
+
+func (testClaudeStarter) LocalModels() []model.ClaudeModelInfo { return claude.LocalModels() }
+
+type testNativeFactory struct{}
+
+func (testNativeFactory) Models(ctx context.Context, id model.EngineID, cwd string) ([]model.ChatModel, error) {
+	switch id {
+	case model.Codex:
+		return chatengine.CodexEngine{}.Models(ctx, cwd)
+	case model.Agy:
+		return chatengine.AgyEngine{}.Models(ctx, cwd)
+	case model.Pi:
+		return chatengine.PiEngine{}.Models(ctx, cwd)
+	default:
+		return nil, model.ErrEngineUnsupported
+	}
+}
+
+func (testNativeFactory) OpenNativeSession(ctx context.Context, id model.EngineID, path string, opts core.ClaudeOptions, resume, handoff string) (core.NativeSession, error) {
+	var native chatengine.Engine
+	switch id {
+	case model.Agy:
+		native = chatengine.AgyEngine{Path: path}
+	case model.Codex:
+		native = chatengine.CodexEngine{Path: path}
+	case model.Pi:
+		native = chatengine.PiEngine{Path: path}
+	default:
+		return nil, model.ErrEngineUnsupported
+	}
+	return chatengine.OpenNativeSessionEngine(ctx, id, native, opts, resume, handoff)
+}
 
 const conformanceTimeout = 8 * time.Second
 

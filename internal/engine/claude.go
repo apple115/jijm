@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/model"
 )
@@ -21,10 +20,13 @@ func (claudeEngine) Capabilities() Capabilities {
 }
 
 func (claudeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
+	if claudeStarter == nil {
+		return nil, ErrUnsupported
+	}
 	base := claudeOptions(opts)
 	translator := &claudeTranslator{control: map[int]claudeControl{}}
 	if opts.BotChat {
-		bot, err := claude.StartBot(ctx, base)
+		bot, err := claudeStarter.StartBot(ctx, base)
 		if err != nil {
 			return nil, err
 		}
@@ -32,7 +34,7 @@ func (claudeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
 		turn.decide = func(int, bool) error { return ErrUnsupported }
 		return &botTurn{messageTurn: turn, bot: bot}, nil
 	}
-	session, err := claude.Start(ctx, base)
+	session, err := claudeStarter.Start(ctx, base)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +48,7 @@ func (claudeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
 
 type botTurn struct {
 	*messageTurn
-	bot *claude.BotRunner
+	bot core.ClaudeBotSession
 }
 
 func (t *botTurn) BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
