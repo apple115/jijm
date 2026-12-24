@@ -487,7 +487,10 @@ func (c PairedHostManagerConfig) openTransport(ctx context.Context, record HostR
 		return t, nil
 	}
 	if record.RelayURL != "" && record.Room != "" {
-		spec := dialSpec(record, c.DialTimeout)
+		spec, err := withPairingKey(dialSpec(record, c.DialTimeout), record)
+		if err != nil {
+			return nil, err
+		}
 		cfg, err := clientConfigFor(spec)
 		if err != nil {
 			return nil, err

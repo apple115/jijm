@@ -1,6 +1,7 @@
 package hostcore
 
 import (
+	"context"
 	"encoding/base64"
 	"net"
 	"os"
@@ -191,4 +192,36 @@ func TestStartPairedHostsSyncsWorkspace(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("client did not pull the project; state=%+v", mgr.States())
+}
+
+// TestRelayTransportCarriesPairingKey: a record with a relay candidate opens
+// its shared transport through the relay branch, which must fill the spec's
+// pairing key like every other dial (withPairingKey) instead of handing the
+// dial a config whose PSK is empty.
+func TestRelayTransportCarriesPairingKey(t *testing.T) {
+	rec := testHostRecord("0123456789abcdef", "Relay Mac")
+	rec.RelayURL = "wss://relay.example.test"
+	rec.Room = strings.Repeat("a1", 16)
+	if err := rec.validate(); err != nil {
+		t.Fatalf("record does not validate: %v", err)
+	}
+
+	var dialedPSK []byte
+	cfg := PairedHostManagerConfig{
+		Dial: func(_ context.Context, c core.ClientConfig) (core.PairedClient, error) {
+			dialedPSK = append([]byte(nil), c.PSK...)
+			return nil, context.DeadlineExceeded
+		},
+	}
+	transport, err := cfg.openTransport(context.Background(), rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.Close()
+	if _, err := transport.OpenClient(context.Background(), core.ClientConfig{}); err == nil {
+		t.Fatal("injected dial was expected to fail")
+	}
+	if len(dialedPSK) != remote.PSKSize {
+		t.Fatalf("relay dial carried a %d-byte psk, want %d", len(dialedPSK), remote.PSKSize)
+	}
 }
