@@ -161,6 +161,26 @@ type ChatPresentationBackend interface {
 	UpdateChatPresentation(chatID string, want model.ChatPresentation) error
 }
 
+// ChatMirrorBackend is optionally implemented by a Backend that can serve a
+// read-only full-history mirror of one chat (chat.mirror) to a client that
+// is away from the live projection: the document store still holds every
+// synced item even when no live session for the chat is open on the host.
+// A backend that does not implement it answers chat.mirror with unsupported.
+//
+// FullChatItems is read-only and runs off the UI thread on the connection
+// goroutine: it reads the full document with no live-window limit (unlike
+// the last-200 projection chat.open serves), calls no UI-thread state and
+// moves no projection version or cursor. Callers clamp offset/limit before
+// calling (limit <= 0 means 50, limit > 200 is truncated to 200, a negative
+// offset means 0); implementations clamp defensively as well and, on
+// success, return a non-nil slice, the full item count as total, and the
+// requested page. An unknown or deleted chat answers
+// model.ErrRemoteUnknownChat; a host whose document store is not ready
+// answers model.ErrNotReady.
+type ChatMirrorBackend interface {
+	FullChatItems(chatID string, offset, limit int) ([]model.ChatItem, int, error)
+}
+
 // ChatReadBackend is optionally implemented by a Backend that owns per-chat
 // unread state across connected clients. Calling MarkChatRead clears the
 // chat's unread bit on the host so every connected client turns gray together.

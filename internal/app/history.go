@@ -138,6 +138,7 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 func (a *App) replayChatHistory(c *chatState) {
 	if a.localDocs != nil {
 		a.replayChatDocHistory(c)
+		a.maybeFetchMirrorHistory(c)
 		return
 	}
 	req := a.beginChatHistory(c)

@@ -225,6 +225,8 @@ type ChatReadBackend = core.ChatReadBackend
 
 type ChatPresentationBackend = core.ChatPresentationBackend
 
+type ChatMirrorBackend = core.ChatMirrorBackend
+
 func captureChat(backend PublishSource, chatID string) (ChatSnapshot, func([]ChatItem), error) {
 	if capturer, ok := backend.(chatCaptureBackend); ok {
 		return capturer.CaptureChat(chatID)
@@ -3655,6 +3657,48 @@ func (c *conn) handleRequest(req request) {
 			c.pushSettings(params.ChatID, settings, true)
 		}
 		c.chatSendMu.Unlock()
+
+	case "chat.mirror":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			Offset int    `json:"offset"`
+			Limit  int    `json:"limit"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		backend, ok := s.backend.(ChatMirrorBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.mirror is not supported")
+			return
+		}
+		offset := params.Offset
+		if offset < 0 {
+			offset = 0
+		}
+		limit := params.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+		if limit > 200 {
+			limit = 200
+		}
+		// chat.mirror is a read-only document-store read (full history, no
+		// live-window limit). It may block on disk IO, so it must not occupy
+		// the UI thread through callUI like chat.open does: call the backend
+		// here on this connection's goroutine. Unknown or deleted chats
+		// answer through errorCode as unknown_chat.
+		items, total, callErr := backend.FullChatItems(params.ChatID, offset, limit)
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{
+			"items":  nonNilItems(items),
+			"total":  total,
+			"offset": offset,
+		})
 
 	case "chat.close":
 		c.chatSendMu.Lock()

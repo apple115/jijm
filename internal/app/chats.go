@@ -107,6 +107,15 @@ type chatState struct {
 	// project had not loaded yet. syncOrchestratorProject retries it when
 	// the project list arrives, even if the chat gained live rows meanwhile.
 	historyPending bool
+	// mirrorFetching marks an in-flight chat.mirror fetch from the local
+	// host (chat_mirror.go), so reopening the chat cannot start a second
+	// one beside it. UI thread only.
+	mirrorFetching bool
+	// mirrorMissing marks that the local host has no synced copy of this
+	// chat (unknown_chat or an empty mirror), so reopening it in this
+	// process does not fetch again. UI thread only; a restart clears it
+	// and the fetch is retried.
+	mirrorMissing bool
 	// placeholder marks the untouched chat New made before any document
 	// arrived. A loaded document with chats of its own drops it; any other
 	// in-memory chat is merged into the list and kept.
