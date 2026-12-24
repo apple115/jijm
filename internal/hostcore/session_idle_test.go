@@ -9,7 +9,7 @@ import (
 	"jijm/internal/remote"
 )
 
-func idleRuntimeFixture(t *testing.T, id engine.ID) (*ChatRuntime, *sessionLoop, *fakeRuntimeChat, *[]runtimeStart, string) {
+func idleRuntimeFixture(t *testing.T, id engine.ID) (*ChatRuntime, *sessionLoop, *fakeRuntimeChat, *runtimeStartLog, string) {
 	t.Helper()
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "chat-idle")
@@ -30,10 +30,10 @@ func idleRuntimeFixture(t *testing.T, id engine.ID) (*ChatRuntime, *sessionLoop,
 		return c != nil && c.orch != nil && c.ready &&
 			!c.sending && !c.working && len(c.pending) == 0
 	})
-	if len(*fakes) != 1 {
-		t.Fatalf("sessions started = %d, want 1", len(*fakes))
+	if fakes.len() != 1 {
+		t.Fatalf("sessions started = %d, want 1", fakes.len())
 	}
-	return r, loop, (*fakes)[0], starts, meta.ID
+	return r, loop, fakes.at(0), starts, meta.ID
 }
 
 func TestIdleSweepClosesAndResumesEachEngine(t *testing.T) {
@@ -68,10 +68,10 @@ func TestIdleSweepClosesAndResumesEachEngine(t *testing.T) {
 				c := r.chat(chatID)
 				return c.ready && !c.busy() && len(c.pending) == 0
 			})
-			if len(*starts) != 2 {
-				t.Fatalf("sessions started = %d, want 2", len(*starts))
+			if starts.len() != 2 {
+				t.Fatalf("sessions started = %d, want 2", starts.len())
 			}
-			if start := (*starts)[1]; start.id != id || start.opts.Resume != "sess-runtime" {
+			if start := starts.at(1); start.id != id || start.opts.Resume != "sess-runtime" {
 				t.Fatalf("resumed %s session %q, want %s session sess-runtime", start.id, start.opts.Resume, id)
 			}
 		})
@@ -185,7 +185,7 @@ func TestChatWithoutResidentEngineReportsHibernated(t *testing.T) {
 	})
 	waitRuntime(t, loop, "the cold chat to start", func() bool {
 		c := r.chat(meta.ID)
-		return c != nil && len(*fakes) == 1 && c.ready && !c.busy()
+		return c != nil && fakes.len() == 1 && c.ready && !c.busy()
 	})
 	check(false)
 

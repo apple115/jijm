@@ -58,15 +58,13 @@ func TestRestartResumePreToolReplaysOriginalPrompt(t *testing.T) {
 
 	var mu sync.Mutex
 	var fake *fakeRuntimeChat
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		f := newFakeRuntimeChat("sess-resume-1")
 		mu.Lock()
 		fake = f
 		mu.Unlock()
 		return f, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	loop2 := newSessionLoop()
 	defer loop2.stop()
@@ -130,15 +128,13 @@ func TestRestartResumeMidTurnUsesContinuationPrompt(t *testing.T) {
 
 	var mu sync.Mutex
 	var fake *fakeRuntimeChat
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		f := newFakeRuntimeChat("sess-resume-2")
 		mu.Lock()
 		fake = f
 		mu.Unlock()
 		return f, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	loop2 := newSessionLoop()
 	defer loop2.stop()
@@ -210,15 +206,13 @@ func TestRestartResumeRemoteExecItemRetriesAndSettlesDone(t *testing.T) {
 
 	var mu sync.Mutex
 	var fake *fakeRuntimeChat
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		f := newFakeRuntimeChat("sess-resume-remote")
 		mu.Lock()
 		fake = f
 		mu.Unlock()
 		return f, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	loop2 := newSessionLoop()
 	defer loop2.stop()
@@ -282,15 +276,13 @@ func TestRestartResumeSkipsPendingPermissionAndStaleCheckpoint(t *testing.T) {
 
 	var mu sync.Mutex
 	var fake *fakeRuntimeChat
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		f := newFakeRuntimeChat("sess-stale")
 		mu.Lock()
 		fake = f
 		mu.Unlock()
 		return f, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	loop2 := newSessionLoop()
 	defer loop2.stop()

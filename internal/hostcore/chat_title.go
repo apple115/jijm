@@ -10,7 +10,7 @@ import (
 const chatTitleModelTimeout = 25 * time.Second
 
 func (r *ChatRuntime) queueAutoTitle(c *runtimeSession) {
-	if r == nil || r.stopped || c == nil || r.cfg.SuggestTitle == nil {
+	if r == nil || r.stopped.Load() || c == nil || r.cfg.SuggestTitle == nil {
 		return
 	}
 	if core.ChatRoleOf(c.meta) == core.ChatRoleBot || c.meta.TitleLocked {
@@ -42,7 +42,7 @@ func (r *ChatRuntime) queueAutoTitle(c *runtimeSession) {
 			}
 		}
 		r.post(func() {
-			if r.stopped || r.titleSeq[chatID] != seq {
+			if r.stopped.Load() || r.titleSeq[chatID] != seq {
 				return
 			}
 			cur := r.chat(chatID)

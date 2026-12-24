@@ -25,7 +25,7 @@ func TestChatRuntimeCompactionSummaryPersistsAsAssistantRow(t *testing.T) {
 	})
 
 	const summary = "This session is being continued from a previous conversation that ran out of context.\n\nSummary:\n1. Primary Request and Intent"
-	(*fakes)[0].events <- engine.Event{Kind: engine.TextFinal, ReplyID: "compact:compact-1", Text: summary}
+	fakes.at(0).events <- engine.Event{Kind: engine.TextFinal, ReplyID: "compact:compact-1", Text: summary}
 	waitRuntime(t, loop, "compaction summary row", func() bool {
 		return hasAssistant(stateItems(t, r, meta.ID), summary)
 	})

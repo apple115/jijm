@@ -353,18 +353,86 @@ func base64Raw32() string {
 	return base64.RawStdEncoding.EncodeToString(raw)
 }
 
-func newFakeSessionRuntime(t *testing.T, svc *localstore.Service, loop *sessionLoop) (*ChatRuntime, *[]*fakeRuntimeChat, *[]runtimeStart) {
-	t.Helper()
-	fakes := &[]*fakeRuntimeChat{}
-	starts := &[]runtimeStart{}
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
-		*starts = append(*starts, start)
-		fake := newFakeRuntimeChatForEngine(start.id, "sess-runtime")
-		*fakes = append(*fakes, fake)
-		return fake, nil
+func swapStartRuntimeSession(fn func(context.Context, runtimeStart) (chatSession, error)) func() {
+	runtimeSessionHookMu.Lock()
+	old := startRuntimeSession
+	startRuntimeSession = fn
+	runtimeSessionHookMu.Unlock()
+	return func() {
+		runtimeSessionHookMu.Lock()
+		startRuntimeSession = old
+		runtimeSessionHookMu.Unlock()
 	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+}
+
+type fakeLog[T any] struct {
+	mu    sync.Mutex
+	items []T
+}
+
+func (l *fakeLog[T]) add(v T) {
+	l.mu.Lock()
+	l.items = append(l.items, v)
+	l.mu.Unlock()
+}
+
+func (l *fakeLog[T]) len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.items)
+}
+
+func (l *fakeLog[T]) at(i int) T {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.items[i]
+}
+
+func (l *fakeLog[T]) snapshot() []T {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]T(nil), l.items...)
+}
+
+type runtimeStartLog struct {
+	mu    sync.Mutex
+	items []runtimeStart
+}
+
+func (l *runtimeStartLog) add(start runtimeStart) {
+	l.mu.Lock()
+	l.items = append(l.items, start)
+	l.mu.Unlock()
+}
+
+func (l *runtimeStartLog) len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.items)
+}
+
+func (l *runtimeStartLog) at(i int) runtimeStart {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.items[i]
+}
+
+func (l *runtimeStartLog) snapshot() []runtimeStart {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]runtimeStart(nil), l.items...)
+}
+
+func newFakeSessionRuntime(t *testing.T, svc *localstore.Service, loop *sessionLoop) (*ChatRuntime, *fakeLog[*fakeRuntimeChat], *runtimeStartLog) {
+	t.Helper()
+	fakes := &fakeLog[*fakeRuntimeChat]{}
+	starts := &runtimeStartLog{}
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, start runtimeStart) (chatSession, error) {
+		starts.add(start)
+		fake := newFakeRuntimeChatForEngine(start.id, "sess-runtime")
+		fakes.add(fake)
+		return fake, nil
+	}))
 	r := NewChatRuntime(SessionConfig{
 		Docs:     svc,
 		Context:  context.Background(),
@@ -429,10 +497,10 @@ func TestChatRuntimeInlineSendPersistsAssistantText(t *testing.T) {
 	waitRuntime(t, loop, "assistant reply", func() bool {
 		return hasAssistant(stateItems(t, r, meta.ID), "reply to hello")
 	})
-	if len(*starts) != 1 || (*starts)[0].opts.SystemPrompt == "" {
-		t.Fatalf("session options = %+v", *starts)
+	if starts.len() != 1 || starts.at(0).opts.SystemPrompt == "" {
+		t.Fatalf("session options = %+v", starts.snapshot())
 	}
-	if got := (*fakes)[0].textsSnapshot(); len(got) != 1 || got[0] != "hello" {
+	if got := fakes.at(0).textsSnapshot(); len(got) != 1 || got[0] != "hello" {
 		t.Fatalf("sidecar turns = %v", got)
 	}
 	items, err := svc.LoadChatItems(meta.ID)
@@ -468,7 +536,7 @@ func TestChatRuntimeSendImageBlobRefUsesUploadedBytes(t *testing.T) {
 	waitRuntime(t, loop, "reply to blob-backed turn", func() bool {
 		return hasAssistant(stateItems(t, r, meta.ID), "reply to look at this")
 	})
-	fake := (*fakes)[0]
+	fake := fakes.at(0)
 	fake.mu.Lock()
 	got := append([]engine.Image(nil), fake.images[0]...)
 	fake.mu.Unlock()
@@ -536,7 +604,7 @@ func TestChatRuntimeSendsQueuedFollowUpsTogether(t *testing.T) {
 	waitRuntime(t, loop, "first prompt", func() bool {
 		return hasAssistant(stateItems(t, r, meta.ID), "reply to first")
 	})
-	fake := (*fakes)[0]
+	fake := fakes.at(0)
 	fake.mu.Lock()
 	fake.hold = true
 	fake.mu.Unlock()
@@ -643,13 +711,11 @@ func TestChatRuntimeCommandDiscoveryStartsSidecarForEmptyChat(t *testing.T) {
 	defer loop.stop()
 
 	started := make(chan *fakeRuntimeChat, 4)
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		fake := newFakeRuntimeChat("sess-runtime")
 		started <- fake
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	r := NewChatRuntime(SessionConfig{
 		Docs:     svc,
@@ -748,13 +814,11 @@ func TestChatRuntimeCommandDiscoveryRefreshesIdleSidecar(t *testing.T) {
 	defer loop.stop()
 
 	started := make(chan *idleCommandRefresherChat, 4)
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		fake := newIdleCommandRefresherChat()
 		started <- fake
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	r := NewChatRuntime(SessionConfig{
 		Docs:     svc,
@@ -952,7 +1016,7 @@ func TestChatRuntimeSettlesQueuedDocumentTurn(t *testing.T) {
 		state, exists, err := host.ChatItemExec(meta.ID, itemID)
 		return err == nil && exists && state == "done"
 	})
-	if got := (*fakes)[0].textsSnapshot(); len(got) != 1 || got[0] != "from the phone" {
+	if got := fakes.at(0).textsSnapshot(); len(got) != 1 || got[0] != "from the phone" {
 		t.Fatalf("document turn text = %v", got)
 	}
 	items, err := host.LoadChatItems(meta.ID)
@@ -988,13 +1052,11 @@ func TestChatRuntimeWaitsForMissingBlobThenRuns(t *testing.T) {
 	wanted := make(chan []string, 1)
 	loop := newSessionLoop()
 	defer loop.stop()
-	oldStart := startRuntimeSession
 	var fake *fakeRuntimeChat
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		fake = newFakeRuntimeChat("sess-blob")
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 	r := NewChatRuntime(SessionConfig{
 		Docs: host, Context: context.Background(), Post: loop.post,
 		Cwd: t.TempDir(), Settings: filepath.Join(t.TempDir(), "settings.json"),
@@ -1067,15 +1129,13 @@ func TestChatRuntimeBotToolAnswersEveryResult(t *testing.T) {
 	meta := createProjectChat(t, svc, "66666666", "", core.ChatRoleBot)
 	loop := newSessionLoop()
 	defer loop.stop()
-	oldStart := startRuntimeSession
 	var fake *fakeRuntimeChat
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		fake = newFakeRuntimeChat("sess-bot-tool")
 		fake.botRequest = &engine.Event{Kind: engine.BotRequest, RequestID: 7, Op: "project_board", Args: json.RawMessage(`{"project_id":"p1"}`)}
 		fake.botReply = true
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 	var ops []string
 	r := NewChatRuntime(SessionConfig{
 		Docs: svc, Context: context.Background(), Post: loop.post,
@@ -1137,8 +1197,8 @@ func TestChatRuntimeAttachesSSHBridgeForLocalProjectChat(t *testing.T) {
 	waitRuntime(t, loop, "ssh-backed reply", func() bool {
 		return hasAssistant(stateItems(t, r, meta.ID), "reply to use ssh")
 	})
-	if len(*starts) != 1 || (*starts)[0].opts.SSHLogsMCPConfig == "" {
-		t.Fatalf("start options did not carry the SSH bridge: %+v", *starts)
+	if starts.len() != 1 || starts.at(0).opts.SSHLogsMCPConfig == "" {
+		t.Fatalf("start options did not carry the SSH bridge: %+v", starts.snapshot())
 	}
 }
 
@@ -1152,11 +1212,10 @@ func TestChatRuntimeDefersSSHRefreshWhileBusy(t *testing.T) {
 	meta := createProjectChat(t, svc, "aaaaaaaa", projectID, core.ChatRoleUser)
 	loop := newSessionLoop()
 	defer loop.stop()
-	oldStart := startRuntimeSession
 	var mu sync.Mutex
 	var fakes []*fakeRuntimeChat
 	var starts []runtimeStart
-	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, start runtimeStart) (chatSession, error) {
 		fake := newFakeRuntimeChat("sess-ssh")
 		fake.hold = true
 		mu.Lock()
@@ -1164,8 +1223,7 @@ func TestChatRuntimeDefersSSHRefreshWhileBusy(t *testing.T) {
 		fakes = append(fakes, fake)
 		mu.Unlock()
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 	counts := func() (int, []runtimeStart, []*fakeRuntimeChat) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1211,18 +1269,16 @@ func TestChatRuntimeSendBotWorkQueuesBehindEarlierTurn(t *testing.T) {
 	}
 	loop := newSessionLoop()
 	defer loop.stop()
-	oldStart := startRuntimeSession
 	var mu sync.Mutex
 	var fake *fakeRuntimeChat
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		created := newFakeRuntimeChat("sess-work")
 		created.hold = true
 		mu.Lock()
 		fake = created
 		mu.Unlock()
 		return created, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 	var ended []struct {
 		meta   core.Chat
 		itemID string
@@ -1335,8 +1391,8 @@ func TestChatRuntimeSendBotWorkRemoteOnlyAppends(t *testing.T) {
 		}
 		return false
 	})
-	if len(*starts) != 0 {
-		t.Fatalf("remote-bound work chat started a local sidecar: %+v", *starts)
+	if starts.len() != 0 {
+		t.Fatalf("remote-bound work chat started a local sidecar: %+v", starts.snapshot())
 	}
 }
 
@@ -1345,18 +1401,16 @@ func TestChatRuntimeBotStartFailureClearsPendingWait(t *testing.T) {
 	meta := createProjectChat(t, svc, "dddddddd", "", core.ChatRoleBot)
 	loop := newSessionLoop()
 	defer loop.stop()
-	oldStart := startRuntimeSession
 	var mu sync.Mutex
 	fail := true
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if fail {
 			return nil, errors.New("start failed")
 		}
 		return newFakeRuntimeChat("sess-retry"), nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 	r := NewChatRuntime(SessionConfig{
 		Docs: svc, Context: context.Background(), Post: loop.post,
 		Cwd: t.TempDir(), Settings: filepath.Join(t.TempDir(), "settings.json"),
@@ -1381,15 +1435,13 @@ func TestChatRuntimeWaitBotToolsAfterCancel(t *testing.T) {
 	meta := createProjectChat(t, svc, "eeeeeeee", "", core.ChatRoleBot)
 	loop := newSessionLoop()
 	defer loop.stop()
-	oldStart := startRuntimeSession
 	var fake *fakeRuntimeChat
-	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(context.Context, runtimeStart) (chatSession, error) {
 		fake = newFakeRuntimeChat("sess-tool-wait")
 		fake.botRequest = &engine.Event{Kind: engine.BotRequest, RequestID: 11, Op: "slow", Args: json.RawMessage(`{}`)}
 		fake.botReply = true
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 	toolStarted := make(chan struct{}, 1)
 	r := NewChatRuntime(SessionConfig{
 		Docs: svc, Context: context.Background(), Post: loop.post,
@@ -1716,14 +1768,12 @@ func TestChatRuntimeRefreshCommandsOnActiveSessionAndScopeCache(t *testing.T) {
 	loop := newSessionLoop()
 	defer loop.stop()
 
-	oldStart := startRuntimeSession
 	var created []*fakeCommandRefresherChat
-	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, start runtimeStart) (chatSession, error) {
 		f := &fakeCommandRefresherChat{fakeRuntimeChat: newFakeRuntimeChat("sess-cmd")}
 		created = append(created, f)
 		return f, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	r := NewChatRuntime(SessionConfig{
 		Docs:     svc,
@@ -1796,9 +1846,9 @@ func TestChatRuntimeSendAttachmentMaterializesHostFile(t *testing.T) {
 		}
 	})
 	waitRuntime(t, loop, "reply to attachment turn", func() bool {
-		return len(*fakes) > 0 && len((*fakes)[0].textsSnapshot()) == 1
+		return fakes.len() > 0 && len(fakes.at(0).textsSnapshot()) == 1
 	})
-	fake := (*fakes)[0]
+	fake := fakes.at(0)
 	prompt := fake.textsSnapshot()[0]
 	wantPath := filepath.Join(r.cfg.Cwd, ".jijm", "attachments", meta.ID, id[:12]+"-report.pdf")
 	if !strings.HasPrefix(prompt, "请自己读取这个文件") || !strings.Contains(prompt, wantPath) {

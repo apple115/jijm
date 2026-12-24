@@ -26,7 +26,7 @@ func TestChatRuntimeTracksCronCreateForAgentStatus(t *testing.T) {
 		return hasAssistant(stateItems(t, r, meta.ID), "reply to schedule it")
 	})
 
-	fake := (*fakes)[0]
+	fake := fakes.at(0)
 	fake.events <- engine.Event{
 		Kind: engine.ToolStart, ToolID: "call-cron", ToolName: "CronCreate",
 		Data: json.RawMessage(`{"cron":"*/20 * * * *","prompt":"测试发送 你好","recurring":true,"durable":true}`),

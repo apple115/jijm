@@ -1,0 +1,88 @@
+name: Verify nightly
+
+on:
+  schedule:
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-nightly
+  cancel-in-progress: false
+
+jobs:
+  race:
+    name: Go race detector
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Race tests
+        run: make test-race
+
+  fuzz:
+    name: Fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run fuzz targets
+        env:
+          FUZZ_TIME: 5m
+        run: make fuzz
+
+  formal-deep:
+    name: Formal models, deeper bounds
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Ensure jq, node and z3
+        run: |
+          set -euo pipefail
+          missing=()
+          command -v jq >/dev/null 2>&1 || missing+=(jq)
+          command -v z3 >/dev/null 2>&1 || missing+=(z3)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          fi
+          jq --version
+          node --version
+          npm --version
+          z3 --version
+          java -version
+
+      - name: Run formal models
+        env:
+          VERIFY_STEPS: 8
+        run: make formal

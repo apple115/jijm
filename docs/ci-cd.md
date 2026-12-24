@@ -1,8 +1,11 @@
 # CI/CD
 
-三条主 GitHub Actions 工作流，外加一个可复用的 Chat E2E 工作流：
+四层验证体系的组成与边界见 [verification.md](verification.md)。
+
+三条主 GitHub Actions 工作流，一个定时验证工作流，外加一个可复用的 Chat E2E 工作流：
 
 - `.github/workflows/ci.yml`：push / PR 的静态检查、Go 测试、形式化模型（`formal` job）与 Chat E2E；同时以 `workflow_call` 开放给发布工作流作整套门禁（见下）。
+- `.github/workflows/verify-nightly.yml`：每日定时（UTC 19:23）与手动触发，跑 `make test-race`（macOS）、限时 `make fuzz`（5 分钟/target）与 `VERIFY_STEPS=8 make formal`；不属于发布门禁（见 [Nightly](#nightlyverify-nightlyyml)）。
 - `.github/workflows/preview.yml`：每次 push 到 `master` / `main` 自动构建（版本为 `<base>-preview.<commit count>`，与本地构建一致），也支持 `v*-preview*` tag 与手动触发；构建 updater-enabled、Apple Development 签名的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。发布 job `needs` 整套 CI 门禁（见 [Preview](#previewpreviewyml)）。
 - `.github/workflows/host.yml`：push 到 `master` / `main` 且修改 `deploy/host-version`，或手动触发，构建 Linux 与 macOS 的 amd64 / arm64 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`；与 preview 相同，发布 job `needs` 整套 CI 门禁。
 - `.github/workflows/chat-e2e.yml`：`workflow_call` 可复用的 Chat E2E 检查，被 `ci.yml` 调用；`preview.yml` 与 `host.yml` 以整套 `ci.yml` 为发布门禁，其中包含本 E2E。
@@ -39,7 +42,7 @@ go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
 - push 到 `master` 或 `main`；
 - 任意 `pull_request`。
 
-同一 ref 的新 run 会取消旧 run。工作流分四个 job：`lint` 在 `ubuntu-latest` 上跑快速检查（超时 10 分钟），`checks`（`needs: lint`）在 `macos-latest` 上跑 Go 检查与测试（超时 30 分钟），因为 jijm 是 macOS 原生 MyGo 应用，darwin 相关包在非 macOS runner 上无法完整编译和测试；`formal` 仅在受影响路径变更时跑形式化模型（超时 20 分钟，见下表）；`chat-e2e` 以 `uses` 调用可复用的 [Chat E2E](#chat-e2echat-eyml--make-chat-e2e) 工作流。
+同一 ref 的新 run 会取消旧 run。工作流分四个 job：`lint` 在 `ubuntu-latest` 上跑快速检查（超时 10 分钟），`checks`（`needs: lint`）在 `macos-latest` 上跑 Go 检查与测试（超时 30 分钟），因为 jijm 是 macOS 原生 MyGo 应用，darwin 相关包在非 macOS runner 上无法完整编译和测试；`formal` 仅在受影响路径变更时跑形式化模型（超时 35 分钟，见下表）；`chat-e2e` 以 `uses` 调用可复用的 [Chat E2E](#chat-e2echat-eyml--make-chat-e2e) 工作流。
 
 | Job | 步骤 | 命令 | 说明 |
 |---|---|---|---|
@@ -49,8 +52,8 @@ go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
 | checks | 静态检查 | `make vet`、`make archcheck` | `go vet ./...` 加 Clean Architecture 检查 |
 | checks | Go 测试 | `go test -count=1 -timeout=10m ./...` | `-count=1` 禁用测试缓存 |
 | checks | Go 构建 | `go build ./...` | 编译全部包 |
-| formal | 判定受影响路径 | 对 base commit `git diff --name-only <base>...HEAD` | 命中 `docs/formal/**`、`internal/doc/**`、`internal/localsync/**`、`internal/localstore/**`、`internal/remote/**`、`internal/hostcore/**`、`internal/app/remotechat.go` 任一才置 `affected=true`；拿不到 base（手动触发或分支首次 push）时对空树 diff，必跑；未命中则跳过后续步骤（job 仍成功） |
-| formal | 形式化模型 | `make formal`（Java 21 + node / jq） | 仅 `affected=true` 时运行（后续步骤以该输出为条件） |
+| formal | 判定受影响路径 | 对 base commit `git diff --name-only <base>...HEAD` | 命中 `docs/formal/**`、`scripts/formal-anchors.sh`、`internal/doc/**`、`internal/localsync/**`、`internal/localstore/**`、`internal/remote/**`、`internal/hostcore/**`、`internal/app/remotechat.go` 任一才置 `affected=true`；拿不到 base（手动触发或分支首次 push）时对空树 diff，必跑；未命中则跳过后续步骤（job 仍成功） |
+| formal | 形式化模型 | `make formal`（Java 21 + node / jq / z3） | 仅 `affected=true` 时运行（后续步骤以该输出为条件）；含 `scripts/formal-anchors.sh`、`chat-interrupt`、`local-first-offline`、`transport-sharing` 与 `merge-algebra`（Z3，缺 z3 时该段明确跳过并 exit 0） |
 | chat-e2e | Chat E2E | `uses: ./.github/workflows/chat-e2e.yml` | 真实 `jijm-host` 二进制端到端，见下节 |
 
 Go 版本来自 `go.mod`（`go 1.27.3`），module 缓存由 `setup-go` 的 `cache: true` 提供。
@@ -68,14 +71,28 @@ Go 版本来自 `go.mod`（`go 1.27.3`），module 缓存由 `setup-go` 的 `cac
 - 配对即执行信任：能通过配对通道向某个 bound chat 投递的客户端，等价于被信任在本机执行引擎上运行任意文本的一轮。保护配对凭据就是保护本机执行权，不要把文档通道暴露给不可信客户端。
 - 与之相对，直接 `chat.send`（不带 itemID）是同一进程内的直发：行故意不标记 queued、由发送方自行入队执行，执行器不会再领取同一行。
 
+### Nightly（`verify-nightly.yml`）
+
+每日 UTC 19:23（北京时间 03:23）以及手动触发，三个 job：
+
+| Job | Runner | 命令 | 说明 |
+|---|---|---|---|
+| race | `macos-latest`（超时 45 分钟） | `make test-race` | 对 `internal/doc`、`localsync`、`localstore`、`blobstore`、`cron`、`remote`、`hostcore`、`app`、`model`、`core`、`schedule` 跑 `go test -race` |
+| fuzz | `ubuntu-latest`（超时 40 分钟） | `FUZZ_TIME=5m make fuzz` | 四个 Fuzz target 各跑 5 分钟：`FuzzWorkspaceMerge`、`FuzzWorkspaceSnapshotJSON`、`FuzzWorkspaceOpApply`、`FuzzReassemblerChunks` |
+| formal-deep | `ubuntu-latest`（超时 60 分钟） | `VERIFY_STEPS=8 make formal` | 与 PR 同一套模型，Apalache 有界深度更深；含 Z3 证明与锚点检查 |
+
+Nightly 不属于 preview / host 的发布门禁：它放大的是 PR 已经跑过的同一批检查（更多随机时间、更深有界深度），PR 门禁仍由 `ci.yml` 承担。
+
 ### 本地复现
 
 ```sh
-actionlint .github/workflows/ci.yml .github/workflows/preview.yml .github/workflows/host.yml .github/workflows/chat-e2e.yml
+actionlint .github/workflows/ci.yml .github/workflows/preview.yml .github/workflows/host.yml .github/workflows/chat-e2e.yml .github/workflows/verify-nightly.yml
 gofmt -l $(git ls-files '*.go')
 git diff --check
 go test -count=1 -timeout=10m ./...
 go build ./...
+make test-race
+make fuzz
 make chat-e2e
 ```
 

@@ -80,19 +80,32 @@ func checkModelPaletteRefresh(t *testing.T, id string) {
 		f.ui.do(t, func() { ready = f.app.active().modelsLoaded })
 		return ready
 	})
-	tt := ui.NewTester(f.app.View, 1100, 720)
-	tt.Frame()
-	if err := tt.Click("chat model"); err != nil {
-		t.Fatal(err)
+	var tt *ui.Tester
+	f.ui.do(t, func() {
+		tt = ui.NewTester(f.app.View, 1100, 720)
+		tt.Frame()
+	})
+	var clickErr error
+	f.ui.do(t, func() { clickErr = tt.Click("chat model") })
+	if clickErr != nil {
+		t.Fatal(clickErr)
 	}
-	tt.Frame()
-	if !tt.HasText("Old model") {
+	var cached bool
+	f.ui.do(t, func() {
+		tt.Frame()
+		cached = tt.HasText("Old model")
+	})
+	if !cached {
 		t.Fatal("cached choice disappeared while loading")
 	}
 	waitFor(t, "updated models", 3*time.Second, func() bool {
 		f.server.Publish()
-		tt.Frame()
-		return tt.HasText("New model") && !tt.HasText("Old model")
+		var ok bool
+		f.ui.do(t, func() {
+			tt.Frame()
+			ok = tt.HasText("New model") && !tt.HasText("Old model")
+		})
+		return ok
 	})
 }
 
@@ -124,14 +137,23 @@ func TestRemoteChatModelPaletteShowsFailureAndRetries(t *testing.T) {
 		Error: "sidecar 启动失败", Revision: 2,
 	})
 
-	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
-	tt.Frame()
-	if err := tt.Click("chat model"); err != nil {
-		t.Fatalf("opening the model palette: %v", err)
+	var tt *ui.Tester
+	f.ui.do(t, func() {
+		tt = ui.NewTester(f.app.View, float32(1100), float32(720))
+		tt.Frame()
+	})
+	var clickErr error
+	f.ui.do(t, func() { clickErr = tt.Click("chat model") })
+	if clickErr != nil {
+		t.Fatalf("opening the model palette: %v", clickErr)
 	}
 	waitFor(t, "the palette to report the host's failure", 10*time.Second, func() bool {
-		tt.Frame()
-		return tt.HasText("sidecar 启动失败")
+		var ok bool
+		f.ui.do(t, func() {
+			tt.Frame()
+			ok = tt.HasText("sidecar 启动失败")
+		})
+		return ok
 	})
 
 	if calls := f.backend.commandRefreshCalls(); len(calls) != 0 {
@@ -148,15 +170,20 @@ func TestRemoteChatModelPaletteShowsFailureAndRetries(t *testing.T) {
 			Revision: 3,
 		})
 	}
-	if err := tt.Click("retry models"); err != nil {
-		t.Fatalf("clicking the model retry: %v", err)
+	f.ui.do(t, func() { clickErr = tt.Click("retry models") })
+	if clickErr != nil {
+		t.Fatalf("clicking the model retry: %v", clickErr)
 	}
 	waitFor(t, "the retry to ask the host again", 10*time.Second, func() bool {
 		return len(f.backend.commandRefreshCalls()) == 1
 	})
 	f.server.Publish()
 	waitFor(t, "the palette to list models after the retry", 10*time.Second, func() bool {
-		tt.Frame()
-		return tt.HasText("Sonnet 4.5")
+		var ok bool
+		f.ui.do(t, func() {
+			tt.Frame()
+			ok = tt.HasText("Sonnet 4.5")
+		})
+		return ok
 	})
 }

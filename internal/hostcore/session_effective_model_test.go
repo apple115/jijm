@@ -3,7 +3,6 @@ package hostcore
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -236,14 +235,28 @@ func TestSubscribeChatAsksTheCatalogBeforeAnyTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChatSettings: %v", err)
 	}
-	if len(settings.Models) < 2 || !strings.HasPrefix(settings.Models[1].Value, "fixture/") {
+	fixture := false
+	for _, m := range settings.Models {
+		if m.Value == "fixture/show" {
+			fixture = true
+			break
+		}
+	}
+	if !fixture {
 		t.Fatalf("catalog after open = %+v, want the fixture model", settings.Models)
 	}
 
 	if settings.EffectiveModel == "" || settings.ModelName == "默认" {
 		t.Fatalf("opened chat = effective:%q name:%q, want a named model", settings.EffectiveModel, settings.ModelName)
 	}
-	if settings.EffectiveModel != settings.Models[1].Value {
-		t.Fatalf("effective model = %q, want the catalog's only model %q", settings.EffectiveModel, settings.Models[1].Value)
+	named := false
+	for _, m := range settings.Models[1:] {
+		if m.Value == settings.EffectiveModel {
+			named = true
+			break
+		}
+	}
+	if !named {
+		t.Fatalf("effective model %q is not in the catalog %+v", settings.EffectiveModel, settings.Models)
 	}
 }

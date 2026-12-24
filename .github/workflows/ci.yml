@@ -94,7 +94,7 @@ jobs:
   formal:
     name: Formal models
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     steps:
       - name: Check out
@@ -128,14 +128,14 @@ jobs:
             echo "Changed files:"
             printf '%s\n' "$changed"
           fi
-          if printf '%s\n' "$changed" | grep -Eq '^(docs/formal/|internal/doc/|internal/localsync/|internal/localstore/|internal/remote/|internal/hostcore/|internal/app/remotechat\.go$|internal/app/chat_mirror\.go$)'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(docs/formal/|scripts/formal-anchors\.sh$|internal/doc/|internal/localsync/|internal/localstore/|internal/remote/|internal/hostcore/|internal/app/remotechat\.go$|internal/app/chat_mirror\.go$)'; then
             echo "affected=true" >> "$GITHUB_OUTPUT"
           else
             echo "affected=false" >> "$GITHUB_OUTPUT"
             {
               echo "### Formal models skipped"
               echo ""
-              echo "No formal-relevant paths (docs/formal/**, internal/doc/**, internal/localsync/**, internal/localstore/**, internal/remote/**, internal/hostcore/**, internal/app/remotechat.go, internal/app/chat_mirror.go) changed; \`make formal\` was not run."
+              echo "No formal-relevant paths (docs/formal/**, scripts/formal-anchors.sh, internal/doc/**, internal/localsync/**, internal/localstore/**, internal/remote/**, internal/hostcore/**, internal/app/remotechat.go, internal/app/chat_mirror.go) changed; \`make formal\` was not run."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -146,21 +146,25 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      # node/npm ship with the ubuntu runner; jq does too, but install it
-      # if a future image drops it. Java is for TLC and the Apalache
-      # bounded check in the local-first model (which would otherwise
-      # skip silently).
-      - name: Ensure jq and node
+      # node/npm ship with the ubuntu runner; jq and z3 are installed if
+      # missing (the merge-algebra proof skips itself when z3 is absent).
+      # Java is for TLC and the Apalache bounded check in the local-first
+      # model (which would otherwise skip silently).
+      - name: Ensure jq, node and z3
         if: steps.filter.outputs.affected == 'true'
         run: |
           set -euo pipefail
-          if ! command -v jq >/dev/null 2>&1; then
+          missing=()
+          command -v jq >/dev/null 2>&1 || missing+=(jq)
+          command -v z3 >/dev/null 2>&1 || missing+=(z3)
+          if [ "${#missing[@]}" -gt 0 ]; then
             sudo apt-get update
-            sudo apt-get install -y jq
+            sudo apt-get install -y "${missing[@]}"
           fi
           jq --version
           node --version
           npm --version
+          z3 --version
           java -version
 
       - name: Run formal models

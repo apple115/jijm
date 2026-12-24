@@ -19,17 +19,15 @@ func TestLostEngineSessionIsForgottenSoTheNextTurnStartsANewOne(t *testing.T) {
 	r, fakes, starts := newFakeSessionRuntime(t, svc, loop)
 	t.Cleanup(func() { loop.do(t, r.Stop) })
 
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
-		*starts = append(*starts, start)
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, start runtimeStart) (chatSession, error) {
+		starts.add(start)
 		if start.opts.Resume != "" {
 			return nil, fmt.Errorf("%w: no rollout found for thread id %s", chatengine.ErrSessionNotFound, start.opts.Resume)
 		}
 		fake := newFakeRuntimeChat("sess-new")
-		*fakes = append(*fakes, fake)
+		fakes.add(fake)
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	loop.do(t, func() {
 		c := r.chat(meta.ID)
@@ -48,8 +46,8 @@ func TestLostEngineSessionIsForgottenSoTheNextTurnStartsANewOne(t *testing.T) {
 		c := r.chat(meta.ID)
 		return c != nil && !c.starting && c.orch == nil
 	})
-	if len(*starts) != 1 || (*starts)[0].opts.Resume != "gone" {
-		t.Fatalf("first start = %+v", *starts)
+	if starts.len() != 1 || starts.at(0).opts.Resume != "gone" {
+		t.Fatalf("first start = %+v", starts.snapshot())
 	}
 
 	record := loadRuntimeEngineStore(r.settingsPath()).record(meta.ID)
@@ -65,10 +63,10 @@ func TestLostEngineSessionIsForgottenSoTheNextTurnStartsANewOne(t *testing.T) {
 		c := r.chat(meta.ID)
 		return c != nil && c.orch != nil && c.ready && !c.sending && !c.working
 	})
-	if len(*starts) != 2 {
-		t.Fatalf("starts = %d, want the retry to reach the engine", len(*starts))
+	if starts.len() != 2 {
+		t.Fatalf("starts = %d, want the retry to reach the engine", starts.len())
 	}
-	if resume := (*starts)[1].opts.Resume; resume != "" {
+	if resume := starts.at(1).opts.Resume; resume != "" {
 		t.Fatalf("retry resumed the lost id %q", resume)
 	}
 	noticed := false

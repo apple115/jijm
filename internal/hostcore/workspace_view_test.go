@@ -29,7 +29,7 @@ func TestWorkspaceSnapshotReportsOwnTurnRunning(t *testing.T) {
 		return hasAssistant(stateItems(t, r, meta.ID), "reply to warm up")
 	})
 
-	fake := (*fakes)[0]
+	fake := fakes.at(0)
 	fake.mu.Lock()
 	fake.hold = true
 	fake.mu.Unlock()

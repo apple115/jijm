@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"jijm/internal/git"
@@ -11,12 +12,15 @@ import (
 )
 
 type hostGitRunner struct {
+	mu    sync.Mutex
 	calls []string
 }
 
 func (r *hostGitRunner) Exec(_ context.Context, _, cwd string, argv []string) (git.Result, error) {
 	line := strings.Join(argv, " ")
+	r.mu.Lock()
 	r.calls = append(r.calls, line)
+	r.mu.Unlock()
 	switch {
 	case strings.Contains(line, " status "):
 		return git.Result{Stdout: "## main\x00 M src/app.go\x00"}, nil
@@ -46,10 +50,18 @@ func (r *hostGitRunner) Exec(_ context.Context, _, cwd string, argv []string) (g
 }
 
 func (r *hostGitRunner) last() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if len(r.calls) == 0 {
 		return ""
 	}
 	return r.calls[len(r.calls)-1]
+}
+
+func (r *hostGitRunner) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
 }
 
 type hostGitTestBackend struct {
@@ -232,7 +244,7 @@ func TestServerServesHostGitTable(t *testing.T) {
 		t.Fatalf("stash apply ran %q", last)
 	}
 
-	before := len(backend.runner.calls)
+	before := len(backend.runner.snapshot())
 	escape := client.request(t, "git.write", map[string]any{
 		"project_id": "proj-1",
 		"op":         map[string]any{"kind": "stage", "path": "../etc/passwd"},
@@ -240,8 +252,8 @@ func TestServerServesHostGitTable(t *testing.T) {
 	if escape.OK || escape.Error == nil || escape.Error.Code != "bad_request" {
 		t.Fatalf("escaping git.write = %+v, want bad_request", escape)
 	}
-	if len(backend.runner.calls) != before {
-		t.Fatalf("a refused write ran %q", backend.runner.calls[before:])
+	if after := backend.runner.snapshot(); len(after) != before {
+		t.Fatalf("a refused write ran %q", after[before:])
 	}
 }
 

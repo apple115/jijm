@@ -1,0 +1,14 @@
+internal/remote Transport
+internal/remote relayTransport
+internal/remote quicTransport
+internal/remote OpenClient
+internal/remote sendMu
+internal/remote ownsConn
+internal/remote OpenStreamSync
+internal/remote MaxIncomingStreams
+internal/app handleEvent
+internal/app postOpen
+internal/app remoteChatLink
+internal/app nextRemoteHostBackoff
+internal/app transportFor
+internal/hostcore dropTransport

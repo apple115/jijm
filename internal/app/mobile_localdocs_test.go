@@ -19,8 +19,8 @@ func startMobileTestApp(t *testing.T, cacheDir string) (*App, *testUILoop) {
 
 	a := NewMobile()
 	loop := newTestUILoop(a)
-	t.Cleanup(loop.stop)
 	t.Cleanup(func() { a.Stop() })
+	t.Cleanup(loop.stop)
 	loop.do(t, func() { a.StartMobile(context.Background()) })
 	return a, loop
 }

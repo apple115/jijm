@@ -25,15 +25,13 @@ func TestChatRuntimeResendAfterRestartDoesNotRunTwice(t *testing.T) {
 
 	var mu sync.Mutex
 	var fakes []*fakeRuntimeChat
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, start runtimeStart) (chatSession, error) {
 		fake := newFakeRuntimeChatForEngine(start.id, "sess-restart-resend")
 		mu.Lock()
 		fakes = append(fakes, fake)
 		mu.Unlock()
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	turnCount := func() int {
 		mu.Lock()

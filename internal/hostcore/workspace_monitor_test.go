@@ -189,7 +189,12 @@ func TestWorkspaceMonitorSkipsAmbiguousSharedPath(t *testing.T) {
 	if err := os.WriteFile(path, []byte("one\nchanged\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(500 * time.Millisecond)
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(5 * time.Second):
+		t.Fatal("monitor did not deliver the shared-path change")
+	}
 	drainPosted(posted)
 	if len(c1.items[0].Files) != 0 || len(c2.items[0].Files) != 0 {
 		t.Fatalf("shared path attributed to one agent: c1=%+v c2=%+v", c1.items[0].Files, c2.items[0].Files)
@@ -236,7 +241,8 @@ func TestWorkspaceMonitorInferredSkipsWithConcurrentWriter(t *testing.T) {
 	c1 := &runtimeSession{meta: core.Chat{ID: "c1"}, items: []core.ChatItem{{ID: "tool:c1", DocID: "d1", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
 	c2 := &runtimeSession{meta: core.Chat{ID: "c2"}, items: []core.ChatItem{{ID: "tool:c2", DocID: "d2", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
 	rt.chats = map[string]*runtimeSession{"c1": c1, "c2": c2}
-	if m := rt.ensureWorkspaceMonitor(dir); m == nil {
+	m := rt.ensureWorkspaceMonitor(dir)
+	if m == nil {
 		t.Skip("file watching unavailable on this platform")
 	}
 	rt.noteWorkspaceToolStart(c1, shellClaimEvent("c1", `python3 -c "open('x','w').write('go')"`))
@@ -248,7 +254,17 @@ func TestWorkspaceMonitorInferredSkipsWithConcurrentWriter(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "other.go"), []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(500 * time.Millisecond)
+	if !waitPosted(t, posted, 5*time.Second, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		generated, other := m.known["generated.go"], m.known["other.go"]
+		return !m.flushing && len(m.pending) == 0 &&
+			generated.exists && string(generated.data) == "new\n" &&
+			other.exists && string(other.data) == "new\n" &&
+			len(c2.items[0].Files) >= 1
+	}) {
+		t.Fatalf("monitor did not settle: c1=%+v c2=%+v", c1.items[0].Files, c2.items[0].Files)
+	}
 	drainPosted(posted)
 	if len(c1.items[0].Files) != 0 {
 		t.Fatalf("concurrent fallback attributed unclaimed file: %+v", c1.items[0].Files)
@@ -463,12 +479,19 @@ func TestWorkspaceMonitorAttributesAfterChatReload(t *testing.T) {
 	if !c.items[0].ToolDone || c.items[0].ToolSummary != "ok" {
 		t.Fatalf("tool completion after reload = done:%v summary:%q", c.items[0].ToolDone, c.items[0].ToolSummary)
 	}
-	persisted, err := docs.LoadChatItems("c1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(persisted) != 1 || len(persisted[0].Files) != 1 || !persisted[0].ToolDone {
-		t.Fatalf("persisted item = %+v", persisted)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		persisted, err := docs.LoadChatItems("c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(persisted) == 1 && len(persisted[0].Files) == 1 && persisted[0].ToolDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("persisted item = %+v", persisted)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

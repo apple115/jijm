@@ -54,9 +54,9 @@ func TestEngineSwitchCarriesHistoryAcrossRestartBeforeTheFirstTurn(t *testing.T)
 	})
 	waitRuntime(t, loop, "the agy session", func() bool {
 		c := r.chat(meta.ID)
-		return c != nil && c.orch != nil && c.ready && len(*starts) == 1
+		return c != nil && c.orch != nil && c.ready && starts.len() == 1
 	})
-	if got := (*starts)[0]; got.opts.Resume != "" || !strings.Contains(got.opts.Handoff, "之前的助手回复") {
+	if got := starts.at(0); got.opts.Resume != "" || !strings.Contains(got.opts.Handoff, "之前的助手回复") {
 		t.Fatalf("switch start = resume %q, handoff %q", got.opts.Resume, got.opts.Handoff)
 	}
 
@@ -69,9 +69,9 @@ func TestEngineSwitchCarriesHistoryAcrossRestartBeforeTheFirstTurn(t *testing.T)
 	loop.do(t, func() { _ = r.Send(meta.ID, "继续吧", "", nil, nil) })
 	waitRuntime(t, loop, "the restarted agy session", func() bool {
 		c := r.chat(meta.ID)
-		return c != nil && c.ready && len(*starts) == 2
+		return c != nil && c.ready && starts.len() == 2
 	})
-	if got := (*starts)[1]; !strings.Contains(got.opts.Handoff, "之前的用户消息") || !strings.Contains(got.opts.Handoff, "之前的助手回复") {
+	if got := starts.at(1); !strings.Contains(got.opts.Handoff, "之前的用户消息") || !strings.Contains(got.opts.Handoff, "之前的助手回复") {
 		t.Fatalf("the restarted session lost the handoff: resume %q, handoff %q", got.opts.Resume, got.opts.Handoff)
 	}
 
@@ -89,9 +89,9 @@ func TestEngineSwitchCarriesHistoryAcrossRestartBeforeTheFirstTurn(t *testing.T)
 	loop.do(t, func() { _ = r.Send(meta.ID, "再来", "", nil, nil) })
 	waitRuntime(t, loop, "the hibernated session", func() bool {
 		c := r.chat(meta.ID)
-		return c != nil && c.ready && len(*starts) == 3
+		return c != nil && c.ready && starts.len() == 3
 	})
-	got := (*starts)[2]
+	got := starts.at(2)
 	if strings.Contains(got.opts.Handoff, "之前的") || strings.Contains(got.opts.Handoff, "继续吧") {
 		t.Fatalf("a session that already read the chat got its history again: %q", got.opts.Handoff)
 	}

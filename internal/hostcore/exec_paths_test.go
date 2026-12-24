@@ -8,12 +8,12 @@ import (
 	"jijm/internal/core"
 )
 
-func execPathTurnTexts(fakes *[]*fakeRuntimeChat) []string {
+func execPathTurnTexts(fakes *fakeLog[*fakeRuntimeChat]) []string {
 	if fakes == nil {
 		return nil
 	}
 	var texts []string
-	for _, fake := range *fakes {
+	for _, fake := range fakes.snapshot() {
 		texts = append(texts, fake.textsSnapshot()...)
 	}
 	return texts
@@ -78,7 +78,7 @@ func TestExecPathDirectSendUnqueuedExactlyOnce(t *testing.T) {
 	var startCount int
 	loop.do(t, func() {
 		texts = execPathTurnTexts(fakes)
-		startCount = len(*starts)
+		startCount = starts.len()
 	})
 	if startCount != 1 {
 		t.Fatalf("engine sessions started = %d, want exactly 1", startCount)
@@ -121,7 +121,7 @@ func TestExecPathDocChannelDepositExactlyOnce(t *testing.T) {
 	var startCount int
 	loop.do(t, func() {
 		texts = execPathTurnTexts(fakes)
-		startCount = len(*starts)
+		startCount = starts.len()
 	})
 	if startCount != 1 {
 		t.Fatalf("engine sessions started = %d, want exactly 1", startCount)
@@ -169,7 +169,7 @@ func TestExecPathDocChannelDepositOtherHostNotExecuted(t *testing.T) {
 	var startCount int
 	loop.do(t, func() {
 		texts = execPathTurnTexts(fakes)
-		startCount = len(*starts)
+		startCount = starts.len()
 	})
 	if startCount != 0 || len(texts) != 0 {
 		t.Fatalf("non-bound host started %d sessions with turns %q, want none", startCount, texts)

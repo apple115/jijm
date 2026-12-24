@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -195,7 +196,7 @@ type ChatRuntime struct {
 	engineModels       map[model.EngineID][]model.EngineModel
 	scopeCommands      map[commandScopeKey]*scopeCommandState
 	started            bool
-	stopped            bool
+	stopped            atomic.Bool
 	execIDs            map[string]bool
 	loopStore          map[string][]model.ChatActivity
 	resumeOverride     map[string]string
@@ -223,15 +224,21 @@ type runtimeStart struct {
 	opts core.EngineOptions
 }
 
-var startRuntimeSession = func(ctx context.Context, start runtimeStart) (chatSession, error) {
-	return nil, model.ErrEngineUnsupported
-}
+var (
+	runtimeSessionHookMu sync.RWMutex
+	startRuntimeSession  = func(ctx context.Context, start runtimeStart) (chatSession, error) {
+		return nil, model.ErrEngineUnsupported
+	}
+)
 
 func (r *ChatRuntime) openRuntimeSession(ctx context.Context, start runtimeStart) (chatSession, error) {
 	if r != nil && r.cfg.Engine != nil {
 		return r.cfg.Engine.Open(ctx, start.id, start.opts)
 	}
-	return startRuntimeSession(ctx, start)
+	runtimeSessionHookMu.RLock()
+	open := startRuntimeSession
+	runtimeSessionHookMu.RUnlock()
+	return open(ctx, start)
 }
 
 var (
@@ -288,14 +295,14 @@ func NewChatRuntime(cfg SessionConfig) *ChatRuntime {
 				rt.notice("保存执行状态失败："+err.Error(), true)
 			},
 			Now:       time.Now,
-			CanExpire: func() bool { return rt.cfg.Docs != nil && !rt.stopped },
+			CanExpire: func() bool { return rt.cfg.Docs != nil && !rt.stopped.Load() },
 		})
 	}
 	return rt
 }
 
 func (r *ChatRuntime) Start() {
-	if r == nil || r.started || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.started || r.stopped.Load() || r.cfg.Docs == nil {
 		return
 	}
 	r.started = true
@@ -318,10 +325,10 @@ func (r *ChatRuntime) Start() {
 }
 
 func (r *ChatRuntime) Stop() {
-	if r == nil || r.stopped {
+	if r == nil || r.stopped.Load() {
 		return
 	}
-	r.stopped = true
+	r.stopped.Store(true)
 	r.saveRestartResume()
 	if r.cancel != nil {
 		r.cancel()
@@ -345,7 +352,7 @@ func (r *ChatRuntime) Stop() {
 }
 
 func (r *ChatRuntime) DocumentsChanged(docID string) {
-	if r == nil || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return
 	}
 	docID = strings.TrimSpace(docID)
@@ -485,7 +492,7 @@ func (r *ChatRuntime) resetEngineSessions(c *runtimeSession) {
 }
 
 func (r *ChatRuntime) BlobStored(blobID string) {
-	if r == nil || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return
 	}
 	for _, chatID := range r.cfg.Docs.ChatsReferencingBlob(blobID) {
@@ -828,7 +835,7 @@ func (r *ChatRuntime) newChat(projectID, title, mode string) (string, error) {
 }
 
 func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, settings *model.NewChatSettings) (string, error) {
-	if r == nil || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return "", model.ErrNotReady
 	}
 	projectID = strings.TrimSpace(projectID)
@@ -973,7 +980,7 @@ func (r *ChatRuntime) RefreshChatModels(chatID string) error {
 				return
 			}
 			c.modelProbe = nil
-			if r.stopped || r.chats[chatID] != c || runtimeEngine(c.meta) != id {
+			if r.stopped.Load() || r.chats[chatID] != c || runtimeEngine(c.meta) != id {
 				return
 			}
 			if err != nil {
@@ -1334,7 +1341,7 @@ func (r *ChatRuntime) recordScopeCommandError(projectID string, engineID model.E
 }
 
 func (r *ChatRuntime) finishScopeCommandProbe(scope commandScopeKey, st *scopeCommandState, cmds []model.EngineCommand, errText string) {
-	if r == nil || r.stopped || r.scopeCommands[scope] != st {
+	if r == nil || r.stopped.Load() || r.scopeCommands[scope] != st {
 		return
 	}
 	st.busy = false
@@ -1415,7 +1422,7 @@ func (r *ChatRuntime) refreshSessionCommands(c *runtimeSession, refresher core.C
 			return
 		}
 		r.post(func() {
-			if r == nil || r.stopped || c.gen != gen {
+			if r == nil || r.stopped.Load() || c.gen != gen {
 				return
 			}
 			c.cmdBusy = false
@@ -1438,7 +1445,7 @@ func (r *ChatRuntime) refreshSessionCommands(c *runtimeSession, refresher core.C
 }
 
 func (r *ChatRuntime) ProjectCommandsSnapshot(projectID, engineName string) (model.ChatCommandsResult, error) {
-	if r == nil || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return model.ChatCommandsResult{}, model.ErrNotReady
 	}
 	scope := r.parseCommandScope(projectID, engineName)
@@ -1459,7 +1466,7 @@ func (r *ChatRuntime) ProjectCommandsSnapshot(projectID, engineName string) (mod
 }
 
 func (r *ChatRuntime) RefreshProjectCommands(projectID, engineName string) error {
-	if r == nil || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return model.ErrNotReady
 	}
 	scope := r.parseCommandScope(projectID, engineName)
@@ -1643,7 +1650,7 @@ func (r *ChatRuntime) CloseChatBtw(chatID string) error {
 }
 
 func (r *ChatRuntime) chat(chatID string) *runtimeSession {
-	if r == nil || r.cfg.Docs == nil || r.stopped {
+	if r == nil || r.cfg.Docs == nil || r.stopped.Load() {
 		return nil
 	}
 	chatID = strings.TrimSpace(chatID)
@@ -1686,7 +1693,7 @@ func (r *ChatRuntime) loadItems(c *runtimeSession) {
 }
 
 func (r *ChatRuntime) pump(chatID string) {
-	if r == nil || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return
 	}
 	c := r.chat(chatID)
@@ -1791,7 +1798,7 @@ func (r *ChatRuntime) enqueue(c *runtimeSession, pending runtimePending) {
 }
 
 func (r *ChatRuntime) flush(c *runtimeSession) {
-	if r == nil || c == nil || c.sending || c.starting || r.stopped {
+	if r == nil || c == nil || c.sending || c.starting || r.stopped.Load() {
 		return
 	}
 	if c.orch == nil {
@@ -1805,7 +1812,7 @@ func (r *ChatRuntime) flush(c *runtimeSession) {
 }
 
 func (r *ChatRuntime) start(c *runtimeSession) {
-	if c == nil || c.starting || c.orch != nil || r.stopped || r.cfg.Docs == nil {
+	if c == nil || c.starting || c.orch != nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return
 	}
 	engineID := runtimeEngine(c.meta)
@@ -1850,7 +1857,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 			sshClose = nil
 		}
 		r.post(func() {
-			if r.stopped || c.gen != gen {
+			if r.stopped.Load() || c.gen != gen {
 				if session != nil {
 					_ = session.Close()
 				}
@@ -2017,7 +2024,7 @@ func (r *ChatRuntime) botSnapshot(meta core.Chat, cwd string) core.BotRunSnapsho
 }
 
 func (r *ChatRuntime) next(c *runtimeSession) {
-	if c == nil || c.busy() || r.stopped {
+	if c == nil || c.busy() || r.stopped.Load() {
 		return
 	}
 	if c.settingsPending {
@@ -2145,7 +2152,7 @@ func (r *ChatRuntime) readEvents(c *runtimeSession, session chatSession, gen int
 }
 
 func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev model.TurnEvent) {
-	if r == nil || r.stopped || c == nil || c.gen != gen {
+	if r == nil || r.stopped.Load() || c == nil || c.gen != gen {
 		return
 	}
 	c.lastActivity = time.Now()
@@ -2249,7 +2256,7 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	c.settingsPending = false
 	r.closeSSH(c)
 	c.agentStatus.clear()
-	if runtimeEngine(c.meta) == model.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
+	if runtimeEngine(c.meta) == model.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped.Load() {
 		if durable := filterExpiredLoops(durableLoopActivities(r.loopStore[c.meta.ID]), time.Now()); len(durable) > 0 {
 			c.agentStatus.SeedLoops(cloneLoopActivities(durable))
 		}
@@ -2618,7 +2625,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 	r.closeSSH(c)
 
 	if len(loops) > 0 && runtimeEngine(c.meta) == model.Claude &&
-		core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
+		core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped.Load() {
 		c.agentStatus.SeedLoops(loops)
 		r.start(c)
 	}
@@ -2639,7 +2646,7 @@ func (r *ChatRuntime) idleLoop() {
 }
 
 func (r *ChatRuntime) sweepIdleSessions(now time.Time) {
-	if r == nil || r.stopped {
+	if r == nil || r.stopped.Load() {
 		return
 	}
 	for _, c := range r.chats {
@@ -2684,7 +2691,7 @@ func (r *ChatRuntime) restart(c *runtimeSession) {
 	}
 	r.closeSSH(c)
 	c.agentStatus.clear()
-	if runtimeEngine(c.meta) == model.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
+	if runtimeEngine(c.meta) == model.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped.Load() {
 		if durable := filterExpiredLoops(durableLoopActivities(r.loopStore[c.meta.ID]), time.Now()); len(durable) > 0 {
 			c.agentStatus.SeedLoops(cloneLoopActivities(durable))
 		}
@@ -3580,7 +3587,7 @@ func (r *ChatRuntime) sendBtw(c *runtimeSession, text string) {
 			return
 		}
 		r.post(func() {
-			if r.stopped || c.btw.gen != gen || !c.btw.open {
+			if r.stopped.Load() || c.btw.gen != gen || !c.btw.open {
 				return
 			}
 			c.btw.working = false
@@ -3622,7 +3629,7 @@ func (r *ChatRuntime) startBtw(c *runtimeSession) error {
 }
 
 func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, ev model.TurnEvent) {
-	if r == nil || r.stopped || c == nil || c.btw.gen != gen || !c.btw.open {
+	if r == nil || r.stopped.Load() || c == nil || c.btw.gen != gen || !c.btw.open {
 		return
 	}
 	n := len(c.btw.turns)
@@ -3738,7 +3745,7 @@ func (r *ChatRuntime) armBtwTimer(c *runtimeSession, gen int) {
 	}
 	c.btw.timer = time.AfterFunc(runtimeBtwIdle, func() {
 		r.post(func() {
-			if r.stopped || c.btw.gen != gen || c.btw.working || c.btw.orch == nil {
+			if r.stopped.Load() || c.btw.gen != gen || c.btw.working || c.btw.orch == nil {
 				return
 			}
 			session := c.btw.orch
@@ -3864,7 +3871,7 @@ func (r *ChatRuntime) BotEventTurn(ctx context.Context, snap core.BotRunSnapshot
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if r == nil || r.stopped {
+	if r == nil || r.stopped.Load() {
 		return core.BotTurnResult{}, model.ErrNotReady
 	}
 	wait := &runtimeBotWait{done: make(chan runtimeBotResult, 1)}
@@ -3953,7 +3960,7 @@ func (r *ChatRuntime) finishBotWait(wait *runtimeBotWait, result core.BotTurnRes
 }
 
 func (r *ChatRuntime) SSHResourcesChanged(projectID string) {
-	if r == nil || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return
 	}
 	projectID = strings.TrimSpace(projectID)
@@ -3994,7 +4001,7 @@ func (r *ChatRuntime) syncSSH(c *runtimeSession) {
 }
 
 func (r *ChatRuntime) sshBridge(projectID, chatID string, gen int) (string, func()) {
-	if r == nil || r.stopped || projectID == "" || core.ChatRoleOf(r.chatMeta(chatID)) == core.ChatRoleBot || !r.projectLocal(projectID) {
+	if r == nil || r.stopped.Load() || projectID == "" || core.ChatRoleOf(r.chatMeta(chatID)) == core.ChatRoleBot || !r.projectLocal(projectID) {
 		return "", nil
 	}
 	path := r.sshLogsPath()
@@ -4015,7 +4022,7 @@ func (r *ChatRuntime) sshBridge(projectID, chatID string, gen int) (string, func
 }
 
 func (r *ChatRuntime) sshAllowed(projectID, chatID string, gen int) bool {
-	if r == nil || r.stopped {
+	if r == nil || r.stopped.Load() {
 		return false
 	}
 	if r.cfg.Post == nil {
@@ -4032,7 +4039,7 @@ func (r *ChatRuntime) sshAllowed(projectID, chatID string, gen int) bool {
 }
 
 func (r *ChatRuntime) sshAllowedOwner(projectID, chatID string, gen int) bool {
-	if r == nil || r.stopped {
+	if r == nil || r.stopped.Load() {
 		return false
 	}
 	c := r.chat(chatID)
@@ -4127,7 +4134,7 @@ func (r *ChatRuntime) handleBotRequest(c *runtimeSession, gen int, ev model.Turn
 }
 
 func (r *ChatRuntime) answerBot(c *runtimeSession, gen int, session chatSession, requestID int, value any, callErr error) {
-	if r == nil || r.stopped || c == nil || c.gen != gen || c.orch != session {
+	if r == nil || r.stopped.Load() || c == nil || c.gen != gen || c.orch != session {
 		return
 	}
 	bot, ok := session.(runtimeBotResultSession)
@@ -4150,7 +4157,7 @@ func (r *ChatRuntime) answerBot(c *runtimeSession, gen int, session chatSession,
 }
 
 func (r *ChatRuntime) SendBotWork(chatID, sourceBotID, text string, images []core.ChatImage) (bool, error) {
-	if r == nil || r.stopped || r.cfg.Docs == nil {
+	if r == nil || r.stopped.Load() || r.cfg.Docs == nil {
 		return false, model.ErrNotReady
 	}
 	c := r.chat(chatID)

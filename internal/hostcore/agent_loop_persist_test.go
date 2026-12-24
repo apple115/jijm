@@ -25,18 +25,16 @@ func (f *fakeLoopRuntimeChat) RefreshCommands() error {
 	return nil
 }
 
-func newLoopRuntimeFixture(t *testing.T, svc *localstore.Service, settings string, loop *sessionLoop, onTurnCompleted func(core.Chat, string, string, string, bool)) (*ChatRuntime, *[]*fakeLoopRuntimeChat, *[]runtimeStart) {
+func newLoopRuntimeFixture(t *testing.T, svc *localstore.Service, settings string, loop *sessionLoop, onTurnCompleted func(core.Chat, string, string, string, bool)) (*ChatRuntime, *fakeLog[*fakeLoopRuntimeChat], *runtimeStartLog) {
 	t.Helper()
-	fakes := &[]*fakeLoopRuntimeChat{}
-	starts := &[]runtimeStart{}
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
-		*starts = append(*starts, start)
+	fakes := &fakeLog[*fakeLoopRuntimeChat]{}
+	starts := &runtimeStartLog{}
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, start runtimeStart) (chatSession, error) {
+		starts.add(start)
 		fake := &fakeLoopRuntimeChat{fakeRuntimeChat: newFakeRuntimeChatForEngine(start.id, "sess-loop")}
-		*fakes = append(*fakes, fake)
+		fakes.add(fake)
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 	r := NewChatRuntime(SessionConfig{
 		Docs:          svc,
 		Context:       context.Background(),
@@ -67,7 +65,7 @@ func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 		c := r1.chat(meta.ID)
 		return c != nil && c.orch != nil && c.ready && !c.busy()
 	})
-	fake1 := (*fakes1)[0]
+	fake1 := fakes1.at(0)
 	fake1.events <- engine.Event{
 		Kind: engine.ToolStart, ToolID: "call-cron", ToolName: "CronCreate",
 		Data: json.RawMessage(`{"cron":"0 0 */1 * *","prompt":"每日复盘","recurring":true,"durable":true}`),
@@ -119,13 +117,13 @@ func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 	loop2.do(t, r2.Start)
 	waitRuntime(t, loop2, "warm resumed session initialized", func() bool {
 		c := r2.chat(meta.ID)
-		return c != nil && c.orch != nil && c.ready && len(*fakes2) == 1 && (*fakes2)[0].refreshCalls.Load() == 1
+		return c != nil && c.orch != nil && c.ready && fakes2.len() == 1 && fakes2.at(0).refreshCalls.Load() == 1
 	})
-	if len(*starts2) != 1 || (*starts2)[0].opts.Resume != sessionID {
-		t.Fatalf("host restart did not warm the loop chat with resume=%q: %+v", sessionID, *starts2)
+	if starts2.len() != 1 || starts2.at(0).opts.Resume != sessionID {
+		t.Fatalf("host restart did not warm the loop chat with resume=%q: %+v", sessionID, starts2.snapshot())
 	}
 
-	fake2 := (*fakes2)[0]
+	fake2 := fakes2.at(0)
 	fake2.events <- engine.Event{Kind: engine.Started, SessionID: sessionID}
 	st, err := r2.ChatAgentStatusSnapshot(meta.ID)
 	if err != nil || len(st.Activities) != 1 || st.Activities[0].ID != "cb7a1025" {
@@ -207,7 +205,7 @@ func TestAutonomousClaudeLoopTurnLifecycle(t *testing.T) {
 	loop.do(t, func() { r.MarkChatRead(meta.ID) })
 	beforeCompleted := completedCount.Load()
 
-	fake := (*fakes)[0]
+	fake := fakes.at(0)
 	fake.events <- engine.Event{Kind: engine.TurnStart, Subtype: "schedule_wakeup"}
 	fake.events <- engine.Event{Kind: engine.TextDelta, ReplyID: "as:auto-1:0", Text: "LOOP_PING"}
 	waitRuntime(t, loop, "autonomous turn working", func() bool {
@@ -270,7 +268,7 @@ func TestAutonomousSessionMissingClearsPersistedLoops(t *testing.T) {
 		c := r.chat(meta.ID)
 		return c != nil && c.orch != nil && c.ready
 	})
-	(*fakes)[0].events <- engine.Event{
+	fakes.at(0).events <- engine.Event{
 		Kind: engine.Ended, IsError: true, Subtype: "error_during_execution",
 		Errors: []string{"No conversation found with session ID: missing-sess"},
 	}

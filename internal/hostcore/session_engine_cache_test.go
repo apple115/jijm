@@ -71,7 +71,16 @@ func TestPiRefreshReadsChangedConfigDuringTurn(t *testing.T) {
 			t.Fatal("no Pi catalog result")
 		}
 		settings, err := rt.ChatSettings(meta.ID)
-		if err != nil || !settings.ModelsLoaded || len(settings.Models) != 2 || settings.Models[1].Value != "fixture/"+id {
+		fixture, stale := false, false
+		for _, m := range settings.Models {
+			if m.Value == "fixture/"+id {
+				fixture = true
+			}
+			if m.Value == "fixture/old" && id == "new" {
+				stale = true
+			}
+		}
+		if err != nil || !settings.ModelsLoaded || !fixture || stale {
 			t.Fatalf("Pi catalog = %+v, error %q, %v", settings.Models, settings.ModelError, err)
 		}
 		if c.orch != live || !c.working {

@@ -107,15 +107,13 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 	loop := newSessionLoop()
 	defer loop.stop()
 	var fakes []*fakeRuntimeChat
-	var starts []runtimeStart
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
-		starts = append(starts, start)
+	starts := &runtimeStartLog{}
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, start runtimeStart) (chatSession, error) {
+		starts.add(start)
 		fake := newFakeRuntimeChatForEngine(start.id, "sess-bound")
 		fakes = append(fakes, fake)
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	newRuntime := func(svc *localstore.Service) *ChatRuntime {
 		return NewChatRuntime(SessionConfig{
@@ -134,7 +132,7 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 	loop.do(t, func() { rtA.DocumentsChanged("chat-" + chatID) })
 	loop.do(t, func() { rtA.DocumentsChanged("workspace") })
 	var startsAfterA int
-	loop.do(t, func() { startsAfterA = len(starts) })
+	loop.do(t, func() { startsAfterA = starts.len() })
 	if startsAfterA != 0 {
 		t.Fatalf("non-bound runtime started %d engine sessions, want 0", startsAfterA)
 	}
@@ -152,7 +150,7 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 	var totalStarts int
 	var texts []string
 	loop.do(t, func() {
-		totalStarts = len(starts)
+		totalStarts = starts.len()
 		if len(fakes) > 0 {
 			texts = fakes[0].textsSnapshot()
 		}
@@ -188,15 +186,13 @@ func TestChatExecDocChannelDepositRunsOnBoundHost(t *testing.T) {
 	loop := newSessionLoop()
 	defer loop.stop()
 	var fakes []*fakeRuntimeChat
-	var starts []runtimeStart
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
-		starts = append(starts, start)
+	starts := &runtimeStartLog{}
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, start runtimeStart) (chatSession, error) {
+		starts.add(start)
 		fake := newFakeRuntimeChatForEngine(start.id, "sess-deposit")
 		fakes = append(fakes, fake)
 		return fake, nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	rtB := NewChatRuntime(SessionConfig{
 		Docs:     svcB,
@@ -229,7 +225,7 @@ func TestChatExecDocChannelDepositRunsOnBoundHost(t *testing.T) {
 	var totalStarts int
 	var texts []string
 	loop.do(t, func() {
-		totalStarts = len(starts)
+		totalStarts = starts.len()
 		if len(fakes) > 0 {
 			texts = fakes[0].textsSnapshot()
 		}

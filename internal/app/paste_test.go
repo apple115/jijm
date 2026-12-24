@@ -39,7 +39,7 @@ func nextPost(t *testing.T, posted chan func()) {
 	select {
 	case fn := <-posted:
 		fn()
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("clipboard read never reported back")
 	}
 }

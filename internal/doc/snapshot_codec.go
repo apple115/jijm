@@ -36,7 +36,7 @@ func snapshotCodec() (*zstd.Encoder, *zstd.Decoder, error) {
 }
 
 func encodeSnapshot(data []byte) ([]byte, error) {
-	if len(data) < snapshotCompressMin {
+	if len(data) < snapshotCompressMin && !bytes.HasPrefix(data, []byte(snapshotMagic)) {
 		return data, nil
 	}
 	enc, _, err := snapshotCodec()

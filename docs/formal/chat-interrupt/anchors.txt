@@ -1,0 +1,5 @@
+internal/hostcore InterruptChat
+internal/app interruptRemoteChatTurn
+internal/app postState
+internal/app remoteChatWorking
+internal/core ExecState

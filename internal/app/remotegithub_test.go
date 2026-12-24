@@ -194,13 +194,21 @@ func TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote(t *testing.T) {
 		return len(f.backend.snapshotRequests()) == 1
 	})
 
-	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
-	tt.Frame()
-	if !tt.HasText("Reading GitHub…") {
-		t.Fatalf("first read = %q, want the loader", tt.Texts())
+	var tt *ui.Tester
+	var firstTexts []string
+	var gotLoader, gotNoRemote bool
+	f.ui.do(t, func() {
+		tt = ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
+		tt.Frame()
+		firstTexts = tt.Texts()
+		gotLoader = tt.HasText("Reading GitHub…")
+		gotNoRemote = tt.HasText("No GitHub remote")
+	})
+	if !gotLoader {
+		t.Fatalf("first read = %q, want the loader", firstTexts)
 	}
-	if tt.HasText("No GitHub remote") {
-		t.Fatalf("first read claimed no remote before the host answered: %q", tt.Texts())
+	if gotNoRemote {
+		t.Fatalf("first read claimed no remote before the host answered: %q", firstTexts)
 	}
 	release()
 	f.waitGitHub("the host's snapshot", func(a *App) bool {

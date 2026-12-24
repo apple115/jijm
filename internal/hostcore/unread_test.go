@@ -15,11 +15,9 @@ func TestChatRuntimeTurnFinishMarksUnreadPersistsAndClears(t *testing.T) {
 	defer loop.stop()
 
 	settings := filepath.Join(t.TempDir(), "settings.json")
-	oldStart := startRuntimeSession
-	startRuntimeSession = func(_ context.Context, _ runtimeStart) (chatSession, error) {
+	t.Cleanup(swapStartRuntimeSession(func(_ context.Context, _ runtimeStart) (chatSession, error) {
 		return newFakeRuntimeChat("sess-unread"), nil
-	}
-	t.Cleanup(func() { startRuntimeSession = oldStart })
+	}))
 
 	newRuntime := func() *ChatRuntime {
 		return NewChatRuntime(SessionConfig{
