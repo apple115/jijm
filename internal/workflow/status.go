@@ -2,10 +2,9 @@ package workflow
 
 import (
 	"errors"
+	"jijm/internal/model"
 	"os"
 	"time"
-
-	"jijm/internal/hc"
 )
 
 const lookupTimeout = 10 * time.Second
@@ -27,7 +26,7 @@ func (a *Attempt) observation() *WorkerObservation {
 	return a.Worker
 }
 
-func (o *WorkerObservation) confirm(t hc.Terminal, source string) {
+func (o *WorkerObservation) confirm(t model.Terminal, source string) {
 	o.Freshness = "last_observed"
 	o.State = t.State
 	o.Source = source
@@ -40,7 +39,7 @@ func (o *WorkerObservation) confirm(t hc.Terminal, source string) {
 }
 
 func (o *WorkerObservation) unavailable(err error) {
-	var rpc *hc.RPCError
+	var rpc *model.RPCError
 	if errors.As(err, &rpc) {
 		o.Freshness = "unconfirmed"
 		return

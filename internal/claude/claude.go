@@ -31,6 +31,7 @@ import (
 
 	moegojson "github.com/MoeForge/moego/json"
 
+	"jijm/internal/core"
 	"jijm/internal/fsutil"
 	"jijm/internal/model"
 )
@@ -234,14 +235,9 @@ func claudeCandidates() []string {
 	})
 }
 
-// NormalizePermissionMode clamps stored or supplied chat permission modes to
-// the two modes supported by ClaudeModel: "auto" (default) and "bypassPermissions".
-func NormalizePermissionMode(mode string) string {
-	if strings.TrimSpace(mode) == "bypassPermissions" {
-		return "bypassPermissions"
-	}
-	return "auto"
-}
+// NormalizePermissionMode clamps stored chat permission modes; defined in
+// internal/core and aliased here for existing callers.
+var NormalizePermissionMode = core.NormalizePermissionMode
 
 // Start spawns one long-lived local claude CLI process (ClaudeModel) for chat mode.
 func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {

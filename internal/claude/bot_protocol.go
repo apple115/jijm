@@ -5,41 +5,27 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"regexp"
+	"jijm/internal/core"
 	"strings"
 	"time"
 )
 
-// Pipe runs are one or more: DeepSeek-family models emit both <｜DSML｜...> and
-// the doubled <｜｜DSML｜｜...> form; the doubled form must not slip past
-// detection into the chat as raw reply text.
+// ContainsDSML and StripDSML are defined in internal/core; aliased here
+// for existing callers in this package.
+var ContainsDSML = core.ContainsDSML
+
+var StripDSML = core.StripDSML
+
+// The DSML regexes are defined in internal/core alongside StripDSML;
+// aliased here for this package's envelope parser.
 var (
-	reDSMLMarker     = regexp.MustCompile(`(?i)<\s*/?\s*[|｜]+\s*DSML\s*[|｜]+`)
-	reDSMLCallsBlock = regexp.MustCompile(`(?is)<\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\b[^>]*>(.*?)<\s*/\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:(?:function_)?calls\s*)?>`)
-	reDSMLInvoke     = regexp.MustCompile(`(?is)<\s*[|｜]+\s*DSML\s*[|｜]+\s*invoke\s+name\s*=\s*"([^"]+)"[^>]*>(.*?)<\s*/\s*[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>`)
-	reDSMLParam      = regexp.MustCompile(`(?is)<\s*[|｜]+\s*DSML\s*[|｜]+\s*parameter\s+name\s*=\s*"([^"]+)"([^>]*)>(.*?)<\s*/\s*[|｜]+\s*DSML\s*[|｜]+\s*parameter\s*>`)
-	reDSMLAnyTag     = regexp.MustCompile(`(?i)<\s*/?\s*[|｜]+\s*DSML\s*[|｜]+[^>]*>`)
-	reDSMLTrailing   = regexp.MustCompile(`(?is)<\s*/?\s*[|｜]+\s*DSML\s*[|｜]+.*$`)
+	reDSMLMarker     = core.ReDSMLMarker
+	reDSMLCallsBlock = core.ReDSMLCallsBlock
+	reDSMLInvoke     = core.ReDSMLInvoke
+	reDSMLParam      = core.ReDSMLParam
+	reDSMLAnyTag     = core.ReDSMLAnyTag
+	reDSMLTrailing   = core.ReDSMLTrailing
 )
-
-// ContainsDSML reports whether s contains DeepSeek DSML tool-call markup
-// (e.g. <｜DSML｜calls> or < | DSML | invoke ...>).
-func ContainsDSML(s string) bool {
-	return reDSMLMarker.MatchString(s)
-}
-
-// StripDSML removes DSML tool-call blocks and any stray or truncated DSML tags
-// so raw model markup never reaches the chat UI or recent-history context.
-func StripDSML(s string) string {
-	if !ContainsDSML(s) {
-		return strings.TrimSpace(s)
-	}
-	out := reDSMLCallsBlock.ReplaceAllString(s, "")
-	out = reDSMLInvoke.ReplaceAllString(out, "")
-	out = reDSMLAnyTag.ReplaceAllString(out, "")
-	out = reDSMLTrailing.ReplaceAllString(out, "")
-	return strings.TrimSpace(out)
-}
 
 // MaxBotToolRounds caps how many consecutive tool-call rounds one bot turn may
 // run before the model is forced to produce a final reply.

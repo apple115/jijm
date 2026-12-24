@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"jijm/internal/core"
-	"jijm/internal/git"
+	"jijm/internal/fileutil"
 )
 
 // The observed checkout is the working tree this chat's agent most
@@ -59,7 +59,7 @@ func (r *ChatRuntime) noteObservedPath(c *runtimeSession, root, abs string) {
 	if projectRoot == "" {
 		projectRoot = root
 	}
-	if repo, worktree, ok := git.ObservedCheckout(projectRoot, root, abs); ok {
+	if repo, worktree, ok := fileutil.ObservedCheckout(projectRoot, root, abs); ok {
 		noteObserved(c, repo, worktree)
 	}
 }
@@ -112,7 +112,7 @@ func detectObservedCheckout(items []core.ChatItem, projectRoot, engineCwd string
 		seen++
 		fallback := ""
 		for _, raw := range core.ToolPathCandidates(it.ToolInput) {
-			r, wt, ok := git.ObservedCheckout(projectRoot, engineCwd, raw)
+			r, wt, ok := fileutil.ObservedCheckout(projectRoot, engineCwd, raw)
 			if !ok {
 				continue
 			}

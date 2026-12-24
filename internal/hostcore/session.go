@@ -13,14 +13,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/engine"
 	"jijm/internal/fileutil"
 	"jijm/internal/localstore"
 	"jijm/internal/remote"
-	"jijm/internal/sshlogs"
 )
 
 type SessionConfig struct {
@@ -42,6 +40,11 @@ type SessionConfig struct {
 	// of its first turn. Nil disables automatic title generation.
 	SuggestTitle func(ctx context.Context, input core.ChatTitleInput) (title string, changed bool, err error)
 	ChatArchived func(chatID string)
+	// WatchPaths starts recursive filesystem watches for workspace
+	// monitors. Nil disables workspace watching.
+	WatchPaths func(roots []string, send func([]string, bool, error)) (func(), error)
+	// SSHLogs is the SSH log bridge port. Nil disables SSH log resources.
+	SSHLogs SSHLogsPort
 	// Runs is the host's terminal snapshot. It lets the host's own half of
 	// the activity chip (hc workers) travel with the engine's half to
 	// remote clients; a host without it serves engine activities only.
@@ -929,7 +932,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		return remote.ChatSettings{}, remote.ErrUnknownChat
 	}
 	engineID := runtimeEngine(c.meta)
-	mode := claude.NormalizePermissionMode(c.meta.Mode)
+	mode := core.NormalizePermissionMode(c.meta.Mode)
 	efforts := runtimeEffortChoices(c)
 	settings := remote.ChatSettings{
 		Engine:         string(engineID),
@@ -1949,7 +1952,7 @@ func (r *ChatRuntime) options(c *runtimeSession, engineID engine.ID) engine.Opti
 		SystemPrompt:       prompt,
 		Model:              model,
 		Effort:             effort,
-		PermissionMode:     claude.NormalizePermissionMode(c.meta.Mode),
+		PermissionMode:     core.NormalizePermissionMode(c.meta.Mode),
 		ChatID:             c.meta.ID,
 		BotChat:            botChat,
 		BotContextProvider: botContextProvider,
@@ -1976,7 +1979,7 @@ func (r *ChatRuntime) prompt(meta core.Chat) (string, string) {
 	if localProject {
 		cwd = core.ChatWorkspaceCwd(project, meta)
 	}
-	prompt := claude.SupervisorPrompt + claude.EnvironmentPrompt(cwd)
+	prompt := core.SupervisorPrompt + core.EnvironmentPrompt(cwd)
 	if project != nil {
 		p := *project
 		if localProject {
@@ -1996,7 +1999,7 @@ func (r *ChatRuntime) prompt(meta core.Chat) (string, string) {
 func (r *ChatRuntime) botSnapshot(meta core.Chat, cwd string) core.BotRunSnapshot {
 	snap := core.BotRunSnapshot{
 		ProjectID: meta.ProjectID, Cwd: cwd, BotChat: meta,
-		Model: meta.Model, Effort: meta.Effort, PermissionMode: claude.NormalizePermissionMode(meta.Mode),
+		Model: meta.Model, Effort: meta.Effort, PermissionMode: core.NormalizePermissionMode(meta.Mode),
 	}
 	if r.cfg.Docs == nil {
 		return snap
@@ -4019,7 +4022,10 @@ func (r *ChatRuntime) sshBridge(projectID, chatID string, gen int) (string, func
 	if path == "" {
 		return "", nil
 	}
-	config, closeBridge, err := sshlogs.StartBridge(r.ctx, path, projectID, chatID, func(context.Context) bool {
+	if r.cfg.SSHLogs == nil {
+		return "", nil
+	}
+	config, closeBridge, err := r.cfg.SSHLogs.StartBridge(r.ctx, path, projectID, chatID, func(context.Context) bool {
 		return r.sshAllowed(projectID, chatID, gen)
 	})
 	if err != nil {
@@ -4070,16 +4076,11 @@ func (r *ChatRuntime) hasSSH(projectID string) bool {
 	if path == "" {
 		return false
 	}
-	resources, err := sshlogs.List(path, projectID)
-	if err != nil {
+	if r.cfg.SSHLogs == nil {
 		return false
 	}
-	for _, resource := range resources {
-		if resource.Active() {
-			return true
-		}
-	}
-	return false
+	active, err := r.cfg.SSHLogs.ListActive(path, projectID)
+	return err == nil && active
 }
 
 func (r *ChatRuntime) projectLocal(projectID string) bool {

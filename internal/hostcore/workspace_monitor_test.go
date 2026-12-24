@@ -11,6 +11,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/engine"
+	"jijm/internal/gitwatch"
 	"jijm/internal/localstore"
 )
 
@@ -53,7 +54,7 @@ func TestWorkspaceMonitorRecordsLiveFileEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 32)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	c := &runtimeSession{
 		meta:  core.Chat{ID: "c1"},
@@ -103,7 +104,7 @@ func TestWorkspaceMonitorRecordsStructuredEditAsObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 16)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	c := &runtimeSession{
 		meta:  core.Chat{ID: "c1"},
@@ -134,7 +135,7 @@ func TestWorkspaceMonitorIsolatesConcurrentAgentsFiles(t *testing.T) {
 		}
 	}
 	posted := make(chan func(), 32)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	c1 := &runtimeSession{meta: core.Chat{ID: "c1"}, items: []core.ChatItem{{ID: "tool:c1", DocID: "d1", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
 	c2 := &runtimeSession{meta: core.Chat{ID: "c2"}, items: []core.ChatItem{{ID: "tool:c2", DocID: "d2", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
@@ -173,7 +174,7 @@ func TestWorkspaceMonitorSkipsAmbiguousSharedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 16)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	c1 := &runtimeSession{meta: core.Chat{ID: "c1"}, items: []core.ChatItem{{ID: "tool:c1", DocID: "d1", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
 	c2 := &runtimeSession{meta: core.Chat{ID: "c2"}, items: []core.ChatItem{{ID: "tool:c2", DocID: "d2", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
@@ -200,7 +201,7 @@ func TestWorkspaceMonitorInferredOnlyWhenSoleWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 16)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	c1 := &runtimeSession{meta: core.Chat{ID: "c1"}, items: []core.ChatItem{{ID: "tool:c1", DocID: "d1", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
 	rt.chats = map[string]*runtimeSession{"c1": c1}
@@ -230,7 +231,7 @@ func TestWorkspaceMonitorInferredSkipsWithConcurrentWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 16)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	c1 := &runtimeSession{meta: core.Chat{ID: "c1"}, items: []core.ChatItem{{ID: "tool:c1", DocID: "d1", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
 	c2 := &runtimeSession{meta: core.Chat{ID: "c2"}, items: []core.ChatItem{{ID: "tool:c2", DocID: "d2", Kind: core.ChatTool, ToolName: "Bash"}}, turn: &runtimeTurn{}}
@@ -274,7 +275,7 @@ func TestWorkspaceMonitorRealBashPythonEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 64)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	c := &runtimeSession{
 		meta: core.Chat{ID: "chat-real"},
@@ -379,7 +380,7 @@ func TestWorkspaceMonitorUsesRuntimeCwdForBotHomeProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 16)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Docs: docs, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Docs: docs, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	c := &runtimeSession{
 		meta:  core.Chat{ID: "chat-home", ProjectID: "bot-home"},
@@ -497,7 +498,7 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 		}
 	}
 	posted := make(chan func(), 128)
-	rt := NewChatRuntime(SessionConfig{Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
 	defer rt.Stop()
 	ids := []string{"t1", "t2", "t3", "t4", "t5", "t6"}
 	c := &runtimeSession{meta: core.Chat{ID: "chat-variants"}, turn: &runtimeTurn{}}

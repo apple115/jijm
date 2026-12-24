@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"jijm/internal/core"
+	"jijm/internal/fileutil"
 	"jijm/internal/git"
 	"jijm/internal/i18n"
 )
@@ -82,10 +83,10 @@ func (a *App) workspaceForHarnessCwd(root, on, runCwd string, paths []string) (r
 	local := strings.TrimSpace(on) == "" || strings.TrimSpace(on) == "local"
 	checkout := ""
 	if local {
-		if found, linked, foundOK := git.LocalCheckout(root, runCwd); foundOK {
+		if found, linked, foundOK := fileutil.LocalCheckout(root, runCwd); foundOK {
 			checkout = found
 			if linked {
-				if main, mainOK := git.LinkedWorktreeMain(found); mainOK && pathWithin(root, main) {
+				if main, mainOK := fileutil.LinkedWorktreeMain(found); mainOK && pathWithin(root, main) {
 					return filepath.Clean(main), filepath.Clean(found), true
 				}
 				return filepath.Clean(found), "", true
@@ -127,7 +128,7 @@ func (a *App) workspaceForHarnessCwd(root, on, runCwd string, paths []string) (r
 		}
 	}
 	if local {
-		if main, mainOK := git.LinkedWorktreeMain(match); mainOK && pathWithin(root, main) {
+		if main, mainOK := fileutil.LinkedWorktreeMain(match); mainOK && pathWithin(root, main) {
 			return filepath.Clean(main), filepath.Clean(match), true
 		}
 	}

@@ -224,6 +224,27 @@ func createProjectChat(t *testing.T, svc *localstore.Service, chatID, projectID,
 	return meta
 }
 
+// testSSHLogsAdapter satisfies hostcore.SSHLogsPort with the real sshlogs
+// package (production wiring lives in cmd/jijm-host).
+type testSSHLogsAdapter struct{}
+
+func (testSSHLogsAdapter) StartBridge(ctx context.Context, filename, project, chat string, allowed func(context.Context) bool) (string, func(), error) {
+	return sshlogs.StartBridge(ctx, filename, project, chat, allowed)
+}
+
+func (testSSHLogsAdapter) ListActive(filename, project string) (bool, error) {
+	resources, err := sshlogs.List(filename, project)
+	if err != nil {
+		return false, err
+	}
+	for _, resource := range resources {
+		if resource.Active() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func writeSSHResource(t *testing.T, settings, projectID string) {
 	t.Helper()
 	cfg := map[string]any{
@@ -273,6 +294,7 @@ func newFakeSessionRuntime(t *testing.T, svc *localstore.Service, loop *sessionL
 		Cwd:      t.TempDir(),
 		Settings: filepath.Join(t.TempDir(), "settings.json"),
 		Notice:   func(string, bool) {},
+		SSHLogs:  testSSHLogsAdapter{},
 	})
 	return r, fakes, starts
 }
@@ -898,7 +920,7 @@ func TestChatRuntimeDefersSSHRefreshWhileBusy(t *testing.T) {
 	}
 	r := NewChatRuntime(SessionConfig{
 		Docs: svc, Context: context.Background(), Post: loop.post,
-		Cwd: t.TempDir(), Settings: settings, Notice: func(string, bool) {},
+		Cwd: t.TempDir(), Settings: settings, Notice: func(string, bool) {}, SSHLogs: testSSHLogsAdapter{},
 	})
 	loop.do(t, r.Start)
 	defer loop.do(t, r.Stop)

@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"time"
 
-	"jijm/internal/hc"
+	"jijm/internal/model"
 )
 
 type Workers interface {
-	ListByLabels(context.Context, map[string]string) (hc.ListResult, error)
-	Run(context.Context, hc.RunSpec) (hc.RunResult, error)
+	ListByLabels(context.Context, map[string]string) (model.ListResult, error)
+	Run(context.Context, model.RunSpec) (model.RunResult, error)
 }
 
 func review(a *Attempt, reason string) {
@@ -278,10 +278,10 @@ func collectOrDispatch(ctx context.Context, root string, s Submission, step Step
 		return err
 	}
 	rpc, cancel = context.WithTimeout(ctx, 60*time.Second)
-	t, err := workers.Run(rpc, hc.RunSpec{Name: a.ID, Env: map[string]string{"JIJM_CANDIDATE_REF": ref}, Labels: labels, Cwd: dir, Argv: step.Worker, NoParent: true})
+	t, err := workers.Run(rpc, model.RunSpec{Name: a.ID, Env: map[string]string{"JIJM_CANDIDATE_REF": ref}, Labels: labels, Cwd: dir, Argv: step.Worker, NoParent: true})
 	cancel()
 	if err != nil {
-		if errors.Is(err, hc.ErrNotConnected) {
+		if errors.Is(err, model.ErrNotConnected) {
 			a.Dispatched = false
 		}
 		obs.unavailable(err)

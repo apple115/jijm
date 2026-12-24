@@ -14,7 +14,6 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/engine"
-	"jijm/internal/gitwatch"
 	"jijm/internal/localstore"
 )
 
@@ -121,7 +120,11 @@ func (r *ChatRuntime) ensureWorkspaceMonitor(root string) *workspaceMonitor {
 	}
 	// Watch before seeding: an edit that lands during the initial walk is
 	// queued and compared against the seeded content once the walk ends.
-	stop, err := gitwatch.WatchPaths([]string{root}, m.onEvents)
+	if r.cfg.WatchPaths == nil {
+		r.monitorMu.Unlock()
+		return nil
+	}
+	stop, err := r.cfg.WatchPaths([]string{root}, m.onEvents)
 	if err != nil {
 		r.monitorMu.Unlock()
 		return nil

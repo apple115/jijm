@@ -1,7 +1,6 @@
-package git
+package fileutil
 
 import (
-	"jijm/internal/fileutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,7 +54,7 @@ func LocalCheckout(root, runCwd string) (checkout string, linked bool, ok bool) 
 			return "", false, false
 		}
 		parent := filepath.Dir(dir)
-		if parent == dir || !fileutil.PathWithin(root, parent) {
+		if parent == dir || !PathWithin(root, parent) {
 			return "", false, false
 		}
 		dir = parent
@@ -91,13 +90,13 @@ func ObservedCheckout(projectRoot, engineCwd, raw string) (repo, worktree string
 		gitEntry := filepath.Join(dir, ".git")
 		if info, err := os.Stat(gitEntry); err == nil {
 			if info.IsDir() {
-				if fileutil.PathWithin(projectRoot, dir) {
+				if PathWithin(projectRoot, dir) {
 					return dir, "", true
 				}
 				return "", "", false
 			}
 			if main, mainOK := LinkedWorktreeMain(dir); mainOK {
-				if fileutil.PathWithin(projectRoot, main) || observedPathSame(projectRoot, main) {
+				if PathWithin(projectRoot, main) || observedPathSame(projectRoot, main) {
 					return filepath.Clean(main), dir, true
 				}
 			}

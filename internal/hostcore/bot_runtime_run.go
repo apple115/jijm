@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"jijm/internal/bot"
-	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/memory"
 )
@@ -24,7 +23,7 @@ func (r *BotRuntime) Prompt(meta core.Chat) (string, string) {
 	var recentHistory string
 	if r != nil && r.cfg.Docs != nil && strings.TrimSpace(meta.ID) != "" {
 		if items, err := r.cfg.Docs.LoadChatItems(meta.ID); err == nil {
-			recentHistory = core.FormatBotRecentHistory(items, claude.StripDSML)
+			recentHistory = core.FormatBotRecentHistory(items, core.StripDSML)
 		}
 	}
 	if r != nil && r.cfg.Docs != nil {
@@ -351,7 +350,7 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 		Cwd:            cwd,
 		Model:          model,
 		Effort:         strings.TrimSpace(record.Effort),
-		PermissionMode: claude.NormalizePermissionMode(botChat.Mode),
+		PermissionMode: core.NormalizePermissionMode(botChat.Mode),
 		Now:            time.Now(),
 		Board:          core.BuildBotBoard(r.cfg.Docs.ProjectList(), projectID, botID, chats, boardRuns),
 		Chats:          chats,

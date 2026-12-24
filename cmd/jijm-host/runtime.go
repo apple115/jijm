@@ -17,6 +17,7 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/diag"
 	githubpkg "jijm/internal/github"
+	"jijm/internal/gitwatch"
 	"jijm/internal/hc"
 	"jijm/internal/host"
 	"jijm/internal/hostcore"
@@ -136,6 +137,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	r.chatTerms = r.chatTerminals()
 	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
+		WatchPaths: gitwatch.WatchPaths, SSHLogs: sshLogsAdapter{},
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
 		Changed: r.mobileChanged,
 		Runs:    r.runsSnapshot,
