@@ -224,6 +224,21 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		Post: r.post, RunOnUI: r.post, Notice: r.notice, Identity: r.WorkspaceIdentity,
 	})
 	docs.SetDocumentChangeHook(r.documentChanged)
+	// Desktop doc channel (2026-12-24 §7 step 1): forward document
+	// changes to both servers as docs.changed so a GUI reading this
+	// host's document library (and phones) refresh their view. The
+	// callback reads r.mobile/r.local at call time; either may still
+	// be nil or have no server yet.
+	r.ChatRuntime.SetDocChangeBroadcaster(func(docID string) {
+		for _, h := range []*hostcore.Host{r.mobile, r.local} {
+			if h == nil {
+				continue
+			}
+			if srv, ok := h.Server.(interface{ BroadcastDocsChanged(string) }); ok {
+				srv.BroadcastDocsChanged(docID)
+			}
+		}
+	})
 	docs.SetChatPrunedHook(func(chatID string) {
 		r.closeChatTerminalsAsync(chatID)
 		r.documentChanged("chat-" + chatID)

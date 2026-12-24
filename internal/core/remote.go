@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"time"
 
@@ -169,6 +170,39 @@ type ChatPresentationBackend interface {
 // or already-deleted chat is a successful no-op.
 type ChatDocDeleteBackend interface {
 	DeleteChatDoc(chatID string) error
+}
+
+// ChatDocBackend is optionally implemented by a Backend that owns the
+// local document store. It is the local document channel behind the
+// docs.* and chat.doc_* / project.doc_* RPCs: a client that has no live
+// projection on this host reads and writes the host's own documents
+// (the chats and projects lists and one chat's items) directly, instead
+// of going through the sync protocol.
+//
+// The backend only reads and writes the local document store; it never
+// moves a projection version or cursor. DocService is goroutine-safe
+// and its calls may block on disk IO, so implementations run off the
+// UI thread (the server calls them on the connection goroutine, never
+// through callUI).
+type ChatDocBackend interface {
+	DocGet(name string) (json.RawMessage, uint64, error)
+	DocSetRaw(name string, value json.RawMessage, version uint64) (uint64, error)
+	AppendChatDocItem(chatID string, item ChatItem) (string, error)
+	SetChatDocItemText(chatID, itemID, text string) error
+	SetChatDocItemFields(chatID, itemID string, fields map[string]any) error
+	RetryChatDocItem(chatID, itemID string) (int, error)
+	CreateChatRow(chat Chat) error
+	UpsertProject(project Project) error
+	RebindChatHost(chatID, hostID string) error
+	RebindProjectHost(projectID, hostID string) ([]string, error)
+	ChatDocMeta(chatID string) (Chat, bool)
+	ChatDocList() []Chat
+	ProjectDocList() []Project
+	ChatDocHostBinding(projectID string) (string, string)
+	ProjectDocHostBinding(projectID string) string
+	ProjectDocDeleted(projectID string) bool
+	HostDocName(hostID string) string
+	ChatDocTitle(chatID string) (string, bool)
 }
 
 // ChatMirrorBackend is optionally implemented by a Backend that can serve a

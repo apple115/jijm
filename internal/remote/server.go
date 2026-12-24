@@ -227,6 +227,8 @@ type ChatPresentationBackend = core.ChatPresentationBackend
 
 type ChatDocDeleteBackend = core.ChatDocDeleteBackend
 
+type ChatDocBackend = core.ChatDocBackend
+
 type ChatMirrorBackend = core.ChatMirrorBackend
 
 func captureChat(backend PublishSource, chatID string) (ChatSnapshot, func([]ChatItem), error) {
@@ -3586,6 +3588,446 @@ func (c *conn) syncReplyPending() bool {
 	return len(c.syncPending) > 0
 }
 
+// docsChangedEvent is the docs.changed push: one local document
+// changed on this host. DocID is in localstore's document-change
+// vocabulary: "workspace" for the chats/projects documents, or
+// "chat-<id>" for one chat's document.
+type docsChangedEvent struct {
+	DocID string `json:"doc_id"`
+}
+
+// BroadcastDocsChanged pushes docs.changed to every authenticated
+// connection, in the same snapshot-and-pushEvent shape Notice uses:
+// a slow connection's queue policy (close and resync) is conn.enqueue's,
+// shared with every other push. Doc ids outside the localstore
+// vocabulary are dropped.
+func (s *Server) BroadcastDocsChanged(docID string) {
+	if s == nil {
+		return
+	}
+	docID = strings.TrimSpace(docID)
+	if docID != "workspace" && !strings.HasPrefix(docID, "chat-") {
+		return
+	}
+	s.mu.Lock()
+	conns := make([]*conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	event := docsChangedEvent{DocID: docID}
+	for _, c := range conns {
+		if c.authenticatedDeviceID() == "" {
+			continue
+		}
+		c.pushEvent("docs.changed", event)
+	}
+}
+
+// validDocName reports whether name is one of the two documents the
+// local document channel serves.
+func validDocName(name string) bool {
+	return name == core.ChatsDoc || name == core.ProjectsDoc
+}
+
+// handleChatDocChannel serves the local document channel (docs.*,
+// chat.doc_*, project.doc_*, host.doc_name) from core.ChatDocBackend.
+//
+// Every call runs directly on this connection goroutine, never through
+// callUI: the backend's DocService is goroutine-safe but may block on
+// disk IO, which would stall the UI thread behind it. Parameter
+// validation answers bad_request before the capability check, so a
+// malformed request to a host without the channel still reads
+// bad_request, matching chat.doc_delete.
+func (s *Server) handleChatDocChannel(c *conn, req request) {
+	backend := func() (ChatDocBackend, bool) {
+		b, ok := s.backend.(ChatDocBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", req.Method+" is not supported")
+		}
+		return b, ok
+	}
+	fail := func(err error) {
+		c.respondError(req.ID, errorCode(err), err.Error())
+	}
+	badRequest := func(msg string) {
+		c.respondError(req.ID, "bad_request", msg)
+	}
+
+	switch req.Method {
+	case "docs.get":
+		var params struct {
+			Name string `json:"name"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || !validDocName(params.Name) {
+			badRequest("unknown document name")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		value, version, err := b.DocGet(params.Name)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if len(value) == 0 {
+			value = json.RawMessage("null")
+		}
+		c.respond(req.ID, struct {
+			Value   json.RawMessage `json:"value"`
+			Version uint64          `json:"version"`
+		}{Value: value, Version: version})
+
+	case "docs.set":
+		var params struct {
+			Name    string          `json:"name"`
+			Value   json.RawMessage `json:"value"`
+			Version *uint64         `json:"version"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || !validDocName(params.Name) ||
+			len(params.Value) == 0 || string(params.Value) == "null" || params.Version == nil ||
+			!json.Valid(params.Value) {
+			badRequest("name, value and version required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		version, err := b.DocSetRaw(params.Name, params.Value, *params.Version)
+		if err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, struct {
+			Version uint64 `json:"version"`
+		}{Version: version})
+
+	case "chat.doc_append":
+		var params struct {
+			ChatID string          `json:"chat_id"`
+			Item   json.RawMessage `json:"item"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" ||
+			len(params.Item) == 0 || string(params.Item) == "null" {
+			badRequest("chat_id and item required")
+			return
+		}
+		var item core.ChatItem
+		if err := json.Unmarshal(params.Item, &item); err != nil {
+			badRequest("invalid item")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		docID, err := b.AppendChatDocItem(params.ChatID, item)
+		if err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, struct {
+			DocID string `json:"doc_id"`
+		}{DocID: docID})
+
+	case "chat.doc_set_text":
+		var params struct {
+			ChatID string  `json:"chat_id"`
+			ItemID string  `json:"item_id"`
+			Text   *string `json:"text"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" ||
+			params.ItemID == "" || params.Text == nil {
+			badRequest("chat_id, item_id and text required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		if err := b.SetChatDocItemText(params.ChatID, params.ItemID, *params.Text); err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.doc_set_fields":
+		var params struct {
+			ChatID string         `json:"chat_id"`
+			ItemID string         `json:"item_id"`
+			Fields map[string]any `json:"fields"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" ||
+			params.ItemID == "" || params.Fields == nil {
+			badRequest("chat_id, item_id and fields required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		if err := b.SetChatDocItemFields(params.ChatID, params.ItemID, params.Fields); err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.doc_retry":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			ItemID string `json:"item_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" || params.ItemID == "" {
+			badRequest("chat_id and item_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		attempt, err := b.RetryChatDocItem(params.ChatID, params.ItemID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, struct {
+			Attempt int `json:"attempt"`
+		}{Attempt: attempt})
+
+	case "chat.doc_create_row":
+		var params struct {
+			Chat json.RawMessage `json:"chat"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil ||
+			len(params.Chat) == 0 || string(params.Chat) == "null" {
+			badRequest("chat required")
+			return
+		}
+		var chat core.Chat
+		if err := json.Unmarshal(params.Chat, &chat); err != nil || chat.ID == "" {
+			badRequest("invalid chat")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		if err := b.CreateChatRow(chat); err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.doc_upsert_project":
+		var params struct {
+			Project json.RawMessage `json:"project"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil ||
+			len(params.Project) == 0 || string(params.Project) == "null" {
+			badRequest("project required")
+			return
+		}
+		// ProjectWire carries host_id beside the persisted fields;
+		// decoding a bare core.Project would drop the binding (its
+		// HostID is json:"-"). A bare project payload still decodes
+		// (embedded fields promote), with an empty binding.
+		var wire core.ProjectWire
+		if err := json.Unmarshal(params.Project, &wire); err != nil || wire.ID == "" {
+			badRequest("invalid project")
+			return
+		}
+		project := wire.Project
+		project.HostID = wire.HostID
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		if err := b.UpsertProject(project); err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.doc_rebind_chat":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			HostID string `json:"host_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			badRequest("chat_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		if err := b.RebindChatHost(params.ChatID, params.HostID); err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.doc_rebind_project":
+		var params struct {
+			ProjectID string `json:"project_id"`
+			HostID    string `json:"host_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			badRequest("project_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		moved, err := b.RebindProjectHost(params.ProjectID, params.HostID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, struct {
+			Moved []string `json:"moved"`
+		}{Moved: nonNilStrings(moved)})
+
+	case "chat.doc_meta":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			badRequest("chat_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		chat, found := b.ChatDocMeta(params.ChatID)
+		result := struct {
+			Chat core.Chat `json:"chat"`
+			OK   bool      `json:"ok"`
+		}{Chat: chat, OK: found}
+		c.respond(req.ID, result)
+
+	case "chat.doc_list":
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		chats := b.ChatDocList()
+		if chats == nil {
+			chats = []core.Chat{}
+		}
+		c.respond(req.ID, struct {
+			Chats []core.Chat `json:"chats"`
+		}{Chats: chats})
+
+	case "project.doc_list":
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		projects := b.ProjectDocList()
+		if projects == nil {
+			projects = []core.Project{}
+		}
+		// ProjectWire carries host_id beside the persisted fields;
+		// a bare core.Project would lose every binding on the wire.
+		c.respond(req.ID, struct {
+			Projects []core.ProjectWire `json:"projects"`
+		}{Projects: core.ProjectWireList(projects)})
+
+	case "chat.doc_host_binding":
+		var params struct {
+			ProjectID string `json:"project_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			badRequest("project_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		hostID, name := b.ChatDocHostBinding(params.ProjectID)
+		c.respond(req.ID, struct {
+			HostID string `json:"host_id"`
+			Name   string `json:"name"`
+		}{HostID: hostID, Name: name})
+
+	case "project.doc_host_binding":
+		var params struct {
+			ProjectID string `json:"project_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			badRequest("project_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		c.respond(req.ID, struct {
+			HostID string `json:"host_id"`
+		}{HostID: b.ProjectDocHostBinding(params.ProjectID)})
+
+	case "project.doc_deleted":
+		var params struct {
+			ProjectID string `json:"project_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			badRequest("project_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		c.respond(req.ID, struct {
+			Deleted bool `json:"deleted"`
+		}{Deleted: b.ProjectDocDeleted(params.ProjectID)})
+
+	case "host.doc_name":
+		var params struct {
+			HostID string `json:"host_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.HostID == "" {
+			badRequest("host_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		c.respond(req.ID, struct {
+			Name string `json:"name"`
+		}{Name: b.HostDocName(params.HostID)})
+
+	case "chat.doc_title":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			badRequest("chat_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		title, found := b.ChatDocTitle(params.ChatID)
+		c.respond(req.ID, struct {
+			Title string `json:"title"`
+			OK    bool   `json:"ok"`
+		}{Title: title, OK: found})
+
+	default:
+		c.respondError(req.ID, "unsupported", req.Method+" is not supported")
+	}
+}
+
 func (c *conn) handleRequest(req request) {
 	s := c.srv
 	if s.backend == nil {
@@ -3798,6 +4240,14 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		c.respond(req.ID, map[string]any{})
+
+	case "docs.get", "docs.set",
+		"chat.doc_append", "chat.doc_set_text", "chat.doc_set_fields", "chat.doc_retry",
+		"chat.doc_create_row", "chat.doc_upsert_project", "chat.doc_rebind_chat",
+		"chat.doc_rebind_project", "chat.doc_meta", "chat.doc_list",
+		"project.doc_list", "chat.doc_host_binding", "project.doc_host_binding",
+		"project.doc_deleted", "host.doc_name", "chat.doc_title":
+		s.handleChatDocChannel(c, req)
 
 	case "chat.send":
 		var params struct {

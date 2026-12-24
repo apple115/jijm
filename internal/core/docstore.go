@@ -51,6 +51,7 @@ type DocService interface {
 	ClaimChatExec(chatID, itemID string, wantAttempt int) (ChatExecItem, int, bool, error)
 	ChatList() []Chat
 	ChatMeta(chatID string) (Chat, bool)
+	ChatTitle(chatID string) (string, bool)
 	ChatSummary(chatID string) (model.ChatSummary, bool)
 	ChatsReferencingBlob(blobID string) []string
 	ClearChatSession(chatID string) error
@@ -58,18 +59,25 @@ type DocService interface {
 	CompareAndSetBotMemory(id string, data []byte, deleted bool, expected doc.Stamp) (doc.BotMemoryRecord, error)
 	CreateChatRow(chat Chat) error
 	DeviceID() string
+	DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error)
+	DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error)
 	Dir() string
 	EnsureProjectBot(projectID string, now time.Time) (Bot, bool, error)
 	ExecChatIDs() []string
 	Flush(ctx context.Context) error
 	HasBlob(blobID string) bool
+	HostName(hostID string) string
 	LoadChatItems(chatID string) ([]ChatItem, error)
 	MaterializeBlob(blobID, dest string) error
 	ProjectBots(projectID string) ([]Bot, error)
+	ProjectDeleted(projectID string) bool
+	ProjectHostBinding(projectID string) string
 	ProjectList() []Project
 	PutBlob(data []byte) (string, error)
 	PutChatBlobs(chatID string, images []ChatImage) error
 	RemoveChat(id string) error
+	RebindChatHost(chatID, hostID string) error
+	RebindProjectHost(projectID, hostID string) ([]string, error)
 	RemoveProject(id string) error
 	RetryChatItem(chatID, itemID string) (int, error)
 	SearchHistoryChatIDs(projectID, botID, terms string) ([]string, bool, error)

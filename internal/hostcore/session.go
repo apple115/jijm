@@ -231,6 +231,11 @@ type ChatRuntime struct {
 	workspaceClaims    []*workspaceToolClaim
 	snapshotOnce       sync.Once
 	snapshotStoreValue *changeSnapshots
+	// docChangeMu guards docChangeBroadcaster: SetDocChangeBroadcaster
+	// runs on the composition root's goroutine while DocumentsChanged
+	// runs on the host loop.
+	docChangeMu          sync.Mutex
+	docChangeBroadcaster func(docID string)
 }
 
 type runtimeStart struct {
@@ -366,6 +371,13 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 		return
 	}
 	docID = strings.TrimSpace(docID)
+	// Forward local document changes to the docs.changed broadcaster
+	// the composition root installed, in localstore's doc id vocabulary
+	// ("workspace" or "chat-<id>"). The empty and chats-document ids
+	// below are reload signals, not document ids a client can fetch.
+	if docID == "workspace" || strings.HasPrefix(docID, "chat-") {
+		r.broadcastDocChanged(docID)
+	}
 	if docID == "" || docID == core.ChatsDoc {
 		metas := r.cfg.Docs.ChatList()
 		for _, meta := range metas {
