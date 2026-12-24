@@ -1150,17 +1150,17 @@ func (a *App) deleteChat(id string) {
 	// conversation never ends one.
 	a.pruneChatRowState()
 	a.saveChats()
-	// The local row is gone and persisted; now its queued-but-unsent
-	// messages are discarded with it, so a host coming back online can
-	// never resurrect this chat through createHostChatForOutbox, and the
-	// delete leaves a chat.doc_delete tombstone on the owning host
-	// (durable pending queue first, live call when that host is online).
-	if a.projection != nil {
-		for _, entry := range a.projection.OutboxForChat(id) {
-			a.projection.DeleteOutbox(entry.ID)
+	// The tombstone lives in the document library: saveChats' DocSet
+	// already writes chat.delete ops for the removed row when the
+	// local host answers, and RemoveChat writes the same op directly.
+	// When the local host is unreachable the durable local write
+	// queue replays it on recovery; sync then carries the tombstone
+	// to the bound host like any workspace op.
+	if a.localDocs != nil {
+		if err := a.localDocs.RemoveChat(id); err != nil {
+			a.enqueueLocalWriteOp(localWriteQueueEntry{Op: localWriteOpRemoveChat, ChatID: id})
 		}
 	}
-	a.submitDocDelete(c)
 }
 
 // stopChat forgets a chat's runtime: its live controls, permission cards and

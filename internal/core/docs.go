@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 )
 
@@ -54,6 +55,50 @@ type SaveResult[T any] struct {
 	Version   uint64
 	Items     []T
 	Conflicts int
+}
+
+// mergeEntryFields merges one entry field by field against base:
+// a field only one side changed takes that side's value, a field
+// both sides changed to different values keeps remote and reports a
+// conflict. Whole-entry remote-wins (MergeDocList's both-changed
+// case) loses disjoint edits — a local unarchive racing a remote
+// display-field fill — so list merges pre-combine through here and
+// only fall back to whole-entry handling on a true field conflict.
+// ID and Updated are never merged here: identity is the join key and
+// activity timestamps are resolved by the caller's own rule.
+func mergeEntryFields[T any](base, local, remote T) (T, bool) {
+	var out T
+	lv := reflect.ValueOf(local)
+	rv := reflect.ValueOf(remote)
+	bv := reflect.ValueOf(base)
+	ov := reflect.ValueOf(&out).Elem()
+	t := lv.Type()
+	conflict := false
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		if field.PkgPath != "" { // unexported
+			continue
+		}
+		l := lv.Field(i).Interface()
+		r := rv.Field(i).Interface()
+		b := bv.Field(i).Interface()
+		pick := r
+		switch {
+		case field.Name == "ID" || field.Name == "Updated":
+			pick = l
+		case l == b:
+			pick = r
+		case r == b:
+			pick = l
+		case l == r:
+			pick = l
+		default:
+			conflict = true
+			pick = r
+		}
+		ov.Field(i).Set(reflect.ValueOf(pick))
+	}
+	return out, conflict
 }
 
 // MergeDocList merges local onto remote using base (the last list read

@@ -188,8 +188,40 @@ func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64,
 
 // MergeChats merges activity timestamps independently of the other fields.
 // For a chat both sides still have, activity keeps the latest timestamp
-// without creating a conflict with activity or a metadata edit.
+// without creating a conflict with activity or a metadata edit. Disjoint
+// field edits on both sides combine (see mergeEntryFields); only a true
+// same-field divergence falls back to whole-entry remote-wins.
 func MergeChats(base, local, remote []Chat) ([]Chat, int) {
+	local = CloneChats(local)
+	remote = CloneChats(remote)
+	{
+		baseByID := make(map[string]Chat, len(base))
+		for _, chat := range base {
+			baseByID[chat.ID] = chat
+		}
+		remoteIdx := make(map[string]int, len(remote))
+		for i, chat := range remote {
+			remoteIdx[chat.ID] = i
+		}
+		for i, l := range local {
+			j, inRemote := remoteIdx[l.ID]
+			if !inRemote {
+				continue
+			}
+			b, inBase := baseByID[l.ID]
+			r := remote[j]
+			if sameChatValues(l, b) || sameChatValues(r, b) || sameChatValues(l, r) {
+				continue
+			}
+			var baseEff Chat
+			if inBase {
+				baseEff = b
+			}
+			if combined, conflict := mergeEntryFields(baseEff, l, r); !conflict {
+				local[i], remote[j] = combined, combined
+			}
+		}
+	}
 	localActivity := make(map[string]int64, len(local))
 	remoteActivity := make(map[string]int64, len(remote))
 	for _, chat := range local {
@@ -218,6 +250,14 @@ func MergeChats(base, local, remote []Chat) ([]Chat, int) {
 
 // ChatID is the identity a chats merge matches entries by.
 func ChatID(c Chat) string { return c.ID }
+
+// sameChatValues is SameChat with the activity timestamp ignored,
+// for the merge's changed-or-not checks: a bare Updated bump (sync
+// echo, display fill) must not make a side look edited.
+func sameChatValues(a, b Chat) bool {
+	a.Updated, b.Updated = 0, 0
+	return SameChat(a, b)
+}
 
 // SameChat is the chat equality the three-way merge and the "did anything
 // change" check use. Every field is comparable, so a struct comparison is the

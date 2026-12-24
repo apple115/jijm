@@ -1,196 +1,124 @@
 package app
 
 import (
-	"fmt"
+	"context"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
-func (b *remoteHostTestBackend) UpdateChatPresentation(chatID string, want remote.ChatPresentation) error {
-	b.mu.Lock()
-	fn := b.onPresentation
-	b.mu.Unlock()
-	if fn == nil {
-		return remote.ErrUnsupported
-	}
-	return fn(chatID, want)
-}
-
-func TestDesktopArchiveAndRenameSyncThroughHostPresentation(t *testing.T) {
+// TestDesktopArchiveAndRenameSyncThroughDocuments pins the doc-first
+// presentation path: archive and rename are workspace field ops in
+// the local document library, and sync carries them to the bound
+// host. There is no chat.presentation RPC and no rollback — the
+// bound host merges fields by LWW like every other device.
+func TestDesktopArchiveAndRenameSyncThroughDocuments(t *testing.T) {
 	settingsFile(t)
-	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 
-	const chatID = "abcdef21"
-	var (
-		mu         sync.Mutex
-		archivedAt int64
-		title      = "Old Title"
-	)
-	pushSnapshot := func() {
-		mu.Lock()
-		stamp := archivedAt
-		curTitle := title
-		mu.Unlock()
-		f.backend.setSnapshot(remote.Snapshot{
-			Version: uint64(time.Now().UnixNano()),
-			Chats: []remote.ChatSummary{{
-				ID:         chatID,
-				Title:      curTitle,
-				ProjectID:  "proj-1",
-				HostID:     f.hostID,
-				UpdatedMS:  time.Now().UnixMilli(),
-				ArchivedAt: &stamp,
-			}},
-		})
-		f.server.Publish()
-	}
-	f.backend.onPresentation = func(id string, want remote.ChatPresentation) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if id != chatID {
-			return remote.ErrUnknownChat
-		}
-		if want.Archived != nil {
-			if *want.Archived {
-				archivedAt = 1_763_400_555_000
-			} else {
-				archivedAt = 0
-			}
-		}
-		if want.Title != nil {
-			title = *want.Title
-		}
-		return nil
-	}
-
-	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	device, err := remote.NewDevice("Mac client")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cache.Close() })
-	if err := cache.CreateChatRow(Chat{ID: chatID, Title: "Old Title", ProjectID: "proj-1", HostID: f.hostID}); err != nil {
+	srv, _, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
+	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
+
+	guiSvc := mustOpenLocalDocs(t, t.TempDir())
+	if err := guiSvc.AdoptWorkspace(hostSvc.WorkspaceID()); err != nil {
+		t.Fatal(err)
+	}
+	const chatID = "abcdef21"
+	if err := guiSvc.UpsertProject(core.Project{ID: "proj-1", Name: "p", HostID: hostSvc.DeviceID()}); err != nil {
+		t.Fatal(err)
+	}
+	meta := core.Chat{ID: chatID, Title: "Old Title", ProjectID: "proj-1", HostID: hostSvc.DeviceID(),
+		Created: 1762764000, Updated: 1762764000000}
+	if err := guiSvc.CreateChatRow(meta); err != nil {
 		t.Fatal(err)
 	}
 
-	f.ui.do(t, func() {
-		f.app.docsOverride = nil
-		f.app.localDocs = cache
-		f.app.projection = cache
-		f.app.resetChatDocuments()
-		f.app.loadChats()
-		f.app.syncRemoteChatLink()
+	a := New("")
+	a.localDocs = guiSvc
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	loop := newTestUILoop(a)
+	t.Cleanup(loop.stop)
+	a.runCtx = ctx
+
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatal(err)
+	}
+	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
+		ReconcileEvery: time.Hour,
+		DialTimeout:    250 * time.Millisecond,
 	})
-	f.waitOnline()
-	waitFor(t, "initial chat loaded", 3*time.Second, func() bool {
+	if err := mgr.start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.stop)
+	if _, err := mgr.addHost(uri); err != nil {
+		t.Fatal(err)
+	}
+	a.remoteHosts = mgr
+
+	loop.do(t, func() { a.loadChats() })
+	waitFor(t, "initial chat loaded", 10*time.Second, func() bool {
 		var ok bool
-		f.ui.do(t, func() { ok = f.app.chatsLoaded && f.app.chatByID(chatID) != nil })
+		loop.do(t, func() { ok = a.chatsLoaded && a.chatByID(chatID) != nil })
 		return ok
 	})
-	pushSnapshot()
 
-	// Archive on desktop: RPC reaches host and survives a fresh host chats push.
-	f.ui.do(t, func() {
-		c := f.app.chatByID(chatID)
-		if changed, err := f.app.setChatArchived(c, true, time.Now()); err != nil || !changed {
+	syncNow := func() {
+		loop.do(t, func() {
+			if err := a.remoteHosts.syncNow(hostSvc.DeviceID()); err != nil {
+				t.Fatalf("syncNow: %v", err)
+			}
+		})
+	}
+
+	// Archive on desktop: the stamp syncs to the bound host's document.
+	loop.do(t, func() {
+		c := a.chatByID(chatID)
+		if changed, err := a.setChatArchived(c, true, time.Now()); err != nil || !changed {
 			t.Fatalf("setChatArchived(true) = (%v, %v)", changed, err)
 		}
 	})
-	waitFor(t, "host received archive", 3*time.Second, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return archivedAt > 0
-	})
-	pushSnapshot()
-	waitFor(t, "desktop adopted host archive stamp", 3*time.Second, func() bool {
-		var got int64
-		f.ui.do(t, func() {
-			if c := f.app.chatByID(chatID); c != nil {
-				got = c.meta.ArchivedAt
-			}
-		})
-		return got == 1_763_400_555_000
+	syncNow()
+	waitFor(t, "host received archive stamp", 10*time.Second, func() bool {
+		_ = mgr.syncNow(hostSvc.DeviceID())
+		m, ok := hostSvc.ChatMeta(chatID)
+		return ok && m.ArchivedAt > 0
 	})
 
-	// Restore on desktop: RPC clears archive on host and survives a fresh push.
-	f.ui.do(t, func() {
-		c := f.app.chatByID(chatID)
-		if changed, err := f.app.setChatArchived(c, false, time.Now()); err != nil || !changed {
+	// Restore: the cleared stamp syncs back the same way.
+	loop.do(t, func() {
+		c := a.chatByID(chatID)
+		if changed, err := a.setChatArchived(c, false, time.Now()); err != nil || !changed {
 			t.Fatalf("setChatArchived(false) = (%v, %v)", changed, err)
 		}
 	})
-	waitFor(t, "host cleared archive", 3*time.Second, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return archivedAt == 0
-	})
-	pushSnapshot()
-	waitFor(t, "desktop stays restored after host push", 3*time.Second, func() bool {
-		var got int64 = -1
-		f.ui.do(t, func() {
-			if c := f.app.chatByID(chatID); c != nil {
-				got = c.meta.ArchivedAt
-			}
-		})
-		return got == 0
+	syncNow()
+	time.Sleep(time.Second)
+	waitFor(t, "host cleared archive stamp", 10*time.Second, func() bool {
+		_ = mgr.syncNow(hostSvc.DeviceID())
+		m, ok := hostSvc.ChatMeta(chatID)
+		return ok && m.ArchivedAt == 0
 	})
 
-	// Rename on desktop: RPC updates title on host and survives a fresh push.
-	f.ui.do(t, func() {
-		if ok := f.app.renameChat(chatID, "Renamed Title"); !ok {
+	// Rename: the title field syncs to the bound host.
+	loop.do(t, func() {
+		if ok := a.renameChat(chatID, "Renamed Title"); !ok {
 			t.Fatal("renameChat returned false")
 		}
 	})
-	waitFor(t, "host received rename", 3*time.Second, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return title == "Renamed Title"
-	})
-	pushSnapshot()
-	waitFor(t, "desktop keeps renamed title after host push", 3*time.Second, func() bool {
-		var got string
-		f.ui.do(t, func() {
-			if c := f.app.chatByID(chatID); c != nil {
-				got = c.meta.Title
-			}
-		})
-		return got == "Renamed Title"
-	})
-}
-
-func TestDesktopArchiveRevertsWhenHostRefusesPresentation(t *testing.T) {
-	settingsFile(t)
-	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
-	f.backend.onPresentation = func(string, remote.ChatPresentation) error {
-		return fmt.Errorf("%w: the chat is running", remote.ErrChatRefused)
-	}
-	f.ui.do(t, func() {
-		c := newChatState("Busy", "proj-1")
-		c.meta.ID = "abcdef22"
-		c.meta.HostID = f.hostID
-		f.app.chats = []*chatState{c}
-		f.app.activeChatID = c.meta.ID
-		f.app.chatsLoaded = true
-		f.app.syncRemoteChatLink()
-	})
-	f.waitOnline()
-
-	f.ui.do(t, func() {
-		c := f.app.chatByID("abcdef22")
-		if changed, err := f.app.setChatArchived(c, true, time.Now()); err != nil || !changed {
-			t.Fatalf("setChatArchived = (%v, %v)", changed, err)
-		}
-	})
-	waitFor(t, "desktop reverted refused archive", 3*time.Second, func() bool {
-		var archivedAt int64
-		f.ui.do(t, func() {
-			if c := f.app.chatByID("abcdef22"); c != nil {
-				archivedAt = c.meta.ArchivedAt
-			}
-		})
-		return archivedAt == 0
+	syncNow()
+	waitFor(t, "host received rename", 10*time.Second, func() bool {
+		_ = mgr.syncNow(hostSvc.DeviceID())
+		title, ok := hostSvc.ChatTitle(chatID)
+		return ok && title == "Renamed Title"
 	})
 }

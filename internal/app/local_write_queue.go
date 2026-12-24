@@ -45,6 +45,7 @@ const localWriteQueueFile = "local-write-queue.jsonl"
 const (
 	localWriteOpCreateChatRow  = "create_chat_row"
 	localWriteOpAppendChatItem = "append_chat_item"
+	localWriteOpRemoveChat     = "remove_chat"
 )
 
 // localWriteQueueEntry is one queued write. Chat carries the row for
@@ -280,6 +281,8 @@ func applyLocalWriteEntry(store localDocsAPI, entry localWriteQueueEntry) error 
 	case localWriteOpAppendChatItem:
 		_, err := store.AppendChatItem(entry.ChatID, entry.Item)
 		return err
+	case localWriteOpRemoveChat:
+		return store.RemoveChat(entry.ChatID)
 	default:
 		return fmt.Errorf("local write queue: unknown op %q", entry.Op)
 	}
@@ -344,6 +347,27 @@ func (a *App) enqueueFailedChatWrites(c *chatState, item ChatItem, includeCreate
 		QueuedAtMS: now,
 	})
 	if err := q.enqueue(entries...); err != nil {
+		return false
+	}
+	a.startLocalWriteQueueReplay()
+	return true
+}
+
+// enqueueLocalWriteOp durably queues one write for replay once the
+// local host answers again. It reports false when queueing is
+// impossible (no queue directory or a disk error).
+func (a *App) enqueueLocalWriteOp(entry localWriteQueueEntry) bool {
+	if a == nil {
+		return false
+	}
+	q := a.localWriteQueue()
+	if q == nil {
+		return false
+	}
+	if entry.QueuedAtMS == 0 {
+		entry.QueuedAtMS = time.Now().UnixMilli()
+	}
+	if err := q.enqueue(entry); err != nil {
 		return false
 	}
 	a.startLocalWriteQueueReplay()

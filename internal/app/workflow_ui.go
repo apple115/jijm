@@ -437,11 +437,8 @@ func (a *App) renameChat(id, name string) bool {
 	if c.meta.Title == name {
 		return true
 	}
-	// No link (or an offline one) no longer refuses a rename: the title
-	// lands locally and submitChatPresentation queues it in
-	// pending_presentations for the host's next online transition.
-	prevTitle, prevAutoTitle, prevLocked := c.meta.Title, c.meta.AutoTitle, c.meta.TitleLocked
-	wasPlaceholder := c.placeholder
+	// The title is a workspace field op (saveChats below); it syncs
+	// to the bound host like any other field, online or not.
 	c.meta.Title = name
 	c.meta.AutoTitle = false
 	c.meta.TitleLocked = true
@@ -449,22 +446,6 @@ func (a *App) renameChat(id, name string) bool {
 	// and a loaded document keeps it.
 	c.noteUsed()
 	a.saveChats()
-	if !wasPlaceholder {
-		wantTitle := name
-		// onFail fires only on an explicit host refusal
-		// (bad_request/chat_refused); offline/transient failures queue
-		// the rename instead of rolling the title back.
-		a.submitChatPresentation(c, &wantTitle, nil, func(rpcErr error) {
-			cur := a.chatByID(id)
-			if cur != nil && cur.meta.Title == wantTitle {
-				cur.meta.Title = prevTitle
-				cur.meta.AutoTitle = prevAutoTitle
-				cur.meta.TitleLocked = prevLocked
-				a.saveChats()
-			}
-			a.notify("重命名同步失败："+rpcErr.Error(), true)
-		})
-	}
 	return true
 }
 

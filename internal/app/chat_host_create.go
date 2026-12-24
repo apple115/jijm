@@ -17,29 +17,6 @@ import (
 // per-host pending-writes trigger and host chat materialization for
 // live settings calls.
 
-// flushPendingHostWritesForHost replays the durable pending queues
-// (offline archive/rename presentations, doc-delete tombstones) for
-// one host when its link is online. Triggers are connection
-// transitions (postOpen, local host discovery); the pendingBusy guard
-// inside flushPendingHostWrites makes duplicate triggers harmless.
-func (a *App) flushPendingHostWritesForHost(hostID string) {
-	if a == nil || a.projection == nil {
-		return
-	}
-	hostID = strings.TrimSpace(hostID)
-	if hostID == "" {
-		hostID = a.localExecutionHostID()
-	}
-	if hostID == "" {
-		return
-	}
-	link := a.remoteChatLinkForHost(hostID)
-	if link == nil || link.State() != remoteChatOnline {
-		return
-	}
-	a.flushPendingHostWrites(hostID, link)
-}
-
 // newChatSettings snapshots the settings a local chat already holds, so the
 // host's chat.new creates its row with them instead of replacing the choices
 // made in this window with the host's defaults. Every field is sent: an

@@ -57,7 +57,6 @@ func (a *App) watchLocalHost(ctx context.Context, mgr *remoteHostManager) {
 				}
 				a.closeRemoteChatLink(ep.HostID)
 				a.syncRemoteChatLink()
-				a.flushPendingHostWritesForHost(ep.HostID)
 				if cacheErr != nil {
 					a.notify("保存本机 host 地址失败："+cacheErr.Error(), true)
 				}

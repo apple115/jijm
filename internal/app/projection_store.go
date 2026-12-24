@@ -505,6 +505,27 @@ func (p *projectionStore) UpsertProject(project core.Project) error {
 	return p.persistProjectsLocked()
 }
 
+// RemoveChat drops the chat from the staging slice. The document
+// service is the tombstone truth; this only satisfies the interface
+// until the projection store is deleted.
+func (p *projectionStore) RemoveChat(id string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errLocalDocsClosed
+	}
+	next := p.chats[:0]
+	for _, chat := range p.chats {
+		if chat.ID != id {
+			next = append(next, chat)
+		}
+	}
+	p.chats = next
+	p.chatsVersion++
+	p.setVersion(projectionChatsVer, p.chatsVersion)
+	return p.persistChatsLocked()
+}
+
 func (p *projectionStore) CreateChatRow(chat core.Chat) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -100,7 +100,6 @@ func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool,
 	if c == nil {
 		return false, fmt.Errorf("%w: chat is not loaded", ErrChatArchiveRefused)
 	}
-	prevArchivedAt := c.meta.ArchivedAt
 	changed, err := a.applyChatArchive(c, archived, now)
 	if err != nil || !changed {
 		return changed, err
@@ -113,25 +112,9 @@ func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool,
 		a.closeAllChatTerminals(c)
 		a.closeChatHCWorkers(c.meta.ID)
 	}
-	chatID := c.meta.ID
-	wantArchived := archived
-	appliedStamp := c.meta.ArchivedAt
-	// onFail now fires only when the host explicitly refused the change
-	// (bad_request/chat_refused — see classifyPresentationFailure); an
-	// offline or transiently failing host queues it instead of rolling
-	// the archive back.
-	a.submitChatPresentation(c, nil, &wantArchived, func(rpcErr error) {
-		cur := a.chatByID(chatID)
-		if cur != nil && cur.meta.ArchivedAt == appliedStamp {
-			cur.meta.ArchivedAt = prevArchivedAt
-			a.saveChats()
-		}
-		if wantArchived {
-			a.notify("归档同步失败："+rpcErr.Error(), true)
-		} else {
-			a.notify("恢复归档同步失败："+rpcErr.Error(), true)
-		}
-	})
+	// No presentation RPC: the archived stamp is a workspace field
+	// op now (saveChats above). It syncs to the bound host like any
+	// other field; there is no host-side refusal to roll back to.
 	return true, nil
 }
 

@@ -383,10 +383,6 @@ type App struct {
 	// docsOverride instead.
 	localDocs  localDocsAPI
 	projection *projectionStore
-	// pendingFlush guards the per-host in-flight flag for pending host
-	// write flushes (see pending_host_writes.go). Flush goroutines clear
-	// their flag, so it cannot live behind UI-loop-only maps.
-	pendingFlush pendingFlushGuard
 	// localHostEndpoint is this machine's host discovery, read at startup.
 	localHostEndpoint *localHostEndpoint
 	localMobile       localMobileClient

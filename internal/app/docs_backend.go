@@ -30,6 +30,7 @@ type localDocsAPI interface {
 	HostName(string) string
 	ProjectDeleted(string) bool
 	CreateChatRow(core.Chat) error
+	RemoveChat(id string) error
 	RebindChatHost(string, string) error
 	RebindProjectHost(string, string) ([]string, error)
 	AppendChatItem(string, core.ChatItem) (string, error)

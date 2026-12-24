@@ -519,6 +519,17 @@ func (s *localHostDocStore) CreateChatRow(chat core.Chat) error {
 	return nil
 }
 
+// RemoveChat writes the workspace tombstone into the local host's
+// document library via chat.doc_delete; sync carries it to the bound
+// host like any other workspace op.
+func (s *localHostDocStore) RemoveChat(id string) error {
+	if err := s.call("chat.doc_delete", map[string]any{"chat_id": id}, nil); err != nil {
+		return err
+	}
+	s.notifyDocChanged(syncWorkspaceDoc)
+	return nil
+}
+
 func (s *localHostDocStore) RebindChatHost(chatID, hostID string) error {
 	if err := s.call("chat.doc_rebind_chat", map[string]any{"chat_id": chatID, "host_id": hostID}, nil); err != nil {
 		return err
