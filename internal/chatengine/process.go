@@ -12,14 +12,14 @@ import (
 	"sync"
 	"time"
 
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 )
 
 func Find(id ID) (string, error) {
 	if id != Agy && id != Codex && id != Pi {
 		return "", fmt.Errorf("unknown executable for %s", id.Name())
 	}
-	return fsutil.FindExecutable(fsutil.ExecutableSpec{Name: string(id), LookPath: exec.LookPath, UserHomeDir: os.UserHomeDir, FileExists: func(path string) bool {
+	return fileutil.FindExecutable(fileutil.ExecutableSpec{Name: string(id), LookPath: exec.LookPath, UserHomeDir: os.UserHomeDir, FileExists: func(path string) bool {
 		info, err := os.Stat(path)
 		return err == nil && !info.IsDir() && info.Mode().IsRegular()
 	}})

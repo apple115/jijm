@@ -49,7 +49,6 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/core/bottools": LayerUseCase,
 
 	// L2: Infrastructure / Adapters (OS, subprocesses, transports, external CLIs)
-	"jijm/internal/fsutil":     LayerInfra,
 	"jijm/internal/diag":       LayerInfra,
 	"jijm/internal/hc":         LayerInfra,
 	"jijm/internal/chatengine": LayerInfra,

@@ -1,9 +1,8 @@
-package fsutil
+package fileutil
 
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -25,7 +24,9 @@ type ExecutableSpec struct {
 	MissingConfiguredError func(configured, searched string) error
 	NotFoundError          func(searched string) error
 
-	// Test seams; when nil, os.Stat / exec.LookPath / os.UserHomeDir are used.
+	// Seams; FileExists and UserHomeDir default to os.Stat/os.UserHomeDir.
+	// LookPath has no default: L0 must not execute, so callers inject
+	// exec.LookPath.
 	FileExists  func(string) bool
 	LookPath    func(string) (string, error)
 	UserHomeDir func() (string, error)
@@ -71,7 +72,7 @@ func FindExecutable(spec ExecutableSpec) (string, error) {
 	}
 	lookPath := spec.LookPath
 	if lookPath == nil {
-		lookPath = exec.LookPath
+		return "", fmt.Errorf("fileutil: no LookPath configured for %q", spec.Name)
 	}
 	homeDir := spec.UserHomeDir
 	if homeDir == nil {

@@ -32,7 +32,7 @@ import (
 	moegojson "github.com/MoeForge/moego/json"
 
 	"jijm/internal/core"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/model"
 )
 
@@ -103,7 +103,7 @@ func Find() (string, error) {
 // configured settings path, then PATH, then standard install directories that
 // a Finder-launched app does not inherit on PATH.
 func FindClaude(configured string) (string, error) {
-	return fsutil.FindExecutable(fsutil.ExecutableSpec{
+	return fileutil.FindExecutable(fileutil.ExecutableSpec{
 		Name:        "claude",
 		EnvVar:      "JIJM_CLAUDE",
 		Configured:  configured,
@@ -139,7 +139,7 @@ func claudeSearched() string {
 }
 
 func claudeCandidates() []string {
-	return fsutil.StandardExecutableCandidates("claude", userHomeDir, func(home string) []string {
+	return fileutil.StandardExecutableCandidates("claude", userHomeDir, func(home string) []string {
 		if home == "" {
 			return nil
 		}

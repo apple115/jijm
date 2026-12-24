@@ -74,7 +74,7 @@ func run(pass *analysis.Pass) (any, error) {
 var uiStorageForbidden = map[string]string{
 	"jijm/internal/localstore": "UI file importing mygo/ui must not reach the local store; ask Core for data",
 	"jijm/internal/doc":        "UI file importing mygo/ui must not use the document layer; ask Core for data",
-	"jijm/internal/fsutil":     "UI file importing mygo/ui must not write files; move I/O to an L2 worker",
+	"jijm/internal/fileutil":   "UI file importing mygo/ui must not write files; move I/O to an L2 worker",
 	"jijm/internal/blobstore":  "UI file importing mygo/ui must not read blobs directly; move I/O to an L2 worker",
 	"jijm/internal/localsync":  "UI file importing mygo/ui must not speak the sync wire; route through Core",
 	"jijm/internal/hc":         "UI file importing mygo/ui must not call hc directly; route through an L2 adapter",

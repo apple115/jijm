@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/model"
 )
 
@@ -95,7 +95,7 @@ var (
 // explicit path that does not exist is an error instead of a silent
 // fallback.
 func FindGH(configured string) (string, error) {
-	return fsutil.FindExecutable(fsutil.ExecutableSpec{
+	return fileutil.FindExecutable(fileutil.ExecutableSpec{
 		Name:        "gh",
 		Configured:  configured,
 		FileExists:  ghFileExists,
@@ -112,7 +112,7 @@ func FindGH(configured string) (string, error) {
 
 // FindGit resolves git the same way, without a settings field.
 func FindGit() (string, error) {
-	return fsutil.FindExecutable(fsutil.ExecutableSpec{
+	return fileutil.FindExecutable(fileutil.ExecutableSpec{
 		Name:        "git",
 		FileExists:  gitFileExists,
 		LookPath:    gitLookPath,

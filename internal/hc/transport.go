@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 )
 
 // Transport starts one `hc connect` process and returns its stdio.
@@ -41,7 +41,7 @@ func FindPath() string {
 // on PATH (/opt/homebrew/bin and friends). The error names every location
 // searched, so the sidebar can tell the person what to install or set.
 func Find(configured string) (string, error) {
-	return fsutil.FindExecutable(fsutil.ExecutableSpec{
+	return fileutil.FindExecutable(fileutil.ExecutableSpec{
 		Name:        "hc",
 		EnvVar:      "JIJM_HC",
 		Configured:  configured,
@@ -68,7 +68,7 @@ func hcSearched() string {
 // hcCandidates is where a graphical launch may find hc without a login
 // shell's PATH.
 func hcCandidates() []string {
-	return fsutil.StandardExecutableCandidates("hc", userHomeDir, nil)
+	return fileutil.StandardExecutableCandidates("hc", userHomeDir, nil)
 }
 
 // ExecTransport runs `hc connect` (docs/architecture.md 4.2). It is used

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/model"
 	"os/exec"
 	"strings"
@@ -724,11 +724,11 @@ func (directGitHubRunner) Run(ctx context.Context, dir string, argv []string) (m
 
 // defaultFindGH/defaultFindGit are the fallbacks when GitHubDeps carries
 // no finder. Production wiring injects internal/github's seam-aware
-// finders; these keep the same PATH + fixed-directory search via fsutil.
+// finders; these keep the same PATH + fixed-directory search via fileutil.
 func defaultFindGH(configured string) (string, error) {
-	return fsutil.FindExecutable(fsutil.ExecutableSpec{Name: "gh", Configured: configured})
+	return fileutil.FindExecutable(fileutil.ExecutableSpec{Name: "gh", Configured: configured, LookPath: exec.LookPath})
 }
 
 func defaultFindGit() (string, error) {
-	return fsutil.FindExecutable(fsutil.ExecutableSpec{Name: "git"})
+	return fileutil.FindExecutable(fileutil.ExecutableSpec{Name: "git", LookPath: exec.LookPath})
 }
