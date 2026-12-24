@@ -15,7 +15,6 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 // normalizeAssistantImages is the chat encapsulation boundary for pictures:
@@ -144,7 +143,7 @@ func (r *ChatRuntime) loopbackPagePictures(client *http.Client, rawURL, dir stri
 		if err != nil || len(raw) > core.MaxImageBytes {
 			continue
 		}
-		mediaType, _, _, data, err := model.NormalizeWireImage(raw, remote.MaxChatImageBytes)
+		mediaType, _, _, data, err := model.NormalizeWireImage(raw, model.MaxChatImageBytes)
 		if err != nil {
 			continue
 		}

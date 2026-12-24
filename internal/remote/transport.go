@@ -3,37 +3,18 @@ package remote
 import (
 	"context"
 	"errors"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"sync"
 )
 
-var ErrTunnelNeedsDirect = errors.New("remote: preview tunnel needs a direct connection")
+var ErrTunnelNeedsDirect = model.ErrTunnelNeedsDirect
 
 var ErrTunnelFailed = errors.New("remote: preview tunnel failed")
 
-type TunnelOpener interface {
-	OpenTunnel(ctx context.Context, cfg ClientConfig, host string, port int) (StreamConn, error)
-}
+type TunnelOpener = core.TunnelOpener
 
-// Transport is one paired host's underlying transport: the thing several
-// logical connections (Clients) can ride at once, so a host pays for one
-// transport per pairing instead of one per connection.
-//
-// A Transport never shares protocol state between its Clients. Each OpenClient
-// performs its own PSK handshake and owns its own frame codec, request budget
-// and event channel; a slow sync session and a 120-second panel read never
-// wait on each other. What they share is only where the bytes travel, which is
-// what the relay counts.
-//
-// Close releases the transport for new Clients. Clients already open close
-// themselves, or fail when the shared transport drops underneath them.
-type Transport interface {
-	// OpenClient opens one logical connection using cfg's identity (device id
-	// and PSK) and its request budget. The transport decides where the bytes
-	// travel; an address or relay candidate already in cfg is honoured.
-	OpenClient(ctx context.Context, cfg ClientConfig) (*Client, error)
-	// Close stops the transport. It is safe to call more than once.
-	Close() error
-}
+type Transport = core.Transport
 
 // NewRelayTransport returns the transport for a paired host that is reachable
 // through the relay. Every OpenClient opens another device socket in one link
@@ -62,7 +43,7 @@ type relayTransport struct {
 	closed bool
 }
 
-func (t *relayTransport) OpenClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
+func (t *relayTransport) OpenClient(ctx context.Context, cfg ClientConfig) (core.PairedClient, error) {
 	t.mu.Lock()
 	closed := t.closed
 	t.mu.Unlock()

@@ -15,12 +15,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// ScreenCastBackend is provided by the Mac GUI process. Capability checks and
-// capture run outside the UI thread.
-type ScreenCastBackend interface {
-	ScreenCastAvailable() bool
-	CaptureScreen(context.Context, model.Config, func(context.Context, model.Frame) error) error
-}
+type ScreenCastBackend = core.ScreenCastBackend
 
 // screenCastPermissionBackend asks the host to trigger the macOS Screen
 // Recording prompt when a client checks casting availability.
@@ -62,7 +57,7 @@ type screenCastStats struct {
 }
 
 type ScreenCastHello = screenCastHello
-type ScreenCastCapability = screenCastCapability
+type ScreenCastCapability = model.ScreenCastCapability
 type ScreenCastFrameHeader = screenCastFrameHeader
 
 type screenCastHello struct {

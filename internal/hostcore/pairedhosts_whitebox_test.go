@@ -549,7 +549,7 @@ func TestRemoteHostWorkerAdoptsHostWorkspaceWhenEmpty(t *testing.T) {
 	notices := &noticeCollector{}
 	dialed := make(chan remote.ClientConfig, 8)
 	mgr := NewPairedHostManager(nil, svc, ManagerConfig{
-		Dial: func(_ context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+		Dial: func(_ context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 			select {
 			case dialed <- cfg:
 			default:
@@ -597,7 +597,7 @@ func TestRemoteHostWorkerRefusesNonEmptyWorkspace(t *testing.T) {
 	notices := &noticeCollector{}
 	dialed := make(chan remote.ClientConfig, 8)
 	mgr := NewPairedHostManager(nil, svc, ManagerConfig{
-		Dial: func(_ context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+		Dial: func(_ context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 			select {
 			case dialed <- cfg:
 			default:
@@ -790,7 +790,7 @@ func TestRemoteHostClientConfigRelayFallback(t *testing.T) {
 
 			configs := make(chan remote.ClientConfig, 16)
 			mgr := NewPairedHostManager(reg, svc, ManagerConfig{
-				Dial: func(_ context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+				Dial: func(_ context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 					select {
 					case configs <- cfg:
 					default:

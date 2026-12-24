@@ -13,7 +13,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
 type Server interface {
@@ -22,15 +22,15 @@ type Server interface {
 	Publish()
 	Notice(text string, isError bool)
 	Connected() int
-	SetDevices([]remote.Device)
-	Devices() []remote.Device
+	SetDevices([]model.Device)
+	Devices() []model.Device
 	PairingURI(deviceID, deviceName string, hosts []string) (string, error)
 	SetRelay(relayURL, room string)
-	ServeStream(stream remote.StreamConn, remoteAddr string, closeFn func())
+	ServeStream(stream core.StreamConn, remoteAddr string, closeFn func())
 }
 
 type Relay interface {
-	Start(serve func(stream remote.StreamConn, remoteAddr string, closeFn func())) error
+	Start(serve func(stream core.StreamConn, remoteAddr string, closeFn func())) error
 	Stop()
 	Connected() bool
 	LastError() string
@@ -38,7 +38,7 @@ type Relay interface {
 
 type Deps struct {
 	Path          func() string
-	Backend       func() remote.Backend
+	Backend       func() core.Backend
 	Post          func(func())
 	RunOnUI       func(func())
 	Notice        func(text string, isError bool)
@@ -46,9 +46,9 @@ type Deps struct {
 	AfterStart    func()
 	Identity      func() (workspaceID, hostID, hostKind string)
 	Version       func() string
-	NewServer     func(remote.Config, remote.Backend, func(func())) Server
-	SSHLogs       remote.SSHLogsPort
-	NewRelay      func(remote.RelayConfig, func(string, ...any)) Relay
+	NewServer     func(core.RemoteConfig, core.Backend, func(func())) Server
+	SSHLogs       model.SSHLogsPort
+	NewRelay      func(core.RelayConfig, func(string, ...any)) Relay
 	RestoreDelays func() []time.Duration
 	Logf          func(string, ...any)
 }
@@ -73,14 +73,14 @@ type Host struct {
 // asyncPublisher is a server whose tick splits into UI-thread collection and
 // background encoding.
 type asyncPublisher interface {
-	CollectPublish() *remote.PublishBatch
-	FlushPublish(*remote.PublishBatch)
+	CollectPublish() core.PublishBatch
+	FlushPublish(core.PublishBatch)
 }
 
 type publishPump struct {
 	stop    chan struct{}
 	wake    chan struct{}
-	batches chan *remote.PublishBatch
+	batches chan core.PublishBatch
 	mu      sync.Mutex
 	busy    bool
 	pending bool
@@ -100,13 +100,19 @@ const (
 
 func NewHost(deps Deps) *Host {
 	if deps.NewServer == nil {
-		deps.NewServer = func(cfg remote.Config, backend remote.Backend, post func(func())) Server {
-			return remote.New(cfg, backend, post).WithSSHLogs(deps.SSHLogs)
+		deps.NewServer = func(cfg core.RemoteConfig, backend core.Backend, post func(func())) Server {
+			if pairedServerFactory == nil {
+				return nil
+			}
+			return pairedServerFactory.NewServer(cfg, backend, post, deps.SSHLogs)
 		}
 	}
 	if deps.NewRelay == nil {
-		deps.NewRelay = func(cfg remote.RelayConfig, logf func(string, ...any)) Relay {
-			return remote.NewRelay(cfg, logf)
+		deps.NewRelay = func(cfg core.RelayConfig, logf func(string, ...any)) Relay {
+			if pairedServerFactory == nil {
+				return nil
+			}
+			return pairedServerFactory.NewRelay(cfg, logf)
 		}
 	}
 	if deps.RunOnUI == nil {
@@ -209,7 +215,7 @@ func (h *Host) Start() error {
 	}
 	cfg := h.Config
 	if cfg.Port == 0 {
-		cfg.Port = remote.DefaultPort
+		cfg.Port = model.DefaultPort
 	}
 	if err := ValidatePort(cfg.Port); err != nil {
 		h.LastError = err.Error()
@@ -230,11 +236,11 @@ func (h *Host) Start() error {
 		logf = func(string, ...any) {}
 	}
 	var srv Server
-	srv = h.deps.NewServer(remote.Config{
+	srv = h.deps.NewServer(core.RemoteConfig{
 		Port:        cfg.Port,
 		CertPEM:     []byte(cfg.CertPEM),
 		KeyPEM:      []byte(cfg.KeyPEM),
-		Devices:     append([]remote.Device(nil), cfg.Devices...),
+		Devices:     append([]model.Device(nil), cfg.Devices...),
 		Hosts:       h.Hosts,
 		Version:     version,
 		Logf:        logf,
@@ -408,7 +414,7 @@ func (h *Host) StartPublish() {
 		return
 	}
 	pump := &publishPump{
-		stop: make(chan struct{}), wake: make(chan struct{}, 1), batches: make(chan *remote.PublishBatch, 1),
+		stop: make(chan struct{}), wake: make(chan struct{}, 1), batches: make(chan core.PublishBatch, 1),
 	}
 	h.pump.Store(pump)
 	if pub, ok := srv.(asyncPublisher); ok {
@@ -665,11 +671,11 @@ func (h *Host) SetRelayEnabled(on bool) error {
 		}
 		next.URL = raw
 		if next.Room == "" || next.HostKey == "" {
-			room, err := remote.GenerateRelayRoom()
+			room, err := model.GenerateRelayRoom()
 			if err != nil {
 				return err
 			}
-			key, err := remote.GenerateRelayHostKey()
+			key, err := model.GenerateRelayHostKey()
 			if err != nil {
 				return err
 			}
@@ -681,11 +687,11 @@ func (h *Host) SetRelayEnabled(on bool) error {
 }
 
 func (h *Host) RegenerateRelayRoom() error {
-	room, err := remote.GenerateRelayRoom()
+	room, err := model.GenerateRelayRoom()
 	if err != nil {
 		return err
 	}
-	key, err := remote.GenerateRelayHostKey()
+	key, err := model.GenerateRelayHostKey()
 	if err != nil {
 		return err
 	}
@@ -733,7 +739,7 @@ func (h *Host) StartRelay() error {
 	if h.deps.Logf != nil {
 		logf = h.deps.Logf
 	}
-	relay := h.deps.NewRelay(remote.RelayConfig{
+	relay := h.deps.NewRelay(core.RelayConfig{
 		URL: cfg.URL, Room: cfg.Room, HostKey: cfg.HostKey,
 	}, logf)
 	if relay == nil {
@@ -773,14 +779,14 @@ func ValidateRelayURL(raw string) error {
 	return nil
 }
 
-func PendingPairingExpired(device remote.Device, now time.Time) bool {
+func PendingPairingExpired(device model.Device, now time.Time) bool {
 	return device.LastSeen == 0 && device.PairedAt > 0 &&
-		now.Sub(time.UnixMilli(device.PairedAt)) > remote.PendingPairingTTL
+		now.Sub(time.UnixMilli(device.PairedAt)) > model.PendingPairingTTL
 }
 
 func (h *Host) PruneExpiredDevices() {
 	now := time.Now()
-	kept := make([]remote.Device, 0, len(h.Config.Devices))
+	kept := make([]model.Device, 0, len(h.Config.Devices))
 	for _, device := range h.Config.Devices {
 		if PendingPairingExpired(device, now) {
 			continue
@@ -797,7 +803,7 @@ func (h *Host) PruneExpiredDevices() {
 	_ = h.SaveConfig()
 }
 
-func (h *Host) SetDevices(devices []remote.Device) {
+func (h *Host) SetDevices(devices []model.Device) {
 	h.Config.Devices = devices
 	if h.Server != nil {
 		h.Server.SetDevices(h.Config.Devices)
@@ -860,7 +866,7 @@ func HostIP(addr net.Addr) net.IP {
 	}
 }
 
-func (h *Host) Devices() []remote.Device {
+func (h *Host) Devices() []model.Device {
 	if h.Server != nil {
 		return h.Server.Devices()
 	}

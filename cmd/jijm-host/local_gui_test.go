@@ -198,7 +198,7 @@ done
 	}
 }
 
-func waitLocalEvent(t *testing.T, ctx context.Context, client *remote.Client, name, payload string) {
+func waitLocalEvent(t *testing.T, ctx context.Context, client core.PairedClient, name, payload string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

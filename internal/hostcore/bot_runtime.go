@@ -13,7 +13,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/memory"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
 type BotRuntimeConfig struct {
@@ -291,25 +291,25 @@ func (r *BotRuntime) ensureBotChat(projectID, botID string) (core.Chat, bool, er
 	return chat, true, nil
 }
 
-func (r *BotRuntime) RenameBot(chatID, name string) (remote.BotRenameResult, error) {
+func (r *BotRuntime) RenameBot(chatID, name string) (model.BotRenameResult, error) {
 	if r == nil || r.cfg.Docs == nil {
-		return remote.BotRenameResult{}, remote.ErrNotReady
+		return model.BotRenameResult{}, model.ErrNotReady
 	}
 	chatID = strings.TrimSpace(chatID)
 	meta, ok := r.cfg.Docs.ChatMeta(chatID)
 	if !ok {
-		return remote.BotRenameResult{}, remote.ErrUnknownChat
+		return model.BotRenameResult{}, model.ErrRemoteUnknownChat
 	}
 	if core.ChatRoleOf(meta) != core.ChatRoleBot {
-		return remote.BotRenameResult{}, fmt.Errorf("%w: chat %q is not a bot chat", remote.ErrBotInvalid, chatID)
+		return model.BotRenameResult{}, fmt.Errorf("%w: chat %q is not a bot chat", model.ErrBotInvalid, chatID)
 	}
 	name, err := validateBotRename(name)
 	if err != nil {
-		return remote.BotRenameResult{}, err
+		return model.BotRenameResult{}, err
 	}
 	projectID := strings.TrimSpace(meta.ProjectID)
 	if _, ok := r.localProject(projectID); !ok {
-		return remote.BotRenameResult{}, remote.ErrUnknownProject
+		return model.BotRenameResult{}, model.ErrUnknownProject
 	}
 	botID := core.NormalizeChatRef(meta.BotID)
 	if botID == "" {
@@ -317,8 +317,8 @@ func (r *BotRuntime) RenameBot(chatID, name string) (remote.BotRenameResult, err
 	}
 	previous, err := r.botRecord(projectID, botID)
 	if err != nil {
-		return remote.BotRenameResult{}, fmt.Errorf("%w: bot %q is not in project %q",
-			remote.ErrBotInvalid, botID, projectID)
+		return model.BotRenameResult{}, fmt.Errorf("%w: bot %q is not in project %q",
+			model.ErrBotInvalid, botID, projectID)
 	}
 	next := previous.Clone()
 	next.ID = previous.Key()
@@ -326,7 +326,7 @@ func (r *BotRuntime) RenameBot(chatID, name string) (remote.BotRenameResult, err
 	next.Name = name
 	updated, err := r.cfg.Docs.UpdateProjectBot(next)
 	if err != nil {
-		return remote.BotRenameResult{}, err
+		return model.BotRenameResult{}, err
 	}
 	rollback := func() {
 		restore := updated.Clone()
@@ -336,15 +336,15 @@ func (r *BotRuntime) RenameBot(chatID, name string) (remote.BotRenameResult, err
 	chat, _, err := r.ensureBotChat(projectID, updated.Key())
 	if err != nil {
 		rollback()
-		return remote.BotRenameResult{}, err
+		return model.BotRenameResult{}, err
 	}
 	chat.Title = updated.Name
 	chat.Updated = time.Now().UnixMilli()
 	if err := r.cfg.Docs.UpdateChatFields(chat); err != nil {
 		rollback()
-		return remote.BotRenameResult{}, fmt.Errorf("%w: the bot chat could not be renamed", remote.ErrNotReady)
+		return model.BotRenameResult{}, fmt.Errorf("%w: the bot chat could not be renamed", model.ErrNotReady)
 	}
-	return remote.BotRenameResult{ChatID: chat.ID, Name: updated.Name}, nil
+	return model.BotRenameResult{ChatID: chat.ID, Name: updated.Name}, nil
 }
 
 func newMobileHostBotID(projectID string, existing []core.Bot) (string, error) {
@@ -368,11 +368,11 @@ func newMobileHostBotID(projectID string, existing []core.Bot) (string, error) {
 func validateBotRename(name string) (string, error) {
 	name = strings.Join(strings.Fields(strings.TrimSpace(name)), " ")
 	if name == "" {
-		return "", fmt.Errorf("%w: bot name is empty", remote.ErrBotInvalid)
+		return "", fmt.Errorf("%w: bot name is empty", model.ErrBotInvalid)
 	}
 	if runes := len([]rune(name)); runes > core.BotNameMaxRunes {
 		return "", fmt.Errorf("%w: bot name is %d characters; limit is %d",
-			remote.ErrBotInvalid, runes, core.BotNameMaxRunes)
+			model.ErrBotInvalid, runes, core.BotNameMaxRunes)
 	}
 	return name, nil
 }

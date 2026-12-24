@@ -220,7 +220,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		r.localHost.WithSchedules(r.scheduleRequest)
 	}
 	r.mobile = hostcore.NewHost(hostcore.Deps{
-		Path: core.MobilePath, Backend: func() remote.Backend { return r }, SSHLogs: remoteSSHLogsAdapter{},
+		Path: core.MobilePath, Backend: func() core.Backend { return r }, SSHLogs: remoteSSHLogsAdapter{},
 		Post: r.post, RunOnUI: r.post, Notice: r.notice, Identity: r.WorkspaceIdentity,
 	})
 	docs.SetDocumentChangeHook(r.documentChanged)

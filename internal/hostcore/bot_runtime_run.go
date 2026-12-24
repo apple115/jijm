@@ -317,9 +317,9 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 			CreatedMS: run.CreatedMS, FinishedMS: run.FinishedMS,
 		})
 	}
-	model := strings.TrimSpace(record.Model)
-	if model == "" {
-		model = strings.TrimSpace(botChat.Model)
+	modelName := strings.TrimSpace(record.Model)
+	if modelName == "" {
+		modelName = strings.TrimSpace(botChat.Model)
 	}
 	cwd := strings.TrimSpace(project.Path)
 	if cwd == "" {
@@ -348,7 +348,7 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 		WorkProjects:   work,
 		BotChat:        botChat,
 		Cwd:            cwd,
-		Model:          model,
+		Model:          modelName,
 		Effort:         strings.TrimSpace(record.Effort),
 		PermissionMode: core.NormalizePermissionMode(botChat.Mode),
 		Now:            time.Now(),

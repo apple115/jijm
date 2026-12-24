@@ -17,7 +17,6 @@ import (
 	"jijm/internal/doc"
 	"jijm/internal/fileutil"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 type SessionConfig struct {
@@ -116,7 +115,7 @@ type runtimeSession struct {
 	sshPending      bool
 	botWait         *runtimeBotWait
 	completedTurnID string
-	replyAttention  *remote.ChatReplyAttention
+	replyAttention  *model.ChatReplyAttention
 	lastActivity    time.Time
 }
 
@@ -158,7 +157,7 @@ type runtimePending struct {
 type runtimeTurn struct {
 	pending        runtimePending
 	exec           *core.ChatExecTurn
-	replyAttention *remote.ChatReplyAttention
+	replyAttention *model.ChatReplyAttention
 }
 
 type runtimeBotWait struct {
@@ -219,7 +218,7 @@ type ChatRuntime struct {
 	started            bool
 	stopped            bool
 	execIDs            map[string]bool
-	loopStore          map[string][]remote.ChatActivity
+	loopStore          map[string][]model.ChatActivity
 	resumeOverride     map[string]string
 	toolCtx            context.Context
 	toolCancel         context.CancelFunc
@@ -623,7 +622,7 @@ func (r *ChatRuntime) WorkChatState(chatID string) (BotToolChatState, bool) {
 	return state, true
 }
 
-func (r *ChatRuntime) Chat(chatID string) (remote.ChatSnapshot, error) {
+func (r *ChatRuntime) Chat(chatID string) (model.ChatSnapshot, error) {
 	snapshot, resolve, err := r.CaptureChat(chatID)
 	if resolve != nil {
 		resolve(snapshot.Items)
@@ -631,10 +630,10 @@ func (r *ChatRuntime) Chat(chatID string) (remote.ChatSnapshot, error) {
 	return snapshot, err
 }
 
-func (r *ChatRuntime) CaptureChat(chatID string) (remote.ChatSnapshot, func([]remote.ChatItem), error) {
+func (r *ChatRuntime) CaptureChat(chatID string) (model.ChatSnapshot, func([]model.ChatItem), error) {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ChatSnapshot{}, nil, remote.ErrUnknownChat
+		return model.ChatSnapshot{}, nil, model.ErrRemoteUnknownChat
 	}
 	r.loadItems(c)
 	items := c.items
@@ -686,34 +685,34 @@ func (r *ChatRuntime) ChatVersion(chatID string) uint64 {
 	return c.rev
 }
 
-func (r *ChatRuntime) ChatImage(chatID, itemID string, index int) (remote.ChatImageResult, error) {
+func (r *ChatRuntime) ChatImage(chatID, itemID string, index int) (model.ChatImageResult, error) {
 	if r == nil || r.cfg.Docs == nil {
-		return remote.ChatImageResult{}, remote.ErrNotReady
+		return model.ChatImageResult{}, model.ErrNotReady
 	}
 	if _, ok := r.cfg.Docs.ChatMeta(chatID); !ok {
-		return remote.ChatImageResult{}, remote.ErrUnknownChat
+		return model.ChatImageResult{}, model.ErrRemoteUnknownChat
 	}
 	items, err := r.cfg.Docs.LoadChatItems(chatID)
 	if err != nil {
-		return remote.ChatImageResult{}, remote.ErrNotReady
+		return model.ChatImageResult{}, model.ErrNotReady
 	}
 	meta, _ := r.cfg.Docs.ChatMeta(chatID)
 	request, err := CaptureImage(items, itemID, index, func(core.ChatItem) core.ChatFileOrigin {
 		return r.fileOrigin(meta)
 	})
 	if err != nil {
-		return remote.ChatImageResult{}, err
+		return model.ChatImageResult{}, err
 	}
 	return request.Load(r.cfg.Docs.Blob)
 }
 
-func (r *ChatRuntime) ChatFile(chatID, refPath string) (remote.ChatFileResult, error) {
+func (r *ChatRuntime) ChatFile(chatID, refPath string) (model.ChatFileResult, error) {
 	if r == nil || r.cfg.Docs == nil {
-		return remote.ChatFileResult{}, remote.ErrNotReady
+		return model.ChatFileResult{}, model.ErrNotReady
 	}
 	meta, ok := r.cfg.Docs.ChatMeta(chatID)
 	if !ok {
-		return remote.ChatFileResult{}, remote.ErrUnknownChat
+		return model.ChatFileResult{}, model.ErrRemoteUnknownChat
 	}
 	return LoadChatFile(r.fileOrigin(meta), refPath)
 }
@@ -721,7 +720,7 @@ func (r *ChatRuntime) ChatFile(chatID, refPath string) (remote.ChatFileResult, e
 func (r *ChatRuntime) SubscribeChat(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	c.dirty = true
 	r.loadItems(c)
@@ -751,10 +750,10 @@ func (r *ChatRuntime) discoverOnOpen(c *runtimeSession) {
 	_ = r.RefreshChatModels(c.meta.ID)
 }
 
-func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload, attachmentUploads []remote.ChatAttachmentUpload) error {
+func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []model.ChatImageUpload, attachmentUploads []model.ChatAttachmentUpload) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	text = strings.TrimSpace(text)
 	if text == "" && len(uploads) == 0 && len(attachmentUploads) == 0 {
@@ -764,12 +763,12 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 	var inline []core.ChatImage
 	for _, upload := range uploads {
 		if upload.BlobID != "" {
-			if !remote.ValidBlobID(upload.BlobID) {
-				return remote.ErrBlobInvalid
+			if !core.ValidBlobID(upload.BlobID) {
+				return model.ErrBlobInvalid
 			}
 			data, err := r.cfg.Docs.Blob(upload.BlobID)
 			if err != nil {
-				return remote.ErrNotReady
+				return model.ErrNotReady
 			}
 			images = append(images, core.ChatImage{
 				Name: upload.Name, MediaType: upload.MediaType, Data: data, BlobID: upload.BlobID,
@@ -781,15 +780,15 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 	}
 	attachments := make([]core.ChatAttachment, 0, len(attachmentUploads))
 	for _, upload := range attachmentUploads {
-		if !remote.ValidBlobID(upload.BlobID) {
-			return remote.ErrBlobInvalid
+		if !core.ValidBlobID(upload.BlobID) {
+			return model.ErrBlobInvalid
 		}
 		if !r.cfg.Docs.HasBlob(upload.BlobID) {
-			return remote.ErrNotReady
+			return model.ErrNotReady
 		}
 		size, err := r.cfg.Docs.BlobSize(upload.BlobID)
 		if err != nil {
-			return remote.ErrNotReady
+			return model.ErrNotReady
 		}
 		name := strings.TrimSpace(upload.Name)
 		if name == "" {
@@ -810,7 +809,7 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 			return err
 		}
 		if !exists {
-			return remote.ErrNotReady
+			return model.ErrNotReady
 		}
 		if len(inline) > 0 {
 			if err := r.cfg.Docs.PutChatBlobs(chatID, inline); err != nil {
@@ -823,7 +822,7 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 		r.loadItems(c)
 		r.adoptRow(c, itemID)
 		if c.sending {
-			return remote.ErrBusy
+			return model.ErrBusy
 		}
 		r.setPhoneExec(c, itemID, "queued", 0, "")
 		r.clearChatUnread(chatID)
@@ -834,11 +833,11 @@ func (r *ChatRuntime) Send(chatID, text, itemID string, uploads []remote.ChatIma
 		return nil
 	}
 	if c.sending && core.ChatRoleOf(c.meta) == core.ChatRoleBot {
-		return remote.ErrBusy
+		return model.ErrBusy
 	}
 	id := r.appendUser(c, text, images, attachments)
 	if id == "" {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	r.clearChatUnread(chatID)
 	r.enqueue(c, runtimePending{text: text, images: images, attachments: attachments, id: id, userInput: true})
@@ -849,7 +848,7 @@ func (r *ChatRuntime) NewChat(projectID string) (string, error) {
 	return r.newChat(projectID, "", "")
 }
 
-func (r *ChatRuntime) CreateChat(params remote.NewChatParams) (string, error) {
+func (r *ChatRuntime) CreateChat(params model.NewChatParams) (string, error) {
 	return r.createChat(params.ProjectID, params.ChatID, params.Title, "", params.Settings)
 }
 
@@ -869,9 +868,9 @@ func (r *ChatRuntime) newChat(projectID, title, mode string) (string, error) {
 	return r.createChat(projectID, "", title, mode, nil)
 }
 
-func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, settings *remote.NewChatSettings) (string, error) {
+func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, settings *model.NewChatSettings) (string, error) {
 	if r == nil || r.stopped || r.cfg.Docs == nil {
-		return "", remote.ErrNotReady
+		return "", model.ErrNotReady
 	}
 	projectID = strings.TrimSpace(projectID)
 	chatID = strings.ToLower(strings.TrimSpace(chatID))
@@ -937,15 +936,15 @@ func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, settings
 	return meta.ID, nil
 }
 
-func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
+func (r *ChatRuntime) ChatSettings(chatID string) (model.ChatSettings, error) {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ChatSettings{}, remote.ErrUnknownChat
+		return model.ChatSettings{}, model.ErrRemoteUnknownChat
 	}
 	engineID := runtimeEngine(c.meta)
 	mode := core.NormalizePermissionMode(c.meta.Mode)
 	efforts := r.runtimeEffortChoices(c)
-	settings := remote.ChatSettings{
+	settings := model.ChatSettings{
 		Engine:         string(engineID),
 		EngineName:     engineID.Name(),
 		Model:          c.meta.Model,
@@ -953,34 +952,34 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 		EffectiveModel: r.runtimeEffectiveModel(c),
 		DefaultModel:   r.runtimeCatalogDefaultValue(c),
 		ModelsLoaded:   c.modelsOK,
-		Models:         []remote.ChatSettingsChoice{{Name: "默认"}},
+		Models:         []model.ChatSettingsChoice{{Name: "默认"}},
 		Effort:         c.meta.Effort,
 		EffortName:     runtimeEffortName(c.meta.Effort),
-		Efforts:        make([]remote.ChatSettingsChoice, 0, len(efforts)),
+		Efforts:        make([]model.ChatSettingsChoice, 0, len(efforts)),
 		Mode:           mode,
 		ModeName:       runtimePermissionName(mode),
-		Modes:          make([]remote.ChatSettingsMode, 0, len(runtimePermissionChoices)),
+		Modes:          make([]model.ChatSettingsMode, 0, len(runtimePermissionChoices)),
 		ModelError:     c.modelsErr,
 		ModelPending:   c.starting || (c.orch == nil && c.sending) || c.modelPending,
 	}
 	if core.ChatRoleOf(c.meta) == core.ChatRoleUser {
-		settings.Engines = make([]remote.ChatSettingsChoice, 0, len(runtimeEngineChoices))
+		settings.Engines = make([]model.ChatSettingsChoice, 0, len(runtimeEngineChoices))
 		for _, choice := range runtimeEngineChoices {
-			settings.Engines = append(settings.Engines, remote.ChatSettingsChoice{Value: string(choice), Name: choice.Name()})
+			settings.Engines = append(settings.Engines, model.ChatSettingsChoice{Value: string(choice), Name: choice.Name()})
 		}
 	}
-	for _, model := range c.models {
-		name := model.DisplayName
+	for _, modelName := range c.models {
+		name := modelName.DisplayName
 		if name == "" {
-			name = model.Value
+			name = modelName.Value
 		}
-		settings.Models = append(settings.Models, remote.ChatSettingsChoice{Value: model.Value, Name: name})
+		settings.Models = append(settings.Models, model.ChatSettingsChoice{Value: modelName.Value, Name: name})
 	}
 	for _, choice := range efforts {
-		settings.Efforts = append(settings.Efforts, remote.ChatSettingsChoice{Value: choice, Name: runtimeEffortName(choice)})
+		settings.Efforts = append(settings.Efforts, model.ChatSettingsChoice{Value: choice, Name: runtimeEffortName(choice)})
 	}
 	for _, choice := range runtimePermissionChoices {
-		settings.Modes = append(settings.Modes, remote.ChatSettingsMode{
+		settings.Modes = append(settings.Modes, model.ChatSettingsMode{
 			Value: choice, Name: runtimePermissionName(choice), Description: runtimePermissionDescription(choice),
 		})
 	}
@@ -992,7 +991,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 func (r *ChatRuntime) RefreshChatModels(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	id := runtimeEngine(c.meta)
 	if c.modelProbe != nil && *c.modelProbe == id {
@@ -1052,7 +1051,7 @@ func (r *ChatRuntime) setModels(c *runtimeSession, models []model.EngineModel) {
 func (r *ChatRuntime) SetChatModel(chatID, value string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	value = strings.TrimSpace(value)
 	if r.runtimeCatalogEngine(c.meta) {
@@ -1072,10 +1071,10 @@ func (r *ChatRuntime) SetChatModel(chatID, value string) error {
 func (r *ChatRuntime) SetChatEffort(chatID, value string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	if !slices.Contains(r.runtimeEffortChoices(c), value) {
-		return remote.ErrUnsupported
+		return model.ErrUnsupported
 	}
 	c.meta.Effort = strings.TrimSpace(value)
 	r.saveChat(c)
@@ -1087,11 +1086,11 @@ func (r *ChatRuntime) runtimeEffortChoices(c *runtimeSession) []string {
 	if !r.runtimeCatalogEngine(c.meta) {
 		return core.EffortChoices
 	}
-	model := c.meta.Model
-	if model == "" {
-		model = c.modelName
+	modelName := c.meta.Model
+	if modelName == "" {
+		modelName = c.modelName
 	}
-	if choices := core.EngineEffortChoices(c.models, model); choices != nil {
+	if choices := core.EngineEffortChoices(c.models, modelName); choices != nil {
 		return choices
 	}
 	return []string{""}
@@ -1100,10 +1099,10 @@ func (r *ChatRuntime) runtimeEffortChoices(c *runtimeSession) []string {
 func (r *ChatRuntime) SetChatPermission(chatID, value string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	if !validRuntimePermission(value) {
-		return remote.ErrUnsupported
+		return model.ErrUnsupported
 	}
 	c.meta.Mode = value
 	r.saveChat(c)
@@ -1114,19 +1113,19 @@ func (r *ChatRuntime) SetChatPermission(chatID, value string) error {
 func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	id := model.EngineID(strings.ToLower(strings.TrimSpace(value)))
 	switch id {
 	case "", model.Claude, model.Agy, model.Codex, model.Pi:
 	default:
-		return remote.ErrUnsupported
+		return model.ErrUnsupported
 	}
 	if id == "" {
 		id = model.Claude
 	}
 	if core.ChatRoleOf(c.meta) != core.ChatRoleUser {
-		return remote.ErrUnsupported
+		return model.ErrUnsupported
 	}
 	current := runtimeEngine(c.meta)
 	if current == id {
@@ -1193,7 +1192,7 @@ func (r *ChatRuntime) seedEngineModels(c *runtimeSession) {
 func (r *ChatRuntime) ResolveApproval(chatID string, permissionID int, allow bool) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrStale
+		return model.ErrStale
 	}
 	for i := range c.items {
 		item := &c.items[i]
@@ -1201,10 +1200,10 @@ func (r *ChatRuntime) ResolveApproval(chatID string, permissionID int, allow boo
 			continue
 		}
 		if len(item.Questions) > 0 {
-			return remote.ErrUnsupported
+			return model.ErrUnsupported
 		}
 		if c.orch == nil {
-			return remote.ErrUnsupported
+			return model.ErrUnsupported
 		}
 		state := "denied"
 		if allow {
@@ -1226,13 +1225,13 @@ func (r *ChatRuntime) ResolveApproval(chatID string, permissionID int, allow boo
 		r.changed()
 		return nil
 	}
-	return remote.ErrStale
+	return model.ErrStale
 }
 
 func (r *ChatRuntime) AnswerQuestion(chatID string, permissionID int, answers map[string]string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrStale
+		return model.ErrStale
 	}
 	for i := range c.items {
 		item := &c.items[i]
@@ -1240,17 +1239,17 @@ func (r *ChatRuntime) AnswerQuestion(chatID string, permissionID int, answers ma
 			continue
 		}
 		if len(item.Questions) == 0 {
-			return remote.ErrUnsupported
+			return model.ErrUnsupported
 		}
 		if item.PermissionState != core.PermissionPending {
-			return remote.ErrStale
+			return model.ErrStale
 		}
 		valid, ok := core.NormalizeAnswers(item.Questions, answers)
 		if !ok {
-			return remote.ErrStale
+			return model.ErrStale
 		}
 		if c.orch == nil {
-			return remote.ErrUnsupported
+			return model.ErrUnsupported
 		}
 		item.PermissionState = "answered"
 		item.QuestionAnswers = valid
@@ -1271,16 +1270,16 @@ func (r *ChatRuntime) AnswerQuestion(chatID string, permissionID int, answers ma
 		r.changed()
 		return nil
 	}
-	return remote.ErrStale
+	return model.ErrStale
 }
 
 func (r *ChatRuntime) InterruptChat(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	if c.orch == nil || (!c.sending && !c.working) {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	orch := c.orch
 	go func() {
@@ -1294,23 +1293,23 @@ func (r *ChatRuntime) InterruptChat(chatID string) error {
 func (r *ChatRuntime) RestartChat(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	r.restart(c)
 	r.flush(c)
 	return nil
 }
 
-func remoteChatCommandsResult(cmds []model.EngineCommand, loaded bool, errText string, rev uint64) remote.ChatCommandsResult {
+func remoteChatCommandsResult(cmds []model.EngineCommand, loaded bool, errText string, rev uint64) model.ChatCommandsResult {
 	commands := withRuntimeBtwCommand(cmds)
-	result := remote.ChatCommandsResult{
-		Commands: make([]remote.ChatCommand, 0, len(commands)),
+	result := model.ChatCommandsResult{
+		Commands: make([]model.ChatCommand, 0, len(commands)),
 		Loaded:   loaded,
 		Error:    errText,
 		Revision: rev,
 	}
 	for _, command := range commands {
-		result.Commands = append(result.Commands, remote.ChatCommand{
+		result.Commands = append(result.Commands, model.ChatCommand{
 			Name: command.Name, Description: command.Description, ArgumentHint: command.ArgumentHint,
 			Aliases: append([]string(nil), command.Aliases...), Builtin: command.Builtin,
 		})
@@ -1398,10 +1397,10 @@ func (r *ChatRuntime) finishScopeCommandProbe(scope commandScopeKey, st *scopeCo
 	r.changed()
 }
 
-func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, error) {
+func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (model.ChatCommandsResult, error) {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ChatCommandsResult{}, remote.ErrUnknownChat
+		return model.ChatCommandsResult{}, model.ErrRemoteUnknownChat
 	}
 	if !c.cmdLoaded && !c.cmdBusy && c.cmdErr == "" {
 		if sc := r.scopeCommands[r.commandScope(c.meta.ProjectID, runtimeEngine(c.meta))]; sc != nil && sc.loaded && sc.err == "" {
@@ -1420,7 +1419,7 @@ func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsRe
 func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	if (c.cmdLoaded && c.modelsOK) || (c.cmdBusy && time.Since(c.cmdStart) < 6*time.Second) {
 		return nil
@@ -1466,9 +1465,9 @@ func (r *ChatRuntime) refreshSessionCommands(c *runtimeSession, refresher core.C
 	}()
 }
 
-func (r *ChatRuntime) ProjectCommandsSnapshot(projectID, engineName string) (remote.ChatCommandsResult, error) {
+func (r *ChatRuntime) ProjectCommandsSnapshot(projectID, engineName string) (model.ChatCommandsResult, error) {
 	if r == nil || r.stopped || r.cfg.Docs == nil {
-		return remote.ChatCommandsResult{}, remote.ErrNotReady
+		return model.ChatCommandsResult{}, model.ErrNotReady
 	}
 	scope := r.parseCommandScope(projectID, engineName)
 	st := r.scopeCommands[scope]
@@ -1489,7 +1488,7 @@ func (r *ChatRuntime) ProjectCommandsSnapshot(projectID, engineName string) (rem
 
 func (r *ChatRuntime) RefreshProjectCommands(projectID, engineName string) error {
 	if r == nil || r.stopped || r.cfg.Docs == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	scope := r.parseCommandScope(projectID, engineName)
 	st := r.ensureScopeCommands(scope)
@@ -1598,28 +1597,28 @@ func (r *ChatRuntime) probeProjectCommands(scope commandScopeKey, st *scopeComma
 	}
 }
 
-func (r *ChatRuntime) ChatBtwSnapshot(chatID string) (remote.ChatBtwState, error) {
+func (r *ChatRuntime) ChatBtwSnapshot(chatID string) (model.ChatBtwState, error) {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ChatBtwState{}, remote.ErrUnknownChat
+		return model.ChatBtwState{}, model.ErrRemoteUnknownChat
 	}
-	turns := make([]remote.ChatBtwTurn, 0, len(c.btw.turns))
+	turns := make([]model.ChatBtwTurn, 0, len(c.btw.turns))
 	for _, turn := range c.btw.turns {
-		turns = append(turns, remote.ChatBtwTurn{
+		turns = append(turns, model.ChatBtwTurn{
 			ID: turn.id, Question: turn.question, Answer: turn.answer,
 			Tools: append([]string(nil), turn.tools...), Working: turn.working, Error: turn.err,
 		})
 	}
-	return remote.ChatBtwState{
+	return model.ChatBtwState{
 		ChatID: chatID, Version: c.btw.version, Open: c.btw.open,
 		Working: c.btw.working, Error: c.btw.err, Turns: turns,
 	}, nil
 }
 
-func (r *ChatRuntime) ChatAgentStatusSnapshot(chatID string) (remote.ChatAgentStatus, error) {
+func (r *ChatRuntime) ChatAgentStatusSnapshot(chatID string) (model.ChatAgentStatus, error) {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ChatAgentStatus{}, remote.ErrUnknownChat
+		return model.ChatAgentStatus{}, model.ErrRemoteUnknownChat
 	}
 	now := time.Now()
 	c.agentStatus.pruneExpired(now)
@@ -1634,7 +1633,7 @@ func (r *ChatRuntime) ChatAgentStatusSnapshot(chatID string) (remote.ChatAgentSt
 func (r *ChatRuntime) SendChatBtw(chatID, text string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	r.sendBtw(c, text)
 	return nil
@@ -1643,7 +1642,7 @@ func (r *ChatRuntime) SendChatBtw(chatID, text string) error {
 func (r *ChatRuntime) InterruptChatBtw(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	if !c.btw.working {
 		return nil
@@ -1665,7 +1664,7 @@ func (r *ChatRuntime) InterruptChatBtw(chatID string) error {
 func (r *ChatRuntime) CloseChatBtw(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	r.closeBtw(c)
 	return nil
@@ -1921,19 +1920,19 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 
 func (r *ChatRuntime) options(c *runtimeSession, engineID model.EngineID) core.EngineOptions {
 	prompt, cwd := r.prompt(c.meta)
-	model := strings.TrimSpace(c.meta.Model)
+	modelName := strings.TrimSpace(c.meta.Model)
 	effort := strings.TrimSpace(c.meta.Effort)
 	if core.ChatRoleOf(c.meta) == core.ChatRoleBot {
 		snap := r.botSnapshot(c.meta, cwd)
-		if model == "" {
-			model = strings.TrimSpace(snap.Bot.Model)
+		if modelName == "" {
+			modelName = strings.TrimSpace(snap.Bot.Model)
 		}
 		if effort == "" {
 			effort = strings.TrimSpace(snap.Bot.Effort)
 		}
 	}
-	if model == "" && string(engineID) == "claude" {
-		model = strings.TrimSpace(r.cfg.Model)
+	if modelName == "" && string(engineID) == "claude" {
+		modelName = strings.TrimSpace(r.cfg.Model)
 	}
 	resume, handoff := "", ""
 	if string(engineID) == "claude" {
@@ -1967,7 +1966,7 @@ func (r *ChatRuntime) options(c *runtimeSession, engineID model.EngineID) core.E
 		Resume:             resume,
 		Handoff:            handoff,
 		SystemPrompt:       prompt,
-		Model:              model,
+		Model:              modelName,
 		Effort:             effort,
 		PermissionMode:     core.NormalizePermissionMode(c.meta.Mode),
 		ChatID:             c.meta.ID,
@@ -3527,9 +3526,9 @@ func (r *ChatRuntime) applyText(c *runtimeSession, ev model.TurnEvent) {
 	}
 	r.appendAssistant(c, id, ev.Text, ev.Subagent)
 	if c.turn != nil && !ev.Subagent {
-		var attention *remote.ChatReplyAttention
+		var attention *model.ChatReplyAttention
 		if intent, docID := core.ParseChatReplyAttention(ev.Text), c.docIDs[id]; intent.Kind != "" && docID != "" {
-			attention = &remote.ChatReplyAttention{ItemID: docID, Kind: intent.Kind, Summary: intent.Summary}
+			attention = &model.ChatReplyAttention{ItemID: docID, Kind: intent.Kind, Summary: intent.Summary}
 		}
 		c.turn.replyAttention = attention
 	}
@@ -3638,7 +3637,7 @@ func (r *ChatRuntime) sendBtw(c *runtimeSession, text string) {
 
 func (r *ChatRuntime) startBtw(c *runtimeSession) error {
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	options := r.options(c, runtimeEngine(c.meta))
 	options.ForkSession = options.Resume != ""
@@ -3916,7 +3915,7 @@ func (r *ChatRuntime) BotEventTurn(ctx context.Context, snap core.BotRunSnapshot
 		ctx = context.Background()
 	}
 	if r == nil || r.stopped {
-		return core.BotTurnResult{}, remote.ErrNotReady
+		return core.BotTurnResult{}, model.ErrNotReady
 	}
 	wait := &runtimeBotWait{done: make(chan runtimeBotResult, 1)}
 	init := make(chan error, 1)
@@ -3927,11 +3926,11 @@ func (r *ChatRuntime) BotEventTurn(ctx context.Context, snap core.BotRunSnapshot
 		}
 		c := r.chat(chatID)
 		if c == nil {
-			init <- remote.ErrUnknownChat
+			init <- model.ErrRemoteUnknownChat
 			return
 		}
 		if core.ChatRoleOf(c.meta) != core.ChatRoleBot {
-			init <- remote.ErrUnsupported
+			init <- model.ErrUnsupported
 			return
 		}
 		if c.botWait != nil {
@@ -4202,11 +4201,11 @@ func (r *ChatRuntime) answerBot(c *runtimeSession, gen int, session chatSession,
 
 func (r *ChatRuntime) SendBotWork(chatID, sourceBotID, text string, images []core.ChatImage) (bool, error) {
 	if r == nil || r.stopped || r.cfg.Docs == nil {
-		return false, remote.ErrNotReady
+		return false, model.ErrNotReady
 	}
 	c := r.chat(chatID)
 	if c == nil {
-		return false, remote.ErrUnknownChat
+		return false, model.ErrRemoteUnknownChat
 	}
 	text = strings.TrimSpace(text)
 	if text == "" && len(images) == 0 {
@@ -4217,7 +4216,7 @@ func (r *ChatRuntime) SendBotWork(chatID, sourceBotID, text string, images []cor
 	r.saveChat(c)
 	id := r.appendUser(c, text, images, nil)
 	if id == "" {
-		return false, remote.ErrNotReady
+		return false, model.ErrNotReady
 	}
 	hostID := strings.TrimSpace(c.meta.HostID)
 	if hostID != "" && hostID != strings.TrimSpace(r.cfg.Docs.DeviceID()) {

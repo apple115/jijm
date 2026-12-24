@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"fmt"
+	"jijm/internal/core"
 	"sync"
 	"time"
 
@@ -51,13 +52,13 @@ type quicTransport struct {
 // and fixtures), and guessing otherwise would break it.
 func NewDirectTransport() Transport { return &quicTransport{done: make(chan struct{})} }
 
-func (t *quicTransport) OpenClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
+func (t *quicTransport) OpenClient(ctx context.Context, cfg ClientConfig) (core.PairedClient, error) {
 	// A caller-installed Dialer names a transport this type cannot open a
 	// second stream on. withDefaults fills the field in, so the check has to
 	// happen before it.
 	customDialer := cfg.Dialer != nil
-	cfg = cfg.withDefaults()
-	if err := cfg.validate(); err != nil {
+	cfg = clientConfigWithDefaults(cfg)
+	if err := validateClientConfig(cfg); err != nil {
 		return nil, err
 	}
 	if ctx == nil {
@@ -150,8 +151,8 @@ func (t *quicTransport) OpenTunnel(ctx context.Context, cfg ClientConfig, host s
 	if dial == nil {
 		dial = dialQUIC
 	}
-	cfg = cfg.withDefaults()
-	if err := cfg.validate(); err != nil {
+	cfg = clientConfigWithDefaults(cfg)
+	if err := validateClientConfig(cfg); err != nil {
 		return nil, err
 	}
 	if ctx == nil {

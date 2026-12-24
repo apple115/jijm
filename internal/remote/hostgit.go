@@ -12,13 +12,7 @@ import (
 // several git commands.
 const hostGitReadTimeout = 45 * time.Second
 
-// HostBackend is implemented by a Backend that serves the host interface: the
-// desktop app, the jijm-host process and test fixtures register a core.HostPort.
-// When a backend implements it, the Git, Files and GitHub methods below run
-// through one table and there is no per-feature server logic.
-type HostBackend interface {
-	Host() core.HostPort
-}
+type HostBackend = core.HostBackend
 
 // hostMethod is one RPC served by the host's own implementation.
 type hostMethod func(c *conn, h core.HostPort, req request)

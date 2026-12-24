@@ -1,6 +1,9 @@
 package remote
 
-import "strings"
+import (
+	"jijm/internal/core"
+	"strings"
+)
 
 // shellRunID keys the host's personal shell in the attachment map. An empty
 // string names it everywhere else on the wire (a shell.attach carries no run
@@ -8,33 +11,7 @@ import "strings"
 // two meanings explicit at the call sites that also handle runs.
 const shellRunID = ""
 
-// TerminalSessionBackend is the attachment surface the server drives: one
-// family keyed by (connection, run). An empty runID is the host's personal
-// shell; a non-empty one is that run's terminal. Both families reach a client
-// as VT frames, and one connection may stream several of them at once.
-//
-// The host implements the two underlying interfaces (ShellBackend for the
-// personal shell, RunTerminalBackend for a run) because what they do is
-// genuinely different: the personal shell mirrors the screen this desktop
-// already draws and never opens a second attach, while a run's terminal opens
-// an hc attach per client and reports how it ended. TerminalSessions adapts
-// those two to this one; the server never needs to know which is which.
-type TerminalSessionBackend interface {
-	// Attach starts (or starts over) one client's attachment and reports the
-	// size the screen is drawn at.
-	Attach(connID, runID string, cols, rows int) (ShellAttachResult, error)
-	// Frame returns what brings that client's screen to what the host shows
-	// now, and false when nothing changed. A frame with Closed set ends it.
-	Frame(connID, runID string) (ShellFrame, bool)
-	// Raw writes input bytes to the screen's pty.
-	Raw(connID, runID string, data []byte) error
-	// Resize asks the host's screen to take a size.
-	Resize(connID, runID string, cols, rows int) error
-	// Detach frees one attachment once its connection is gone.
-	Detach(connID, runID string)
-	// Serves reports whether this host streams that family at all.
-	Serves(runID string) bool
-}
+type TerminalSessionBackend = core.TerminalSessionBackend
 
 // TerminalSessions adapts a backend's attachment interfaces to the session
 // interface the server drives. It reports false when the backend serves neither

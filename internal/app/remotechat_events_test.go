@@ -182,7 +182,7 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 
 	// A new connection opens, and the host has not pushed a projection yet.
 	f.ui.do(t, func() {
-		link.postOpen(link.client.Load(), oldGen+1)
+		link.postOpen(link.storedClient(), oldGen+1)
 	})
 	waitFor(t, "the new connection generation", 10*time.Second, func() bool {
 		var gen int

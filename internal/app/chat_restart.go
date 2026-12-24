@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/host"
 	"jijm/internal/remote"
 )
@@ -21,7 +22,7 @@ const (
 type remoteChatRestartTarget struct {
 	state  remoteChatRestartState
 	link   *remoteChatLink
-	client *remote.Client
+	client core.PairedClient
 	caps   host.Caps
 }
 
@@ -33,7 +34,7 @@ func (a *App) remoteChatRestartTarget(chat *chatState) remoteChatRestartTarget {
 	if link.State() == remoteChatConnecting {
 		return remoteChatRestartTarget{state: remoteChatRestartChecking}
 	}
-	client := link.client.Load()
+	client := link.storedClient()
 	if link.State() != remoteChatOnline || client == nil {
 		return remoteChatRestartTarget{state: remoteChatRestartOffline}
 	}
@@ -97,7 +98,7 @@ func (a *App) restartRemoteChatOrchestrator(chat *chatState) {
 			}
 			reason := err.Error()
 			if remoteChatMethodUnavailable(err) {
-				if target.link.client.Load() == target.client {
+				if target.link.storedClient() == target.client {
 					target.link.restartUnsupported = true
 				}
 				reason = remoteChatRestartUnsupported.hint(name)

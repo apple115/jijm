@@ -2,14 +2,13 @@ package remote
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	mathrand "math/rand"
 	"net/http"
 	"net/url"
@@ -47,14 +46,7 @@ const (
 // up. It never takes down the host socket or another device's stream.
 var errRelayQueueFull = errors.New("remote: relay stream send queue full")
 
-// RelayConfig names one user-deployed Cloudflare Relay. URL is the worker
-// base (https://<name>.workers.dev); Room is the 32-hex room id; HostKey is
-// the bearer that proves the host to the Durable Object.
-type RelayConfig struct {
-	URL     string
-	Room    string
-	HostKey string
-}
+type RelayConfig = core.RelayConfig
 
 // Relay is the host-side WSS client. It dials the worker, keeps the host
 // registration alive, and turns DO control frames into virtual streams that
@@ -223,23 +215,9 @@ func relayDialURL(cfg RelayConfig) (string, error) {
 	return u.String(), nil
 }
 
-// GenerateRelayRoom returns a fresh 16-byte room id as 32 lowercase hex.
-func GenerateRelayRoom() (string, error) {
-	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(buf[:]), nil
-}
+var GenerateRelayRoom = model.GenerateRelayRoom
 
-// GenerateRelayHostKey returns a fresh 32-byte host key as raw base64url.
-func GenerateRelayHostKey() (string, error) {
-	var buf [32]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf[:]), nil
-}
+var GenerateRelayHostKey = model.GenerateRelayHostKey
 
 // roomPrefix is the only part of the room that may reach a log line.
 func (r *Relay) roomPrefix() string {

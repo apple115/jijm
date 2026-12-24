@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
@@ -22,7 +23,7 @@ type countingTransport struct {
 	mu     sync.Mutex
 }
 
-func (t *countingTransport) OpenClient(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+func (t *countingTransport) OpenClient(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 	t.opens.Add(1)
 	t.mu.Lock()
 	t.cfgs = append(t.cfgs, cfg)
@@ -42,10 +43,10 @@ func (t *countingTransport) configs() []remote.ClientConfig {
 }
 
 type testDialTransport struct {
-	open func(context.Context, remote.ClientConfig) (*remote.Client, error)
+	open func(context.Context, core.ClientConfig) (core.PairedClient, error)
 }
 
-func (t testDialTransport) OpenClient(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+func (t testDialTransport) OpenClient(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 	return t.open(ctx, cfg)
 }
 
@@ -72,7 +73,7 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 		Transport: func(_ context.Context, _ remoteHostRecord) (remote.Transport, error) {
-			transport := &countingTransport{inner: testDialTransport{open: remote.Dial}}
+			transport := &countingTransport{inner: testDialTransport{open: transportFactoryAdapter{}.Dial}}
 			mu.Lock()
 			transports = append(transports, transport)
 			mu.Unlock()
@@ -223,7 +224,7 @@ func TestRemoteHostWorkerRetiresTransport(t *testing.T) {
 
 	var built []*countingTransport
 	var mu sync.Mutex
-	dial := func(_ context.Context, _ remote.ClientConfig) (*remote.Client, error) {
+	dial := func(_ context.Context, _ core.ClientConfig) (core.PairedClient, error) {
 		return nil, errors.New("test: host unreachable")
 	}
 	mgr := newRemoteHostTestManager(t, svc, nil, remoteHostManagerConfig{
@@ -530,7 +531,7 @@ func TestRemoteChatLinkSharesWorkerTransportDuringFirstDial(t *testing.T) {
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(gate) }) }
 	t.Cleanup(release)
-	gatedDial := func(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+	gatedDial := func(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 		select {
 		case <-gate:
 		case <-ctx.Done():
@@ -636,10 +637,12 @@ func TestIsProductionDial(t *testing.T) {
 	if !isProductionDial(nil) {
 		t.Fatal("a nil dial must read as the built-in one")
 	}
-	if !isProductionDial(remote.Dial) {
-		t.Fatal("remote.Dial must read as the built-in one")
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	mgr := newRemoteHostTestManager(t, svc, nil, remoteHostManagerConfig{})
+	if !isProductionDial(mgr.Config().Dial) {
+		t.Fatal("the default dial must read as the built-in one")
 	}
-	wrapped := func(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+	wrapped := func(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 		return remote.Dial(ctx, cfg)
 	}
 	if isProductionDial(wrapped) {

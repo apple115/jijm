@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"jijm/internal/core/bottools"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
 // UpdateChatPresentation applies one client's change to the fields a list row
@@ -16,20 +16,20 @@ import (
 // and the rule that decides whether it may move is the one the desktop and the
 // bot tools use, so a phone refuses for the same reasons. It runs on the host
 // loop, like every other ChatRuntime mutation.
-func (r *ChatRuntime) UpdateChatPresentation(chatID string, want remote.ChatPresentation) error {
+func (r *ChatRuntime) UpdateChatPresentation(chatID string, want model.ChatPresentation) error {
 	if r == nil || r.cfg.Docs == nil || r.stopped {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	c := r.chat(chatID)
 	if c == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	meta := c.meta
 	changed := false
 	if want.Title != nil {
 		title, ok := chatTitle(*want.Title)
 		if !ok {
-			return fmt.Errorf("%w: the title is empty", remote.ErrChatTitleInvalid)
+			return fmt.Errorf("%w: the title is empty", model.ErrChatTitleInvalid)
 		}
 		if title != meta.Title {
 			meta.Title = title
@@ -43,7 +43,7 @@ func (r *ChatRuntime) UpdateChatPresentation(chatID string, want remote.ChatPres
 	if want.Archived != nil {
 		move, err := bottools.PlanArchive(meta, *want.Archived)
 		if err != nil {
-			return fmt.Errorf("%w: %s", remote.ErrChatRefused, policyReason(err))
+			return fmt.Errorf("%w: %s", model.ErrChatRefused, policyReason(err))
 		}
 		if move {
 			if *want.Archived {

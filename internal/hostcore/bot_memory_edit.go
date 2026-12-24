@@ -7,18 +7,18 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/memory"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
-func (r *BotRuntime) EditBotMemory(edit remote.BotMemoryEdit, deleting bool) (remote.BotMemorySaved, error) {
-	var result remote.BotMemorySaved
+func (r *BotRuntime) EditBotMemory(edit model.BotMemoryEdit, deleting bool) (model.BotMemorySaved, error) {
+	var result model.BotMemorySaved
 	if r == nil || r.cfg.Docs == nil || r.cfg.Memory == nil {
-		return result, remote.ErrNotReady
+		return result, model.ErrNotReady
 	}
 	home, ok := r.localProject(edit.HomeID)
 	botID := core.NormalizeChatRef(edit.BotID)
 	if !ok || !home.BotHome {
-		return result, remote.ErrUnknownProject
+		return result, model.ErrUnknownProject
 	}
 	if _, ok := core.FindBot(home, botID); !ok {
 		return result, core.ErrProjectBotMissing
@@ -33,7 +33,7 @@ func (r *BotRuntime) EditBotMemory(edit remote.BotMemoryEdit, deleting bool) (re
 		if err != nil {
 			return result, err
 		}
-		if !entry.Active() || entry.Scope == memory.ScopeGlobal || len(entry.Body) > remote.BotBodyMaxBytes {
+		if !entry.Active() || entry.Scope == memory.ScopeGlobal || len(entry.Body) > model.BotBodyMaxBytes {
 			return result, errors.New("这条记忆只读")
 		}
 		if entry.Scope != memory.ScopeProjectShared && core.NormalizeBotScope(entry.ProjectID, entry.BotID) != core.NormalizeBotScope(entry.ProjectID, botID) {
@@ -54,13 +54,13 @@ func (r *BotRuntime) EditBotMemory(edit remote.BotMemoryEdit, deleting bool) (re
 			entry.BotID = ""
 		}
 		if entry.ProjectID == home.ID {
-			return result, remote.ErrUnknownProject
+			return result, model.ErrUnknownProject
 		}
 	}
 	if entry.ProjectID != home.ID {
 		target, ok := r.localProject(entry.ProjectID)
 		if !ok || target.BotHome || entry.Scope == memory.ScopeBot || target.OwnerHomeID != home.ID || core.NormalizeChatRef(target.OwnerBotID) != botID {
-			return result, remote.ErrUnknownProject
+			return result, model.ErrUnknownProject
 		}
 	}
 	if deleting {
@@ -72,7 +72,7 @@ func (r *BotRuntime) EditBotMemory(edit remote.BotMemoryEdit, deleting bool) (re
 		return result, err
 	}
 	entry.Body = strings.TrimSpace(edit.Body)
-	if len(entry.Body) > remote.BotBodyMaxBytes {
+	if len(entry.Body) > model.BotBodyMaxBytes {
 		return result, errors.New("记忆内容过长")
 	}
 	entry.Updated = time.Now().UTC()

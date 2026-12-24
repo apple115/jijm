@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 const oneShotLoopGraceMs = 30_000
@@ -31,9 +30,9 @@ type AgentStatusTracker struct {
 	pending map[string]pendingAgentTool
 	// Grouped by kind on purpose: a todo list's order is the plan's order,
 	// so todos must not be sorted with the rest.
-	loops []remote.ChatActivity
-	todos []remote.ChatActivity
-	tasks []remote.ChatActivity
+	loops []model.ChatActivity
+	todos []model.ChatActivity
+	tasks []model.ChatActivity
 	// taskByTool maps the tool call that started a background task to the
 	// activity, so the engine's later notification reaches it.
 	taskByTool map[string]string
@@ -47,7 +46,7 @@ func (s *AgentStatusTracker) HasActiveKeepAlive(now time.Time) bool { return s.h
 func (s *AgentStatusTracker) OnEvent(engineID string, ev model.TurnEvent, now time.Time) bool {
 	return s.onEvent(engineID, ev, now)
 }
-func (s *AgentStatusTracker) Snapshot(chatID string, now time.Time) remote.ChatAgentStatus {
+func (s *AgentStatusTracker) Snapshot(chatID string, now time.Time) model.ChatAgentStatus {
 	return s.snapshot(chatID, now)
 }
 
@@ -65,22 +64,22 @@ func (s *runtimeAgentStatus) bumpVersion() {
 
 // SeedLoops installs loop activities recovered from the host's own store,
 // before the resumed engine has had a chance to call a tool again.
-func (s *AgentStatusTracker) SeedLoops(loops []remote.ChatActivity) {
+func (s *AgentStatusTracker) SeedLoops(loops []model.ChatActivity) {
 	if len(loops) == 0 {
 		return
 	}
-	s.loops = append([]remote.ChatActivity(nil), loops...)
+	s.loops = append([]model.ChatActivity(nil), loops...)
 	s.bumpVersion()
 }
 
 // Loops returns the active loops after dropping expired one-shot wakeups.
 // The persisted store compares against this to keep only what still exists.
-func (s *AgentStatusTracker) Loops(now time.Time) []remote.ChatActivity {
+func (s *AgentStatusTracker) Loops(now time.Time) []model.ChatActivity {
 	s.pruneExpired(now)
 	if len(s.loops) == 0 {
 		return nil
 	}
-	return append([]remote.ChatActivity(nil), s.loops...)
+	return append([]model.ChatActivity(nil), s.loops...)
 }
 
 // ClearLoops drops every scheduled loop without touching tasks or the plan.
@@ -111,8 +110,8 @@ func (s *runtimeAgentStatus) clear() bool {
 func (s *runtimeAgentStatus) onNewUserTurn() bool {
 	changed := false
 	if len(s.tasks) > 0 {
-		if kept := filterActivities(s.tasks, func(a remote.ChatActivity) bool {
-			return a.Status == remote.ChatActivityRunning
+		if kept := filterActivities(s.tasks, func(a model.ChatActivity) bool {
+			return a.Status == model.ChatActivityRunning
 		}); len(kept) != len(s.tasks) {
 			changed = true
 			if len(kept) == 0 {
@@ -132,8 +131,8 @@ func (s *runtimeAgentStatus) onNewUserTurn() bool {
 	return changed
 }
 
-func filterExpiredLoops(loops []remote.ChatActivity, now time.Time) []remote.ChatActivity {
-	return filterActivities(loops, func(a remote.ChatActivity) bool {
+func filterExpiredLoops(loops []model.ChatActivity, now time.Time) []model.ChatActivity {
+	return filterActivities(loops, func(a model.ChatActivity) bool {
 		return a.ExpiresAtMs == 0 || now.UnixMilli() <= a.ExpiresAtMs+oneShotLoopGraceMs
 	})
 }
@@ -162,27 +161,27 @@ func (s *runtimeAgentStatus) hasActiveKeepAlive(now time.Time) bool {
 		return true
 	}
 	for _, task := range s.tasks {
-		if task.Status == remote.ChatActivityRunning {
+		if task.Status == model.ChatActivityRunning {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *runtimeAgentStatus) snapshot(chatID string, now time.Time) remote.ChatAgentStatus {
+func (s *runtimeAgentStatus) snapshot(chatID string, now time.Time) model.ChatAgentStatus {
 	s.pruneExpired(now)
-	activities := make([]remote.ChatActivity, 0, len(s.loops)+len(s.todos)+len(s.tasks))
+	activities := make([]model.ChatActivity, 0, len(s.loops)+len(s.todos)+len(s.tasks))
 	// Running work answers "what is happening now", so it reads first; loops
 	// and the plan follow; finished work sinks.
-	activities = append(activities, filterActivities(s.tasks, func(a remote.ChatActivity) bool {
-		return a.Status == remote.ChatActivityRunning
+	activities = append(activities, filterActivities(s.tasks, func(a model.ChatActivity) bool {
+		return a.Status == model.ChatActivityRunning
 	})...)
 	activities = append(activities, s.loops...)
 	activities = append(activities, s.todos...)
-	activities = append(activities, filterActivities(s.tasks, func(a remote.ChatActivity) bool {
-		return a.Status != remote.ChatActivityRunning
+	activities = append(activities, filterActivities(s.tasks, func(a model.ChatActivity) bool {
+		return a.Status != model.ChatActivityRunning
 	})...)
-	return remote.ChatAgentStatus{
+	return model.ChatAgentStatus{
 		ChatID:     chatID,
 		Version:    s.version,
 		Activities: activities,
@@ -337,7 +336,7 @@ func (s *runtimeAgentStatus) onToolEnd(engineID string, ev model.TurnEvent, now 
 	case "TaskStop":
 		if !failed {
 			if id := extractJSONField(pend.data, "task_id", "taskId", "id"); id != "" {
-				changed = s.setTaskStatus(id, remote.ChatActivityCancelled)
+				changed = s.setTaskStatus(id, model.ChatActivityCancelled)
 			}
 		}
 	case "invoke_subagent":
@@ -351,7 +350,7 @@ func (s *runtimeAgentStatus) onToolEnd(engineID string, ev model.TurnEvent, now 
 			action := strings.ToLower(extractJSONField(pend.data, "action"))
 			name := extractJSONField(pend.data, "name")
 			if action == "kill" && name != "" {
-				changed = s.setTaskStatus(name, remote.ChatActivityCancelled)
+				changed = s.setTaskStatus(name, model.ChatActivityCancelled)
 			}
 		}
 	case "Bash", "Monitor":
@@ -384,17 +383,17 @@ func (s *runtimeAgentStatus) startBackgroundTask(toolID string, pend pendingAgen
 		}
 		detail += " · " + started.expiresIn
 	}
-	task := remote.ChatActivity{
+	task := model.ChatActivity{
 		ID:          started.id,
-		Kind:        remote.ChatActivityTask,
+		Kind:        model.ChatActivityTask,
 		Tool:        pend.name,
-		Status:      remote.ChatActivityRunning,
-		Source:      remote.ChatActivitySourceEngine,
+		Status:      model.ChatActivityRunning,
+		Source:      model.ChatActivitySourceEngine,
 		Engine:      pend.engine,
 		Title:       title,
 		Detail:      detail,
 		CreatedAtMs: now.UnixMilli(),
-		Stop:        &remote.ChatStop{Tool: "TaskStop", ID: started.id},
+		Stop:        &model.ChatStop{Tool: "TaskStop", ID: started.id},
 	}
 	s.linkTask(toolID, task.ID)
 	return s.upsertTask(task)
@@ -410,12 +409,12 @@ func (s *runtimeAgentStatus) onTaskUpdate(ev model.TurnEvent) bool {
 	if id == "" {
 		return false
 	}
-	status := remote.ChatActivityDone
+	status := model.ChatActivityDone
 	switch ev.Status {
 	case model.Failed:
-		status = remote.ChatActivityFailed
+		status = model.ChatActivityFailed
 	case model.Canceled:
-		status = remote.ChatActivityCancelled
+		status = model.ChatActivityCancelled
 	}
 	changed := s.setTaskStatus(id, status)
 	if s.taskByTool != nil && ev.ToolID != "" {
@@ -445,7 +444,7 @@ func (s *runtimeAgentStatus) relinkTask(fromID, toID string) {
 	if fromID == "" || toID == "" || fromID == toID {
 		return
 	}
-	idx := slices.IndexFunc(s.tasks, func(a remote.ChatActivity) bool { return a.ID == fromID })
+	idx := slices.IndexFunc(s.tasks, func(a model.ChatActivity) bool { return a.ID == fromID })
 	if idx < 0 {
 		return
 	}
@@ -460,7 +459,7 @@ func (s *runtimeAgentStatus) relinkTask(fromID, toID string) {
 	}
 }
 
-func (s *runtimeAgentStatus) upsertTask(task remote.ChatActivity) bool {
+func (s *runtimeAgentStatus) upsertTask(task model.ChatActivity) bool {
 	for i := range s.tasks {
 		if s.tasks[i].ID != task.ID {
 			continue
@@ -502,7 +501,7 @@ func (s *runtimeAgentStatus) setTaskStatus(id string, status string) bool {
 	return false
 }
 
-func (s *runtimeAgentStatus) upsertLoop(loop remote.ChatActivity) bool {
+func (s *runtimeAgentStatus) upsertLoop(loop model.ChatActivity) bool {
 	for i := range s.loops {
 		if s.loops[i].ID == loop.ID {
 			if sameLoopActivity(s.loops[i], loop) {
@@ -516,11 +515,11 @@ func (s *runtimeAgentStatus) upsertLoop(loop remote.ChatActivity) bool {
 	return true
 }
 
-func (s *runtimeAgentStatus) replaceWakeupLoop(loop remote.ChatActivity) bool {
-	kept := filterActivities(s.loops, func(a remote.ChatActivity) bool { return a.Tool != "ScheduleWakeup" })
+func (s *runtimeAgentStatus) replaceWakeupLoop(loop model.ChatActivity) bool {
+	kept := filterActivities(s.loops, func(a model.ChatActivity) bool { return a.Tool != "ScheduleWakeup" })
 	before := slices.Clone(s.loops)
 	if len(kept) == 0 {
-		s.loops = []remote.ChatActivity{loop}
+		s.loops = []model.ChatActivity{loop}
 	} else {
 		s.loops = append(kept, loop)
 	}
@@ -528,7 +527,7 @@ func (s *runtimeAgentStatus) replaceWakeupLoop(loop remote.ChatActivity) bool {
 }
 
 func (s *runtimeAgentStatus) clearWakeupLoops() bool {
-	kept := filterActivities(s.loops, func(a remote.ChatActivity) bool { return a.Tool != "ScheduleWakeup" })
+	kept := filterActivities(s.loops, func(a model.ChatActivity) bool { return a.Tool != "ScheduleWakeup" })
 	if len(kept) == len(s.loops) {
 		return false
 	}
@@ -547,8 +546,8 @@ func wakeupStop(input json.RawMessage) bool {
 	return json.Unmarshal(input, &in) == nil && in.Stop
 }
 
-func (s *runtimeAgentStatus) reconcileCronLoops(jobs []remote.ChatActivity) bool {
-	next := filterActivities(s.loops, func(a remote.ChatActivity) bool { return a.Tool == "ScheduleWakeup" })
+func (s *runtimeAgentStatus) reconcileCronLoops(jobs []model.ChatActivity) bool {
+	next := filterActivities(s.loops, func(a model.ChatActivity) bool { return a.Tool == "ScheduleWakeup" })
 	next = append(next, jobs...)
 	if sameLoopActivities(s.loops, next) {
 		return false
@@ -561,7 +560,7 @@ func (s *runtimeAgentStatus) reconcileCronLoops(jobs []remote.ChatActivity) bool
 	return true
 }
 
-func (s *runtimeAgentStatus) upsertTodo(todo remote.ChatActivity) bool {
+func (s *runtimeAgentStatus) upsertTodo(todo model.ChatActivity) bool {
 	for i := range s.todos {
 		if s.todos[i].ID == todo.ID {
 			if s.todos[i] == todo {
@@ -575,8 +574,8 @@ func (s *runtimeAgentStatus) upsertTodo(todo remote.ChatActivity) bool {
 	return true
 }
 
-func (s *runtimeAgentStatus) removeActivity(list *[]remote.ChatActivity, id string) bool {
-	i := slices.IndexFunc(*list, func(a remote.ChatActivity) bool { return a.ID == id })
+func (s *runtimeAgentStatus) removeActivity(list *[]model.ChatActivity, id string) bool {
+	i := slices.IndexFunc(*list, func(a model.ChatActivity) bool { return a.ID == id })
 	if i < 0 {
 		return false
 	}
@@ -588,19 +587,19 @@ func (s *runtimeAgentStatus) removeActivity(list *[]remote.ChatActivity, id stri
 }
 
 func (s *runtimeAgentStatus) finishClaudeSubagent(toolID string, input, structured, output json.RawMessage, failed bool) bool {
-	idx := slices.IndexFunc(s.tasks, func(a remote.ChatActivity) bool { return a.ID == toolID })
+	idx := slices.IndexFunc(s.tasks, func(a model.ChatActivity) bool { return a.ID == toolID })
 	if idx < 0 {
 		return false
 	}
 	if failed {
-		return s.setTaskStatus(toolID, remote.ChatActivityFailed)
+		return s.setTaskStatus(toolID, model.ChatActivityFailed)
 	}
 	var in struct {
 		RunInBackground bool `json:"run_in_background"`
 	}
 	_ = json.Unmarshal(input, &in)
 	if !in.RunInBackground {
-		return s.setTaskStatus(toolID, remote.ChatActivityDone)
+		return s.setTaskStatus(toolID, model.ChatActivityDone)
 	}
 	if newID := extractIDFromOutput(structured, output, "agentId", "agent_id", "taskId", "task_id", "id"); newID != "" {
 		s.relinkTask(toolID, newID)
@@ -610,12 +609,12 @@ func (s *runtimeAgentStatus) finishClaudeSubagent(toolID string, input, structur
 }
 
 func (s *runtimeAgentStatus) finishAgySubagent(toolID string, structured, output json.RawMessage, failed bool) bool {
-	idx := slices.IndexFunc(s.tasks, func(a remote.ChatActivity) bool { return a.ID == toolID })
+	idx := slices.IndexFunc(s.tasks, func(a model.ChatActivity) bool { return a.ID == toolID })
 	if idx < 0 {
 		return false
 	}
 	if failed {
-		return s.setTaskStatus(toolID, remote.ChatActivityFailed)
+		return s.setTaskStatus(toolID, model.ChatActivityFailed)
 	}
 	if newID := extractIDFromOutput(structured, output, "conversationId", "conversation_id", "id"); newID != "" {
 		s.relinkTask(toolID, newID)
@@ -636,14 +635,14 @@ func (s *runtimeAgentStatus) applyAgyManageSubagents(input json.RawMessage) bool
 	switch strings.ToLower(strings.TrimSpace(in.Action)) {
 	case "kill_all":
 		for i := range s.tasks {
-			if s.tasks[i].Status == remote.ChatActivityRunning {
-				s.tasks[i].Status = remote.ChatActivityCancelled
+			if s.tasks[i].Status == model.ChatActivityRunning {
+				s.tasks[i].Status = model.ChatActivityCancelled
 				changed = true
 			}
 		}
 	case "kill":
 		for _, id := range in.ConversationIds {
-			if s.setTaskStatus(id, remote.ChatActivityCancelled) {
+			if s.setTaskStatus(id, model.ChatActivityCancelled) {
 				changed = true
 			}
 		}
@@ -700,7 +699,7 @@ func parseBackgroundStart(tool string, structured, output json.RawMessage) (back
 	return backgroundStart{}, false
 }
 
-func parseClaudeCronCreate(engineID, toolID string, input, structured, output json.RawMessage, now time.Time) (remote.ChatActivity, bool) {
+func parseClaudeCronCreate(engineID, toolID string, input, structured, output json.RawMessage, now time.Time) (model.ChatActivity, bool) {
 	var in struct {
 		Cron      string `json:"cron"`
 		Prompt    string `json:"prompt"`
@@ -708,7 +707,7 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 		Durable   bool   `json:"durable"`
 	}
 	if json.Unmarshal(input, &in) != nil {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	var meta struct {
 		MaxAgeMs int64 `json:"maxAgeMs"`
@@ -720,7 +719,7 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 	prompt := strings.TrimSpace(in.Prompt)
 	cronExpr := strings.TrimSpace(in.Cron)
 	if prompt == "" && cronExpr == "" {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	recurring := true
 	if in.Recurring != nil {
@@ -748,12 +747,12 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 			expiresAt = now.Add(time.Duration(days) * 24 * time.Hour).UnixMilli()
 		}
 	}
-	return remote.ChatActivity{
+	return model.ChatActivity{
 		ID:          id,
-		Kind:        remote.ChatActivityLoop,
+		Kind:        model.ChatActivityLoop,
 		Tool:        "CronCreate",
-		Status:      remote.ChatActivityPending,
-		Source:      remote.ChatActivitySourceEngine,
+		Status:      model.ChatActivityPending,
+		Source:      model.ChatActivitySourceEngine,
 		Engine:      engineID,
 		Title:       truncateAgentSummary(prompt, 160),
 		Detail:      cronExpr,
@@ -762,11 +761,11 @@ func parseClaudeCronCreate(engineID, toolID string, input, structured, output js
 		Durable:     durable,
 		CreatedAtMs: now.UnixMilli(),
 		ExpiresAtMs: expiresAt,
-		Stop:        &remote.ChatStop{Tool: "CronDelete", ID: id},
+		Stop:        &model.ChatStop{Tool: "CronDelete", ID: id},
 	}, true
 }
 
-func parseClaudeCronList(engineID string, structured, output json.RawMessage, now time.Time) ([]remote.ChatActivity, bool) {
+func parseClaudeCronList(engineID string, structured, output json.RawMessage, now time.Time) ([]model.ChatActivity, bool) {
 	for _, raw := range []json.RawMessage{structured, output} {
 		if len(raw) == 0 {
 			continue
@@ -782,7 +781,7 @@ func parseClaudeCronList(engineID string, structured, output json.RawMessage, no
 			} `json:"jobs"`
 		}
 		if json.Unmarshal(raw, &payload) == nil && payload.Jobs != nil {
-			out := make([]remote.ChatActivity, 0, len(payload.Jobs))
+			out := make([]model.ChatActivity, 0, len(payload.Jobs))
 			for _, job := range payload.Jobs {
 				recurring := true
 				if job.Recurring != nil {
@@ -792,12 +791,12 @@ func parseClaudeCronList(engineID string, structured, output json.RawMessage, no
 				if sched == "" {
 					sched = formatCronSchedule(job.Cron, recurring)
 				}
-				out = append(out, remote.ChatActivity{
+				out = append(out, model.ChatActivity{
 					ID:          job.ID,
-					Kind:        remote.ChatActivityLoop,
+					Kind:        model.ChatActivityLoop,
 					Tool:        "CronCreate",
-					Status:      remote.ChatActivityPending,
-					Source:      remote.ChatActivitySourceEngine,
+					Status:      model.ChatActivityPending,
+					Source:      model.ChatActivitySourceEngine,
 					Engine:      engineID,
 					Title:       truncateAgentSummary(job.Prompt, 160),
 					Detail:      strings.TrimSpace(job.Cron),
@@ -805,7 +804,7 @@ func parseClaudeCronList(engineID string, structured, output json.RawMessage, no
 					Recurring:   recurring,
 					Durable:     job.Durable,
 					CreatedAtMs: now.UnixMilli(),
-					Stop:        &remote.ChatStop{Tool: "CronDelete", ID: job.ID},
+					Stop:        &model.ChatStop{Tool: "CronDelete", ID: job.ID},
 				})
 			}
 			return out, true
@@ -814,14 +813,14 @@ func parseClaudeCronList(engineID string, structured, output json.RawMessage, no
 	return nil, false
 }
 
-func parseClaudeWakeup(engineID, toolID string, input, structured json.RawMessage, now time.Time) (remote.ChatActivity, bool) {
+func parseClaudeWakeup(engineID, toolID string, input, structured json.RawMessage, now time.Time) (model.ChatActivity, bool) {
 	var in struct {
 		DelaySeconds int    `json:"delaySeconds"`
 		Reason       string `json:"reason"`
 		Prompt       string `json:"prompt"`
 	}
 	if json.Unmarshal(input, &in) != nil || in.DelaySeconds <= 0 {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	prompt := strings.TrimSpace(in.Prompt)
 	if prompt == "" {
@@ -840,50 +839,50 @@ func parseClaudeWakeup(engineID, toolID string, input, structured json.RawMessag
 	if len(structured) > 0 && json.Unmarshal(structured, &meta) == nil && meta.ScheduledFor > 0 {
 		fireAt = time.UnixMilli(meta.ScheduledFor)
 	}
-	return remote.ChatActivity{
+	return model.ChatActivity{
 		ID:          toolID,
-		Kind:        remote.ChatActivityLoop,
+		Kind:        model.ChatActivityLoop,
 		Tool:        "ScheduleWakeup",
-		Status:      remote.ChatActivityPending,
-		Source:      remote.ChatActivitySourceEngine,
+		Status:      model.ChatActivityPending,
+		Source:      model.ChatActivitySourceEngine,
 		Engine:      engineID,
 		Title:       truncateAgentSummary(prompt, 160),
 		Detail:      fmt.Sprintf("%ds", in.DelaySeconds),
 		Schedule:    formatDurationSchedule(in.DelaySeconds),
 		CreatedAtMs: now.UnixMilli(),
 		ExpiresAtMs: fireAt.UnixMilli(),
-		Stop:        &remote.ChatStop{Tool: "ScheduleWakeup", ID: toolID},
+		Stop:        &model.ChatStop{Tool: "ScheduleWakeup", ID: toolID},
 	}, true
 }
 
-func parseAgySchedule(engineID, toolID string, input, structured, output json.RawMessage, now time.Time) (remote.ChatActivity, bool) {
+func parseAgySchedule(engineID, toolID string, input, structured, output json.RawMessage, now time.Time) (model.ChatActivity, bool) {
 	var in struct {
 		CronExpression  string `json:"CronExpression"`
 		DurationSeconds int    `json:"DurationSeconds"`
 		Prompt          string `json:"Prompt"`
 	}
 	if json.Unmarshal(input, &in) != nil {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	cronExpr := strings.TrimSpace(in.CronExpression)
 	prompt := strings.TrimSpace(in.Prompt)
 	if cronExpr == "" && in.DurationSeconds <= 0 {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	id := extractIDFromOutput(structured, output, "TaskId", "taskId", "task_id", "id")
 	if id == "" {
 		id = toolID
 	}
-	loop := remote.ChatActivity{
+	loop := model.ChatActivity{
 		ID:          id,
-		Kind:        remote.ChatActivityLoop,
+		Kind:        model.ChatActivityLoop,
 		Tool:        "schedule",
-		Status:      remote.ChatActivityPending,
-		Source:      remote.ChatActivitySourceEngine,
+		Status:      model.ChatActivityPending,
+		Source:      model.ChatActivitySourceEngine,
 		Engine:      engineID,
 		Title:       truncateAgentSummary(prompt, 160),
 		CreatedAtMs: now.UnixMilli(),
-		Stop:        &remote.ChatStop{Tool: "manage_task", ID: id},
+		Stop:        &model.ChatStop{Tool: "manage_task", ID: id},
 	}
 	if cronExpr != "" {
 		loop.Recurring = true
@@ -897,7 +896,7 @@ func parseAgySchedule(engineID, toolID string, input, structured, output json.Ra
 	return loop, true
 }
 
-func parseTodoWriteInput(input json.RawMessage) ([]remote.ChatActivity, bool) {
+func parseTodoWriteInput(input json.RawMessage) ([]model.ChatActivity, bool) {
 	var in struct {
 		Todos []struct {
 			ID         string `json:"id"`
@@ -909,7 +908,7 @@ func parseTodoWriteInput(input json.RawMessage) ([]remote.ChatActivity, bool) {
 	if json.Unmarshal(input, &in) != nil || in.Todos == nil {
 		return nil, false
 	}
-	out := make([]remote.ChatActivity, 0, len(in.Todos))
+	out := make([]model.ChatActivity, 0, len(in.Todos))
 	for i, item := range in.Todos {
 		content := strings.TrimSpace(item.Content)
 		if content == "" {
@@ -924,7 +923,7 @@ func parseTodoWriteInput(input json.RawMessage) ([]remote.ChatActivity, bool) {
 	return out, true
 }
 
-func parseUpdatePlanInput(input json.RawMessage) ([]remote.ChatActivity, bool) {
+func parseUpdatePlanInput(input json.RawMessage) ([]model.ChatActivity, bool) {
 	var in struct {
 		Plan []struct {
 			Step   string `json:"step"`
@@ -934,7 +933,7 @@ func parseUpdatePlanInput(input json.RawMessage) ([]remote.ChatActivity, bool) {
 	if json.Unmarshal(input, &in) != nil || in.Plan == nil {
 		return nil, false
 	}
-	out := make([]remote.ChatActivity, 0, len(in.Plan))
+	out := make([]model.ChatActivity, 0, len(in.Plan))
 	for i, item := range in.Plan {
 		step := strings.TrimSpace(item.Step)
 		if step == "" {
@@ -945,26 +944,26 @@ func parseUpdatePlanInput(input json.RawMessage) ([]remote.ChatActivity, bool) {
 	return out, true
 }
 
-func todoActivity(id, content, activeForm, status string) remote.ChatActivity {
+func todoActivity(id, content, activeForm, status string) model.ChatActivity {
 	detail := strings.TrimSpace(activeForm)
-	return remote.ChatActivity{
+	return model.ChatActivity{
 		ID:     id,
-		Kind:   remote.ChatActivityTodo,
+		Kind:   model.ChatActivityTodo,
 		Tool:   "todo",
 		Status: normalizeTodoStatus(status),
-		Source: remote.ChatActivitySourceEngine,
+		Source: model.ChatActivitySourceEngine,
 		Title:  truncateAgentSummary(content, 200),
 		Detail: truncateAgentSummary(detail, 200),
 	}
 }
 
-func parseClaudeTaskCreate(toolID string, input, structured, output json.RawMessage) (remote.ChatActivity, bool) {
+func parseClaudeTaskCreate(toolID string, input, structured, output json.RawMessage) (model.ChatActivity, bool) {
 	var in struct {
 		Subject    string `json:"subject"`
 		ActiveForm string `json:"activeForm"`
 	}
 	if json.Unmarshal(input, &in) != nil || strings.TrimSpace(in.Subject) == "" {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	id := extractIDFromOutput(structured, output, "taskId", "task_id", "id")
 	if id == "" {
@@ -991,7 +990,7 @@ func (s *runtimeAgentStatus) applyClaudeTaskUpdate(input json.RawMessage) bool {
 	if id == "" {
 		return false
 	}
-	idx := slices.IndexFunc(s.todos, func(t remote.ChatActivity) bool { return t.ID == id })
+	idx := slices.IndexFunc(s.todos, func(t model.ChatActivity) bool { return t.ID == id })
 	if strings.EqualFold(strings.TrimSpace(in.Status), "deleted") {
 		if idx < 0 {
 			return false
@@ -1021,7 +1020,7 @@ func (s *runtimeAgentStatus) applyClaudeTaskUpdate(input json.RawMessage) bool {
 	return true
 }
 
-func parseClaudeTaskList(structured, output json.RawMessage) ([]remote.ChatActivity, bool) {
+func parseClaudeTaskList(structured, output json.RawMessage) ([]model.ChatActivity, bool) {
 	for _, raw := range []json.RawMessage{structured, output} {
 		if len(raw) == 0 {
 			continue
@@ -1035,7 +1034,7 @@ func parseClaudeTaskList(structured, output json.RawMessage) ([]remote.ChatActiv
 			} `json:"tasks"`
 		}
 		if json.Unmarshal(raw, &payload) == nil && payload.Tasks != nil {
-			out := make([]remote.ChatActivity, 0, len(payload.Tasks))
+			out := make([]model.ChatActivity, 0, len(payload.Tasks))
 			for _, t := range payload.Tasks {
 				if strings.EqualFold(t.Status, "deleted") || strings.TrimSpace(t.Subject) == "" {
 					continue
@@ -1048,9 +1047,9 @@ func parseClaudeTaskList(structured, output json.RawMessage) ([]remote.ChatActiv
 	return nil, false
 }
 
-func parseClaudeSubagentStart(engineID, tool, toolID string, input json.RawMessage, now time.Time) (remote.ChatActivity, bool) {
+func parseClaudeSubagentStart(engineID, tool, toolID string, input json.RawMessage, now time.Time) (model.ChatActivity, bool) {
 	if toolID == "" {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	var in struct {
 		Description     string `json:"description"`
@@ -1070,23 +1069,23 @@ func parseClaudeSubagentStart(engineID, tool, toolID string, input json.RawMessa
 	if prompt == "" {
 		prompt = strings.TrimSpace(in.Prompt)
 	}
-	return remote.ChatActivity{
+	return model.ChatActivity{
 		ID:          toolID,
-		Kind:        remote.ChatActivityTask,
+		Kind:        model.ChatActivityTask,
 		Tool:        tool,
-		Status:      remote.ChatActivityRunning,
-		Source:      remote.ChatActivitySourceEngine,
+		Status:      model.ChatActivityRunning,
+		Source:      model.ChatActivitySourceEngine,
 		Engine:      engineID,
 		Title:       truncateAgentSummary(role, 80),
 		Detail:      truncateAgentSummary(prompt, 200),
 		CreatedAtMs: now.UnixMilli(),
-		Stop:        &remote.ChatStop{Tool: "TaskStop", ID: toolID},
+		Stop:        &model.ChatStop{Tool: "TaskStop", ID: toolID},
 	}, true
 }
 
-func parseAgySubagentStart(engineID, tool, toolID string, input json.RawMessage, now time.Time) (remote.ChatActivity, bool) {
+func parseAgySubagentStart(engineID, tool, toolID string, input json.RawMessage, now time.Time) (model.ChatActivity, bool) {
 	if toolID == "" {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	var in struct {
 		Role     string `json:"Role"`
@@ -1101,44 +1100,44 @@ func parseAgySubagentStart(engineID, tool, toolID string, input json.RawMessage,
 	if role == "" {
 		role = "Subagent"
 	}
-	return remote.ChatActivity{
+	return model.ChatActivity{
 		ID:          toolID,
-		Kind:        remote.ChatActivityTask,
+		Kind:        model.ChatActivityTask,
 		Tool:        tool,
-		Status:      remote.ChatActivityRunning,
-		Source:      remote.ChatActivitySourceEngine,
+		Status:      model.ChatActivityRunning,
+		Source:      model.ChatActivitySourceEngine,
 		Engine:      engineID,
 		Title:       truncateAgentSummary(role, 80),
 		Detail:      truncateAgentSummary(strings.TrimSpace(in.Prompt), 200),
 		CreatedAtMs: now.UnixMilli(),
-		Stop:        &remote.ChatStop{Tool: "manage_subagents", ID: toolID},
+		Stop:        &model.ChatStop{Tool: "manage_subagents", ID: toolID},
 	}, true
 }
 
-func parseAgySwarmAdd(engineID, toolID string, input json.RawMessage, now time.Time) (remote.ChatActivity, bool) {
+func parseAgySwarmAdd(engineID, toolID string, input json.RawMessage, now time.Time) (model.ChatActivity, bool) {
 	var in struct {
 		Action string `json:"action"`
 		Name   string `json:"name"`
 		Brief  string `json:"brief"`
 	}
 	if json.Unmarshal(input, &in) != nil || !strings.EqualFold(strings.TrimSpace(in.Action), "add") {
-		return remote.ChatActivity{}, false
+		return model.ChatActivity{}, false
 	}
 	id := strings.TrimSpace(in.Name)
 	if id == "" {
 		id = toolID
 	}
-	return remote.ChatActivity{
+	return model.ChatActivity{
 		ID:          id,
-		Kind:        remote.ChatActivityTask,
+		Kind:        model.ChatActivityTask,
 		Tool:        "swarm",
-		Status:      remote.ChatActivityRunning,
-		Source:      remote.ChatActivitySourceEngine,
+		Status:      model.ChatActivityRunning,
+		Source:      model.ChatActivitySourceEngine,
 		Engine:      engineID,
 		Title:       id,
 		Detail:      truncateAgentSummary(strings.TrimSpace(in.Brief), 200),
 		CreatedAtMs: now.UnixMilli(),
-		Stop:        &remote.ChatStop{Tool: "swarm", ID: id},
+		Stop:        &model.ChatStop{Tool: "swarm", ID: id},
 	}, true
 }
 
@@ -1147,31 +1146,31 @@ func parseAgySwarmAdd(engineID, toolID string, input json.RawMessage, now time.T
 func normalizeTodoStatus(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "completed", "done":
-		return remote.ChatActivityDone
+		return model.ChatActivityDone
 	case "in_progress", "inprogress", "running":
-		return remote.ChatActivityRunning
+		return model.ChatActivityRunning
 	default:
-		return remote.ChatActivityPending
+		return model.ChatActivityPending
 	}
 }
 
-func allTodosDone(todos []remote.ChatActivity) bool {
+func allTodosDone(todos []model.ChatActivity) bool {
 	if len(todos) == 0 {
 		return false
 	}
 	for _, t := range todos {
-		if t.Status != remote.ChatActivityDone {
+		if t.Status != model.ChatActivityDone {
 			return false
 		}
 	}
 	return true
 }
 
-func filterActivities(in []remote.ChatActivity, keep func(remote.ChatActivity) bool) []remote.ChatActivity {
+func filterActivities(in []model.ChatActivity, keep func(model.ChatActivity) bool) []model.ChatActivity {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]remote.ChatActivity, 0, len(in))
+	out := make([]model.ChatActivity, 0, len(in))
 	for _, a := range in {
 		if keep(a) {
 			out = append(out, a)

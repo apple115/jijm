@@ -158,7 +158,7 @@ func TestCollectedPublishDoesNotReopenClosedChat(t *testing.T) {
 	readChatEvent(t, client)
 
 	backend.setChat("chat-1", ChatSnapshot{Version: 5, Items: []ChatItem{{ID: "next", Text: "update"}}})
-	batch := srv.CollectPublish()
+	batch, _ := srv.CollectPublish().(*PublishBatch)
 	if batch == nil || len(batch.targets) != 1 {
 		t.Fatal("publish did not collect the open chat")
 	}

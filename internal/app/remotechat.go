@@ -75,7 +75,8 @@ type remoteChatLink struct {
 	// client is the current connection, for Call from any goroutine. It is
 	// the only field the background loop and action goroutines touch; every
 	// other field below is UI-thread only.
-	client atomic.Pointer[remote.Client]
+	clientMu sync.Mutex
+	client   core.PairedClient
 
 	// UI-thread state.
 	chatID string // the chat this link wants to watch; "" when none
@@ -145,6 +146,28 @@ type remoteChatLink struct {
 	frameMu      sync.Mutex
 	frameSubs    map[int]func(name string, data []byte)
 	nextFrameSub int
+}
+
+func (l *remoteChatLink) storedClient() core.PairedClient {
+	l.clientMu.Lock()
+	defer l.clientMu.Unlock()
+	return l.client
+}
+
+func (l *remoteChatLink) swapClientIf(old, new core.PairedClient) bool {
+	l.clientMu.Lock()
+	defer l.clientMu.Unlock()
+	if l.client != old {
+		return false
+	}
+	l.client = new
+	return true
+}
+
+func (l *remoteChatLink) storeClient(c core.PairedClient) {
+	l.clientMu.Lock()
+	l.client = c
+	l.clientMu.Unlock()
 }
 
 // newRemoteChatLink starts one host link with no watch. It must run on the UI
@@ -359,7 +382,7 @@ func (l *remoteChatLink) close() {
 	l.closed = true
 	l.state = remoteChatOffline
 	l.hostChats = nil
-	l.client.Store(nil)
+	l.storeClient(nil)
 	l.subs = nil
 	l.frameMu.Lock()
 	l.frameSubs = nil
@@ -492,7 +515,7 @@ func (l *remoteChatLink) Call(ctx context.Context, method string, params, result
 	if l == nil {
 		return errRemoteChatOffline
 	}
-	client := l.client.Load()
+	client := l.storedClient()
 	if client == nil {
 		return errRemoteChatOffline
 	}
@@ -516,7 +539,7 @@ func (l *remoteChatLink) PutBlob(ctx context.Context, id string, data []byte) er
 	if l == nil {
 		return errRemoteChatOffline
 	}
-	client := l.client.Load()
+	client := l.storedClient()
 	if client == nil {
 		return errRemoteChatOffline
 	}
@@ -542,7 +565,7 @@ func remoteChatClientConfig(record remoteHostRecord, dialTimeout time.Duration) 
 // host then cost one relay slot (and, direct, one QUIC connection), while each
 // keeps its own handshake, request budget (120s here, 10s for sync) and event
 // channel. Only a host with no worker at all gets a connection of its own.
-func (l *remoteChatLink) openClient(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+func (l *remoteChatLink) openClient(ctx context.Context, cfg remote.ClientConfig) (core.PairedClient, error) {
 	if l.mgr == nil {
 		return remote.Dial(ctx, cfg)
 	}
@@ -626,7 +649,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			continue
 		}
 		cause := l.serve(ctx, client, gen, &opened)
-		l.client.CompareAndSwap(client, nil)
+		l.swapClientIf(client, nil)
 		if ctx.Err() != nil {
 			// The link is closing: tell the host this chat is no longer
 			// watched before dropping the connection.
@@ -652,7 +675,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 // a late event from a replaced connection cannot touch the projection. The
 // returned string is the transport cause for a failed connection, empty for
 // an intentional close or a link that is shutting down.
-func (l *remoteChatLink) serve(ctx context.Context, client *remote.Client, gen int, opened *string) string {
+func (l *remoteChatLink) serve(ctx context.Context, client core.PairedClient, gen int, opened *string) string {
 	events := client.Events()
 	for {
 		select {
@@ -700,7 +723,7 @@ func isRemoteUnknownChatError(err error) bool {
 	return errors.As(err, &protocolErr) && protocolErr.Code == "unknown_chat"
 }
 
-func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, gen int, opened *string) error {
+func (l *remoteChatLink) syncWatch(ctx context.Context, client core.PairedClient, gen int, opened *string) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -758,7 +781,7 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, g
 // awaitHello waits for the host's hello event, which carries the process
 // epoch chat.open echoes. The wait is bounded: a missing hello means the
 // connection is already broken, and the caller still opens without resume.
-func (l *remoteChatLink) awaitHello(ctx context.Context, client *remote.Client) {
+func (l *remoteChatLink) awaitHello(ctx context.Context, client core.PairedClient) {
 	if client == nil {
 		return
 	}
@@ -889,7 +912,7 @@ func (l *remoteChatLink) acknowledgeChat(chatID string, version uint64) {
 	if l == nil || l.closed || chatID == "" || l.state != remoteChatOnline || l.ackUnsupported.Load() {
 		return
 	}
-	client := l.client.Load()
+	client := l.storedClient()
 	if client == nil {
 		return
 	}
@@ -914,7 +937,7 @@ func (l *remoteChatLink) acknowledgeChat(chatID string, version uint64) {
 // closeWatch tells the host this connection no longer watches a chat. It is
 // best-effort: the connection is going away, and the host drops the watch
 // with it.
-func (l *remoteChatLink) closeWatch(client *remote.Client, opened *string) {
+func (l *remoteChatLink) closeWatch(client core.PairedClient, opened *string) {
 	if client == nil || opened == nil || *opened == "" {
 		return
 	}
@@ -929,7 +952,7 @@ func (l *remoteChatLink) closeWatch(client *remote.Client, opened *string) {
 // from its own document, not from what this desktop last saw. The old
 // snapshot is dropped too: until the new connection pushes a projection, the
 // runs it names may have died with the host.
-func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
+func (l *remoteChatLink) postOpen(client core.PairedClient, gen int) {
 	l.app.submit(func() {
 		if l.closed || gen < l.gen {
 			return
@@ -945,7 +968,7 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		l.version = 0
 		l.hasVersion = false
 		l.snapshot = remote.ChatSnapshot{}
-		l.client.Store(client)
+		l.storeClient(client)
 		if l.record.Local && l.app.settingsOpen {
 			l.app.refreshLocalMobile()
 		}

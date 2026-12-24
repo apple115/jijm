@@ -12,7 +12,6 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 // The engine's loop projection is in-memory, but a Claude Code cron job keeps
@@ -22,8 +21,8 @@ import (
 const runtimeLoopStoreVersion = 1
 
 type runtimeLoopStore struct {
-	Version int                              `json:"version"`
-	Chats   map[string][]remote.ChatActivity `json:"chats,omitempty"`
+	Version int                             `json:"version"`
+	Chats   map[string][]model.ChatActivity `json:"chats,omitempty"`
 }
 
 var runtimeLoopStoreMu sync.Mutex
@@ -39,8 +38,8 @@ func (r *ChatRuntime) loopStorePath() string {
 	return filepath.Join(filepath.Dir(settings), "chat-loops.json")
 }
 
-func loadRuntimeLoops(path string) map[string][]remote.ChatActivity {
-	out := make(map[string][]remote.ChatActivity)
+func loadRuntimeLoops(path string) map[string][]model.ChatActivity {
+	out := make(map[string][]model.ChatActivity)
 	if path == "" {
 		return out
 	}
@@ -64,11 +63,11 @@ func loadRuntimeLoops(path string) map[string][]remote.ChatActivity {
 	return out
 }
 
-func saveRuntimeLoops(path string, chats map[string][]remote.ChatActivity) error {
+func saveRuntimeLoops(path string, chats map[string][]model.ChatActivity) error {
 	if path == "" {
 		return nil
 	}
-	store := runtimeLoopStore{Version: runtimeLoopStoreVersion, Chats: map[string][]remote.ChatActivity{}}
+	store := runtimeLoopStore{Version: runtimeLoopStoreVersion, Chats: map[string][]model.ChatActivity{}}
 	for id, loops := range chats {
 		if id != "" && len(loops) > 0 {
 			store.Chats[id] = loops
@@ -83,15 +82,15 @@ func saveRuntimeLoops(path string, chats map[string][]remote.ChatActivity) error
 	return fileutil.WriteFileAtomic(path, raw, fileutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700, NoSync: true})
 }
 
-func durableLoopActivities(loops []remote.ChatActivity) []remote.ChatActivity {
-	return filterActivities(loops, func(a remote.ChatActivity) bool { return a.Durable })
+func durableLoopActivities(loops []model.ChatActivity) []model.ChatActivity {
+	return filterActivities(loops, func(a model.ChatActivity) bool { return a.Durable })
 }
 
-func cloneLoopActivities(loops []remote.ChatActivity) []remote.ChatActivity {
+func cloneLoopActivities(loops []model.ChatActivity) []model.ChatActivity {
 	if len(loops) == 0 {
 		return nil
 	}
-	out := append([]remote.ChatActivity(nil), loops...)
+	out := append([]model.ChatActivity(nil), loops...)
 	for i := range out {
 		if out[i].Stop != nil {
 			stop := *out[i].Stop
@@ -101,7 +100,7 @@ func cloneLoopActivities(loops []remote.ChatActivity) []remote.ChatActivity {
 	return out
 }
 
-func sameLoopActivity(x, y remote.ChatActivity) bool {
+func sameLoopActivity(x, y model.ChatActivity) bool {
 	if (x.Stop == nil) != (y.Stop == nil) {
 		return false
 	}
@@ -112,7 +111,7 @@ func sameLoopActivity(x, y remote.ChatActivity) bool {
 	return x == y
 }
 
-func sameLoopActivities(x, y []remote.ChatActivity) bool {
+func sameLoopActivities(x, y []model.ChatActivity) bool {
 	return slices.EqualFunc(x, y, sameLoopActivity)
 }
 

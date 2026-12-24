@@ -13,7 +13,6 @@ import (
 	"jijm/internal/doc"
 	"jijm/internal/localsync"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 // remoteSyncSession is one hello/plan/pull/push exchange with one host. It is
@@ -28,7 +27,7 @@ import (
 // them), so the engine's own outgoing acks are not sent back; the push path
 // already carries the client's vector.
 type SyncSession struct {
-	client      *remote.Client
+	client      core.PairedClient
 	engine      *localsync.Engine
 	store       core.SyncStore
 	reassembler localsync.Reassembler
@@ -39,7 +38,7 @@ type SyncSession struct {
 	epoch string
 }
 
-func NewSyncSession(client *remote.Client, engine *localsync.Engine, store core.SyncStore) *SyncSession {
+func NewSyncSession(client core.PairedClient, engine *localsync.Engine, store core.SyncStore) *SyncSession {
 	return &SyncSession{client: client, engine: engine, store: store}
 }
 
@@ -445,7 +444,7 @@ func (s *SyncSession) Call(ctx context.Context, messages []localsync.Message) ([
 func (s *SyncSession) callPage(ctx context.Context, messages []localsync.Message) ([]localsync.Message, bool, error) {
 	params := map[string]any{"accept_zstd": true}
 	if len(messages) > 0 {
-		if compressed, ok, err := remote.EncodeSyncMessagesZstd(messages); err == nil && ok {
+		if compressed, ok, err := model.EncodeSyncMessagesZstd(messages); err == nil && ok {
 			params["messages_zstd"] = compressed
 		} else {
 			params["messages"] = messages
@@ -457,13 +456,13 @@ func (s *SyncSession) callPage(ctx context.Context, messages []localsync.Message
 }
 
 func (s *SyncSession) callPageParams(ctx context.Context, params map[string]any) ([]localsync.Message, bool, error) {
-	var result remote.SyncResult
+	var result model.SyncResult
 	if err := s.client.Call(ctx, "sync", params, &result); err != nil {
 		return nil, false, err
 	}
 	s.setEpoch(result.SyncEpoch)
 	if len(result.MessagesZstd) > 0 {
-		decoded, err := remote.DecodeSyncMessagesZstd(result.MessagesZstd)
+		decoded, err := model.DecodeSyncMessagesZstd(result.MessagesZstd)
 		if err != nil {
 			return nil, false, err
 		}
@@ -923,7 +922,7 @@ func syncDocGone(err error) bool {
 
 // sessionDead reports whether the client's frame loop stopped, so a document
 // error means "connection gone" rather than "this document is bad".
-func sessionDead(client *remote.Client) bool {
+func sessionDead(client core.PairedClient) bool {
 	if client == nil {
 		return true
 	}

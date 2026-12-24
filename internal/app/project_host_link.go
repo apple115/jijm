@@ -3,8 +3,9 @@ package app
 import (
 	"context"
 	"strings"
-	"sync/atomic"
+	"sync"
 
+	"jijm/internal/core"
 	"jijm/internal/remote"
 
 	"jijm/internal/i18n"
@@ -36,16 +37,37 @@ type projectHostCaller interface {
 // Dialing runs off the UI thread; the client is stored for background calls
 // and closed when the modal, editor or target no longer needs it.
 type projectHostLink struct {
-	hostID string
-	state  projectHostLinkState
-	err    string
-	gen    int
-	cancel context.CancelFunc
-	client atomic.Pointer[remote.Client]
+	hostID   string
+	state    projectHostLinkState
+	err      string
+	gen      int
+	cancel   context.CancelFunc
+	clientMu sync.Mutex
+	client   core.PairedClient
 
 	// rpc is a test seam. Production leaves it nil and uses the dialed
 	// client.
 	rpc projectHostCaller
+}
+
+func (l *projectHostLink) storedClient() core.PairedClient {
+	l.clientMu.Lock()
+	defer l.clientMu.Unlock()
+	return l.client
+}
+
+func (l *projectHostLink) swapClient(c core.PairedClient) core.PairedClient {
+	l.clientMu.Lock()
+	defer l.clientMu.Unlock()
+	old := l.client
+	l.client = c
+	return old
+}
+
+func (l *projectHostLink) storeClient(c core.PairedClient) {
+	l.clientMu.Lock()
+	l.client = c
+	l.clientMu.Unlock()
 }
 
 // ensureProjectHostLink connects to hostID unless the link is already that
@@ -126,7 +148,7 @@ func (a *App) startProjectHostLink(hostID string) {
 				cur.state, cur.err = projectHostLinkOffline, dialErr.Error()
 				return
 			}
-			cur.client.Store(client)
+			cur.storeClient(client)
 			cur.state, cur.err = projectHostLinkOnline, ""
 			a.projectHostBecameOnline(hostID)
 		})
@@ -138,7 +160,7 @@ func (a *App) startProjectHostLink(hostID string) {
 func (a *App) closeProjectHostLink() {
 	l := &a.projectHost
 	cancel := l.cancel
-	client := l.client.Swap(nil)
+	client := l.swapClient(nil)
 	*l = projectHostLink{}
 	if cancel != nil {
 		cancel()
@@ -182,7 +204,7 @@ func (a *App) projectHostCallerFor(hostID string) projectHostCaller {
 	if l.state != projectHostLinkOnline {
 		return nil
 	}
-	if client := l.client.Load(); client != nil {
+	if client := l.storedClient(); client != nil {
 		return client
 	}
 	return nil

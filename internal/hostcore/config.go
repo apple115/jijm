@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"jijm/internal/fileutil"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
 type RelayConfig struct {
@@ -17,19 +17,19 @@ type RelayConfig struct {
 }
 
 type Config struct {
-	Enabled bool            `json:"enabled"`
-	Port    int             `json:"port"`
-	CertPEM string          `json:"cert_pem"`
-	KeyPEM  string          `json:"key_pem"`
-	Devices []remote.Device `json:"devices"`
-	Relay   RelayConfig     `json:"relay"`
+	Enabled bool           `json:"enabled"`
+	Port    int            `json:"port"`
+	CertPEM string         `json:"cert_pem"`
+	KeyPEM  string         `json:"key_pem"`
+	Devices []model.Device `json:"devices"`
+	Relay   RelayConfig    `json:"relay"`
 }
 
 func (cfg *Config) ensureCertificate() error {
 	if cfg.CertPEM != "" && cfg.KeyPEM != "" {
 		return nil
 	}
-	certPEM, keyPEM, err := remote.GenerateCertificate()
+	certPEM, keyPEM, err := model.GenerateCertificate()
 	if err != nil {
 		return err
 	}
@@ -44,7 +44,7 @@ func (cfg RelayConfig) endpoint() (string, string) {
 	return "", ""
 }
 
-var ErrPortRange = fmt.Errorf("端口必须在 %d–%d 之间", remote.MinPort, remote.MaxPort)
+var ErrPortRange = fmt.Errorf("端口必须在 %d–%d 之间", model.MinPort, model.MaxPort)
 
 type DeviceState struct {
 	Name     string
@@ -61,21 +61,21 @@ type State struct {
 }
 
 func Default() Config {
-	return Config{Port: remote.DefaultPort, Devices: []remote.Device{}}
+	return Config{Port: model.DefaultPort, Devices: []model.Device{}}
 }
 
 func Normalize(cfg Config) Config {
 	if cfg.Port == 0 {
-		cfg.Port = remote.DefaultPort
+		cfg.Port = model.DefaultPort
 	}
 	if cfg.Devices == nil {
-		cfg.Devices = []remote.Device{}
+		cfg.Devices = []model.Device{}
 	}
 	return cfg
 }
 
 func Decode(raw []byte) (Config, error) {
-	cfg := Config{Port: remote.DefaultPort}
+	cfg := Config{Port: model.DefaultPort}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Default(), err
 	}
@@ -99,13 +99,13 @@ func Save(path string, cfg Config) error {
 }
 
 func ValidatePort(port int) error {
-	if port < remote.MinPort || port > remote.MaxPort {
+	if port < model.MinPort || port > model.MaxPort {
 		return ErrPortRange
 	}
 	return nil
 }
 
-func StateFor(cfg Config, listening bool, addr, lastError string, devices []remote.Device) State {
+func StateFor(cfg Config, listening bool, addr, lastError string, devices []model.Device) State {
 	cfg = Normalize(cfg)
 	state := State{
 		Enabled:   cfg.Enabled,

@@ -24,7 +24,6 @@ import (
 	"jijm/internal/fileutil"
 	"jijm/internal/localsync"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 // hostsVersion is the hosts.json schema version. A file with another
@@ -44,7 +43,7 @@ type hostsFile struct {
 // HostID is the host's stable document id; DeviceID is the identity the host
 // assigned this client at pairing time, and it is required to dial: the host
 // authenticates the PSK against that device record. PSK is raw base64url,
-// matching the pairing link and remote.Device. RelayURL and Room name the
+// matching the pairing link and model.Device. RelayURL and Room name the
 // relay fallback: direct addresses are always tried first, and only then does
 // the client dial the relay's device socket.
 type HostRecord struct {
@@ -120,8 +119,8 @@ func (r HostRecord) validate() error {
 	if err != nil {
 		return err
 	}
-	if len(psk) != remote.PSKSize {
-		return fmt.Errorf("app: remote host psk is %d bytes, want %d", len(psk), remote.PSKSize)
+	if len(psk) != model.PSKSize {
+		return fmt.Errorf("app: remote host psk is %d bytes, want %d", len(psk), model.PSKSize)
 	}
 	if r.WorkspaceID == "" {
 		return errors.New("app: remote host has no workspace id")
@@ -140,7 +139,7 @@ func (r HostRecord) validate() error {
 	if (r.RelayURL == "") != (r.Room == "") {
 		return errors.New("app: remote host relay needs both a url and a room")
 	}
-	if r.Room != "" && !remote.ValidRelayRoom(r.Room) {
+	if r.Room != "" && !model.ValidRelayRoom(r.Room) {
 		return errors.New("app: remote host relay room must be 32 lowercase hex")
 	}
 	return nil
@@ -151,7 +150,7 @@ func (r HostRecord) validate() error {
 // names a transport but no workspace or host document, so joining it would
 // guess. The person must generate a new link on the host.
 func HostRecordFromURI(uri string, now time.Time) (HostRecord, error) {
-	p, err := remote.ParsePairingURI(uri)
+	p, err := model.ParsePairingURI(uri)
 	if err != nil {
 		return HostRecord{}, err
 	}
@@ -419,7 +418,7 @@ type PairedHostState struct {
 type ManagerConfig = PairedHostManagerConfig
 
 type PairedHostManagerConfig struct {
-	Dial             func(context.Context, remote.ClientConfig) (*remote.Client, error)
+	Dial             func(context.Context, core.ClientConfig) (core.PairedClient, error)
 	InitialBackoff   time.Duration
 	MaxBackoff       time.Duration
 	ReconcileEvery   time.Duration
@@ -430,10 +429,10 @@ type PairedHostManagerConfig struct {
 	// connection and the live chat connection hold one relay slot), otherwise
 	// the built-in QUIC transport (one QUIC connection carrying both streams
 	// when the host supports it).
-	Transport       func(context.Context, HostRecord) (remote.Transport, error)
-	DirectTransport func() remote.Transport
+	Transport       func(context.Context, HostRecord) (core.Transport, error)
+	DirectTransport func() core.Transport
 	// dialTimeout bounds one candidate's QUIC connect and PSK handshake.
-	// Zero keeps remote.ClientConfig's 5s defaults; tests shorten it so a
+	// Zero keeps core.ClientConfig's 5s defaults; tests shorten it so a
 	// closed port does not wait the full handshake idle timeout.
 	DialTimeout time.Duration
 	Now         func() time.Time
@@ -442,7 +441,7 @@ type PairedHostManagerConfig struct {
 
 func (c PairedHostManagerConfig) withDefaults() PairedHostManagerConfig {
 	if c.Dial == nil {
-		c.Dial = remote.Dial
+		c.Dial = dialPairedHost
 	}
 	if c.InitialBackoff <= 0 {
 		c.InitialBackoff = time.Second
@@ -460,7 +459,7 @@ func (c PairedHostManagerConfig) withDefaults() PairedHostManagerConfig {
 		c.TriggerDelay = 200 * time.Millisecond
 	}
 	if c.DirectTransport == nil {
-		c.DirectTransport = remote.NewDirectTransport
+		c.DirectTransport = newDirectTransport
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -476,26 +475,39 @@ func (c PairedHostManagerConfig) withDefaults() PairedHostManagerConfig {
 // link id, which the relay counts as one device slot. A direct record gets the
 // built-in QUIC transport when the manager dials for real, and one connection
 // per client through the injected seam otherwise.
-func (c PairedHostManagerConfig) openTransport(ctx context.Context, record HostRecord) (remote.Transport, error) {
+func (c PairedHostManagerConfig) openTransport(ctx context.Context, record HostRecord) (core.Transport, error) {
 	if c.Transport != nil {
 		return c.Transport(ctx, record)
 	}
 	if record.Local {
-		return remote.NewLocalTransport(record.Socket), nil
+		t := newLocalTransport(record.Socket)
+		if t == nil {
+			return nil, ErrLocalDocumentsUnavailable
+		}
+		return t, nil
 	}
-	if relay, ok := remoteRelayConfig(record, c.DialTimeout); ok {
-		return remote.NewRelayTransport(relay, c.Dial), nil
+	if record.RelayURL != "" && record.Room != "" {
+		spec := dialSpec(record, c.DialTimeout)
+		cfg, err := clientConfigFor(spec)
+		if err != nil {
+			return nil, err
+		}
+		if dialer, ok := relayDialer(cfg.Dialer, spec); ok {
+			cfg.Dialer = dialer
+			cfg.Addrs = append(append([]string(nil), cfg.Addrs...), model.RelayCandidateAddr)
+			return relayClientTransport{cfg: cfg, dial: c.Dial}, nil
+		}
 	}
 	if isProductionDial(c.Dial) {
 		// One QUIC connection carries both logical connections when the host
 		// agrees to it; an older host gets one connection each, exactly as
 		// before.
-		return remote.NewDirectTransport(), nil
+		return c.DirectTransport(), nil
 	}
 	return dialTransport{open: c.Dial}, nil
 }
 
-// isProductionDial reports whether fn is remote.Dial itself rather than a seam
+// isProductionDial reports whether fn is the production dialPairedHost rather than a seam
 // a test or fixture installed. Only the built-in dialer hands out a QUIC
 // connection the shared transport can open a second stream on; an injected
 // dial names a transport this package cannot multiplex, so it keeps one
@@ -504,21 +516,21 @@ func (c PairedHostManagerConfig) openTransport(ctx context.Context, record HostR
 // The comparison is by code pointer because function values are not
 // comparable. A fixture that replaces managerConfig.dial after the manager was
 // built (the usual test pattern) is therefore still recognized as a seam.
-func isProductionDial(fn func(context.Context, remote.ClientConfig) (*remote.Client, error)) bool {
+func isProductionDial(fn func(context.Context, core.ClientConfig) (core.PairedClient, error)) bool {
 	if fn == nil {
 		return true
 	}
-	return reflect.ValueOf(fn).Pointer() == reflect.ValueOf(remote.Dial).Pointer()
+	return reflect.ValueOf(fn).Pointer() == reflect.ValueOf(dialPairedHost).Pointer()
 }
 
 // dialTransport opens one connection per client through the manager's dial
 // seam. It is the direct-address transport: the seam stays injectable, so a
 // test or a fixture keeps deciding how a connection is made.
 type dialTransport struct {
-	open func(context.Context, remote.ClientConfig) (*remote.Client, error)
+	open func(context.Context, core.ClientConfig) (core.PairedClient, error)
 }
 
-func (t dialTransport) OpenClient(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+func (t dialTransport) OpenClient(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 	return t.open(ctx, cfg)
 }
 
@@ -727,7 +739,7 @@ func (m *PairedHostManager) stopWorker(hostID string) {
 // has no worker or the worker has not built one yet. The live chat link opens
 // its logical connection on it, so both connections of one host share a relay
 // slot.
-func (m *PairedHostManager) transportFor(hostID string) remote.Transport {
+func (m *PairedHostManager) transportFor(hostID string) core.Transport {
 	m.mu.Lock()
 	w := m.workers[hostID]
 	m.mu.Unlock()
@@ -740,7 +752,7 @@ func (m *PairedHostManager) transportFor(hostID string) remote.Transport {
 // hostTransport returns one host's shared transport, building it through that
 // host's worker when this is its first use. ok is false when the host has no
 // running worker, and the caller dials a connection of its own then.
-func (m *PairedHostManager) hostTransport(ctx context.Context, hostID string) (remote.Transport, bool, error) {
+func (m *PairedHostManager) hostTransport(ctx context.Context, hostID string) (core.Transport, bool, error) {
 	m.mu.Lock()
 	w := m.workers[hostID]
 	m.mu.Unlock()
@@ -754,7 +766,7 @@ func (m *PairedHostManager) hostTransport(ctx context.Context, hostID string) (r
 	return transport, true, nil
 }
 
-func (m *PairedHostManager) openTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
+func (m *PairedHostManager) openTunnel(ctx context.Context, hostID, host string, port int) (core.StreamConn, error) {
 	m.mu.Lock()
 	w := m.workers[hostID]
 	m.mu.Unlock()
@@ -966,8 +978,8 @@ type PairedHostWorker struct {
 	// so the live chat link's stream survives a failed sync session. It is
 	// closed when the worker's run exits, or when this transport's own
 	// OpenClient failed.
-	transport       remote.Transport
-	tunnelTransport remote.Transport
+	transport       core.Transport
+	tunnelTransport core.Transport
 	// stopped is set when the worker is shutting down (or has shut down), so
 	// acquireTransport never builds a transport no one will close.
 	stopped bool
@@ -975,7 +987,7 @@ type PairedHostWorker struct {
 
 // sharedTransport returns the live transport, or nil before it is first
 // published and after it was dropped.
-func (w *PairedHostWorker) sharedTransport() remote.Transport {
+func (w *PairedHostWorker) sharedTransport() core.Transport {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.transport
@@ -986,11 +998,11 @@ func (w *PairedHostWorker) sharedTransport() remote.Transport {
 // point: the live chat link can then open its stream on the same transport
 // during the launch race instead of dialing a connection that would never
 // merge with the worker's.
-func (w *PairedHostWorker) acquireTransport(ctx context.Context) (remote.Transport, error) {
+func (w *PairedHostWorker) acquireTransport(ctx context.Context) (core.Transport, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.stopped {
-		return nil, remote.ErrClientClosed
+		return nil, model.ErrClientClosed
 	}
 	if w.transport != nil {
 		return w.transport, nil
@@ -1039,7 +1051,7 @@ func (w *PairedHostWorker) closeTransport() {
 	}
 }
 
-func (w *PairedHostWorker) openTunnel(ctx context.Context, host string, port int) (remote.StreamConn, error) {
+func (w *PairedHostWorker) openTunnel(ctx context.Context, host string, port int) (core.StreamConn, error) {
 	cfg, err := w.clientConfig()
 	if err != nil {
 		return nil, err
@@ -1048,9 +1060,9 @@ func (w *PairedHostWorker) openTunnel(ctx context.Context, host string, port int
 	if err != nil {
 		return nil, err
 	}
-	if opener, ok := transport.(remote.TunnelOpener); ok {
+	if opener, ok := transport.(core.TunnelOpener); ok {
 		stream, err := opener.OpenTunnel(ctx, cfg, host, port)
-		if !errors.Is(err, remote.ErrTunnelNeedsDirect) {
+		if !errors.Is(err, model.ErrTunnelNeedsDirect) {
 			return stream, err
 		}
 	}
@@ -1058,18 +1070,18 @@ func (w *PairedHostWorker) openTunnel(ctx context.Context, host string, port int
 	if err != nil {
 		return nil, err
 	}
-	opener, ok := direct.(remote.TunnelOpener)
+	opener, ok := direct.(core.TunnelOpener)
 	if !ok {
-		return nil, remote.ErrTunnelNeedsDirect
+		return nil, model.ErrTunnelNeedsDirect
 	}
 	return opener.OpenTunnel(ctx, cfg, host, port)
 }
 
-func (w *PairedHostWorker) directTunnelTransport() (remote.Transport, error) {
+func (w *PairedHostWorker) directTunnelTransport() (core.Transport, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.stopped {
-		return nil, remote.ErrClientClosed
+		return nil, model.ErrClientClosed
 	}
 	if w.tunnelTransport != nil {
 		return w.tunnelTransport, nil
@@ -1253,7 +1265,7 @@ func (w *PairedHostWorker) workspaceReady() error {
 	return nil
 }
 
-func (w *PairedHostWorker) clientConfig() (remote.ClientConfig, error) {
+func (w *PairedHostWorker) clientConfig() (core.ClientConfig, error) {
 	return remoteClientConfig(w.record, w.mgr.cfg.DialTimeout)
 }
 
@@ -1261,8 +1273,8 @@ func (w *PairedHostWorker) clientConfig() (remote.ClientConfig, error) {
 // The link is one stable group id per paired host: the sync connection and the
 // live chat connection join one relay slot even when they were opened by
 // different code paths.
-func dialSpec(record HostRecord, dialTimeout time.Duration) remote.PairedHostDial {
-	return remote.PairedHostDial{
+func dialSpec(record HostRecord, dialTimeout time.Duration) core.DialSpec {
+	return core.DialSpec{
 		Local:           record.Local,
 		Socket:          record.Socket,
 		Addrs:           record.Addrs,
@@ -1279,13 +1291,13 @@ func dialSpec(record HostRecord, dialTimeout time.Duration) remote.PairedHostDia
 // withPairingKey fills in the record's pairing secret, which only a dial that
 // handshakes needs: a record whose secret is unusable is refused here instead
 // of dialed with none. A local record has no key.
-func withPairingKey(spec remote.PairedHostDial, record HostRecord) (remote.PairedHostDial, error) {
+func withPairingKey(spec core.DialSpec, record HostRecord) (core.DialSpec, error) {
 	if spec.Local {
 		return spec, nil
 	}
 	psk, err := record.pairingPSK()
 	if err != nil {
-		return remote.PairedHostDial{}, err
+		return core.DialSpec{}, err
 	}
 	spec.PSK = psk
 	return spec, nil
@@ -1295,18 +1307,12 @@ func withPairingKey(spec remote.PairedHostDial, record HostRecord) (remote.Paire
 // config. The relay is not part of it — remoteRelayConfig carries it and the
 // transport (or remoteDialConfig, for a single-connection dial) decides when to
 // try it.
-func remoteClientConfig(record HostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+func remoteClientConfig(record HostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	spec, err := withPairingKey(dialSpec(record, dialTimeout), record)
 	if err != nil {
-		return remote.ClientConfig{}, err
+		return core.ClientConfig{}, err
 	}
-	return spec.ClientConfig(), nil
-}
-
-// remoteRelayConfig is the relay candidate of one paired record. ok is false for
-// a record with no relay; the caller then dials its direct addresses only.
-func remoteRelayConfig(record HostRecord, dialTimeout time.Duration) (remote.RelayClientConfig, bool) {
-	return dialSpec(record, dialTimeout).RelayConfig()
+	return clientConfigFor(spec)
 }
 
 // remoteLinkID derives the relay link id of one paired host. It is stable
@@ -1321,12 +1327,12 @@ func remoteLinkID(hostID string) string {
 // direct addresses, then the relay as the last candidate, all under the
 // record's link group. It is what a caller that dials without a shared
 // transport uses.
-func remoteDialConfig(record HostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+func remoteDialConfig(record HostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	spec, err := withPairingKey(dialSpec(record, dialTimeout), record)
 	if err != nil {
-		return remote.ClientConfig{}, err
+		return core.ClientConfig{}, err
 	}
-	return spec.DialConfig(), nil
+	return dialConfigFor(spec)
 }
 
 // run is the worker state machine: connect the host's one transport, then run
@@ -1512,7 +1518,7 @@ func (w *PairedHostWorker) waitForReconcile(ctx context.Context, d time.Duration
 
 // runFullSession performs one hello/plan/pull/push exchange over an established
 // client and records the host's version vectors in knownHostVV.
-func (w *PairedHostWorker) runFullSession(ctx context.Context, client *remote.Client, knownHostVV map[string]doc.VV) (int, error) {
+func (w *PairedHostWorker) runFullSession(ctx context.Context, client core.PairedClient, knownHostVV map[string]doc.VV) (int, error) {
 	if w.mgr.svc == nil {
 		return 0, ErrLocalDocumentsUnavailable
 	}
@@ -1535,7 +1541,7 @@ func (w *PairedHostWorker) runFullSession(ctx context.Context, client *remote.Cl
 
 // runDirtySession pushes only the locally changed documents over an established
 // client using the connection's knownHostVV map.
-func (w *PairedHostWorker) runDirtySession(ctx context.Context, client *remote.Client, docIDs []string, knownHostVV map[string]doc.VV) (int, error) {
+func (w *PairedHostWorker) runDirtySession(ctx context.Context, client core.PairedClient, docIDs []string, knownHostVV map[string]doc.VV) (int, error) {
 	if w.mgr.svc == nil {
 		return 0, ErrLocalDocumentsUnavailable
 	}
@@ -1558,7 +1564,7 @@ func isRemoteWorkspaceMismatch(err error) bool {
 	if errors.Is(err, errRemoteWorkspaceMismatch) {
 		return true
 	}
-	var protocolErr *remote.ProtocolError
+	var protocolErr *model.ProtocolError
 	if errors.As(err, &protocolErr) && protocolErr.Code == "workspace_mismatch" {
 		return true
 	}
@@ -1658,17 +1664,17 @@ func (m *PairedHostManager) StateFor(hostID string) PairedHostState { return m.s
 
 // TransportFor returns one host's live shared transport, or nil before it is
 // built. A live chat link opens its logical connection on it.
-func (m *PairedHostManager) TransportFor(hostID string) remote.Transport {
+func (m *PairedHostManager) TransportFor(hostID string) core.Transport {
 	return m.transportFor(hostID)
 }
 
 // HostTransport returns one host's shared transport, building it through that
 // host's worker on first use. ok is false when the host has no running worker.
-func (m *PairedHostManager) HostTransport(ctx context.Context, hostID string) (remote.Transport, bool, error) {
+func (m *PairedHostManager) HostTransport(ctx context.Context, hostID string) (core.Transport, bool, error) {
 	return m.hostTransport(ctx, hostID)
 }
 
-func (m *PairedHostManager) OpenTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
+func (m *PairedHostManager) OpenTunnel(ctx context.Context, hostID, host string, port int) (core.StreamConn, error) {
 	return m.openTunnel(ctx, hostID, host, port)
 }
 
@@ -1755,18 +1761,22 @@ func (m *PairedHostManager) EndApply()   { m.endApply() }
 
 // ClientConfig is the handshake half of one record's dial config without the
 // relay candidate.
-func ClientConfig(record HostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+func ClientConfig(record HostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	return remoteClientConfig(record, dialTimeout)
 }
 
-// RelayIPCConfig is one record's relay candidate, if it has both URL and room.
-func RelayIPCConfig(record HostRecord, dialTimeout time.Duration) (remote.RelayClientConfig, bool) {
-	return remoteRelayConfig(record, dialTimeout)
+// RelayIPCConfig is one record's dial spec when it has a relay
+// candidate (both URL and room), if it has one.
+func RelayIPCConfig(record HostRecord, dialTimeout time.Duration) (core.DialSpec, bool) {
+	if record.Local || record.RelayURL == "" || record.Room == "" {
+		return core.DialSpec{}, false
+	}
+	return dialSpec(record, dialTimeout), true
 }
 
 // DialConfig is the whole single-connection pairing config: direct addresses,
 // then the relay candidate.
-func DialConfig(record HostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+func DialConfig(record HostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	return remoteDialConfig(record, dialTimeout)
 }
 
@@ -1775,8 +1785,8 @@ func NextBackoff(current, max time.Duration) time.Duration {
 	return nextRemoteHostBackoff(current, max)
 }
 
-// IsProductionDial reports whether fn is remote.Dial itself rather than an
+// IsProductionDial reports whether fn is the production dial itself rather than an
 // injected test or fixture seam.
-func IsProductionDial(fn func(context.Context, remote.ClientConfig) (*remote.Client, error)) bool {
+func IsProductionDial(fn func(context.Context, core.ClientConfig) (core.PairedClient, error)) bool {
 	return isProductionDial(fn)
 }

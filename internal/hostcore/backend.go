@@ -8,14 +8,14 @@ import (
 	"jijm/internal/blobstore"
 	"jijm/internal/core"
 	"jijm/internal/localsync"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
 var ErrLocalDocumentsUnavailable = errors.New("local documents unavailable: this jijm is not the document owner")
 
 var (
-	_ remote.SyncPolicyBackend     = (*StoreBackend)(nil)
-	_ remote.ConcurrentSyncBackend = (*StoreBackend)(nil)
+	_ core.SyncPolicyBackend     = (*StoreBackend)(nil)
+	_ core.ConcurrentSyncBackend = (*StoreBackend)(nil)
 )
 
 // StoreBackend is the document sync backend. Configure installs the local
@@ -166,12 +166,12 @@ func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages
 func (b *StoreBackend) BlobCheck(ids []string) ([]string, error) {
 	svc := b.service()
 	if svc == nil {
-		return nil, remote.ErrNotReady
+		return nil, model.ErrNotReady
 	}
 	missing := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if !remote.ValidBlobID(id) {
-			return nil, remote.ErrBlobInvalid
+		if !core.ValidBlobID(id) {
+			return nil, model.ErrBlobInvalid
 		}
 		ok, err := svc.BlobStored(id)
 		if err != nil {
@@ -187,20 +187,20 @@ func (b *StoreBackend) BlobCheck(ids []string) ([]string, error) {
 func (b *StoreBackend) BlobPut(id string, data []byte) error {
 	svc, onDocumentChanged := b.serviceAndCallback()
 	if svc == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
-	if !remote.ValidBlobID(id) {
-		return remote.ErrBlobInvalid
+	if !core.ValidBlobID(id) {
+		return model.ErrBlobInvalid
 	}
-	if len(data) == 0 || len(data) > remote.MaxBlobBytes {
-		return remote.ErrBlobInvalid
+	if len(data) == 0 || len(data) > model.MaxBlobBytes {
+		return model.ErrBlobInvalid
 	}
 	if blobstore.ID(data) != id {
-		return remote.ErrBlobInvalid
+		return model.ErrBlobInvalid
 	}
 	if _, err := svc.PutBlob(data); err != nil {
 		if errors.Is(err, blobstore.ErrStorageFull) {
-			return remote.ErrStorageFull
+			return model.ErrStorageFull
 		}
 		return err
 	}
@@ -212,25 +212,25 @@ func (b *StoreBackend) BlobPut(id string, data []byte) error {
 	return nil
 }
 
-func (b *StoreBackend) BlobGet(id string, offset int64, max int) (remote.BlobGetResult, error) {
+func (b *StoreBackend) BlobGet(id string, offset int64, max int) (model.BlobGetResult, error) {
 	svc := b.service()
 	if svc == nil {
-		return remote.BlobGetResult{}, remote.ErrNotReady
+		return model.BlobGetResult{}, model.ErrNotReady
 	}
-	if !remote.ValidBlobID(id) || offset < 0 || max <= 0 {
-		return remote.BlobGetResult{}, remote.ErrBlobInvalid
+	if !core.ValidBlobID(id) || offset < 0 || max <= 0 {
+		return model.BlobGetResult{}, model.ErrBlobInvalid
 	}
-	if max > remote.MaxBlobGetBytes {
-		max = remote.MaxBlobGetBytes
+	if max > model.MaxBlobGetBytes {
+		max = model.MaxBlobGetBytes
 	}
 	data, next, eof, err := svc.BlobRange(id, offset, int64(max))
 	if errors.Is(err, blobstore.ErrNotFound) {
-		return remote.BlobGetResult{}, remote.ErrUnknownBlob
+		return model.BlobGetResult{}, model.ErrUnknownBlob
 	}
 	if err != nil {
-		return remote.BlobGetResult{}, err
+		return model.BlobGetResult{}, err
 	}
-	return remote.BlobGetResult{Data: data, Next: next, EOF: eof}, nil
+	return model.BlobGetResult{Data: data, Next: next, EOF: eof}, nil
 }
 
 func (b *StoreBackend) WorkspaceIdentity() (string, string, string) {

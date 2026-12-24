@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,86 +36,22 @@ const (
 var (
 	// ErrCertificatePin means the host presented a certificate whose
 	// SHA-256 fingerprint differs from the pairing's.
-	ErrCertificatePin = errors.New("remote: certificate fingerprint mismatch")
+	ErrCertificatePin = model.ErrCertificatePin
 	// ErrHandshake covers every post-TLS hello/welcome failure: an unknown
 	// device, a wrong PSK, a malformed welcome or a replayed nonce.
-	ErrHandshake = errors.New("remote: handshake failed")
+	ErrHandshake = model.ErrHandshake
 	// ErrClientClosed is returned to calls waiting when the client is closed
 	// intentionally.
-	ErrClientClosed = errors.New("remote: client closed")
+	ErrClientClosed = model.ErrClientClosed
 )
 
-// ClientConfig configures a desktop-side client connection to a remote jijm
-// host. The fields mirror the pairing link: Addrs are the transport addresses
-// (host:port), CertFingerprint is the lowercase hex SHA-256 digest the pairing
-// carries, and DeviceID/PSK name the paired device.
-type ClientConfig struct {
-	// Addrs are the candidate host:port addresses, tried in order until one
-	// completes both the QUIC and the PSK handshake.
-	Addrs []string
-	// CertFingerprint pins the host certificate. It uses the same lowercase
-	// hex SHA-256 form as Pairing.CertFingerprint.
-	CertFingerprint string
-	// DeviceID and DeviceName identify this client to the host.
-	DeviceID   string
-	DeviceName string
-	// PSK is the 32-byte pairing secret.
-	PSK []byte
-	// Local marks a same-user Unix socket connection. A local client has no
-	// certificate and no PSK: the host authenticates the socket's peer uid.
-	// Addrs names the socket path.
-	Local bool
-	// ConnectTimeout bounds one candidate's QUIC dial. Zero uses 5s.
-	ConnectTimeout time.Duration
-	// HandshakeTimeout bounds writing hello and reading welcome. Zero uses 5s.
-	HandshakeTimeout time.Duration
-	// RequestTimeout bounds one Call from seal to response. Zero uses 10s.
-	RequestTimeout time.Duration
-	// Dialer opens one candidate address. Nil dials QUIC directly with TLS
-	// pinned to CertFingerprint; tests inject a stream instead.
-	Dialer Dialer
-}
+type ClientConfig = core.ClientConfig
 
-// Dialer opens the byte stream for one candidate address. The fingerprint is
-// the pairing's certificate digest, already lowercased. The returned stream
-// carries the handshake and frame protocol; Close must tear down the whole
-// transport, not only one direction.
-type Dialer func(ctx context.Context, addr, fingerprint string) (StreamConn, error)
+type Dialer = core.Dialer
 
-// Event is one server-pushed message. Data is the event's JSON payload;
-// Binary is set for binary events such as computer.frame, where Data holds
-// the JSON header and Binary the raw picture bytes.
-type Event struct {
-	Name   string
-	Data   json.RawMessage
-	Binary []byte
-}
+type Event = model.RemoteEvent
 
-// ProtocolError is an error response from the host, carrying the wire code
-// the phone uses (bad_request, unknown_chat, workspace_mismatch, ...).
-type ProtocolError struct {
-	Code    string
-	Message string
-}
-
-// ErrorCode names the wire code, so a host implementation can map a shared
-// sentinel back without importing this package.
-func (e *ProtocolError) ErrorCode() string {
-	if e == nil {
-		return ""
-	}
-	return e.Code
-}
-
-func (e *ProtocolError) Error() string {
-	if e == nil {
-		return "remote: protocol error"
-	}
-	if e.Message == "" {
-		return "remote: " + e.Code
-	}
-	return fmt.Sprintf("remote: %s: %s", e.Code, e.Message)
-}
+type ProtocolError = model.ProtocolError
 
 // CallResult is the outcome delivered to one waiting call.
 type callResult struct {
@@ -121,20 +59,7 @@ type callResult struct {
 	err    error
 }
 
-// ServerHello is what the host announced in its hello event. HostAPI and
-// Domains are the host interface contract: a host that predates them leaves
-// both zero, which the client reads as "older than this build requires".
-type ServerHello struct {
-	ServerVersion string `json:"server_version"`
-	HostAPI       int    `json:"host_api"`
-	Domains       uint32 `json:"domains"`
-	ChatRestart   *bool  `json:"chat_restart"`
-	// SyncEpoch identifies the host process. A client echoes it with a cached
-	// chat version to resume with a delta; a different epoch means the host
-	// restarted and the version numbering no longer applies.
-	SyncEpoch  string                `json:"sync_epoch"`
-	ScreenCast *ScreenCastCapability `json:"screen_cast,omitempty"`
-}
+type ServerHello = model.ServerHello
 
 // Client is an authenticated connection to a remote jijm host. Call is safe
 // for concurrent use; every call gets its own request id and response. The
@@ -191,8 +116,8 @@ const (
 )
 
 func dial(ctx context.Context, cfg ClientConfig, owner streamOwner) (*Client, error) {
-	cfg = cfg.withDefaults()
-	if err := cfg.validate(); err != nil {
+	cfg = clientConfigWithDefaults(cfg)
+	if err := validateClientConfig(cfg); err != nil {
 		return nil, err
 	}
 	if ctx == nil {
@@ -215,7 +140,7 @@ func dial(ctx context.Context, cfg ClientConfig, owner streamOwner) (*Client, er
 	return nil, fmt.Errorf("remote: connect: %w", errors.Join(attempts...))
 }
 
-func (c ClientConfig) withDefaults() ClientConfig {
+func clientConfigWithDefaults(c ClientConfig) ClientConfig {
 	if c.ConnectTimeout <= 0 {
 		c.ConnectTimeout = defaultClientConnectTimeout
 	}
@@ -236,7 +161,7 @@ func (c ClientConfig) withDefaults() ClientConfig {
 	return c
 }
 
-func (c ClientConfig) validate() error {
+func validateClientConfig(c ClientConfig) error {
 	if len(c.Addrs) == 0 {
 		return errors.New("remote: client has no candidate addresses")
 	}

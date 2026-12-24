@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/model"
 	"net/url"
 	"os"
 	"strings"
@@ -41,22 +42,12 @@ type RelayClientConfig struct {
 // RelayCandidateAddr is the synthetic Addrs entry ClientConfigWithRelay
 // appends. No direct host address can collide with it, and the relay dialer
 // ignores it.
-const RelayCandidateAddr = "relay"
+const RelayCandidateAddr = model.RelayCandidateAddr
 
 // relayClientPingTimeout bounds one WebSocket ping. A failure means the
 // socket is dead, so the stream closes; it is a variable so tests can shorten
 // the idle window.
 var relayClientPingTimeout = relayWriteTimeout
-
-// StreamDialer returns the Dialer seam Client uses: the address and the
-// pairing certificate fingerprint are ignored, because the relay's TLS trust
-// is the system chain and the host is named by the config. Each call opens
-// one /v1/device WebSocket.
-func (c RelayClientConfig) StreamDialer() Dialer {
-	return func(ctx context.Context, _, _ string) (StreamConn, error) {
-		return dialRelayClientStream(ctx, c)
-	}
-}
 
 // RelayFallbackDialer serves every candidate but RelayCandidateAddr with
 // direct (nil means pinned QUIC) and RelayCandidateAddr with the relay device
@@ -389,4 +380,14 @@ func (s *relayClientStream) SetWriteDeadline(t time.Time) error {
 	s.writeDeadline = t
 	s.mu.Unlock()
 	return nil
+}
+
+// StreamDialer returns the Dialer seam Client uses: the address and the
+// pairing certificate fingerprint are ignored, because the relay's TLS trust
+// is the system chain and the host is named by the config. Each call opens
+// one /v1/device WebSocket.
+func (c RelayClientConfig) StreamDialer() Dialer {
+	return func(ctx context.Context, _, _ string) (StreamConn, error) {
+		return dialRelayClientStream(ctx, c)
+	}
 }

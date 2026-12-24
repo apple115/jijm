@@ -12,7 +12,6 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 const (
@@ -217,7 +216,7 @@ func (t *Terminals) ApplySnapshot(state model.State) {
 	t.changed()
 }
 
-func (t *Terminals) ShellState() remote.ShellStatusResult {
+func (t *Terminals) ShellState() model.ShellStatusResult {
 	t.mu.Lock()
 	if t.shell.address == "" {
 		t.adoptShellLocked()
@@ -242,7 +241,7 @@ func (t *Terminals) ShellState() remote.ShellStatusResult {
 	if state == "" {
 		state = "none"
 	}
-	return remote.ShellStatusResult{
+	return model.ShellStatusResult{
 		State:   state,
 		Status:  shellStatusText(shell),
 		Host:    on,
@@ -255,7 +254,7 @@ func (t *Terminals) ShellStart() error {
 	t.mu.Lock()
 	if t.stopped || t.hc == nil {
 		t.mu.Unlock()
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	if t.shell.address == "" {
 		t.adoptShellLocked()
@@ -280,7 +279,7 @@ func (t *Terminals) ShellRestart() error {
 	t.mu.Lock()
 	if t.stopped || t.hc == nil {
 		t.mu.Unlock()
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	t.shell.state = "starting"
 	t.shell.err = ""
@@ -295,7 +294,7 @@ func (t *Terminals) ShellRestart() error {
 func (t *Terminals) ShellInput(text string, enter bool) error {
 	stream := t.anyShellStream()
 	if stream == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	data := []byte(text)
 	if enter {
@@ -305,7 +304,7 @@ func (t *Terminals) ShellInput(text string, enter bool) error {
 		return nil
 	}
 	if _, err := stream.Write(data); err != nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	return nil
 }
@@ -313,33 +312,33 @@ func (t *Terminals) ShellInput(text string, enter bool) error {
 func (t *Terminals) ShellKeys(keys []string) error {
 	stream := t.anyShellStream()
 	if stream == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	var data []byte
 	for _, key := range keys {
 		seq, ok := shellKeyBytes[key]
 		if !ok {
-			return remote.ErrUnsupported
+			return model.ErrUnsupported
 		}
 		data = append(data, seq...)
 	}
 	if len(data) == 0 {
-		return remote.ErrUnsupported
+		return model.ErrUnsupported
 	}
 	if _, err := stream.Write(data); err != nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	return nil
 }
 
-func (t *Terminals) Terminal(runID string) (remote.TerminalText, bool) {
+func (t *Terminals) Terminal(runID string) (model.TerminalText, bool) {
 	r, ok := t.run(strings.TrimSpace(runID))
 	if !ok || r.Terminal == "" || t.hc == nil {
-		return remote.TerminalText{}, false
+		return model.TerminalText{}, false
 	}
 	t.mu.Lock()
 	text := t.texts[r.Terminal]
-	out := remote.TerminalText{Address: r.Terminal}
+	out := model.TerminalText{Address: r.Terminal}
 	if text != nil {
 		out.Text = truncateHead(text.text, terminalReadLimit)
 		out.Complete = text.complete
@@ -360,10 +359,10 @@ func (t *Terminals) RequestTerminal(runID string) {
 func (t *Terminals) Interrupt(runID string) error {
 	r, ok := t.run(strings.TrimSpace(runID))
 	if !ok || r.State != "live" {
-		return remote.ErrUnknownRun
+		return model.ErrUnknownRun
 	}
 	if t.hc == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(t.ctx, terminalReadTime)
@@ -379,10 +378,10 @@ func (t *Terminals) Interrupt(runID string) error {
 func (t *Terminals) SendRunKeys(runID string, keys []string) error {
 	r, ok := t.run(strings.TrimSpace(runID))
 	if !ok || r.State != "live" {
-		return remote.ErrUnknownRun
+		return model.ErrUnknownRun
 	}
 	if t.hc == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(t.ctx, terminalReadTime)
@@ -395,13 +394,13 @@ func (t *Terminals) SendRunKeys(runID string, keys []string) error {
 	return nil
 }
 
-func (t *Terminals) ShellText() remote.ShellTextResult {
-	result := remote.ShellTextResult{ShellStatusResult: t.ShellState()}
+func (t *Terminals) ShellText() model.ShellTextResult {
+	result := model.ShellTextResult{ShellStatusResult: t.ShellState()}
 	t.mu.Lock()
 	address := t.shell.address
 	text := t.texts[address]
 	if text != nil {
-		result.Text = truncateTail(text.text, remote.MaxShellTextBytes)
+		result.Text = truncateTail(text.text, model.MaxShellTextBytes)
 		result.AtMS = text.at
 	}
 	if result.AtMS == 0 {

@@ -8,14 +8,13 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 const terminalAttachTimeout = 10 * time.Second
 
 var _ core.TerminalConnector = (*Terminals)(nil)
-var _ remote.ShellBackend = (*Terminals)(nil)
-var _ remote.RunTerminalBackend = (*Terminals)(nil)
+var _ core.ShellBackend = (*Terminals)(nil)
+var _ core.RunTerminalBackend = (*Terminals)(nil)
 
 func (t *Terminals) TerminalAddress(ctx context.Context, target model.ProjectRef) (string, error) {
 	if err := ctx.Err(); err != nil {
@@ -63,16 +62,16 @@ func (t *Terminals) AttachTerminal(ctx context.Context, on, address string, cols
 	return conn, nil
 }
 
-func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (remote.ShellAttachResult, error) {
+func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (model.ShellAttachResult, error) {
 	if t.stoppedNow() {
-		return remote.ShellAttachResult{}, remote.ErrNotReady
+		return model.ShellAttachResult{}, model.ErrNotReady
 	}
 	address, err := t.runAddressForAttach(runID)
 	if err != nil {
-		return remote.ShellAttachResult{}, err
+		return model.ShellAttachResult{}, err
 	}
 	if t.attach == nil {
-		return remote.ShellAttachResult{}, remote.ErrNotReady
+		return model.ShellAttachResult{}, model.ErrNotReady
 	}
 	cols, rows = clampSize(cols, rows)
 	ctx, cancel := context.WithCancel(t.ctx)
@@ -99,11 +98,11 @@ func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (remote.
 				_ = late.conn.Close()
 			}
 		}()
-		return remote.ShellAttachResult{}, remote.ErrNotReady
+		return model.ShellAttachResult{}, model.ErrNotReady
 	}
 	if got.err != nil || got.conn == nil {
 		cancel()
-		return remote.ShellAttachResult{}, remote.ErrNotReady
+		return model.ShellAttachResult{}, model.ErrNotReady
 	}
 	stream := t.newFrameStream(got.conn, cols, rows)
 	session := &runSession{cancel: cancel, stream: stream}
@@ -112,7 +111,7 @@ func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (remote.
 		t.mu.Unlock()
 		cancel()
 		_ = stream.Close()
-		return remote.ShellAttachResult{}, remote.ErrNotReady
+		return model.ShellAttachResult{}, model.ErrNotReady
 	}
 	byRun := t.runs[id]
 	if byRun == nil {
@@ -129,10 +128,10 @@ func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (remote.
 		}
 	}
 	stream.SetWakeHook(t.wakePublish)
-	return remote.ShellAttachResult{Cols: cols, Rows: rows}, nil
+	return model.ShellAttachResult{Cols: cols, Rows: rows}, nil
 }
 
-func (t *Terminals) RunTerminalFrame(id, runID string) (remote.ShellFrame, bool) {
+func (t *Terminals) RunTerminalFrame(id, runID string) (model.ShellFrame, bool) {
 	t.mu.Lock()
 	byRun := t.runs[id]
 	var session *runSession
@@ -141,11 +140,11 @@ func (t *Terminals) RunTerminalFrame(id, runID string) (remote.ShellFrame, bool)
 	}
 	t.mu.Unlock()
 	if session == nil || session.stream == nil {
-		return remote.ShellFrame{}, false
+		return model.ShellFrame{}, false
 	}
 	frame, ok := session.stream.Frame()
 	if !ok {
-		return remote.ShellFrame{}, false
+		return model.ShellFrame{}, false
 	}
 	return terminalFrame(runID, frame), true
 }
@@ -162,10 +161,10 @@ func (t *Terminals) RunTerminalRaw(id, runID string, data []byte) error {
 	}
 	t.mu.Unlock()
 	if session == nil || session.stream == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	if _, err := session.stream.Write(data); err != nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	return nil
 }
@@ -179,13 +178,13 @@ func (t *Terminals) RunTerminalResize(id, runID string, cols, rows int) error {
 	}
 	t.mu.Unlock()
 	if session == nil || session.stream == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	if !validSize(cols, rows) {
-		return remote.ErrUnsupported
+		return model.ErrUnsupported
 	}
 	if err := session.stream.Resize(cols, rows); err != nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	return nil
 }
@@ -211,18 +210,18 @@ func (t *Terminals) RunTerminalDetach(id, runID string) {
 	}
 }
 
-func (t *Terminals) ShellAttach(id string, cols, rows int) (remote.ShellAttachResult, error) {
+func (t *Terminals) ShellAttach(id string, cols, rows int) (model.ShellAttachResult, error) {
 	t.mu.Lock()
 	if t.stopped {
 		t.mu.Unlock()
-		return remote.ShellAttachResult{}, remote.ErrNotReady
+		return model.ShellAttachResult{}, model.ErrNotReady
 	}
 	if t.shell.address == "" {
 		t.adoptShellLocked()
 	}
 	if t.shell.address == "" || t.shell.state != "connected" || t.attach == nil {
 		t.mu.Unlock()
-		return remote.ShellAttachResult{}, remote.ErrNotReady
+		return model.ShellAttachResult{}, model.ErrNotReady
 	}
 	address := t.shell.address
 	if cols <= 0 || rows <= 0 {
@@ -258,15 +257,15 @@ func (t *Terminals) ShellAttach(id string, cols, rows int) (remote.ShellAttachRe
 		_ = stream.Resize(cols, rows)
 	}
 	go t.beginShellAttach(id, session, address)
-	return remote.ShellAttachResult{Cols: cols, Rows: rows}, nil
+	return model.ShellAttachResult{Cols: cols, Rows: rows}, nil
 }
 
-func (t *Terminals) ShellFrame(id string) (remote.ShellFrame, bool) {
+func (t *Terminals) ShellFrame(id string) (model.ShellFrame, bool) {
 	t.mu.Lock()
 	session := t.shells[id]
 	if session == nil {
 		t.mu.Unlock()
-		return remote.ShellFrame{}, false
+		return model.ShellFrame{}, false
 	}
 	stream := session.stream
 	startErr := session.startErr
@@ -279,16 +278,16 @@ func (t *Terminals) ShellFrame(id string) (remote.ShellFrame, bool) {
 		if frame, ok := stream.Frame(); ok {
 			return terminalFrame("", frame), true
 		}
-		return remote.ShellFrame{}, false
+		return model.ShellFrame{}, false
 	}
 	if startErr != nil && !endSent {
-		return remote.ShellFrame{
+		return model.ShellFrame{
 			AtMS:   time.Now().UnixMilli(),
 			Closed: true,
 			Error:  startErr.Error(),
 		}, true
 	}
-	return remote.ShellFrame{}, false
+	return model.ShellFrame{}, false
 }
 
 func (t *Terminals) ShellRaw(data []byte) error {
@@ -297,10 +296,10 @@ func (t *Terminals) ShellRaw(data []byte) error {
 	}
 	stream := t.anyShellStream()
 	if stream == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	if _, err := stream.Write(data); err != nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	return nil
 }
@@ -309,11 +308,11 @@ func (t *Terminals) ShellResize(cols, rows int) error {
 	t.mu.Lock()
 	if t.stopped || t.shell.address == "" || t.shell.state != "connected" {
 		t.mu.Unlock()
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	if !validSize(cols, rows) {
 		t.mu.Unlock()
-		return remote.ErrUnsupported
+		return model.ErrUnsupported
 	}
 	t.shellCols, t.shellRows = cols, rows
 	streams := make([]core.TerminalStream, 0, len(t.shells))
@@ -325,7 +324,7 @@ func (t *Terminals) ShellResize(cols, rows int) error {
 	t.mu.Unlock()
 	for _, stream := range streams {
 		if err := stream.Resize(cols, rows); err != nil {
-			return remote.ErrNotReady
+			return model.ErrNotReady
 		}
 	}
 	return nil
@@ -414,7 +413,7 @@ func (t *Terminals) runAddressForAttach(runID string) (string, error) {
 	if strings.HasPrefix(runID, model.ChatTerminalAddressPrefix) {
 		address := strings.TrimSpace(strings.TrimPrefix(runID, model.ChatTerminalAddressPrefix))
 		if address == "" {
-			return "", remote.ErrUnknownRun
+			return "", model.ErrUnknownRun
 		}
 		t.mu.Lock()
 		_, ok := t.state.Terminals[address]
@@ -423,13 +422,13 @@ func (t *Terminals) runAddressForAttach(runID string) (string, error) {
 			ok = t.cfg.HasTerminal(address)
 		}
 		if !ok {
-			return "", remote.ErrUnknownRun
+			return "", model.ErrUnknownRun
 		}
 		return address, nil
 	}
 	r, ok := t.run(runID)
 	if !ok || r.Terminal == "" {
-		return "", remote.ErrUnknownRun
+		return "", model.ErrUnknownRun
 	}
 	return r.Terminal, nil
 }
@@ -451,8 +450,8 @@ func (t *Terminals) stoppedNow() bool {
 	return t.stopped
 }
 
-func terminalFrame(runID string, frame model.TerminalFrame) remote.ShellFrame {
-	return remote.ShellFrame{
+func terminalFrame(runID string, frame model.TerminalFrame) model.ShellFrame {
+	return model.ShellFrame{
 		Cols:     frame.Cols,
 		Rows:     frame.Rows,
 		Data:     frame.Data,

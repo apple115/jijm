@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
@@ -23,7 +24,7 @@ type tunnelProbeTransport struct {
 	openErr error
 }
 
-func (t *tunnelProbeTransport) OpenClient(context.Context, remote.ClientConfig) (*remote.Client, error) {
+func (t *tunnelProbeTransport) OpenClient(context.Context, core.ClientConfig) (core.PairedClient, error) {
 	return nil, errors.New("test: OpenClient is not part of the tunnel path")
 }
 
@@ -118,7 +119,7 @@ func TestRemoteHostWorkerTunnelUsesDirectWhenTheSharedTransportCannot(t *testing
 	direct := &tunnelProbeTransport{}
 	mgr := NewPairedHostManager(nil, nil, ManagerConfig{
 		Transport: func(context.Context, HostRecord) (remote.Transport, error) {
-			return dialTransport{open: func(context.Context, remote.ClientConfig) (*remote.Client, error) {
+			return dialTransport{open: func(context.Context, core.ClientConfig) (core.PairedClient, error) {
 				return nil, errors.New("test: unused dial")
 			}}, nil
 		},

@@ -9,7 +9,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
 var runtimeUnreadMu sync.Mutex
@@ -103,10 +103,10 @@ func (r *ChatRuntime) clearChatUnread(chatID string) {
 
 func (r *ChatRuntime) MarkChatRead(chatID string) error {
 	if r == nil {
-		return remote.ErrNotReady
+		return model.ErrNotReady
 	}
 	if r.chat(chatID) == nil {
-		return remote.ErrUnknownChat
+		return model.ErrRemoteUnknownChat
 	}
 	r.clearChatUnread(chatID)
 	return nil

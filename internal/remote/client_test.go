@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/localsync"
 )
 
@@ -182,7 +183,7 @@ func TestClientReceivesServerEvents(t *testing.T) {
 
 // waitForEvent reads Events until the named event arrives, failing the test
 // when the channel closes or the deadline passes.
-func waitForEvent(t *testing.T, client *Client, name string, timeout time.Duration, decode func(json.RawMessage)) {
+func waitForEvent(t *testing.T, client core.PairedClient, name string, timeout time.Duration, decode func(json.RawMessage)) {
 	t.Helper()
 	deadline := time.After(timeout)
 	for {

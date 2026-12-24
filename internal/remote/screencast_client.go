@@ -42,8 +42,8 @@ type ScreenCastClient struct {
 // DialScreenCast connects to a paired host (trying cfg.Addrs in order) and
 // opens a dedicated screen-cast stream using hello.ScreenCast.
 func DialScreenCast(ctx context.Context, cfg ClientConfig, req ScreenCastHello) (*ScreenCastClient, error) {
-	cfg = cfg.withDefaults()
-	if err := cfg.validate(); err != nil {
+	cfg = clientConfigWithDefaults(cfg)
+	if err := validateClientConfig(cfg); err != nil {
 		return nil, err
 	}
 	if ctx == nil {

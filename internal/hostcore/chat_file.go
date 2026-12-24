@@ -15,7 +15,6 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 var chatFileSearchIgnored = map[string]bool{
@@ -25,44 +24,44 @@ var chatFileSearchIgnored = map[string]bool{
 
 // LoadChatFile resolves and reads a file, directory, or image reference from a
 // chat message against origin. Only local origins are served directly; remote
-// targets return remote.ErrUnsupported.
-func LoadChatFile(origin core.ChatFileOrigin, refPath string) (remote.ChatFileResult, error) {
+// targets return model.ErrUnsupported.
+func LoadChatFile(origin core.ChatFileOrigin, refPath string) (model.ChatFileResult, error) {
 	if origin.Err != "" || strings.TrimSpace(origin.Target.On) != "" {
-		return remote.ChatFileResult{}, remote.ErrUnsupported
+		return model.ChatFileResult{}, model.ErrUnsupported
 	}
 	raw := strings.TrimSpace(refPath)
 	if strings.HasPrefix(raw, "<") && strings.HasSuffix(raw, ">") {
 		raw = strings.TrimSpace(raw[1 : len(raw)-1])
 	}
 	if raw == "" || len(raw) > 4096 || strings.ContainsAny(raw, "\x00\r\n\t") {
-		return remote.ChatFileResult{}, remote.ErrFileInvalid
+		return model.ChatFileResult{}, model.ErrFileInvalid
 	}
 	if len(raw) >= len("file://") && strings.EqualFold(raw[:len("file://")], "file://") {
 		parsed, _, ok := core.ParseFileURL(raw)
 		if !ok {
-			return remote.ChatFileResult{}, remote.ErrFileInvalid
+			return model.ChatFileResult{}, model.ErrFileInvalid
 		}
 		raw = parsed
 	}
 	if strings.Contains(raw, "://") || strings.HasPrefix(raw, "//") {
-		return remote.ChatFileResult{}, remote.ErrFileInvalid
+		return model.ChatFileResult{}, model.ErrFileInvalid
 	}
 
 	dirHint := strings.HasSuffix(raw, "/")
 	if raw == "~" || (strings.HasPrefix(raw, "~") && !strings.HasPrefix(raw, "~/")) {
-		return remote.ChatFileResult{}, remote.ErrFileInvalid
+		return model.ChatFileResult{}, model.ErrFileInvalid
 	}
 	if strings.HasPrefix(raw, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
-			return remote.ChatFileResult{}, errors.New("无法解析用户主目录")
+			return model.ChatFileResult{}, errors.New("无法解析用户主目录")
 		}
 		raw = filepath.Join(home, filepath.FromSlash(raw[2:]))
 	}
 
 	clean := filepath.Clean(filepath.FromSlash(raw))
 	if clean == "" || clean == "." || clean == ".." {
-		return remote.ChatFileResult{}, remote.ErrFileInvalid
+		return model.ChatFileResult{}, model.ErrFileInvalid
 	}
 
 	var rootClean string
@@ -76,7 +75,7 @@ func LoadChatFile(origin core.ChatFileOrigin, refPath string) (remote.ChatFileRe
 		abs = clean
 	} else {
 		if rootClean == "" {
-			return remote.ChatFileResult{}, errors.New("无法确定文件所在目录")
+			return model.ChatFileResult{}, errors.New("无法确定文件所在目录")
 		}
 		abs = filepath.Clean(filepath.Join(rootClean, clean))
 	}
@@ -89,35 +88,35 @@ func LoadChatFile(origin core.ChatFileOrigin, refPath string) (remote.ChatFileRe
 			hits := findChatFileSuffix(rootClean, slashClean)
 			switch len(hits) {
 			case 0:
-				return remote.ChatFileResult{}, errors.New("文件不存在")
+				return model.ChatFileResult{}, errors.New("文件不存在")
 			case 1:
 				abs = filepath.Join(rootClean, filepath.FromSlash(hits[0]))
 				notice = "精确路径不存在，已匹配到 " + hits[0]
 				info, err = os.Stat(abs)
 				if err != nil {
-					return remote.ChatFileResult{}, chatFileReadError(err)
+					return model.ChatFileResult{}, chatFileReadError(err)
 				}
 			default:
-				return remote.ChatFileResult{
+				return model.ChatFileResult{
 					Path:       slashClean,
 					Candidates: hits,
 					Notice:     fmt.Sprintf("精确路径不存在，找到 %d 个匹配", len(hits)),
 				}, nil
 			}
 		} else {
-			return remote.ChatFileResult{}, chatFileReadError(err)
+			return model.ChatFileResult{}, chatFileReadError(err)
 		}
 	}
 
 	displayPath := chatFileDisplayPath(abs, rootClean)
 	if dirHint && !info.IsDir() {
-		return remote.ChatFileResult{}, errors.New("路径不是目录")
+		return model.ChatFileResult{}, errors.New("路径不是目录")
 	}
 	if info.IsDir() {
 		return loadChatDir(abs, rootClean, displayPath, notice)
 	}
 	if !info.Mode().IsRegular() {
-		return remote.ChatFileResult{}, errors.New("仅支持普通文件")
+		return model.ChatFileResult{}, errors.New("仅支持普通文件")
 	}
 
 	if _, isImg := core.ImageMIME(abs); isImg {
@@ -150,10 +149,10 @@ func chatFileDisplayPath(abs, root string) string {
 	return abs
 }
 
-func loadChatDir(abs, rootClean, displayPath, notice string) (remote.ChatFileResult, error) {
+func loadChatDir(abs, rootClean, displayPath, notice string) (model.ChatFileResult, error) {
 	rawEntries, err := os.ReadDir(abs)
 	if err != nil {
-		return remote.ChatFileResult{}, chatFileReadError(err)
+		return model.ChatFileResult{}, chatFileReadError(err)
 	}
 	entries := make([]model.FileEntry, 0, min(len(rawEntries), model.MaxFilesListEntries))
 	for _, entry := range rawEntries {
@@ -191,7 +190,7 @@ func loadChatDir(abs, rootClean, displayPath, notice string) (remote.ChatFileRes
 		entries = entries[:model.MaxFilesListEntries]
 		truncated = true
 	}
-	return remote.ChatFileResult{
+	return model.ChatFileResult{
 		Path:      displayPath,
 		Dir:       true,
 		Entries:   entries,
@@ -200,20 +199,20 @@ func loadChatDir(abs, rootClean, displayPath, notice string) (remote.ChatFileRes
 	}, nil
 }
 
-func loadChatImageFile(abs, displayPath string, size int64, notice string) (remote.ChatFileResult, error) {
+func loadChatImageFile(abs, displayPath string, size int64, notice string) (model.ChatFileResult, error) {
 	f, err := os.Open(abs)
 	if err != nil {
-		return remote.ChatFileResult{}, chatFileReadError(err)
+		return model.ChatFileResult{}, chatFileReadError(err)
 	}
 	defer f.Close()
 	if handleInfo, statErr := f.Stat(); statErr == nil {
 		if !handleInfo.Mode().IsRegular() {
-			return remote.ChatFileResult{}, errors.New("仅支持普通文件")
+			return model.ChatFileResult{}, errors.New("仅支持普通文件")
 		}
 		size = handleInfo.Size()
 	}
 	if size > core.MaxImageBytes {
-		return remote.ChatFileResult{
+		return model.ChatFileResult{
 			Path:   displayPath,
 			Size:   size,
 			Binary: true,
@@ -222,26 +221,26 @@ func loadChatImageFile(abs, displayPath string, size int64, notice string) (remo
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, core.MaxImageBytes+1))
 	if err != nil {
-		return remote.ChatFileResult{}, chatFileReadError(err)
+		return model.ChatFileResult{}, chatFileReadError(err)
 	}
 	if len(raw) > core.MaxImageBytes {
-		return remote.ChatFileResult{
+		return model.ChatFileResult{
 			Path:   displayPath,
 			Size:   size,
 			Binary: true,
 			Notice: notice,
 		}, nil
 	}
-	mt, w, h, data, err := model.NormalizeWireImage(raw, remote.MaxChatImageBytes)
+	mt, w, h, data, err := model.NormalizeWireImage(raw, model.MaxChatImageBytes)
 	if err != nil {
-		return remote.ChatFileResult{
+		return model.ChatFileResult{
 			Path:   displayPath,
 			Size:   size,
 			Binary: true,
 			Notice: notice,
 		}, nil
 	}
-	return remote.ChatFileResult{
+	return model.ChatFileResult{
 		Path:           displayPath,
 		Size:           size,
 		Binary:         true,
@@ -253,22 +252,22 @@ func loadChatImageFile(abs, displayPath string, size int64, notice string) (remo
 	}, nil
 }
 
-func loadChatTextFile(abs, displayPath string, size int64, notice string) (remote.ChatFileResult, error) {
+func loadChatTextFile(abs, displayPath string, size int64, notice string) (model.ChatFileResult, error) {
 	f, err := os.Open(abs)
 	if err != nil {
-		return remote.ChatFileResult{}, chatFileReadError(err)
+		return model.ChatFileResult{}, chatFileReadError(err)
 	}
 	defer f.Close()
 	if handleInfo, statErr := f.Stat(); statErr == nil {
 		if !handleInfo.Mode().IsRegular() {
-			return remote.ChatFileResult{}, errors.New("仅支持普通文件")
+			return model.ChatFileResult{}, errors.New("仅支持普通文件")
 		}
 		size = handleInfo.Size()
 	}
 	limit := int64(model.MaxFilesReadBytes)
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return remote.ChatFileResult{}, chatFileReadError(err)
+		return model.ChatFileResult{}, chatFileReadError(err)
 	}
 	truncated := int64(len(data)) > limit
 	if truncated {
@@ -279,7 +278,7 @@ func loadChatTextFile(abs, displayPath string, size int64, notice string) (remot
 		sample = sample[:model.FilesBinarySampleBytes]
 	}
 	if bytes.IndexByte(sample, 0) >= 0 || !utf8.Valid(sample) {
-		return remote.ChatFileResult{
+		return model.ChatFileResult{
 			Path:      displayPath,
 			Size:      size,
 			Binary:    true,
@@ -290,7 +289,7 @@ func loadChatTextFile(abs, displayPath string, size int64, notice string) (remot
 	if truncated {
 		data = trimPartialUTF8(data)
 	}
-	return remote.ChatFileResult{
+	return model.ChatFileResult{
 		Path:      displayPath,
 		Size:      size,
 		Truncated: truncated,

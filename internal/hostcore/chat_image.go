@@ -7,7 +7,6 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 type ImageRequest struct {
@@ -36,61 +35,61 @@ func CaptureImage(items []core.ChatItem, itemID string, index int, origin func(c
 		}
 		break
 	}
-	return ImageRequest{}, remote.ErrUnknownImage
+	return ImageRequest{}, model.ErrUnknownImage
 }
 
-func (r ImageRequest) Load(blob func(string) ([]byte, error)) (remote.ChatImageResult, error) {
+func (r ImageRequest) Load(blob func(string) ([]byte, error)) (model.ChatImageResult, error) {
 	if r.kind == core.ChatAssistant {
 		return r.loadAssistant()
 	}
 	data := r.image.Data
 	if len(data) == 0 {
 		if r.image.BlobID == "" || blob == nil {
-			return remote.ChatImageResult{}, remote.ErrUnknownImage
+			return model.ChatImageResult{}, model.ErrUnknownImage
 		}
 		var err error
 		data, err = blob(r.image.BlobID)
 		if err != nil {
-			return remote.ChatImageResult{}, remote.ErrUnknownImage
+			return model.ChatImageResult{}, model.ErrUnknownImage
 		}
 	}
 	return normalizeChatImage(data)
 }
 
-func (r ImageRequest) loadAssistant() (remote.ChatImageResult, error) {
+func (r ImageRequest) loadAssistant() (model.ChatImageResult, error) {
 	origin := r.origin
 	if origin.Err != "" || origin.Target.On != "" {
-		return remote.ChatImageResult{}, remote.ErrUnsupported
+		return model.ChatImageResult{}, model.ErrUnsupported
 	}
 	dests := core.MarkdownImageDestinations(r.text)
 	if r.index < 0 || r.index >= len(dests) {
-		return remote.ChatImageResult{}, remote.ErrUnknownImage
+		return model.ChatImageResult{}, model.ErrUnknownImage
 	}
 	path, ok := fileutil.ResolveImagePath(dests[r.index], []string{origin.Target.Root})
 	if !ok {
-		return remote.ChatImageResult{}, remote.ErrUnknownImage
+		return model.ChatImageResult{}, model.ErrUnknownImage
 	}
 	if _, ok := core.ImageMIME(path); !ok {
-		return remote.ChatImageResult{}, remote.ErrUnknownImage
+		return model.ChatImageResult{}, model.ErrUnknownImage
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return remote.ChatImageResult{}, remote.ErrUnsupported
+		return model.ChatImageResult{}, model.ErrUnsupported
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, core.MaxImageBytes+1))
 	if err != nil || len(data) > core.MaxImageBytes {
-		return remote.ChatImageResult{}, remote.ErrUnsupported
+		return model.ChatImageResult{}, model.ErrUnsupported
 	}
 	return normalizeChatImage(data)
 }
 
-func normalizeChatImage(raw []byte) (remote.ChatImageResult, error) {
-	mediaType, width, height, data, err := model.NormalizeWireImage(raw, remote.MaxChatImageBytes)
+func normalizeChatImage(raw []byte) (model.ChatImageResult, error) {
+	mediaType, width, height, data, err := model.NormalizeWireImage(raw, model.MaxChatImageBytes)
 	if err != nil {
-		return remote.ChatImageResult{}, remote.ErrUnsupported
+		return model.ChatImageResult{}, model.ErrUnsupported
 	}
-	return remote.ChatImageResult{
+	return model.ChatImageResult{
 		MediaType: mediaType,
 		Width:     width,
 		Height:    height,

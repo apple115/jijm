@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/model"
 	"math"
 	"strconv"
 
@@ -24,12 +25,12 @@ import (
 // Wire constants shared with the iOS client. Directions are the first byte of
 // every AEAD nonce; counters start at zero and increase per direction.
 const (
-	DirectionC2S = 0
-	DirectionS2C = 1
+	DirectionC2S = model.DirectionC2S
+	DirectionS2C = model.DirectionS2C
 
 	// MaxFrameSize caps the ciphertext length of one encrypted frame. The
 	// length prefix counts ciphertext bytes, including the 16-byte tag.
-	MaxFrameSize = 1 << 20
+	MaxFrameSize = model.MaxFrameSize
 
 	frameHeaderSize = 4
 	aeadTagSize     = chacha20poly1305.Overhead

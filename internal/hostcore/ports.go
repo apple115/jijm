@@ -90,3 +90,92 @@ func (directFileWriter) ReadPendingOrDisk(path string) ([]byte, error) {
 func (directFileWriter) Flush(context.Context) error { return nil }
 
 func (w *directFileWriter) SetErrorHandler(fn func(path string, err error)) { w.onError = fn }
+
+// transportFactory and serverFactory are the composition roots'
+// concrete remote transports and servers. cmd/jijm-host and the
+// desktop app wire them in init; unwired dials answer unavailable.
+type transportFactory interface {
+	Dial(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error)
+	ClientConfigFor(spec core.DialSpec) core.ClientConfig
+	DialConfigFor(spec core.DialSpec) core.ClientConfig
+	NewLocalTransport(socket string) core.Transport
+	RelayDialer(base core.Dialer, spec core.DialSpec) (core.Dialer, bool)
+	NewDirectTransport() core.Transport
+}
+
+type serverFactory interface {
+	NewServer(cfg core.RemoteConfig, backend core.Backend, post func(func()), sshLogs model.SSHLogsPort) Server
+	NewRelay(cfg core.RelayConfig, logf func(string, ...any)) Relay
+}
+
+var (
+	pairedTransportFactory transportFactory
+	pairedServerFactory    serverFactory
+)
+
+// SetTransportFactory wires the paired-host transport factory
+// (cmd/jijm-host, desktop app).
+func SetTransportFactory(factory transportFactory) { pairedTransportFactory = factory }
+
+// SetServerFactory wires the paired-host server factory
+// (cmd/jijm-host, desktop app).
+func SetServerFactory(factory serverFactory) { pairedServerFactory = factory }
+
+// dialPairedHost is the production dial: the factory's Dial. It is
+// the default PairedHostManagerConfig.Dial and the value
+// isProductionDial recognizes.
+func dialPairedHost(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
+	if pairedTransportFactory == nil {
+		return nil, ErrLocalDocumentsUnavailable
+	}
+	return pairedTransportFactory.Dial(ctx, cfg)
+}
+
+func newLocalTransport(socket string) core.Transport {
+	if pairedTransportFactory == nil {
+		return nil
+	}
+	return pairedTransportFactory.NewLocalTransport(socket)
+}
+
+func relayDialer(base core.Dialer, spec core.DialSpec) (core.Dialer, bool) {
+	if pairedTransportFactory == nil {
+		return nil, false
+	}
+	return pairedTransportFactory.RelayDialer(base, spec)
+}
+
+// relayClientTransport opens every logical connection through the
+// manager's dial seam with the relay fallback dialer installed, so an
+// injected dial observes the same config the production dialer receives.
+type relayClientTransport struct {
+	cfg  core.ClientConfig
+	dial func(context.Context, core.ClientConfig) (core.PairedClient, error)
+}
+
+func (t relayClientTransport) OpenClient(ctx context.Context, _ core.ClientConfig) (core.PairedClient, error) {
+	return t.dial(ctx, t.cfg)
+}
+
+func (t relayClientTransport) Close() error { return nil }
+
+func newDirectTransport() core.Transport {
+	if pairedTransportFactory == nil {
+		return nil
+	}
+	return pairedTransportFactory.NewDirectTransport()
+}
+
+func clientConfigFor(spec core.DialSpec) (core.ClientConfig, error) {
+	if pairedTransportFactory == nil {
+		return core.ClientConfig{}, ErrLocalDocumentsUnavailable
+	}
+	return pairedTransportFactory.ClientConfigFor(spec), nil
+}
+
+func dialConfigFor(spec core.DialSpec) (core.ClientConfig, error) {
+	if pairedTransportFactory == nil {
+		return core.ClientConfig{}, ErrLocalDocumentsUnavailable
+	}
+	return pairedTransportFactory.DialConfigFor(spec), nil
+}

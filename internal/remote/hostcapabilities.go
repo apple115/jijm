@@ -1,5 +1,5 @@
 package remote
 
-type ChatRestartBackend interface {
-	RestartChat(chatID string) error
-}
+import "jijm/internal/core"
+
+type ChatRestartBackend = core.ChatRestartBackend

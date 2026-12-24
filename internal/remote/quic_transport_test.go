@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"jijm/internal/core"
 	"sync"
 	"testing"
 	"time"
@@ -11,11 +12,11 @@ import (
 
 // openTransportClients opens n logical connections on one transport and
 // returns them with their hellos already consumed.
-func openTransportClients(t *testing.T, transport Transport, cfg ClientConfig, n int) []*Client {
+func openTransportClients(t *testing.T, transport Transport, cfg ClientConfig, n int) []core.PairedClient {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	clients := make([]*Client, 0, n)
+	clients := make([]core.PairedClient, 0, n)
 	for i := 0; i < n; i++ {
 		client, err := transport.OpenClient(ctx, cfg)
 		if err != nil {
@@ -110,7 +111,7 @@ func TestQUICTransportFirstDialIsSingleFlight(t *testing.T) {
 
 	start := make(chan struct{})
 	type outcome struct {
-		client *Client
+		client core.PairedClient
 		err    error
 	}
 	outcomes := make(chan outcome, 2)
@@ -130,7 +131,7 @@ func TestQUICTransportFirstDialIsSingleFlight(t *testing.T) {
 	wg.Wait()
 	close(outcomes)
 
-	var clients []*Client
+	var clients []core.PairedClient
 	for out := range outcomes {
 		if out.err != nil {
 			t.Fatalf("concurrent OpenClient: %v", out.err)
@@ -193,7 +194,7 @@ func TestQUICTransportCancelledOpenKeepsConnection(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for i, client := range []*Client{first, second} {
+	for i, client := range []core.PairedClient{first, second} {
 		var status ShellStatusResult
 		if err := client.Call(ctx, "shell.status", nil, &status); err != nil {
 			t.Fatalf("shell.status on client %d: %v", i, err)
@@ -237,7 +238,7 @@ func TestQUICTransportExpiredOpenKeepsConnection(t *testing.T) {
 
 	ctx, cancelCall := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelCall()
-	for i, client := range []*Client{clients[1], third} {
+	for i, client := range []core.PairedClient{clients[1], third} {
 		var status ShellStatusResult
 		if err := client.Call(ctx, "shell.status", nil, &status); err != nil {
 			t.Fatalf("shell.status on client %d: %v", i, err)

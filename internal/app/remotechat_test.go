@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
@@ -59,7 +60,7 @@ func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture 
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
 	f := &remoteChatTestFixture{dials: new(atomic.Int64)}
-	dial := func(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+	dial := func(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 		f.dials.Add(1)
 		f.mu.Lock()
 		f.configs = append(f.configs, cfg)
@@ -811,7 +812,7 @@ func TestRemoteChatSwitchReusesHostConnection(t *testing.T) {
 		return f.manager.stateFor(f.hostID).Connected
 	})
 	dials := f.dialCount()
-	client := link.client.Load()
+	client := link.storedClient()
 
 	f.ui.do(t, func() { f.app.selectChat(otherID) })
 	waitFor(t, "chat.open for the second chat", 10*time.Second, func() bool {
@@ -822,7 +823,7 @@ func TestRemoteChatSwitchReusesHostConnection(t *testing.T) {
 	var sameLink, sameClient bool
 	f.ui.do(t, func() {
 		sameLink = f.app.remoteChatLink() == link
-		sameClient = link.client.Load() == client
+		sameClient = link.storedClient() == client
 		state = link.State()
 	})
 	if !sameLink || !sameClient {
@@ -984,7 +985,7 @@ func TestRemoteChatSwitchBetweenHostsKeepsBothLinks(t *testing.T) {
 	if opens := backendB.chatOpens(); len(opens) != 1 || opens[0] != chatB {
 		t.Fatalf("second host chat.open calls = %v, want only its own chat", opens)
 	}
-	clientA, clientB := linkA.client.Load(), linkB.client.Load()
+	clientA, clientB := linkA.storedClient(), linkB.storedClient()
 
 	f.ui.do(t, func() { f.app.selectChat(f.chatID) })
 	waitFor(t, "chat.open for the first host again", 10*time.Second, func() bool {
@@ -1004,7 +1005,7 @@ func TestRemoteChatSwitchBetweenHostsKeepsBothLinks(t *testing.T) {
 	if bChat != "" {
 		t.Fatalf("the second host's link still watches %q", bChat)
 	}
-	if gets := []bool{linkA.client.Load() == clientA, linkB.client.Load() == clientB}; !gets[0] || !gets[1] {
+	if gets := []bool{linkA.storedClient() == clientA, linkB.storedClient() == clientB}; !gets[0] || !gets[1] {
 		t.Fatalf("a host switch redialed a kept link (first=%v second=%v)", gets[0], gets[1])
 	}
 	if opens := backendB.chatOpens(); len(opens) != 1 || opens[0] != chatB {
@@ -1028,7 +1029,7 @@ func TestRemoteChatSwitchToLocalKeepsHostConnected(t *testing.T) {
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	link := f.waitOnline()
 	f.waitText("remote")
-	client := link.client.Load()
+	client := link.storedClient()
 
 	f.ui.do(t, func() { f.app.selectChat(localID) })
 	if l := f.link(); l != nil {
@@ -1058,7 +1059,7 @@ func TestRemoteChatSwitchToLocalKeepsHostConnected(t *testing.T) {
 	if state != remoteChatOnline {
 		t.Fatalf("link state on return = %q, want online", state)
 	}
-	if link.client.Load() != client {
+	if link.storedClient() != client {
 		t.Fatal("returning to the remote chat dialed a new connection")
 	}
 }

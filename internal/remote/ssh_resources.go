@@ -4,30 +4,15 @@ import (
 	"context"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/model"
 )
 
 const sshResourceRPCTimeout = 35 * time.Second
 
-// SSHLogsPort is the ssh resource store the ssh.* methods need. The
-// composition root injects the internal/sshlogs implementation; a nil
-// port answers those methods as not configured.
-type SSHLogsPort interface {
-	List(filename, project string) (map[string]model.SSHResource, error)
-	Save(filename, project, id, password string, resource model.SSHResource) error
-	Delete(filename, project, id string) error
-	ProbeFingerprint(ctx context.Context, address, user string) (string, error)
-	TestDocker(ctx context.Context, filename, project, id string) ([]model.SSHContainer, error)
-	TestSource(ctx context.Context, filename, project, id, source string) error
-	Recent(filename, project, target string) ([]model.SSHLogsAuditEntry, error)
-}
+type SSHLogsPort = model.SSHLogsPort
 
-// SSHResourcesBackend is an optional Backend interface implemented by hosts
-// that manage project-scoped SSH resources (ssh-logs.json and audit records).
-type SSHResourcesBackend interface {
-	SSHResourcesConfigPath() string
-	OnSSHResourcesChanged(projectID string)
-}
+type SSHResourcesBackend = core.SSHResourcesBackend
 
 type SSHResourcesListResult struct {
 	Resources map[string]model.SSHResource `json:"resources"`

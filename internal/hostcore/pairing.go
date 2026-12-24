@@ -8,7 +8,6 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/model"
-	"jijm/internal/remote"
 )
 
 func PairingDocumentError(err error) error {
@@ -18,22 +17,22 @@ func PairingDocumentError(err error) error {
 	return fmt.Errorf("无法打开本地文档，配对链接无法携带工作区身份：%w", err)
 }
 
-func (h *Host) CreatePairingDevice(name string) (remote.Device, string, error) {
+func (h *Host) CreatePairingDevice(name string) (model.Device, string, error) {
 	h.LoadConfig()
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "iPhone"
 	}
-	device, err := remote.NewDevice(name)
+	device, err := model.NewDevice(name)
 	if err != nil {
-		return remote.Device{}, "", err
+		return model.Device{}, "", err
 	}
 	hosts := h.Hosts()
 	cfg := Normalize(h.Config)
 	var uri string
 	if srv := h.Server; srv != nil {
 		previous := srv.Devices()
-		cfg.Devices = slices.Concat(previous, []remote.Device{device})
+		cfg.Devices = slices.Concat(previous, []model.Device{device})
 		srv.SetDevices(cfg.Devices)
 		uri, err = srv.PairingURI(device.ID, device.Name, hosts)
 		if err == nil {
@@ -41,38 +40,38 @@ func (h *Host) CreatePairingDevice(name string) (remote.Device, string, error) {
 		}
 		if err != nil {
 			srv.SetDevices(previous)
-			return remote.Device{}, "", err
+			return model.Device{}, "", err
 		}
 	} else {
 		uri, err = h.offlinePairingURI(&cfg, device, hosts)
 		if err != nil {
-			return remote.Device{}, "", err
+			return model.Device{}, "", err
 		}
 		cfg.Enabled = true
 		cfg.Devices = append(slices.Clone(cfg.Devices), device)
 		if err := h.saveConfig(cfg); err != nil {
-			return remote.Device{}, "", err
+			return model.Device{}, "", err
 		}
 	}
 	h.Config = cfg
 	return device, uri, nil
 }
 
-func (h *Host) offlinePairingURI(cfg *Config, device remote.Device, hosts []string) (string, error) {
+func (h *Host) offlinePairingURI(cfg *Config, device model.Device, hosts []string) (string, error) {
 	if err := ValidatePort(cfg.Port); err != nil {
 		return "", err
 	}
 	if err := cfg.ensureCertificate(); err != nil {
 		return "", err
 	}
-	fingerprint, err := remote.CertificateFingerprint([]byte(cfg.CertPEM))
+	fingerprint, err := model.CertificateFingerprint([]byte(cfg.CertPEM))
 	if err != nil {
 		return "", err
 	}
 	workspaceID, hostID, hostKind := h.workspaceIdentity()
 	relayURL, room := cfg.Relay.endpoint()
-	return remote.PairingURI(remote.Pairing{
-		Version:         remote.ProtocolVersion,
+	return model.PairingURI(model.Pairing{
+		Version:         model.ProtocolVersion,
 		DeviceID:        device.ID,
 		DeviceName:      device.Name,
 		HostName:        core.LocalHostname(),

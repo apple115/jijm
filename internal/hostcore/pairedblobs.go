@@ -14,7 +14,7 @@ import (
 	"jijm/internal/blobstore"
 	"jijm/internal/core"
 	"jijm/internal/doc"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
 // remoteBlobTransfer does one connection's attachment work for one host
@@ -62,7 +62,7 @@ func NewBlobTransfer(svc core.DocService, hostID string) *BlobTransfer {
 // closes or ctx ends. Only blob.wanted is handled; every other event belongs
 // to another consumer and is ignored. A malformed or failed upload is recorded
 // and the pump keeps reading: one bad attachment must not silence the stream.
-func (b *BlobTransfer) RunEventPump(ctx context.Context, client *remote.Client) {
+func (b *BlobTransfer) RunEventPump(ctx context.Context, client core.PairedClient) {
 	if client == nil {
 		return
 	}
@@ -98,8 +98,8 @@ func (b *BlobTransfer) RunEventPump(ctx context.Context, client *remote.Client) 
 // uploadWanted uploads one id named by blob.wanted when this machine holds
 // it. Ids that are invalid, not held, already in flight or already delivered
 // on this connection are skipped.
-func (b *BlobTransfer) uploadWanted(ctx context.Context, client *remote.Client, id string) {
-	if !remote.ValidBlobID(id) {
+func (b *BlobTransfer) uploadWanted(ctx context.Context, client core.PairedClient, id string) {
+	if !core.ValidBlobID(id) {
 		return
 	}
 	b.mu.Lock()
@@ -130,7 +130,7 @@ func (b *BlobTransfer) uploadWanted(ctx context.Context, client *remote.Client, 
 // document scope comes from clientSyncStore.Docs(), so another host's chats
 // and local chats are never scanned. Errors stay internal and each id is
 // retried by a later pass.
-func (b *BlobTransfer) RunPass(ctx context.Context, client *remote.Client) {
+func (b *BlobTransfer) RunPass(ctx context.Context, client core.PairedClient) {
 	if client == nil || b.svc == nil {
 		return
 	}
@@ -148,14 +148,14 @@ func (b *BlobTransfer) RunPass(ctx context.Context, client *remote.Client) {
 
 // RunPassForDocs runs the blob pass scoped only to the named documents (e.g.
 // after a dirty-document fast-path push), avoiding a full scan of every chat.
-func (b *BlobTransfer) RunPassForDocs(ctx context.Context, client *remote.Client, docs []string) {
+func (b *BlobTransfer) RunPassForDocs(ctx context.Context, client core.PairedClient, docs []string) {
 	if client == nil || b.svc == nil || len(docs) == 0 {
 		return
 	}
 	b.runPassDocs(ctx, client, docs)
 }
 
-func (b *BlobTransfer) runPassDocs(ctx context.Context, client *remote.Client, docs []string) {
+func (b *BlobTransfer) runPassDocs(ctx context.Context, client core.PairedClient, docs []string) {
 	b.mu.Lock()
 	b.lastErr = nil
 	b.mu.Unlock()
@@ -189,15 +189,15 @@ func (b *BlobTransfer) runPassDocs(ctx context.Context, client *remote.Client, d
 		seen[ref.id] = true
 		ids = append(ids, ref.id)
 	}
-	for start := 0; start < len(ids); start += remote.MaxBlobCheckIDs {
+	for start := 0; start < len(ids); start += model.MaxBlobCheckIDs {
 		if ctx.Err() != nil || sessionDead(client) {
 			return
 		}
-		end := start + remote.MaxBlobCheckIDs
+		end := start + model.MaxBlobCheckIDs
 		if end > len(ids) {
 			end = len(ids)
 		}
-		var check remote.BlobCheckResult
+		var check model.BlobCheckResult
 		if err := client.Call(ctx, "blob.check", map[string]any{"ids": ids[start:end]}, &check); err != nil {
 			b.noteError(err)
 			continue
@@ -315,8 +315,8 @@ func queuedBlobState(state string) bool {
 
 // fetchMissing downloads and stores one referenced blob if this machine lacks
 // it. The bytes are dropped unless their SHA-256 equals the id.
-func (b *BlobTransfer) fetchMissing(ctx context.Context, client *remote.Client, id string) {
-	if !remote.ValidBlobID(id) {
+func (b *BlobTransfer) fetchMissing(ctx context.Context, client core.PairedClient, id string) {
+	if !core.ValidBlobID(id) {
 		return
 	}
 	b.mu.Lock()
@@ -347,25 +347,25 @@ func (b *BlobTransfer) fetchMissing(ctx context.Context, client *remote.Client, 
 // getBlob pages one attachment from offset zero until eof. The copy is capped
 // by the same 32 MiB attachment limit the host enforces, and only bytes whose
 // content address matches the id are returned.
-func (b *BlobTransfer) getBlob(ctx context.Context, client *remote.Client, id string) ([]byte, error) {
-	out := make([]byte, 0, remote.MaxBlobGetBytes)
+func (b *BlobTransfer) getBlob(ctx context.Context, client core.PairedClient, id string) ([]byte, error) {
+	out := make([]byte, 0, model.MaxBlobGetBytes)
 	var offset int64
 	for pages := 0; ; pages++ {
-		if pages > remote.MaxBlobBytes/remote.MaxBlobGetBytes+1 {
+		if pages > model.MaxBlobBytes/model.MaxBlobGetBytes+1 {
 			return nil, fmt.Errorf("app: blob %s has too many pages", id)
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var page remote.BlobGetResult
+		var page model.BlobGetResult
 		if err := client.Call(ctx, "blob.get", map[string]any{
-			"id": id, "offset": offset, "max": remote.MaxBlobGetBytes,
+			"id": id, "offset": offset, "max": model.MaxBlobGetBytes,
 		}, &page); err != nil {
 			return nil, err
 		}
 		out = append(out, page.Data...)
-		if int64(len(out)) > remote.MaxBlobBytes {
-			return nil, fmt.Errorf("app: blob %s exceeds the %d MiB cap", id, remote.MaxBlobBytes>>20)
+		if int64(len(out)) > model.MaxBlobBytes {
+			return nil, fmt.Errorf("app: blob %s exceeds the %d MiB cap", id, model.MaxBlobBytes>>20)
 		}
 		if page.EOF {
 			break
@@ -386,8 +386,8 @@ func (b *BlobTransfer) getBlob(ctx context.Context, client *remote.Client, id st
 
 // uploadHeld uploads one id the proactive blob.check reported missing, but
 // only when this machine still holds it.
-func (b *BlobTransfer) uploadHeld(ctx context.Context, client *remote.Client, id string) {
-	if !remote.ValidBlobID(id) {
+func (b *BlobTransfer) uploadHeld(ctx context.Context, client core.PairedClient, id string) {
+	if !core.ValidBlobID(id) {
 		return
 	}
 	b.mu.Lock()
@@ -414,13 +414,13 @@ func (b *BlobTransfer) uploadHeld(ctx context.Context, client *remote.Client, id
 // fresh transfer id. A storage_full or bad_request refusal restarts the
 // transfer from seq 0 once; a second refusal is left for a later pass.
 // Empty blobs and blobs over the attachment cap are not uploaded.
-func (b *BlobTransfer) sendBlob(ctx context.Context, client *remote.Client, id string) error {
-	data, _, eof, err := b.svc.BlobRange(id, 0, remote.MaxBlobBytes)
+func (b *BlobTransfer) sendBlob(ctx context.Context, client core.PairedClient, id string) error {
+	data, _, eof, err := b.svc.BlobRange(id, 0, model.MaxBlobBytes)
 	if err != nil {
 		return err
 	}
 	if !eof {
-		return fmt.Errorf("app: blob %s exceeds the %d MiB upload cap", id, remote.MaxBlobBytes>>20)
+		return fmt.Errorf("app: blob %s exceeds the %d MiB upload cap", id, model.MaxBlobBytes>>20)
 	}
 	if len(data) == 0 {
 		return nil
@@ -442,7 +442,7 @@ func (b *BlobTransfer) sendBlob(ctx context.Context, client *remote.Client, id s
 // full store may have freed space, and bad_request includes a half-assembled
 // transfer the host has since discarded.
 func restartableBlobPut(err error) bool {
-	var protocolErr *remote.ProtocolError
+	var protocolErr *model.ProtocolError
 	if !errors.As(err, &protocolErr) {
 		return false
 	}
@@ -451,7 +451,7 @@ func restartableBlobPut(err error) bool {
 
 // PutBlobChunks is the standalone chunked upload shared by document sync and
 // the live chat outbox.
-func PutBlobChunks(ctx context.Context, client *remote.Client, id string, data []byte) error {
+func PutBlobChunks(ctx context.Context, client core.PairedClient, id string, data []byte) error {
 	return putBlobChunks(ctx, client, id, data)
 }
 
@@ -459,12 +459,12 @@ func PutBlobChunks(ctx context.Context, client *remote.Client, id string, data [
 // worker. received is the last sequence the host
 // assembled, so the loop can skip ahead if the host already holds bytes from
 // an earlier attempt; a reply outside the transfer is malformed and stops it.
-func (b *BlobTransfer) PutBlobChunks(ctx context.Context, client *remote.Client, id string, data []byte) error {
+func (b *BlobTransfer) PutBlobChunks(ctx context.Context, client core.PairedClient, id string, data []byte) error {
 	return putBlobChunks(ctx, client, id, data)
 }
 
-func putBlobChunks(ctx context.Context, client *remote.Client, id string, data []byte) error {
-	chunkBytes := remote.MaxBlobPutChunkBytes
+func putBlobChunks(ctx context.Context, client core.PairedClient, id string, data []byte) error {
+	chunkBytes := model.MaxBlobPutChunkBytes
 	chunkCount := (len(data) + chunkBytes - 1) / chunkBytes
 	transferID, err := NewBlobTransferID()
 	if err != nil {
@@ -479,7 +479,7 @@ func putBlobChunks(ctx context.Context, client *remote.Client, id string, data [
 		if end > len(data) {
 			end = len(data)
 		}
-		var ack remote.BlobPutResult
+		var ack model.BlobPutResult
 		if err := client.Call(ctx, "blob.put", map[string]any{
 			"id": id, "transfer_id": transferID, "seq": seq,
 			"final": seq == chunkCount-1, "data": data[start:end],

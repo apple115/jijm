@@ -10,7 +10,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
-	"jijm/internal/remote"
+	"jijm/internal/model"
 )
 
 const (
@@ -25,11 +25,11 @@ type assistantImageSource struct {
 	text  string
 }
 
-func CaptureChat(version uint64, items []core.ChatItem, fallbackOrigin func() core.ChatFileOrigin) (remote.ChatSnapshot, func([]remote.ChatItem)) {
+func CaptureChat(version uint64, items []core.ChatItem, fallbackOrigin func() core.ChatFileOrigin) (model.ChatSnapshot, func([]model.ChatItem)) {
 	start := max(0, len(items)-ChatItemLimit)
-	snapshot := remote.ChatSnapshot{
+	snapshot := model.ChatSnapshot{
 		Version:   version,
-		Items:     make([]remote.ChatItem, 0, len(items)-start),
+		Items:     make([]model.ChatItem, 0, len(items)-start),
 		Truncated: start > 0,
 	}
 	var images []assistantImageSource
@@ -49,7 +49,7 @@ func CaptureChat(version uint64, items []core.ChatItem, fallbackOrigin func() co
 	if len(images) == 0 {
 		return snapshot, nil
 	}
-	return snapshot, func(rows []remote.ChatItem) {
+	return snapshot, func(rows []model.ChatItem) {
 		for _, source := range images {
 			rows[source.index].Images = assistantImageRefs(source.text, source.root)
 		}
@@ -66,13 +66,13 @@ func projectToolInput(raw json.RawMessage) json.RawMessage {
 	return append(json.RawMessage(nil), trimmed...)
 }
 
-func projectToolFiles(files []core.ChatFileRef) []remote.ChatFileRef {
-	var out []remote.ChatFileRef
+func projectToolFiles(files []core.ChatFileRef) []model.ChatFileRef {
+	var out []model.ChatFileRef
 	for _, ref := range files {
 		if !ref.Tool || ref.Dir || (!ref.Counted && ref.Patch == "" && ref.BeforeSnapshot == "" && ref.AfterSnapshot == "") {
 			continue
 		}
-		out = append(out, remote.ChatFileRef{
+		out = append(out, model.ChatFileRef{
 			Path:           ref.Path,
 			Dir:            ref.Dir,
 			Line:           ref.Line,
@@ -92,12 +92,12 @@ func projectToolFiles(files []core.ChatFileRef) []remote.ChatFileRef {
 	return out
 }
 
-func projectChatItem(item core.ChatItem) remote.ChatItem {
+func projectChatItem(item core.ChatItem) model.ChatItem {
 	id := item.DocID
 	if id == "" {
 		id = item.ID
 	}
-	out := remote.ChatItem{
+	out := model.ChatItem{
 		ID:              id,
 		ReplyTo:         item.ReplyTo,
 		Kind:            string(item.Kind),
@@ -127,7 +127,7 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 	if item.Kind == core.ChatUser {
 		for index, image := range item.Images {
 			if (len(image.Data) > 0 || image.BlobID != "") && image.MediaType != "" {
-				out.Images = append(out.Images, remote.ChatImageRef{
+				out.Images = append(out.Images, model.ChatImageRef{
 					Index: index, Name: image.Name, MediaType: image.MediaType,
 				})
 			}
@@ -136,7 +136,7 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 			if attachment.BlobID == "" {
 				continue
 			}
-			out.Attachments = append(out.Attachments, remote.ChatAttachmentRef{
+			out.Attachments = append(out.Attachments, model.ChatAttachmentRef{
 				Index: index, BlobID: attachment.BlobID, Name: attachment.Name,
 				MediaType: attachment.MediaType, Size: attachment.Size,
 			})
@@ -145,25 +145,25 @@ func projectChatItem(item core.ChatItem) remote.ChatItem {
 	return out
 }
 
-func projectQuestions(questions []core.ChatQuestion) []remote.ChatQuestion {
+func projectQuestions(questions []core.ChatQuestion) []model.ChatQuestion {
 	if len(questions) == 0 {
 		return nil
 	}
-	out := make([]remote.ChatQuestion, 0, len(questions))
+	out := make([]model.ChatQuestion, 0, len(questions))
 	for _, question := range questions {
-		options := make([]remote.ChatQuestionOption, 0, len(question.Options))
+		options := make([]model.ChatQuestionOption, 0, len(question.Options))
 		for _, option := range question.Options {
-			options = append(options, remote.ChatQuestionOption{Label: option.Label, Description: option.Description})
+			options = append(options, model.ChatQuestionOption{Label: option.Label, Description: option.Description})
 		}
-		out = append(out, remote.ChatQuestion{
+		out = append(out, model.ChatQuestion{
 			Header: question.Header, Question: question.Question, MultiSelect: question.MultiSelect, Options: options,
 		})
 	}
 	return out
 }
 
-func assistantImageRefs(text, root string) []remote.ChatImageRef {
-	var refs []remote.ChatImageRef
+func assistantImageRefs(text, root string) []model.ChatImageRef {
+	var refs []model.ChatImageRef
 	for index, dest := range core.MarkdownImageDestinations(text) {
 		path, ok := fileutil.ResolveImagePath(dest, []string{root})
 		if !ok {
@@ -171,7 +171,7 @@ func assistantImageRefs(text, root string) []remote.ChatImageRef {
 		}
 		mime, ok := core.ImageMIME(path)
 		if ok {
-			refs = append(refs, remote.ChatImageRef{Index: index, Name: filepath.Base(path), MediaType: mime})
+			refs = append(refs, model.ChatImageRef{Index: index, Name: filepath.Base(path), MediaType: mime})
 		}
 	}
 	return refs

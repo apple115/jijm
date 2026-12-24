@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jijm/internal/core"
 	"jijm/internal/fileutil"
 	"net"
 	"os"
@@ -145,7 +146,7 @@ type localTransport struct {
 	closed atomic.Bool
 }
 
-func (t *localTransport) OpenClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
+func (t *localTransport) OpenClient(ctx context.Context, cfg ClientConfig) (core.PairedClient, error) {
 	if t.closed.Load() {
 		return nil, ErrClientClosed
 	}

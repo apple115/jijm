@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/localstore"
 	"jijm/internal/remote"
 )
@@ -68,12 +69,12 @@ func (f *fakeAsyncServer) SetRelay(string, string) {}
 
 func (f *fakeAsyncServer) ServeStream(remote.StreamConn, string, func()) {}
 
-func (f *fakeAsyncServer) CollectPublish() *remote.PublishBatch {
+func (f *fakeAsyncServer) CollectPublish() core.PublishBatch {
 	f.collects.Add(1)
 	return &remote.PublishBatch{}
 }
 
-func (f *fakeAsyncServer) FlushPublish(*remote.PublishBatch) {
+func (f *fakeAsyncServer) FlushPublish(core.PublishBatch) {
 	f.flushes.Add(1)
 	select {
 	case f.flushed <- struct{}{}:
@@ -132,7 +133,7 @@ type gateServer struct {
 	release chan struct{}
 }
 
-func (g *gateServer) CollectPublish() *remote.PublishBatch {
+func (g *gateServer) CollectPublish() core.PublishBatch {
 	g.collects.Add(1)
 	<-g.release
 	return &remote.PublishBatch{}
