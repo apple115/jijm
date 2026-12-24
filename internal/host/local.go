@@ -49,6 +49,7 @@ type LocalHost struct {
 	runner        git.Runner
 	files         FilesRunner
 	github        GitHubDeps
+	gitWatch      GitWatchDeps
 	terminal      TerminalConnector
 	chatTerminals ChatTerminalsBackend
 	schedules     ScheduleHandler

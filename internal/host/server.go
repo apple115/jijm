@@ -25,6 +25,7 @@ type ServerConfig struct {
 	Timeout       time.Duration
 	Caps          Caps
 	GitHub        GitHubDeps
+	GitWatch      GitWatchDeps
 	Terminal      TerminalConnector
 	ChatTerminals ChatTerminalsBackend
 }
@@ -32,6 +33,7 @@ type ServerConfig struct {
 func NewServerHost(cfg ServerConfig) *LocalHost {
 	h := NewLocalHost(cfg.ID, nil, nil, cfg.Caps)
 	h.github = cfg.GitHub
+	h.gitWatch = cfg.GitWatch
 	h.terminal = cfg.Terminal
 	h.chatTerminals = cfg.ChatTerminals
 	h.resolve = newServerResolver(cfg)

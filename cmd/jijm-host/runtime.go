@@ -207,6 +207,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	r.localHost = host.NewServerHost(host.ServerConfig{
 		ID: "local", Lookup: r.hostProject, Exec: exec,
 		GitHub:   serverGitHubDeps(exec),
+		GitWatch: host.GitWatchDeps{Resolve: gitwatch.Resolve, WatchMany: gitwatch.WatchMany},
 		Terminal: r.Terminals, ChatTerminals: r.chatTerms,
 	})
 	if r.schedules != nil {

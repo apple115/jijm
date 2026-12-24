@@ -7,33 +7,18 @@ package gitwatch
 import (
 	"context"
 	"errors"
+	"jijm/internal/model"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Change is one coalesced filesystem batch. Refs is true when Git metadata
-// changed (a commit, checkout, rebase, index write...); Path is the single
-// worktree-relative path when the batch touched exactly one ordinary file.
-type Change struct {
-	// Tree is the absolute checkout tree the batch changed in, when every
-	// changed path belonged to one watched tree. Empty for Git-metadata
-	// (refs) batches and batches spanning trees; consumers reload the
-	// checkout they currently show in those cases.
-	Tree   string
-	Refs   bool
-	Rescan bool
-	Path   string
-	Err    error
-	At     time.Time
-}
+// Change is defined in internal/model; aliased here.
+type Change = model.GitChange
 
-type Roots struct {
-	Tree   string
-	Dir    string
-	Common string
-}
+// Roots is defined in internal/model; aliased here.
+type Roots = model.GitRoots
 
 // Resolve returns the absolute worktree, git dir and common git dir for cwd.
 func Resolve(ctx context.Context, cwd string) (Roots, error) {
@@ -56,7 +41,7 @@ func Resolve(ctx context.Context, cwd string) (Roots, error) {
 	return Roots{Tree: paths[0], Dir: paths[1], Common: paths[2]}, nil
 }
 
-func (r Roots) watchPaths() []string {
+func rootsWatchPaths(r Roots) []string {
 	paths := []string{r.Tree}
 	for _, dir := range []string{r.Common, r.Dir} {
 		covered := false
@@ -83,7 +68,7 @@ func within(root, child string) bool {
 
 // classify ignores Git's transient locks, object database and reflogs; only
 // final metadata and worktree changes invalidate a Git summary.
-func (r Roots) classify(path string) (changed, refs bool) {
+func classifyRoots(r Roots, path string) (changed, refs bool) {
 	for _, dir := range []string{r.Dir, r.Common} {
 		if !strings.HasPrefix(path, dir+"/") {
 			continue
@@ -148,7 +133,7 @@ func WatchMany(ctx context.Context, rootsList []Roots, publish func(Change)) (fu
 	roots := rootsList[0]
 	classify := func(path string) (bool, bool, string) {
 		for _, entry := range rootsList {
-			changed, meta := entry.classify(path)
+			changed, meta := classifyRoots(entry, path)
 			if !changed {
 				continue
 			}
@@ -185,7 +170,7 @@ func WatchMany(ctx context.Context, rootsList []Roots, publish func(Change)) (fu
 	var watchPaths []string
 	seenPath := map[string]bool{}
 	for _, entry := range rootsList {
-		for _, path := range entry.watchPaths() {
+		for _, path := range rootsWatchPaths(entry) {
 			if !seenPath[path] {
 				seenPath[path] = true
 				watchPaths = append(watchPaths, path)

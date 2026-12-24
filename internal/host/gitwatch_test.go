@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jijm/internal/git"
+	"jijm/internal/gitwatch"
 )
 
 type watchTestRunner struct{}
@@ -35,7 +36,7 @@ func TestLocalHostWatchGitReportsLocalChange(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h := NewLocalHost("local", watchTestRunner{}, nil, Caps{})
+	h := NewLocalHost("local", watchTestRunner{}, nil, Caps{}).WithGitWatch(GitWatchDeps{Resolve: gitwatch.Resolve, WatchMany: gitwatch.WatchMany})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	changes := make(chan GitChange, 8)
