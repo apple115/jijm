@@ -225,36 +225,6 @@ func TestProjectionHostIngestDerivesBots(t *testing.T) {
 	}
 }
 
-func TestReconcileOutboxEchoRemovesLocalRow(t *testing.T) {
-	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	a := New("")
-	a.projection = store
-	chat := Chat{ID: "abcdef21", HostID: "0123456789abcdef"}
-	if err := store.CreateChatRow(chat); err != nil {
-		t.Fatal(err)
-	}
-	seedLegacyOutboxRow(t, store, projectionOutboxEntry{
-		ID: "abcd1234abcd1234", ChatID: chat.ID, HostID: chat.HostID,
-		ItemID: outboxItemPrefix + "abcd1234abcd1234", Text: "hello",
-		CreatedMS: 1762764001000, State: outboxSent,
-	})
-	c := &chatState{meta: chat}
-	c.items = []ChatItem{{ID: "msg:1", DocID: outboxItemPrefix + "abcd1234abcd1234", Kind: ChatUser, Text: "hello"}}
-	a.chats = []*chatState{c}
-
-	a.reconcileOutboxEcho(chat.ID, []remote.ChatItem{{ID: "1111111111111111", Kind: "user", Text: "hello"}})
-	if len(c.items) != 0 {
-		t.Fatalf("local rows after echo = %+v", c.items)
-	}
-	if entries := store.OutboxForChat(chat.ID); len(entries) != 0 {
-		t.Fatalf("outbox after echo = %+v", entries)
-	}
-}
-
 func TestProjectionStoreNoOpDoesNotBumpVersionAndRenameDeduplicates(t *testing.T) {
 	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
 	if err != nil {
@@ -469,7 +439,7 @@ func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
 	})
 }
 
-func TestProjectionStoreTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
+func TestTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	t.Cleanup(waitSettings)
 
@@ -481,15 +451,25 @@ func TestProjectionStoreTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 	srv, backend, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
 	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
 
-	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
-	if err != nil {
+	guiSvc := mustOpenLocalDocs(t, t.TempDir())
+	if err := guiSvc.AdoptWorkspace(hostSvc.WorkspaceID()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cache.Close() })
+	const chatID = "abcd1234"
+	if err := guiSvc.CreateChatRow(Chat{ID: chatID, Title: "truncated stream", HostID: hostSvc.DeviceID()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, seeded := range []ChatItem{
+		{DocID: "0000000000000000", Kind: ChatAssistant, Text: "older reply", Time: time.UnixMilli(1762764001000)},
+		{DocID: "0000000000000001", Kind: ChatUser, Text: "first message", Time: time.UnixMilli(1762764002000)},
+	} {
+		if _, err := guiSvc.AppendChatItem(chatID, seeded); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	a := New("")
-	a.localDocs = cache
-	a.projection = cache
+	a.localDocs = guiSvc
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	loop := newTestUILoop(a)
@@ -500,7 +480,7 @@ func TestProjectionStoreTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 	if err := reg.load(); err != nil {
 		t.Fatal(err)
 	}
-	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 		DialTimeout:    250 * time.Millisecond,
 	})
@@ -513,7 +493,6 @@ func TestProjectionStoreTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 	}
 	a.remoteHosts = mgr
 
-	const chatID = "abcd1234"
 	backend.setChatSnapshotFor(chatID, remote.ChatSnapshot{
 		Version: 3,
 		Items: []remote.ChatItem{
@@ -599,22 +578,20 @@ func TestProjectionStoreTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 		}
 	})
 
-	waitFor(t, "cache to drop retired stream row", 10*time.Second, func() bool {
-		items, err := cache.LoadChatItems(chatID)
-		if err != nil {
-			return false
+	// The retired stream row never lands in the document library;
+	// the persisted older row stays.
+	items, err := guiSvc.LoadChatItems(chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.ID == "as:m1:0" {
+			t.Fatalf("stream row reached the document library: %+v", items)
 		}
-		var hasFinal, hasStream bool
-		for _, it := range items {
-			if it.ID == "as:m1:0" {
-				hasStream = true
-			}
-			if it.DocID == "0000000000000002" {
-				hasFinal = true
-			}
-		}
-		return hasFinal && !hasStream
-	})
+	}
+	if len(items) != 2 || items[0].DocID != "0000000000000000" {
+		t.Fatalf("document rows = %+v, want the seeded older + user rows", items)
+	}
 }
 
 func TestProjectionAppendStoresAttachmentBlob(t *testing.T) {

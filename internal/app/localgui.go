@@ -52,9 +52,6 @@ func (a *App) watchLocalHost(ctx context.Context, mgr *remoteHostManager) {
 					return
 				}
 				a.localHostEndpoint = &ep
-				if a.projection != nil {
-					a.projection.SetHostIdentity(ep.WorkspaceID, ep.HostID)
-				}
 				a.closeRemoteChatLink(ep.HostID)
 				a.syncRemoteChatLink()
 				if cacheErr != nil {

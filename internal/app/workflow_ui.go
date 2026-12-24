@@ -609,22 +609,6 @@ func (a *App) requestDeleteChatFrom(id, anchor string) {
 		return
 	}
 	impact := deleteImpact(a.liveWorkersForChat(id), "聊天")
-	if a.projection != nil {
-		unsent := 0
-		for _, entry := range a.projection.OutboxForChat(id) {
-			if entry.State != outboxSent {
-				unsent++
-			}
-		}
-		if unsent > 0 {
-			sentence := fmt.Sprintf("含 %d 条未发送消息，将一并放弃", unsent)
-			if impact != "" {
-				impact += "；" + sentence
-			} else {
-				impact = sentence
-			}
-		}
-	}
 	a.confirmDialog = confirmDialogState{
 		open:   true,
 		kind:   deleteChatKind,

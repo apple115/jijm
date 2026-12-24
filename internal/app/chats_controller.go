@@ -1286,6 +1286,25 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 		a.notify("保存会话绑定失败："+createErr.Error(), true)
 		return ""
 	}
+	// Keep the chats-save baseline in lockstep with rows this path
+	// persists directly: without the entry, the first saveChats merge
+	// sees the chat as created on both sides and a remote-wins
+	// resolution can drop local field edits made since (the
+	// auto-title derived on the first send).
+	if a.chatsLoaded {
+		inBaseline := false
+		for _, base := range a.chatsBaseline {
+			if base.ID == c.meta.ID {
+				inBaseline = true
+				break
+			}
+		}
+		if !inBaseline {
+			if meta, ok := a.localDocs.ChatMeta(c.meta.ID); ok {
+				a.chatsBaseline = append(cloneChats(a.chatsBaseline), meta)
+			}
+		}
+	}
 	docID, err := a.localDocs.AppendChatItem(c.meta.ID, item)
 	if err != nil {
 		if a.enqueueFailedChatWrites(c, item, false) {

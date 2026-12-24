@@ -312,14 +312,8 @@ func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 
 func TestRemoteChatCommandsUIRenderClockDoesNotThrottleRPCAndCachesByScope(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
-	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
 
 	f.ui.do(t, func() {
-		f.app.projection = store
 		c := f.app.chatByID(f.chatID)
 		c.meta.ProjectID = "proj-1"
 		// Simulate UI render clock setting st.started before Commands() runs.
@@ -349,20 +343,35 @@ func TestRemoteChatCommandsUIRenderClockDoesNotThrottleRPCAndCachesByScope(t *te
 		return readRemoteChatCommands(t, f).loaded
 	})
 
-	// New offline chat in the same (host, project, engine) immediately sees the cached command.
+	// A new chat in the same scope starts uncached (the projection
+	// commands cache retired with the store) and loads live.
+	var offlineID string
 	f.ui.do(t, func() {
 		offlineChat := newChatState("offline chat", "proj-1")
-		offlineChat.meta.HostID = "offline-host"
-		// Verify projection cache holds the entry under the host record's ID.
-		cached := store.CachedCommands(f.backend.svc.DeviceID(), "proj-1", "claude")
-		if len(cached) != 1 || cached[0].Name != "lead" {
-			t.Fatalf("projection CachedCommands = %+v", cached)
-		}
 		offlineChat.meta.HostID = f.backend.svc.DeviceID()
+		offlineID = offlineChat.meta.ID
+		f.backend.setUnknownChat(offlineID, true)
 		f.app.chats = append(f.app.chats, offlineChat)
-		cmds, loaded, errText := f.app.chatSessionFor(offlineChat).Commands()
-		if loaded || errText != "host 未连接" || len(cmds) != 1 || cmds[0].Name != "lead" {
-			t.Fatalf("offline cached commands = (%+v, %v, %q)", cmds, loaded, errText)
-		}
+		f.app.selectChat(offlineID)
+	})
+	waitFor(t, "link to watch the new chat", 10*time.Second, func() bool {
+		var ok bool
+		f.ui.do(t, func() {
+			link := f.app.remoteChatLinkForHost(f.backend.svc.DeviceID())
+			ok = link != nil && link.ChatID() == offlineID && link.State() == remoteChatOnline
+		})
+		return ok
+	})
+	waitFor(t, "new chat commands to load live", 10*time.Second, func() bool {
+		var ok bool
+		f.ui.do(t, func() {
+			c := f.app.chatByID(offlineID)
+			if c == nil {
+				return
+			}
+			cmds, loaded, _ := f.app.chatSessionFor(c).Commands()
+			ok = loaded && len(cmds) == 1 && cmds[0].Name == "lead"
+		})
+		return ok
 	})
 }

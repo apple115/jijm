@@ -101,3 +101,57 @@ func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method,
 	err = link.Call(ctx, method, params, &settings)
 	return settings, adopted, err
 }
+
+func (a *App) adoptHostChatID(oldID, newID string) {
+	if oldID == "" || newID == "" || oldID == newID {
+		return
+	}
+	c := a.chatByID(oldID)
+	if c != nil {
+		if other := a.chatByID(newID); other != nil && other != c {
+			if len(other.items) == 0 && len(c.items) > 0 {
+				other.items = c.items
+				other.touchItems()
+			}
+			kept := a.chats[:0]
+			for _, chat := range a.chats {
+				if chat != c {
+					kept = append(kept, chat)
+				}
+			}
+			a.chats = kept
+			a.stopChat(c)
+			c = other
+		} else {
+			c.meta.ID = newID
+		}
+	}
+	if a.activeChatID == oldID {
+		a.activeChatID = newID
+	}
+	if a.startupChatID == oldID {
+		a.startupChatID = newID
+	}
+	if a.restoreChatID == oldID {
+		a.restoreChatID = newID
+	}
+	if a.unread != nil {
+		if unread, ok := a.unread[oldID]; ok {
+			delete(a.unread, oldID)
+			a.unread[newID] = unread
+		}
+	}
+	queueSettings(func(s *settingsState) {
+		if s.ActiveChat == oldID {
+			s.ActiveChat = newID
+		}
+	})
+	a.saveChats()
+	a.syncRemoteChatLink()
+	if c != nil {
+		if l := a.remoteChatLinkForHost(a.chatHostID(c)); l != nil && l.ChatID() == newID && l.projectedChatID != newID {
+			l.wakeWatch()
+		}
+		a.mirrorActive(c)
+	}
+}

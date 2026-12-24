@@ -60,20 +60,13 @@ func TestRemoteChatDeltaWaitsForTheThreadItBuildsOn(t *testing.T) {
 // thread must keep the cached rows outside it, or every restart would trim
 // the conversation to the host's last 200 rows.
 func TestRemoteChatWindowKeepsCachedHistory(t *testing.T) {
-	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	old := ChatItem{ID: remoteRowPrefix + "old", DocID: "old", Kind: ChatUser, Text: "from yesterday"}
-	if !store.writeChatItems("c1", []ChatItem{old}) {
-		t.Fatal("could not seed the cache")
-	}
-
 	a := New("")
-	a.projection = store
 	chat := newChatState("restored", "p1")
 	chat.meta.ID = "c1"
+	// The thread already holds the document rows loaded at open; a
+	// truncated live window must not trim rows outside it.
+	chat.items = []ChatItem{{ID: remoteRowPrefix + "old", DocID: "old", Kind: ChatUser, Text: "from yesterday"}}
+	chat.touchItems()
 	a.chats = []*chatState{chat}
 	link := &remoteChatLink{app: a, chatID: "c1"}
 

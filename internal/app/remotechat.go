@@ -836,28 +836,6 @@ func (l *remoteChatLink) chatRowsLoaded(chatID string) bool {
 	return l.loadedRows[chatID]
 }
 
-// hydrateChatRows loads a chat's cached projection rows into the thread
-// before a projection merges into it. A restart has the cache but not the
-// rows in memory, and the host only serves a 200-row window: merging that
-// window (or a delta built on it) onto an empty thread, then persisting the
-// result, would drop everything the window no longer names.
-func (a *App) hydrateChatRows(c *chatState) {
-	if c == nil || a.projection == nil || a.chatHasProjectionRows(c.meta.ID) {
-		return
-	}
-	items, err := a.projection.LoadChatItems(c.meta.ID)
-	if err != nil || len(items) == 0 {
-		return
-	}
-	origin := a.chatFileOriginFor(c)
-	for i := range items {
-		items[i].FileOrigin = origin
-	}
-	c.items = mergeHistoryRows(items, c.items)
-	c.touchItems()
-	a.mirrorActive(c)
-}
-
 // chatHasProjectionRows reports whether a conversation's rows came from a
 // projection. Local runs and notices do not count: no version describes them.
 func (a *App) chatHasProjectionRows(chatID string) bool {
@@ -1098,7 +1076,7 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
 			return
 		}
-		l.app.ingestHostProjects(l.record.HostID, payload.Projects)
+		l.app.refreshProjects()
 	case "docs.changed":
 		// The local host broadcasts this when a document in its library
 		// changed (peer sync, bound-host execution, or a write from
@@ -1488,9 +1466,6 @@ func applyRemoteChatCommands(l *remoteChatLink, chatID string, result remote.Cha
 	c.commandsLoaded = result.Loaded
 	if result.Loaded {
 		c.commands = commands
-		if l.app.projection != nil {
-			l.app.projection.SaveCachedCommands(l.record.HostID, c.meta.ProjectID, string(chatEngineID(c.meta)), commands)
-		}
 	}
 	l.app.mirrorActive(c)
 }
@@ -1503,7 +1478,7 @@ func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
 	if l == nil {
 		return
 	}
-	l.app.ingestHostChats(l.record.HostID, chats)
+	l.app.refreshChats()
 	live := l.hostChats != nil && l.State() == remoteChatOnline
 	next := make(map[string]remote.ChatSummary, len(chats))
 	for _, chat := range chats {
@@ -1678,7 +1653,6 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	l.version, l.hasVersion = version, true
 	l.projectedChatID = chatID
 	l.snapshot = remote.ChatSnapshot{Version: version, Items: items, Truncated: truncated, ObservedRepo: l.snapshot.ObservedRepo, ObservedWorktree: l.snapshot.ObservedWorktree, ObservedRev: l.snapshot.ObservedRev}
-	l.app.hydrateChatRows(l.app.chatByID(chatID))
 	incoming := make(map[string]bool, len(items))
 	for _, item := range items {
 		incoming[item.ID] = true
@@ -1704,7 +1678,6 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		}
 		return
 	}
-	echoRows := l.app.reconcileOutboxEcho(chatID, items)
 	kept := make([]ChatItem, 0, len(c.items))
 	var retiredStreamAssistants []ChatItem
 	for _, row := range c.items {
@@ -1764,10 +1737,6 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	var newCommittedAssistants []ChatItem
 	for _, item := range items {
 		row := l.remoteRow(item)
-		if old, ok := echoRows[item.ID]; ok {
-			row.Images = old.Images
-			row.Time = old.Time
-		}
 		if prev, ok := oldByKey[liveRowKey(row)]; ok {
 			row = mergeLiveRow(prev, row)
 		} else if row.Kind == ChatAssistant && row.DocID != "" {
@@ -1819,7 +1788,6 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	}
 	c.touchItems()
 	l.noteChatRows(chatID, true)
-	l.app.persistProjectionChat(chatID, version, c.items)
 	l.recordAppliedVersion(chatID, version)
 	l.acknowledgeChat(chatID, version)
 	l.app.mirrorActive(c)
@@ -1849,7 +1817,6 @@ func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version 
 	if !l.hasVersion {
 		base = l.resumeVersion(chatID)
 	}
-	l.app.hydrateChatRows(l.app.chatByID(chatID))
 	if l.app.chatHasProjectionRows(chatID) {
 		l.noteChatRows(chatID, true)
 	}
@@ -1932,7 +1899,6 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 		return
 	}
 	live := wasProjected && l.State() == remoteChatOnline
-	echoRows := l.app.reconcileOutboxEcho(chatID, upsert)
 	applied := make(map[string]bool, len(incomingIndex))
 	out := make([]ChatItem, 0, len(c.items)+len(incomingRows))
 	for _, row := range c.items {
@@ -1946,10 +1912,6 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 		if key != "" {
 			if idx, ok := incomingIndex[key]; ok && !applied[key] {
 				merged := mergeLiveRow(row, incomingRows[idx])
-				if old, ok := echoRows[wireIDs[idx]]; ok {
-					merged.Images = old.Images
-					merged.Time = old.Time
-				}
 				out = append(out, merged)
 				applied[key] = true
 				continue
@@ -1957,16 +1919,12 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 		}
 		out = append(out, row)
 	}
-	for idx, row := range incomingRows {
+	for _, row := range incomingRows {
 		key := liveRowKey(row)
 		if applied[key] || removed[key] {
 			continue
 		}
 		applied[key] = true
-		if old, ok := echoRows[wireIDs[idx]]; ok {
-			row.Images = old.Images
-			row.Time = old.Time
-		}
 		out = append(out, row)
 	}
 	for _, row := range incomingRows {
@@ -1982,7 +1940,6 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 	c.items = out
 	c.touchItems()
 	l.noteChatRows(chatID, true)
-	l.app.persistProjectionChat(chatID, version, c.items)
 	l.recordAppliedVersion(chatID, version)
 	l.acknowledgeChat(chatID, version)
 	l.app.mirrorActive(c)

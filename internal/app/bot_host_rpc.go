@@ -204,9 +204,6 @@ func (a *App) submitBotDelete(homeID, botID string, done func(error)) {
 func (a *App) applyBotDeleted(result remote.BotDeleteResult) {
 	homeID := strings.TrimSpace(result.HomeID)
 	botID := normalizeChatRef(result.BotID)
-	if a.projection != nil {
-		a.projection.DeleteBotHome(homeID, botID, result.ArchivedChatIDs...)
-	}
 	nextProjects := make([]Project, 0, len(a.projects))
 	for _, project := range a.projects {
 		if strings.TrimSpace(project.ID) == homeID {

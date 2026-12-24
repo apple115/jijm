@@ -182,11 +182,6 @@ func (s remoteChatSession) Commands() ([]claude.SlashCommand, bool, string) {
 		return nil, false, "没有打开的聊天"
 	}
 	st := s.app.chatCommands(c)
-	if len(st.cache) == 0 && s.app.projection != nil {
-		if cached := s.app.projection.CachedCommands(s.app.chatHostID(c), c.meta.ProjectID, string(chatEngineID(c.meta))); len(cached) > 0 {
-			st.cache = filterSupportedSlashCommands(cached)
-		}
-	}
 	if c.commandsLoaded && st.err == "" {
 		st.cache = c.commands
 		return c.commands, true, ""
