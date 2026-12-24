@@ -339,6 +339,16 @@ func (a *App) botComposer() {
 	})
 }
 
+// botComposerButtonSize is the composer's round controls: the desktop
+// 30 DIP circle, and a finger-sized 36 on mobile, where 30 was below
+// every platform's touch floor.
+func (a *App) botComposerButtonSize() float32 {
+	if a.mobileMode {
+		return 36
+	}
+	return botComposerButton
+}
+
 // botComposerBody is the field and its controls, remade for the chat on
 // screen: switching conversations starts the input over with its own draft.
 func (a *App) botComposerBody(box ui.Element) {
@@ -355,7 +365,8 @@ func (a *App) botComposerBody(box ui.Element) {
 		Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.Gap(botComposerGap), s.Align(s.Center))
 	container.Children(func() {
-		imageAttach := ui.ButtonBase().Style(s.Width(botComposerButton), s.Height(botComposerButton), s.Radius(botComposerButton/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		btn := a.botComposerButtonSize()
+		imageAttach := ui.ButtonBase().Style(s.Width(btn), s.Height(btn), s.Radius(btn/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("bot composer attach image").Tooltip("添加图片")
 		imageAttach.Children(func() {
 			ui.Icon(jui.IconImage).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
@@ -363,7 +374,7 @@ func (a *App) botComposerBody(box ui.Element) {
 		imageAttach.OnClick(func() {
 			a.pickImages()
 		})
-		fileAttach := ui.ButtonBase().Style(s.Width(botComposerButton), s.Height(botComposerButton), s.Radius(botComposerButton/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		fileAttach := ui.ButtonBase().Style(s.Width(btn), s.Height(btn), s.Radius(btn/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("bot composer attach file").Tooltip("添加文件")
 		fileAttach.Children(func() {
 			ui.Icon(jui.IconPaperclip).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
@@ -371,7 +382,11 @@ func (a *App) botComposerBody(box ui.Element) {
 		fileAttach.OnClick(func() {
 			a.pickAttachments()
 		})
-		a.composerInput(box, 36, 10)
+		fieldMin := float32(36)
+		if a.mobileMode {
+			fieldMin = 40
+		}
+		a.composerInput(box, fieldMin, 10)
 		working := sel(a, func() bool {
 			return a.remoteChatWorking(a.active())
 		})
@@ -406,7 +421,8 @@ func (a *App) botComposerSendButton(chat *chatState) {
 		return composerSendView{enabled: ready && !empty, tip: tip}
 	})
 	enabled := func() bool { return state.Get().enabled }
-	b := ui.ButtonBase().Style(s.Width(botComposerButton), s.Height(botComposerButton), s.Radius(botComposerButton/2), s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color {
+	btn := a.botComposerButtonSize()
+	b := ui.ButtonBase().Style(s.Width(btn), s.Height(btn), s.Radius(btn/2), s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color {
 		if enabled() {
 			return s.Palette.Accent
 		}
@@ -469,7 +485,11 @@ func (a *App) botLaunchRow(chat *chatState) {
 func (a *App) botLaunchChip(label, text string, glyph *ui.SVG, tip string, onClick func()) {
 	c := ui.Current()
 	t := c.Theme()
-	b := ui.ButtonBase().Style(s.Height(24), s.Radius(jui.RadiusPill), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+	chipH := float32(24)
+	if a.mobileMode {
+		chipH = 32
+	}
+	b := ui.ButtonBase().Style(s.Height(chipH), s.Radius(jui.RadiusPill), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.Background(jui.RaisedSurface(t)), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label).Tooltip(tip).
 		Children(func() {
 			ui.Icon(glyph).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))

@@ -697,13 +697,17 @@ func (a *App) workbenchBotBoardView(chat *chatState, projectName string, board c
 							if age := botBoardActivityLabel(row.LastActivity, now); age != "" {
 								state += " · " + age
 							}
+							rowH := float32(38)
+							if a.mobileMode {
+								rowH = 44
+							}
 							prominentBg := s.Color{}
 							if t.Dark {
 								prominentBg = t.Warning.Mix(t.Background, 0.90)
 							} else {
 								prominentBg = s.Hex("#FEFBE9")
 							}
-							b := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(38), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space8), s.Gap(jui.Space8),
+							b := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(rowH), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space8), s.Gap(jui.Space8),
 								s.When(botBoardGroupProminent(group.Key), s.Background(prominentBg)),
 								s.Hover(s.Background(s.Palette.SurfaceHover))).Label("board row " + row.ChatID).
 								Tooltip(botBoardRowTip(row, now)).Children(func() {

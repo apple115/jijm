@@ -857,6 +857,15 @@ func (a *App) mobilePhoneBotList() {
 	}
 	ui.ScrollView().Label("phone.botList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, jui.Space8, 0)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			// Creating a bot used to be desktop-only: the phone Bot tab
+			// could list bots but never make the first one.
+			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16, jui.Space4, jui.Space16)).Children(func() {
+				ui.Spacer()
+				a.mobilePillButton(i18n.T("New Bot", "新建 Bot"), "phone.newBot", false, func() {
+					a.openNewBotDialog("")
+					a.publishUI()
+				}).Style(s.Height(38), s.Padding(0, jui.Space16))
+			})
 			ui.Show(sel(a, func() bool { return len(keys.Get()) == 0 }), func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space48, jui.Space16), s.Align(s.Center)).Children(func() {
 					ui.Text(i18n.T("No bots configured", "暂无 Bot")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))

@@ -59,8 +59,15 @@ func (a *App) confirmNewBotDialog() {
 func (a *App) newBotDialogView() {
 	d := &a.newBotDialog
 	errText := sel(a, func() string { return a.newBotDialog.err })
+	// A phone is narrower than the form preset: clamp to the window (the
+	// dialog rebuilds on open, so the width is the one it opens at) instead
+	// of spilling the fields off both edges.
+	width := dialogWidthForm
+	if sz := ui.Current().Size().Peek(); sz.Width > 32 {
+		width = min(width, sz.Width-32)
+	}
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
-		dialogBody(dialogWidthForm, func() {
+		dialogBody(width, func() {
 			dialogHeader(jui.IconBot, "新建独立 Bot", "不属于任何项目；创建后再把项目交给它负责", "cancel new bot", a.cancelNewBotDialog)
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {

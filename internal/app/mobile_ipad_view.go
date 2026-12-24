@@ -415,12 +415,38 @@ func (a *App) mobileIPadStageBody() {
 	})
 }
 
+// mobileBotKey is the one value the bot page rebuilds for: which bot (or
+// the picker list's contents), which sub-tab, and whether the chat tab's
+// Memory takeover owns the page. Everything else — streaming rows, the
+// draft, host sync — updates through the sub-views' own sel memos, so a
+// publish while typing never remakes the composer: under the old
+// Dynamic(rev) wrapper every keystroke rebuilt the native text field
+// and the iOS keyboard lost its editor after the first character.
+type mobileBotKey struct {
+	chatID string
+	tab    int
+	picker string
+	memory bool
+}
+
 func (a *App) mobileBotBody(tabPtr *int) {
 	tab := sel(a, func() int { return *tabPtr })
-	rev := a.mobileUIRev()
+	key := selFunc(a, func() mobileBotKey {
+		if botChat := a.activeBotChat(); botChat != nil {
+			return mobileBotKey{
+				chatID: botChat.meta.ID,
+				tab:    *tabPtr,
+				memory: a.botMemoryVisible(botChat),
+			}
+		}
+		var picker strings.Builder
+		for _, e := range a.sidebarBotEntries() {
+			picker.WriteString(e.project.ID + "\x00" + e.bot.Key() + "\x00" + e.name + "\x00")
+		}
+		return mobileBotKey{tab: *tabPtr, picker: picker.String()}
+	}, func(x, y mobileBotKey) bool { return x == y })
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-		ui.Dynamic(func() {
-			rev.Get()
+		ui.DynamicOn(key.Get, func(k mobileBotKey) {
 			botChat := a.activeBotChat()
 			if botChat == nil {
 				entries := a.sidebarBotEntries()
@@ -428,6 +454,10 @@ func (a *App) mobileBotBody(tabPtr *int) {
 					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(jui.Space24), s.Gap(jui.Space8)).Children(func() {
 						ui.Icon(jui.IconBot).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted))
 						ui.Text(i18n.T("No bots available yet", "暂无可用 Bot")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
+						a.mobilePillButton(i18n.T("New Bot", "新建 Bot"), "bot.picker.new", false, func() {
+							a.openNewBotDialog("")
+							a.publishUI()
+						}).Style(s.Height(38), s.Padding(0, jui.Space16))
 					})
 					return
 				}
@@ -484,7 +514,7 @@ func (a *App) mobileBotBody(tabPtr *int) {
 			})
 			mobileHairline(0)
 
-			switch tab.Get() {
+			switch k.tab {
 			case 1:
 				a.workbenchBotBoard(botChat)
 			case 2:

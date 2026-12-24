@@ -812,41 +812,81 @@ func (a *App) botMemoryPage() {
 				groups := selFunc(a, func() []botMemoryGroup { return a.botMemoryGroups() }, botMemoryGroupsEqual)
 				selected := sel(a, func() string { return a.botSurface.memorySelected })
 				filter := sel(a, func() string { return a.botSurface.memoryFilter })
+				editing := sel(a, func() bool { return a.botSurface.memoryEditing })
+				// Narrow (phone-width) screens cannot hold the 380-wide list
+				// beside the detail: the list pane alone would leave the
+				// editor a sliver. There the page is one pane at a time —
+				// list, then detail/edit full-width with a back row.
+				size := ui.Current().Size()
+				narrow := sel(a, func() bool {
+					return a.mobileMode && size.Get().Width < mobileWideBreakpoint
+				})
 				ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
-					ui.Column().Label("memory list pane").Style(style.Width(botMemoryListWidth), style.NoShrink(true), style.Height(style.Fill)).Children(func() {
-						ui.ScrollView().Label("memory list scroll").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
-							ui.Dynamic(func() {
-								rows := groups.Get()
-								selKey := selected.Get()
-								var keys []string
-								for _, group := range rows {
-									keys = append(keys, "memory-group:"+group.title)
-									for _, row := range group.rows {
-										keys = append(keys, "memory-row:"+row.key)
-									}
-								}
-								tr := a.listExitTransition("memory-list:"+filter.Get(), keys, jui.ListRowExitTransition)
-								ui.Column().Key("memory-list:"+filter.Get()).Style(style.Width(style.Fill), style.Padding(jui.Space12, jui.Space8), style.Gap(jui.Space8)).Children(func() {
+					ui.Show(func() bool { return !narrow.Get() || (!editing.Get() && selected.Get() == "") }, func() {
+						listStyle := style.Of(style.Height(style.Fill))
+						if narrow.Get() {
+							listStyle = style.Of(listStyle, style.Width(style.Fill), style.Grow(1), style.MinWidth(0))
+						} else {
+							listStyle = style.Of(listStyle, style.Width(botMemoryListWidth), style.NoShrink(true))
+						}
+						ui.Column().Label("memory list pane").Style(listStyle).Children(func() {
+							ui.ScrollView().Label("memory list scroll").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+								ui.Dynamic(func() {
+									rows := groups.Get()
+									selKey := selected.Get()
+									var keys []string
 									for _, group := range rows {
-										a.botMemoryGroupView(group, tr, selKey)
+										keys = append(keys, "memory-group:"+group.title)
+										for _, row := range group.rows {
+											keys = append(keys, "memory-row:"+row.key)
+										}
 									}
+									tr := a.listExitTransition("memory-list:"+filter.Get(), keys, jui.ListRowExitTransition)
+									ui.Column().Key("memory-list:"+filter.Get()).Style(style.Width(style.Fill), style.Padding(jui.Space12, jui.Space8), style.Gap(jui.Space8)).Children(func() {
+										for _, group := range rows {
+											a.botMemoryGroupView(group, tr, selKey)
+										}
+									})
 								})
 							})
 						})
 					})
-					jui.Hairline(style.Palette.Border, true)
-					editing := sel(a, func() bool { return a.botSurface.memoryEditing })
-					ui.Show(editing, func() {
-						ui.Column().Label("memory edit pane").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Padding(jui.Space20, jui.Space24)).Children(func() {
-							a.botMemoryEditForm()
-						})
-					}, func() {
-						ui.ScrollView().Label("memory detail scroll").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-							ui.Column().Style(style.Width(style.Fill), style.Padding(jui.Space20, jui.Space24), style.Gap(jui.Space8)).Children(func() {
-								ui.Dynamic(func() {
-									selected.Get()
-									groups.Get()
-									a.botMemoryDetail()
+					ui.Show(func() bool { return !narrow.Get() }, func() {
+						jui.Hairline(style.Palette.Border, true)
+					})
+					ui.Show(func() bool { return !narrow.Get() || editing.Get() || selected.Get() != "" }, func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+							ui.Show(func() bool { return narrow.Get() }, func() {
+								ui.Row().Style(style.Width(style.Fill), style.Height(44), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+									back := ui.ButtonBase().Label("memory back").Style(style.Height(40), style.Padding(0, jui.Space12), style.Gap(jui.Space4), style.Align(style.Center), style.Radius(jui.RadiusSM))
+									back.Children(func() {
+										ui.Icon(jui.IconChevronLeft).Style(style.FontSize(15), style.TextColor(style.Palette.Text))
+										ui.Text(i18n.T("Back to list", "返回列表")).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.Text))
+									})
+									back.OnClick(func() {
+										if a.botSurface.memoryEditing {
+											a.botMemoryCancelEdit()
+											return
+										}
+										a.botSurface.memorySelected = ""
+										a.publishUI()
+									})
+								})
+								jui.Hairline(style.Palette.Border, false)
+							})
+							ui.Show(editing, func() {
+								ui.Column().Label("memory edit pane").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(jui.Space20, jui.Space24)).Children(func() {
+									a.botMemoryEditForm()
+								})
+							}, func() {
+								ui.ScrollView().Label("memory detail scroll").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+									ui.Column().Style(style.Width(style.Fill), style.Padding(jui.Space20, jui.Space24), style.Gap(jui.Space8)).Children(func() {
+										ui.Dynamic(func() {
+											selected.Get()
+											groups.Get()
+											a.botMemoryDetail()
+										})
+									})
 								})
 							})
 						})
