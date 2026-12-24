@@ -100,7 +100,9 @@ func allowedDependency(src, dst rules.Layer, dstPkg string) bool {
 	case rules.LayerUseCase:
 		return dst == rules.LayerDomain || dst == rules.LayerUseCase
 	case rules.LayerInfra:
-		return dst == rules.LayerDomain || dst == rules.LayerUseCase || dst == rules.LayerInfra
+		// Infra packages reach each other only through L1 ports wired at a
+		// composition root; same-layer edges are forbidden.
+		return dst == rules.LayerDomain || dst == rules.LayerUseCase
 	case rules.LayerDelivery:
 		return true
 	default:
