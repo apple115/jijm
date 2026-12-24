@@ -17,7 +17,7 @@ const oneShotLoopGraceMs = 30_000
 // A chat's engine-side activities: what it will do on its own, what it plans
 // to do, and what it is running right now. The tracker is the single writer
 // for the engine's half of the chip; the app merges the host's half (hc
-// workers) at snapshot time. See docs/ryugi/specs/2026-12-10-chat-activity-design.md.
+// workers) at snapshot time.
 type pendingAgentTool struct {
 	engine    string
 	name      string

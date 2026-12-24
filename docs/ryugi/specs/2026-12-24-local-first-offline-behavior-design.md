@@ -2,7 +2,7 @@
 
 日期：2026-12-24
 状态：已确认（决策日期：2026-12-24）
-关联：[Local-first 多端同步设计](2026-11-10-local-first-sync-design.md)、[iOS Local-first 离线能力与提示设计](2026-12-07-ios-local-first-offline-design.md)
+关联：Local-first 多端同步设计、iOS Local-first 离线能力与提示设计（历史设计稿）
 
 ## 1. 意图
 

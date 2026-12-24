@@ -25,8 +25,7 @@ import (
 
 // The desktop's private document directory. The workspace document is the
 // source of project and chat metadata; the hc documents named by
-// ProjectsDoc / ChatsDoc are only read by the one-time legacy migration
-// (docs/ryugi/specs/2026-11-10-local-first-sync-design.md 7, 10).
+// ProjectsDoc / ChatsDoc are only read by the one-time legacy migration.
 const (
 	// localDocsDeviceFile holds this install's stable 16-hex device id.
 	localDocsDeviceFile = "device"
@@ -50,8 +49,7 @@ const (
 	localHostTouchEvery = 5 * time.Minute
 	// maxLoadedChatDocs bounds the chat documents resident at once: the
 	// shown chat plus the two most recently touched. The op log is the
-	// authority, so an evicted document reloads on demand
-	// (docs/ryugi/specs/2026-11-13-memory-lazy-docs-design.md 5.1).
+	// authority, so an evicted document reloads on demand.
 	maxLoadedChatDocs = 3
 	// BlobOrphanGrace keeps a just-written blob alive after its put returns.
 	// A client uploads bytes (blob.put) before the sync batch carrying the

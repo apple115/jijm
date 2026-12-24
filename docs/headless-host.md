@@ -53,8 +53,7 @@ stdout 只有一行 `jijm://pair?...`，stderr 默认打印一个可直接用手
 - `host` 是本机的文档 host id，也就是本机 device id；`kind` 在 macOS 上为
   `macos`，Linux/VPS 上为 `linux`。
 - `host` 同时是手机直连地址参数。新链接把 host id 放在第一个 `host` 值并另写
-  `host_id`，旧解析器仍能读到；地址列表本身不变。解析规则见
-  [sync-wire.md](sync-wire.md)。
+  `host_id`，旧解析器仍能读到；地址列表本身不变。
 - 旧链接没有这三个参数，仍可解析，但手机不会对这台 host 做文档同步。需要文档
   同步时重新运行 `pair` 生成新链接。
 - host 在打开文档时立即刷新 `workspace.Hosts` 里的自己（名称、kind、
@@ -136,7 +135,7 @@ Linux/VPS 用 systemd 单元 [deploy/jijm-host.service](../deploy/jijm-host.serv
   访问也只得到空 ack。空 host 在首次 `sync.hello` 时加入对方 workspace（只加入
   一次），非空或已加入的 host 返回 `workspace_mismatch`，v1 不做 workspace 合并。
   旧配对链接没有 workspace/host 身份，手机不会对它做文档同步；需要同步时用这台
-  host 新生成的链接重新配对。协议细节见 [sync-wire.md](sync-wire.md)。
+  host 新生成的链接重新配对。同步 wire 协议见 `internal/localsync`。
 - 同步进来的 user item 会自动执行：文档变化触发重扫，每个 chat 同时只跑一个
   turn，按 `(hlc, author, item_id)` 排序；开跑前写 `item.exec=running`，结束写
   `done` 或 `error`。启动时把本机遗留的 `running` 改成 `interrupted`（避免崩溃后
