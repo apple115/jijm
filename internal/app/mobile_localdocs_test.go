@@ -36,17 +36,13 @@ func TestMobileStartOpensLocalStoreAndLeavesOldProjectionUntouched(t *testing.T)
 	root := t.TempDir()
 	cacheDir := filepath.Join(root, "gui-cache")
 
-	old, err := openProjectionStore(cacheDir)
-	if err != nil {
-		t.Fatalf("openProjectionStore(old): %v", err)
-	}
-	if err := old.CreateChatRow(Chat{ID: "0badf00d", Title: "legacy", ProjectID: "legacy-proj", HostID: "fedcba9876543210"}); err != nil {
-		t.Fatalf("seed old projection: %v", err)
-	}
-	if err := old.Close(); err != nil {
-		t.Fatalf("close old projection: %v", err)
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
 	projectionPath := filepath.Join(cacheDir, "projection.db")
+	if err := os.WriteFile(projectionPath, []byte("retired projection sentinel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	before, err := os.ReadFile(projectionPath)
 	if err != nil {
 		t.Fatalf("read old projection.db: %v", err)
@@ -56,9 +52,6 @@ func TestMobileStartOpensLocalStoreAndLeavesOldProjectionUntouched(t *testing.T)
 
 	if a.localStore() == nil {
 		t.Fatal("mobile a.localDocs is not a *localstore.Service after StartMobile")
-	}
-	if a.projection != nil {
-		t.Fatal("mobile must not open the projection store as a datasource")
 	}
 	if got, want := a.localDocs.Dir(), filepath.Join(cacheDir, "docs"); got != want {
 		t.Fatalf("mobile docs dir = %q, want %q", got, want)
@@ -229,9 +222,6 @@ func TestMobileSyncPullsWorkspaceAndChatDocsFromPairedHost(t *testing.T) {
 // and the delete leaves the chat out of the library list.
 func TestMobileWritePathsPersistInLocalDocs(t *testing.T) {
 	a, loop := startMobileTestApp(t, filepath.Join(t.TempDir(), "gui-cache"))
-	if a.projection != nil {
-		t.Fatal("fixture must run with no projection store")
-	}
 	const hostID = "fedcba9876543210"
 	c := newChatState("mobile write chat", "proj-mobile")
 	c.meta.HostID = hostID

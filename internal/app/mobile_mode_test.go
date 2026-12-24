@@ -76,11 +76,7 @@ func TestMobileNewChatForProjectAndGeneral(t *testing.T) {
 	core.SetAppDataDir(dir)
 	t.Cleanup(func() { core.SetAppDataDir("") })
 
-	store, err := openProjectionStore(filepath.Join(dir, "cache"))
-	if err != nil {
-		t.Fatalf("openProjectionStore: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := mustOpenLocalDocs(t, filepath.Join(dir, "cache"))
 
 	const (
 		primaryHostID = "0123456789abcdef"

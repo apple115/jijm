@@ -381,8 +381,7 @@ type App struct {
 	// projection cache of the host's documents.
 	// Start opens it before hc; a test leaves it nil and injects
 	// docsOverride instead.
-	localDocs  localDocsAPI
-	projection *projectionStore
+	localDocs localDocsAPI
 	// localHostEndpoint is this machine's host discovery, read at startup.
 	localHostEndpoint *localHostEndpoint
 	localMobile       localMobileClient

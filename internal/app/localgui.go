@@ -28,7 +28,9 @@ func guiCacheDir() string {
 	return filepath.Join(filepath.Dir(path), "gui-cache")
 }
 
-// docsDir is where the document layer lives: the GUI's read projection cache,
+// docsDir is the GUI's cache directory: the endpoint cache and the
+// durable local write queue live there; the document library itself
+// belongs to the local host process.
 // never a writable store of its own.
 func (a *App) docsDir() string { return guiCacheDir() }
 
@@ -43,6 +45,12 @@ func (a *App) watchLocalHost(ctx context.Context, mgr *remoteHostManager) {
 				if a.stopping || a.remoteHosts != mgr {
 					return
 				}
+				// Publish the endpoint before reading the proxy's
+				// device id: the proxy resolves its identity from
+				// effectiveEndpoint, which reads localHostEndpoint,
+				// and the registry refuses a local record with an
+				// empty device id.
+				a.localHostEndpoint = &ep
 				var deviceID string
 				if a.localDocs != nil {
 					deviceID = a.localDocs.DeviceID()
@@ -51,7 +59,6 @@ func (a *App) watchLocalHost(ctx context.Context, mgr *remoteHostManager) {
 					a.notify("连接本机 host 失败："+err.Error(), true)
 					return
 				}
-				a.localHostEndpoint = &ep
 				a.closeRemoteChatLink(ep.HostID)
 				a.syncRemoteChatLink()
 				if cacheErr != nil {

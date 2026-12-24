@@ -263,30 +263,6 @@ func TestStandaloneBotsTrayAndDelete(t *testing.T) {
 	}
 }
 
-func TestProjectionPrunesDeletedBotHome(t *testing.T) {
-	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	home := func(id string) remote.ProjectSummary {
-		return remote.ProjectSummary{ID: id, Name: id, BotHome: true, HostID: "host-a"}
-	}
-	store.UpdateHostProjects("host-a", []remote.ProjectSummary{home("one"), home("two")})
-	store.UpdateHostProjects("host-b", []remote.ProjectSummary{{ID: "three", Name: "three", BotHome: true, HostID: "host-b"}})
-	store.UpdateHostProjects("host-a", []remote.ProjectSummary{home("two")})
-	got := map[string]bool{}
-	for _, p := range store.ProjectList() {
-		got[p.ID] = true
-	}
-	if got["one"] || !got["two"] || !got["three"] {
-		t.Fatalf("projects after host-a dropped one = %v", got)
-	}
-}
-
-// A human press spans frames. The dialog content must keep its nodes while
-// nothing it shows changed, or the button is replaced between pointer down
-// and up and the click never lands.
 func TestBotProjectDialogButtonsTakeSlowClicks(t *testing.T) {
 	settingsFile(t)
 	a, _ := appWithDocs(newMemDocStore())

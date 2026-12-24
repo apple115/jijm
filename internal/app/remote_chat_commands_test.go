@@ -231,19 +231,12 @@ func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 	srv, _, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
 	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
 
-	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cache.Close() })
-
 	guiSvc := mustOpenLocalDocs(t, t.TempDir())
 	if err := guiSvc.AdoptWorkspace(hostSvc.WorkspaceID()); err != nil {
 		t.Fatal(err)
 	}
 	a := New("")
 	a.localDocs = guiSvc
-	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	loop := newTestUILoop(a)

@@ -54,10 +54,6 @@ func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title stri
 		return "", errors.New("host 未返回会话 ID")
 	}
 	if adopted != chatID {
-		if a.projection != nil {
-			a.projection.RenameChat(chatID, adopted)
-			a.projection.RenameOutboxChat(chatID, adopted)
-		}
 		oldID, newID := chatID, adopted
 		a.submit(func() {
 			if a.stopping {

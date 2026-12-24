@@ -730,7 +730,7 @@ func (a *App) confirmDelete() {
 // conversation; when none is left, the Bots area is the honest destination.
 func (a *App) deleteBotFromUI(projectID, botID string) {
 	if project, ok := a.projectByID(strings.TrimSpace(projectID)); ok && project.BotHome {
-		if a.projection != nil || a.remoteHosts != nil || a.localExecutionHostID() != "" {
+		if a.remoteHosts != nil || a.localExecutionHostID() != "" {
 			a.submitBotDelete(projectID, botID, func(err error) {
 				if err != nil {
 					a.notify("删除 Bot 失败："+err.Error(), true)

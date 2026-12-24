@@ -29,10 +29,9 @@ func writeLocalEndpointForTest(t *testing.T, workspaceID string) remote.LocalEnd
 	return ep
 }
 
-// TestGUIOpensLocalHostDocProxyOverProjectionCache is the §7 step-1
-// desktop switch: with a local host endpoint known, a.localDocs is the
-// local-host doc proxy and a.projection is the separate staging cache.
-func TestGUIOpensLocalHostDocProxyOverProjectionCache(t *testing.T) {
+// TestGUIOpensLocalHostDocProxy is the §7 desktop switch: with a local
+// host endpoint known, a.localDocs is the local-host doc proxy.
+func TestGUIOpensLocalHostDocProxy(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
 	cacheDir := filepath.Join(t.TempDir(), "gui-cache")
 	t.Setenv("JIJM_GUI_CACHE", cacheDir)
@@ -40,11 +39,6 @@ func TestGUIOpensLocalHostDocProxyOverProjectionCache(t *testing.T) {
 	a := New("")
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = a.projection.Close() })
-
-	if a.projection == nil {
-		t.Fatal("GUI did not install its projection staging cache")
 	}
 	if _, ok := a.localDocs.(*localHostDocStore); !ok {
 		t.Fatalf("localDocs = %T, want *localHostDocStore", a.localDocs)
@@ -58,32 +52,8 @@ func TestGUIOpensLocalHostDocProxyOverProjectionCache(t *testing.T) {
 	if got := a.localDocs.Dir(); got != cacheDir {
 		t.Fatalf("proxy dir = %q, want GUI cache dir %q", got, cacheDir)
 	}
-	// The staging cache itself still works standalone and keeps its own
-	// generated client id across reopens.
-	project := Project{ID: "91dd6eaf", Name: "Project", Path: cacheDir}
-	if err := a.projection.UpsertProject(project); err != nil {
-		t.Fatal(err)
-	}
-	if got := a.projection.ProjectHostBinding(project.ID); got != ep.HostID {
-		t.Fatalf("project belongs to %q, want host %q", got, ep.HostID)
-	}
 	if a.localHostEndpoint == nil || a.localHostEndpoint.HostID != ep.HostID {
 		t.Fatalf("local endpoint = %+v", a.localHostEndpoint)
-	}
-	deviceID := a.projection.DeviceID()
-	if err := a.projection.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := openProjectionStore(cacheDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reopened.Close()
-	if reopened.DeviceID() != deviceID {
-		t.Fatalf("projection device id changed across reopen: %q -> %q", deviceID, reopened.DeviceID())
-	}
-	if got := reopened.ProjectHostBinding(project.ID); got != ep.HostID {
-		t.Fatalf("project binding after reopen = %q, want %q", got, ep.HostID)
 	}
 }
 
@@ -96,8 +66,6 @@ func TestStartRemoteHostsAddsThisMachineAsALocalHost(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.projection.Close() })
-
 	a.startRemoteHosts()
 	t.Cleanup(a.stopRemoteHosts)
 	t.Cleanup(a.stopRemoteChatLinks)
@@ -133,9 +101,6 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.projection.Close(); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Remove(core.LocalEndpointPath()); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +109,6 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	if err := b.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = b.projection.Close() })
 	// The cached endpoint still resolves this machine's host, so b's
 	// document service is the proxy and a new chat binds to the local
 	// host in memory even though no link answers doc RPCs yet.
@@ -157,7 +121,7 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	}
 }
 
-func TestGUIDiscoversHostAfterOpeningProjection(t *testing.T) {
+func TestGUIDiscoversHostAfterOpeningDocuments(t *testing.T) {
 	endpointPath := filepath.Join(t.TempDir(), "host.local.json")
 	t.Setenv("JIJM_LOCAL_ENDPOINT", endpointPath)
 	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
@@ -169,7 +133,6 @@ func TestGUIDiscoversHostAfterOpeningProjection(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.projection.Close() })
 	a.startRemoteHosts()
 	t.Cleanup(a.stopRemoteHosts)
 	t.Cleanup(a.stopRemoteChatLinks)
@@ -204,8 +167,6 @@ func TestGUICreatesChatOnLocalHost(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.projection.Close() })
-
 	a.newChat()
 	chat := a.active()
 	if _, ok := a.localDocs.(*localHostDocStore); !ok {
@@ -216,7 +177,7 @@ func TestGUICreatesChatOnLocalHost(t *testing.T) {
 	}
 }
 
-func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) {
+func TestGUIEmptyDocsDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
 	t.Setenv("JIJM_GUI_CACHE", filepath.Join(t.TempDir(), "gui-cache"))
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
@@ -226,11 +187,10 @@ func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) 
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.projection.Close() })
 	chat := a.active()
 	a.applyLoadedChats(nil, 1)
 	if a.chatsSaving {
-		t.Fatal("loading an empty projection started saving a placeholder chat")
+		t.Fatal("loading empty documents started saving a placeholder chat")
 	}
 
 	a.draft = "hello"
@@ -238,11 +198,12 @@ func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) 
 	if chat.meta.HostID != ep.HostID {
 		t.Fatalf("first message binding = %q, want %q", chat.meta.HostID, ep.HostID)
 	}
-	// Step 1: the send rides chat.doc_append to the local host, not the
-	// projection outbox — with no link up nothing is queued in the
-	// staging cache either.
-	if entries := a.projection.LegacyOutboxEntries(); len(entries) != 0 {
-		t.Fatalf("proxy send left legacy outbox entries: %+v", entries)
+	// The send rides chat.doc_append to the local host; with the
+	// endpoint's socket unreachable the writes sit in the durable
+	// local write queue for replay instead.
+	entries := readQueueEntries(t, a.localWriteQueue())
+	if len(entries) == 0 {
+		t.Fatal("offline send left nothing in the durable local write queue")
 	}
 }
 

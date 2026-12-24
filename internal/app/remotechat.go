@@ -851,9 +851,10 @@ func (a *App) chatHasProjectionRows(chatID string) bool {
 	return false
 }
 
-// resumeVersion is the projection version this app applied for chatID,
-// preferring the in-memory cursor over the projection cache. It is read from
-// the connection loop while the UI loop applies events.
+// resumeVersion is the projection version this app applied for chatID in
+// this process. It is read from the connection loop while the UI loop
+// applies events. A cold start has no cursor and asks for the full
+// projection; document history is complete regardless via sync.
 func (l *remoteChatLink) resumeVersion(chatID string) uint64 {
 	if l == nil || chatID == "" {
 		return 0
@@ -861,16 +862,12 @@ func (l *remoteChatLink) resumeVersion(chatID string) uint64 {
 	l.appliedMu.Lock()
 	version := l.appliedVersions[chatID]
 	l.appliedMu.Unlock()
-	if version != 0 || l.app == nil || l.app.projection == nil {
-		return version
-	}
-	return l.app.projection.ChatVersion(chatID)
+	return version
 }
 
 // recordAppliedVersion sets the in-memory resume cursor. A newer connection
 // can legitimately number from a smaller version (a restarted host), so the
-// last applied projection wins rather than the largest number seen. The
-// projection cache's copy is written with the rows it belongs to.
+// last applied projection wins rather than the largest number seen.
 func (l *remoteChatLink) recordAppliedVersion(chatID string, version uint64) {
 	if l == nil || chatID == "" || version == 0 {
 		return

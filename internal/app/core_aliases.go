@@ -39,6 +39,12 @@ const (
 
 	docRowPrefix = core.DocRowPrefix
 
+	// outboxItemPrefix marks rows the retired projection outbox
+	// minted; rows migrated from old projection databases keep the
+	// prefix in their DocID, and the view/live merges still
+	// recognize them by it.
+	outboxItemPrefix = "outbox:"
+
 	permissionPending = core.PermissionPending
 	permissionExpired = core.PermissionExpired
 

@@ -168,13 +168,6 @@ func (a *App) Stop() {
 	if a.localDocs != nil {
 		_ = a.localDocs.Close()
 	}
-	// Desktop split: when a.localDocs is the local-host proxy its Close
-	// is a no-op, so the projection staging store would leak its
-	// database handle. Close it here; when localDocs IS the projection
-	// the second Close is idempotent.
-	if a.projection != nil {
-		_ = a.projection.Close()
-	}
 	flushCtx, flushCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	_ = flushChatEngineStore(flushCtx)
 	_ = flushChatContextStore(flushCtx)

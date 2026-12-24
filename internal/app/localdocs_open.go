@@ -11,22 +11,15 @@ import (
 )
 
 type localDocumentsOpen struct {
-	service    localDocsAPI
-	projection *projectionStore
-	err        error
-	notices    []notice
-	endpoint   *remote.LocalEndpoint
+	service  localDocsAPI
+	err      error
+	notices  []notice
+	endpoint *remote.LocalEndpoint
 }
 
 func (opened localDocumentsOpen) close() {
 	if opened.service != nil {
 		_ = opened.service.Close()
-	}
-	// Desktop split: the proxy's Close is a no-op, so the projection
-	// staging store it was opened beside must be closed here or the
-	// abandoned-open path leaks its database handle.
-	if opened.projection != nil {
-		_ = opened.projection.Close()
 	}
 }
 
@@ -46,21 +39,13 @@ func (a *App) guiDocumentsOpener() func() localDocumentsOpen {
 				notices: []notice{{text: "本地缓存目录不可用，本窗口不会保存离线记录", isErr: true}},
 			}
 		}
-		cache, err := openProjectionStore(dir)
-		if err != nil {
-			return localDocumentsOpen{
-				err:     err,
-				notices: []notice{{text: "打开本地投影缓存失败：" + err.Error(), isErr: true}},
-			}
-		}
-		opened := localDocumentsOpen{projection: cache}
+		opened := localDocumentsOpen{}
 		// The bundled local host starts beside the GUI and writes its
 		// endpoint a moment later; on the very first launch there is
-		// no cached endpoint either. The projection cache is never the
-		// document service (§7.3 step 3: it stops being a data source),
-		// so wait briefly for the endpoint file to appear (only when
-		// neither the live file nor the cache has one yet) and otherwise
-		// open the proxy with an absent endpoint below.
+		// no cached endpoint either, so wait briefly for the endpoint
+		// file to appear (only when neither the live file nor the
+		// cache has one yet) and otherwise open the proxy with an
+		// absent endpoint below.
 		ep, err := remote.ReadLocalEndpoint(core.LocalEndpointPath())
 		if err != nil {
 			if _, cacheErr := remote.ReadLocalEndpoint(guiEndpointCache(dir)); cacheErr != nil {
@@ -83,16 +68,13 @@ func (a *App) guiDocumentsOpener() func() localDocumentsOpen {
 		}
 		// Desktop (§7): the GUI's document service is always the proxy to
 		// the local host's document library, resolved lazily per Call
-		// because the link may not exist yet. opened.projection stays the
-		// projection cache: outbox, pending queues and landed live rows
-		// keep using it as a staging layer, but it is never assigned as
-		// the service. With no endpoint (local host never started) the
-		// proxy carries an empty endpoint: reads fail with the offline
-		// error until the endpoint appears, and the UI shows its
-		// existing not-synced states instead of projection data.
+		// because the link may not exist yet. With no endpoint (local
+		// host never started) the proxy carries an empty endpoint:
+		// reads fail with the offline error until the endpoint
+		// appears, writes queue durably (local_write_queue.go), and
+		// the UI shows its existing not-synced states.
 		var endpoint remote.LocalEndpoint
 		if opened.endpoint != nil {
-			cache.SetHostIdentity(opened.endpoint.WorkspaceID, opened.endpoint.HostID)
 			endpoint = *opened.endpoint
 		}
 		opened.service = newLocalHostDocStore(
@@ -117,10 +99,8 @@ func (a *App) mobileDocsDir() string {
 
 // mobileDocumentsOpener opens the sandbox localstore.Service as the phone's
 // document library, replacing the projection store as a.localDocs. The
-// returned open carries no projection: the phone no longer opens
-// projection.db at all, so the outbox/pending queues that live there stay
-// dormant and writes ride the document log instead (see
-// chatPresentationLink).
+// The projection cache is retired entirely: the phone holds only its
+// document library, and writes ride the document log.
 func (a *App) mobileDocumentsOpener() func() localDocumentsOpen {
 	if a.localDocs != nil || a.docsOverride != nil {
 		return func() localDocumentsOpen { return localDocumentsOpen{} }
@@ -167,13 +147,7 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 		return nil
 	}
 	a.localDocs = service
-	a.projection = opened.projection
 	a.localDocsFailed = false
-	if opened.projection != nil {
-		// Land sends queued by older builds into the document
-		// library once; afterwards the outbox table only ever drains.
-		a.importLegacyOutboxRows()
-	}
 	// Replay chat writes queued while the local host was unreachable.
 	// Started only after a.localDocs is assigned above, so the replay
 	// goroutine never races the assignment.
@@ -205,7 +179,7 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 }
 
 // onLocalDocumentChanged schedules work for one document change. A workspace
-// change refreshes the chat list; a chat document refreshes its projection.
+// change refreshes the chat list; a chat document reloads its open thread.
 func (a *App) onLocalDocumentChanged(docID string) {
 	a.submit(func() {
 		if a.localDocs == nil || a.stopping {

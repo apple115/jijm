@@ -16,15 +16,11 @@ import (
 	"jijm/internal/remote"
 )
 
-// localHostDocStore is the desktop GUI's document store after the
-// 2026-12-24 §7/§11 step-1 switch: a.localDocs no longer is the projection
-// cache, it is a proxy to the document library the local host process
-// already owns. Reads ride docs.get (full chat documents for history)
-// and the doc list RPCs; writes ride the chat.doc_* RPCs. The
-// projection store survives
-// beside it (a.projection) as the staging layer for the outbox, the
-// pending host-write queues and mirror/live rows landed on disk — it is
-// no longer the source for chat/project lists or history.
+// localHostDocStore is the desktop GUI's document store (spec
+// 2026-12-24 §7): a proxy to the document library the local host
+// process already owns — the GUI keeps no second document copy.
+// Reads ride docs.get (full chat documents for history) and the doc
+// list RPCs; writes ride the chat.doc_* RPCs.
 //
 // Concurrency premise: every RPC here is synchronous, so these methods
 // must only run on the existing asynchronous paths that already called
@@ -178,21 +174,14 @@ func (s *localHostDocStore) effectiveEndpoint() remote.LocalEndpoint {
 }
 
 // DeviceID returns the local host's id. In the document model this
-// machine's device id and its host id are the same value (the host owns
-// the only local document library), so the endpoint HostID is the
-// device id here — unlike the projection cache's generated client id,
-// which was only the GUI install's own label. Before discovery (no
-// endpoint known yet) fall back to the staging projection's id: the
-// local-host watcher reads DeviceID to register the discovered host,
-// and the registry refuses a local record with an empty device id —
-// the pre-retirement discovery flow got this value from the
-// projection service the same way.
+// machine's device id and its host id are the same value (the host
+// owns the only local document library), so the endpoint HostID is
+// the device id. Before discovery (no endpoint known yet) it answers
+// empty; the local-host watcher only registers the discovered host
+// after setting the endpoint, so it never reads the empty value.
 func (s *localHostDocStore) DeviceID() string {
 	if id := s.effectiveEndpoint().HostID; id != "" {
 		return id
-	}
-	if lazy, ok := s.caller.(lazyLocalHostDocCaller); ok && lazy.app != nil && lazy.app.projection != nil {
-		return lazy.app.projection.DeviceID()
 	}
 	return ""
 }
@@ -202,9 +191,8 @@ func (s *localHostDocStore) WorkspaceID() string { return s.effectiveEndpoint().
 func (s *localHostDocStore) Dir() string { return s.cacheDir }
 
 // Close is a no-op: the link belongs to the App (closing it would kill
-// the local host connection for every other panel), and the projection
-// staging store is closed by the App/open paths that own it, not by the
-// proxy that merely sits in front of the host.
+// the local host connection for every other panel), and the proxy
+// merely sits in front of the host's document library.
 func (s *localHostDocStore) Close() error { return nil }
 
 // MigrationDone is true: the host document library is already in

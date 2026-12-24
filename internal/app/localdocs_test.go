@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -1033,36 +1032,28 @@ func TestLocalDocsSkipsUnreadableChatDoc(t *testing.T) {
 	}
 }
 
-// TestLocalDocsOpenFailureKeepsHCReadOnly covers a workspace that cannot be
-// read even after the store's .bak/ops fallback: the app must warn that
-// history will not be saved and must not fall back to writing hc documents,
-// where the next local start would never read it.
-func TestLocalDocsOpenFailureKeepsHCReadOnly(t *testing.T) {
-	// A file where the cache directory goes makes the projection store fail
-	// to open.
+// TestGUIOpenWithBrokenCacheDirStillInstallsProxy: the desktop document
+// service is the local host's library, reached through the proxy, so a
+// gui-cache path that cannot be used as a directory (endpoint cache and
+// write queue live there) degrades those side files instead of failing
+// the open — and must never fall back to writing hc documents.
+func TestGUIOpenWithBrokenCacheDirStillInstallsProxy(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "gui-cache")
 	if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("JIJM_GUI_CACHE", dir)
+	t.Setenv("JIJM_LOCAL_ENDPOINT", filepath.Join(t.TempDir(), "absent-host.local.json"))
 	a := New("")
 	a.hc = hc.New(hc.Options{})
-	a.openLocalDocuments()
-
-	if a.localDocs != nil {
-		t.Fatal("openLocalDocuments opened a cache that cannot be read")
+	if err := a.openLocalDocuments(); err != nil {
+		t.Fatalf("openLocalDocuments: %v", err)
 	}
-	if a.docStore() != nil {
-		t.Fatal("a failed local layer fell back to writing hc documents")
+	if _, ok := a.localDocs.(*localHostDocStore); !ok {
+		t.Fatalf("localDocs = %T, want the local-host doc proxy", a.localDocs)
 	}
-	found := false
-	for _, n := range a.notices {
-		if strings.Contains(n.text, "打开本地投影缓存失败") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("no notice that the cache could not open: %+v", a.notices)
+	if _, ok := a.docStore().(*localHostDocStore); !ok {
+		t.Fatalf("docStore = %T, want writes on the document proxy, never hc documents", a.docStore())
 	}
 }
 

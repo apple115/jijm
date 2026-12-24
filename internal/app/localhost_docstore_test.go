@@ -551,9 +551,6 @@ func TestGUIOpenerProxyWithAndWithoutEndpoint(t *testing.T) {
 		if !ok {
 			t.Fatalf("service = %T, want *localHostDocStore", opened.service)
 		}
-		if opened.projection == nil {
-			t.Fatal("projection is nil")
-		}
 		if store.DeviceID() != ep.HostID || store.WorkspaceID() != ep.WorkspaceID {
 			t.Fatalf("proxy identity = %q/%q", store.DeviceID(), store.WorkspaceID())
 		}
@@ -574,12 +571,6 @@ func TestGUIOpenerProxyWithAndWithoutEndpoint(t *testing.T) {
 		store, ok := opened.service.(*localHostDocStore)
 		if !ok {
 			t.Fatalf("service = %T, want *localHostDocStore proxy", opened.service)
-		}
-		if opened.projection == nil {
-			t.Fatal("projection is nil")
-		}
-		if _, isProjection := opened.service.(*projectionStore); isProjection {
-			t.Fatal("projection assigned as service")
 		}
 		if store.DeviceID() != "" || store.WorkspaceID() != "" {
 			t.Fatalf("absent-endpoint proxy identity = %q/%q, want empty", store.DeviceID(), store.WorkspaceID())

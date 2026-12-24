@@ -12,7 +12,7 @@ import (
 
 func (a *App) hostedBot(homeID string) bool {
 	p, _ := a.projectByID(homeID)
-	return p.BotHome || a.projection != nil || a.remoteHosts != nil
+	return p.BotHome || a.remoteHosts != nil
 }
 
 func (a *App) botMemoryLink(homeID, botID string, write bool) (*remoteChatLink, error) {
