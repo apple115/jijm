@@ -617,7 +617,7 @@ func (p *projectionStore) AppendChatItem(chatID string, item core.ChatItem) (str
 	if chatID == "" {
 		return "", errors.New("projection: chat has an empty id")
 	}
-	chat, ok := p.chatLocked(chatID)
+	_, ok := p.chatLocked(chatID)
 	if !ok {
 		return "", fmt.Errorf("projection: unknown chat %s", chatID)
 	}
@@ -656,27 +656,10 @@ func (p *projectionStore) AppendChatItem(chatID string, item core.ChatItem) (str
 			}
 		}
 	}
-	docID := ""
-	if item.Kind == core.ChatUser && (strings.TrimSpace(item.Text) != "" || len(item.Images) > 0 || len(item.Attachments) > 0) {
-		id := newProjectionHexID()
-		docID = outboxItemPrefix + id
-		item.DocID = docID
-		entry := projectionOutboxEntry{
-			ID:          id,
-			ChatID:      chatID,
-			HostID:      chat.HostID,
-			ProjectID:   chat.ProjectID,
-			ItemID:      docID,
-			Text:        item.Text,
-			Images:      projectionImages(item.Images),
-			Attachments: projectionAttachments(item.Attachments),
-			CreatedMS:   time.Now().UnixMilli(),
-			State:       outboxQueued,
-		}
-		if err := p.insertOutboxLocked(entry); err != nil {
-			return "", err
-		}
-	}
+	// No outbox entry is created any more: sends are document writes
+	// (ExecState queued) claimed by the bound host after sync. Rows
+	// queued by older builds are imported once at startup
+	// (legacy_outbox_import.go) and their entries deleted.
 	p.itemMu.Lock()
 	items := p.loadItemsLocked(chatID)
 	items = append(items, item)
@@ -684,7 +667,7 @@ func (p *projectionStore) AppendChatItem(chatID string, item core.ChatItem) (str
 	p.itemsLoaded[chatID] = true
 	p.queueItemsLocked(chatID, items)
 	p.itemMu.Unlock()
-	return docID, nil
+	return "", nil
 }
 
 func (p *projectionStore) RetryChatItem(chatID, docID string) (int, error) {
@@ -1167,53 +1150,6 @@ func (p *projectionStore) persistPresetsLocked() error {
 	return p.setKV(projectionPresetsKey, raw)
 }
 
-func (p *projectionStore) insertOutboxLocked(entry projectionOutboxEntry) error {
-	images, err := json.Marshal(entry.Images)
-	if err != nil {
-		return err
-	}
-	attachments, err := json.Marshal(entry.Attachments)
-	if err != nil {
-		return err
-	}
-	_, err = p.db.Exec(`INSERT INTO outbox (id, chat_id, host_id, project_id, item_id, text, images, attachments, created_ms, state, error, attempt)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.ChatID, entry.HostID, entry.ProjectID, entry.ItemID, entry.Text,
-		string(images), string(attachments), entry.CreatedMS, entry.State, entry.Error, entry.Attempt)
-	return err
-}
-
-func (p *projectionStore) NextOutbox(hostID string) (projectionOutboxEntry, bool) {
-	var entry projectionOutboxEntry
-	var images, attachments string
-	err := p.db.QueryRow(`SELECT id, chat_id, host_id, project_id, item_id, text, images, attachments, created_ms, state, error, attempt
-		FROM outbox WHERE state = ? AND host_id = ? ORDER BY created_ms, id LIMIT 1`, outboxQueued, hostID).
-		Scan(&entry.ID, &entry.ChatID, &entry.HostID, &entry.ProjectID, &entry.ItemID, &entry.Text,
-			&images, &attachments, &entry.CreatedMS, &entry.State, &entry.Error, &entry.Attempt)
-	if err != nil {
-		return projectionOutboxEntry{}, false
-	}
-	_ = json.Unmarshal([]byte(images), &entry.Images)
-	_ = json.Unmarshal([]byte(attachments), &entry.Attachments)
-	return entry, true
-}
-
-func (p *projectionStore) MarkOutboxSending(id string) {
-	_, _ = p.db.Exec(`UPDATE outbox SET state = ? WHERE id = ?`, outboxSending, id)
-}
-
-func (p *projectionStore) MarkOutboxQueued(id string) {
-	_, _ = p.db.Exec(`UPDATE outbox SET state = ? WHERE id = ?`, outboxQueued, id)
-}
-
-func (p *projectionStore) MarkOutboxSent(id string) {
-	_, _ = p.db.Exec(`UPDATE outbox SET state = ? WHERE id = ?`, outboxSent, id)
-}
-
-func (p *projectionStore) MarkOutboxError(id, errText string) {
-	_, _ = p.db.Exec(`UPDATE outbox SET state = ?, error = ? WHERE id = ?`, outboxFailed, errText, id)
-}
-
 func (p *projectionStore) DeleteOutbox(id string) {
 	_, _ = p.db.Exec(`DELETE FROM outbox WHERE id = ?`, id)
 }
@@ -1221,6 +1157,32 @@ func (p *projectionStore) DeleteOutbox(id string) {
 func (p *projectionStore) OutboxForChat(chatID string) []projectionOutboxEntry {
 	rows, err := p.db.Query(`SELECT id, chat_id, host_id, project_id, item_id, text, images, attachments, created_ms, state, error, attempt
 		FROM outbox WHERE chat_id = ? AND state IN (?, ?) ORDER BY created_ms, id`, chatID, outboxSent, outboxQueued)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []projectionOutboxEntry
+	for rows.Next() {
+		var entry projectionOutboxEntry
+		var images, attachments string
+		if err := rows.Scan(&entry.ID, &entry.ChatID, &entry.HostID, &entry.ProjectID, &entry.ItemID, &entry.Text,
+			&images, &attachments, &entry.CreatedMS, &entry.State, &entry.Error, &entry.Attempt); err != nil {
+			return nil
+		}
+		_ = json.Unmarshal([]byte(images), &entry.Images)
+		_ = json.Unmarshal([]byte(attachments), &entry.Attachments)
+		out = append(out, entry)
+	}
+	return out
+}
+
+// LegacyOutboxEntries returns every outbox row left by older builds
+// in creation order. Startup imports them into the document library
+// once (legacy_outbox_import.go) and deletes each entry as it lands;
+// sent rows are dropped, their turns already executed.
+func (p *projectionStore) LegacyOutboxEntries() []projectionOutboxEntry {
+	rows, err := p.db.Query(`SELECT id, chat_id, host_id, project_id, item_id, text, images, attachments, created_ms, state, error, attempt
+		FROM outbox ORDER BY created_ms, id`)
 	if err != nil {
 		return nil
 	}
@@ -1384,10 +1346,6 @@ func (p *projectionStore) RemovePendingPresentation(pending pendingPresentation)
 
 func (p *projectionStore) RenameOutboxChat(oldID, newID string) {
 	_, _ = p.db.Exec(`UPDATE outbox SET chat_id = ? WHERE chat_id = ?`, newID, oldID)
-}
-
-func (p *projectionStore) AssignOutboxHost(oldHost, newHost string) {
-	_, _ = p.db.Exec(`UPDATE outbox SET host_id = ? WHERE host_id = ?`, newHost, oldHost)
 }
 
 func (p *projectionStore) RenameChat(oldID, newID string) {

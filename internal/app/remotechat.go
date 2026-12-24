@@ -975,13 +975,13 @@ func (l *remoteChatLink) postOpen(client core.PairedClient, gen int) {
 		// A chip choice made while the host was offline waits for this
 		// connection. Retry it now, before the next reconcile tick.
 		l.app.flushRemoteChatPermissionModes()
-		l.app.flushOutboxHost(l.record.HostID)
+		l.app.flushPendingHostWritesForHost(l.record.HostID)
 		// Offline writes queued against this host (offline archive/
 		// rename presentations, doc-delete tombstones) replay on the
 		// new connection. postOpen is the once-per-connection hook, so
 		// it does not re-fire per message; the pendingBusy guard inside
-		// flushPendingHostWrites makes the flushOutboxHost trigger
-		// above (which funnels through the same point) harmless.
+		// flushPendingHostWrites makes the trigger above (which
+		// funnels through the same point) harmless.
 		l.app.flushPendingHostWrites(l.record.HostID, l)
 		// If this app's document store is the local-host proxy, the
 		// lists read at startup failed while this link was offline;

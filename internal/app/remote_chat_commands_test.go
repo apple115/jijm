@@ -228,7 +228,7 @@ func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, backend, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
+	srv, _, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
 	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
 
 	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
@@ -237,8 +237,12 @@ func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 
+	guiSvc := mustOpenLocalDocs(t, t.TempDir())
+	if err := guiSvc.AdoptWorkspace(hostSvc.WorkspaceID()); err != nil {
+		t.Fatal(err)
+	}
 	a := New("")
-	a.localDocs = cache
+	a.localDocs = guiSvc
 	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -250,7 +254,7 @@ func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 	if err := reg.load(); err != nil {
 		t.Fatal(err)
 	}
-	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 		DialTimeout:    250 * time.Millisecond,
 	})
@@ -264,7 +268,7 @@ func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 	a.remoteHosts = mgr
 
 	chat := Chat{ID: "abcdef21", Title: "remote", HostID: hostSvc.DeviceID()}
-	if err := cache.CreateChatRow(chat); err != nil {
+	if err := guiSvc.CreateChatRow(chat); err != nil {
 		t.Fatal(err)
 	}
 	c := &chatState{meta: chat}
@@ -287,12 +291,23 @@ func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 		a.draft = "/compact"
 		a.send("/compact")
 	})
-	waitFor(t, "the host to receive the slash turn", 10*time.Second, func() bool {
-		return len(backend.sentTexts()) == 1
+	loop.do(t, func() {
+		if err := a.remoteHosts.syncNow(chat.HostID); err != nil {
+			t.Fatalf("syncNow: %v", err)
+		}
 	})
-	if got := backend.sentTexts(); got[0] != "/compact" {
-		t.Fatalf("host received %q, want /compact", got[0])
-	}
+	waitFor(t, "the host to receive the slash turn", 10*time.Second, func() bool {
+		items, err := hostSvc.LoadChatItems(chat.ID)
+		if err != nil {
+			return false
+		}
+		for _, item := range items {
+			if item.Kind == ChatUser && item.Text == "/compact" {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestRemoteChatCommandsUIRenderClockDoesNotThrottleRPCAndCachesByScope(t *testing.T) {

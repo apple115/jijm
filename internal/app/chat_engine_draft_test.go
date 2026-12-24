@@ -29,8 +29,12 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 
+	guiSvc := mustOpenLocalDocs(t, t.TempDir())
+	if err := guiSvc.AdoptWorkspace(hostSvc.WorkspaceID()); err != nil {
+		t.Fatal(err)
+	}
 	a := New("")
-	a.localDocs = cache
+	a.localDocs = guiSvc
 	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -42,7 +46,7 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 	if err := reg.load(); err != nil {
 		t.Fatal(err)
 	}
-	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 		DialTimeout:    250 * time.Millisecond,
 	})
@@ -60,7 +64,6 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 		a.applyLoadedChats(nil, 1)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		chatID = a.active().meta.ID
-		backend.setUnknownChat(chatID, true)
 		a.syncRemoteChatLink()
 	})
 	waitFor(t, "the host link to open", 10*time.Second, func() bool {
@@ -91,9 +94,6 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 				t.Fatalf("switching engine on a draft reported %q", n.text)
 			}
 		}
-		if got := backend.engineCalls(); len(got) != 0 {
-			t.Fatalf("host engine calls = %v, want none before the draft reaches the host", got)
-		}
 		if created := backend.createdChatCalls(); len(created) != 0 {
 			t.Fatalf("chat.new calls before the first send = %+v", created)
 		}
@@ -103,16 +103,31 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 		a.draft = "first message"
 		a.send(a.draft)
 	})
-	waitFor(t, "the first send to reach the created host chat", 10*time.Second, func() bool {
-		return len(backend.sentTexts()) == 1
+	loop.do(t, func() {
+		if err := a.remoteHosts.syncNow(hostSvc.DeviceID()); err != nil {
+			t.Fatalf("syncNow: %v", err)
+		}
+	})
+	waitFor(t, "the first send to reach the host document", 10*time.Second, func() bool {
+		items, err := hostSvc.LoadChatItems(chatID)
+		if err != nil {
+			return false
+		}
+		for _, item := range items {
+			if item.Kind == ChatUser && item.Text == "first message" {
+				return true
+			}
+		}
+		return false
 	})
 	loop.do(t, func() {
-		created := backend.createdChatCalls()
-		if len(created) != 1 || created[0].ChatID != chatID {
-			t.Fatalf("chat.new calls = %+v", created)
+		meta, ok := hostSvc.ChatMeta(chatID)
+		if !ok || meta.Engine != "codex" {
+			t.Fatalf("host chat meta = %+v, want the draft engine carried by the synced document", meta)
 		}
-		if s := created[0].Settings; s == nil || s.Engine == nil || *s.Engine != "codex" {
-			t.Fatalf("chat.new did not carry the draft engine: %+v", s)
+		localMeta, ok := guiSvc.ChatMeta(chatID)
+		if !ok || localMeta.Engine != "codex" {
+			t.Fatalf("local chat meta = %+v, want the draft engine persisted", localMeta)
 		}
 	})
 }
@@ -128,7 +143,7 @@ func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, backend, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
+	srv, _, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
 	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
 
 	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
@@ -137,8 +152,12 @@ func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 
+	guiSvc := mustOpenLocalDocs(t, t.TempDir())
+	if err := guiSvc.AdoptWorkspace(hostSvc.WorkspaceID()); err != nil {
+		t.Fatal(err)
+	}
 	a := New("")
-	a.localDocs = cache
+	a.localDocs = guiSvc
 	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -150,7 +169,7 @@ func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 	if err := reg.load(); err != nil {
 		t.Fatal(err)
 	}
-	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 		DialTimeout:    250 * time.Millisecond,
 	})
@@ -167,12 +186,11 @@ func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 		a.applyLoadedChats(nil, 1)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		chatID = a.active().meta.ID
-		backend.setUnknownChat(chatID, true)
 		// No link yet: the choice stays in the local projection only.
 		a.setChatModel(a.active(), "fixture/run")
 	})
 	waitFor(t, "the draft model choice to land in the local projection", 5*time.Second, func() bool {
-		meta, ok := cache.ChatMeta(chatID)
+		meta, ok := guiSvc.ChatMeta(chatID)
 		return ok && meta.Model == "fixture/run"
 	})
 
@@ -193,22 +211,27 @@ func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 		a.draft = "first message"
 		a.send(a.draft)
 	})
-	waitFor(t, "the first send to reach the created host chat", 10*time.Second, func() bool {
-		return len(backend.sentTexts()) == 1
+	loop.do(t, func() {
+		if err := a.remoteHosts.syncNow(hostSvc.DeviceID()); err != nil {
+			t.Fatalf("syncNow: %v", err)
+		}
+	})
+	waitFor(t, "the first send to reach the host document", 10*time.Second, func() bool {
+		items, err := hostSvc.LoadChatItems(chatID)
+		if err != nil {
+			return false
+		}
+		for _, item := range items {
+			if item.Kind == ChatUser && item.Text == "first message" {
+				return true
+			}
+		}
+		return false
 	})
 
-	created := backend.createdChatCalls()
-	if len(created) != 1 || created[0].ChatID != chatID {
-		t.Fatalf("chat.new calls = %+v", created)
-	}
-	s := created[0].Settings
-	if s == nil || s.Model == nil || *s.Model != "fixture/run" {
-		t.Fatalf("chat.new did not carry the draft model: %+v", s)
-	}
-	// TestMain runs new chats on Claude Code; the row's engine is stored as
-	// the empty string, so the settings must carry that explicit choice too.
-	if s.Engine == nil || *s.Engine != "" || s.Effort == nil || *s.Effort != "high" {
-		t.Fatalf("chat.new settings = engine %q effort %q, want \"\"/high", *s.Engine, *s.Effort)
+	meta, ok := hostSvc.ChatMeta(chatID)
+	if !ok || meta.Model != "fixture/run" || meta.Effort != "high" {
+		t.Fatalf("host chat meta = %+v, want the offline model choice carried by the synced document", meta)
 	}
 }
 
@@ -233,8 +256,12 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 
+	guiSvc := mustOpenLocalDocs(t, t.TempDir())
+	if err := guiSvc.AdoptWorkspace(hostSvc.WorkspaceID()); err != nil {
+		t.Fatal(err)
+	}
 	a := New("")
-	a.localDocs = cache
+	a.localDocs = guiSvc
 	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -246,7 +273,7 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 	if err := reg.load(); err != nil {
 		t.Fatal(err)
 	}
-	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 		DialTimeout:    250 * time.Millisecond,
 	})
@@ -264,7 +291,6 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 		a.applyLoadedChats(nil, 1)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		chatID = a.active().meta.ID
-		backend.setUnknownChat(chatID, true)
 		a.syncRemoteChatLink()
 	})
 	waitFor(t, "the host link to open", 10*time.Second, func() bool {
@@ -274,27 +300,6 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 			online = link != nil && link.State() == remoteChatOnline
 		})
 		return online
-	})
-
-	backend.setOnCreateChat(func(params remote.NewChatParams) {
-		title := params.Title
-		if title == "" {
-			title = "chat 501"
-		}
-		backend.setChatSnapshotFor(params.ChatID, remote.ChatSnapshot{Version: 1})
-		backend.setSnapshot(remote.Snapshot{
-			Version: 1,
-			Chats: []remote.ChatSummary{{
-				ID:        params.ChatID,
-				Title:     title,
-				UpdatedMS: time.Now().Add(time.Second).UnixMilli(),
-				HostID:    hostSvc.DeviceID(),
-			}},
-		})
-		go func() {
-			time.Sleep(80 * time.Millisecond)
-			srv.Publish()
-		}()
 	})
 
 	loop.do(t, func() {
@@ -315,6 +320,12 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 	})
 	time.Sleep(200 * time.Millisecond)
 
+	loop.do(t, func() { a.saveChats() })
+	waitFor(t, "the draft engine choice to land in the local document", 10*time.Second, func() bool {
+		meta, ok := guiSvc.ChatMeta(chatID)
+		return ok && chatEngineID(meta) == chatengine.Claude
+	})
+
 	loop.do(t, func() {
 		conflicts := 0
 		for _, n := range a.notices {
@@ -322,11 +333,10 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 				conflicts++
 			}
 		}
-		meta, _ := cache.ChatMeta(chatID)
 		if created := len(backend.createdChatCalls()); created != 0 || conflicts != 0 ||
-			chatEngineID(a.chatByID(chatID).meta) != chatengine.Claude || chatEngineID(meta) != chatengine.Claude {
-			t.Fatalf("draft engine switch: chat.new=%d conflictToasts=%d activeEngine=%q projectionEngine=%q",
-				created, conflicts, chatEngineID(a.chatByID(chatID).meta), chatEngineID(meta))
+			chatEngineID(a.chatByID(chatID).meta) != chatengine.Claude {
+			t.Fatalf("draft engine switch: chat.new=%d conflictToasts=%d activeEngine=%q",
+				created, conflicts, chatEngineID(a.chatByID(chatID).meta))
 		}
 	})
 
@@ -334,18 +344,29 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 		a.draft = "first message"
 		a.send(a.draft)
 	})
-	waitFor(t, "the first send to reach the created host chat", 10*time.Second, func() bool {
-		return len(backend.sentTexts()) == 1
+	loop.do(t, func() {
+		if err := a.remoteHosts.syncNow(hostSvc.DeviceID()); err != nil {
+			t.Fatalf("syncNow: %v", err)
+		}
+	})
+	waitFor(t, "the first send to reach the host document", 10*time.Second, func() bool {
+		items, err := hostSvc.LoadChatItems(chatID)
+		if err != nil {
+			return false
+		}
+		for _, item := range items {
+			if item.Kind == ChatUser && item.Text == "first message" {
+				return true
+			}
+		}
+		return false
 	})
 	time.Sleep(200 * time.Millisecond)
 
 	loop.do(t, func() {
-		created := backend.createdChatCalls()
-		if len(created) != 1 || created[0].ChatID != chatID {
-			t.Fatalf("chat.new calls = %+v", created)
-		}
-		if s := created[0].Settings; s == nil || s.Engine == nil || *s.Engine != "" {
-			t.Fatalf("chat.new did not carry the draft's Claude choice: %+v", s)
+		meta, ok := hostSvc.ChatMeta(chatID)
+		if !ok || chatEngineID(meta) != chatengine.Claude {
+			t.Fatalf("host chat meta = %+v, want the draft's Claude choice carried by the synced document", meta)
 		}
 		for _, n := range a.notices {
 			if strings.Contains(n.text, "冲突项以远端为准") {

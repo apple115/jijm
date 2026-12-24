@@ -54,11 +54,10 @@ func (a *App) watchLocalHost(ctx context.Context, mgr *remoteHostManager) {
 				a.localHostEndpoint = &ep
 				if a.projection != nil {
 					a.projection.SetHostIdentity(ep.WorkspaceID, ep.HostID)
-					a.projection.AssignOutboxHost("", ep.HostID)
 				}
 				a.closeRemoteChatLink(ep.HostID)
 				a.syncRemoteChatLink()
-				a.flushOutboxHost(ep.HostID)
+				a.flushPendingHostWritesForHost(ep.HostID)
 				if cacheErr != nil {
 					a.notify("保存本机 host 地址失败："+cacheErr.Error(), true)
 				}

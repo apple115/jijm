@@ -221,7 +221,8 @@ func TestLocalWriteQueueReplayAfterCrashMidApplyStaysIdempotent(t *testing.T) {
 
 	// Simulate apply-then-crash-before-dequeue: apply both entries
 	// directly to the backing store, leaving the queue file intact.
-	fake.setUp(true)
+	// The fake stays down until after the count assertion so the
+	// background replay loop cannot dequeue underneath the test.
 	if err := svc.CreateChatRow(entries[0].entry.Chat); err != nil {
 		t.Fatalf("pre-apply CreateChatRow: %v", err)
 	}
@@ -231,6 +232,7 @@ func TestLocalWriteQueueReplayAfterCrashMidApplyStaysIdempotent(t *testing.T) {
 	if left := readQueueEntries(t, a.localWriteQueue()); len(left) != 2 {
 		t.Fatalf("queue entries after simulated crash = %d, want still 2", len(left))
 	}
+	fake.setUp(true)
 
 	if !a.flushLocalWriteQueueOnce() {
 		t.Fatal("replay did not drain")

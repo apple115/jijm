@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -197,18 +198,15 @@ func newPendingWritesFixture(t *testing.T, localState, boundState remoteChatStat
 // projection store, the way appendChatItem would have.
 func (f *pendingWritesFixture) seedOutbox(t *testing.T, chatID string, n int) []string {
 	t.Helper()
-	for i := 0; i < n; i++ {
-		if _, err := f.store.AppendChatItem(chatID, ChatItem{
-			ID:   "outbox-seed",
-			Kind: ChatUser,
-			Text: "排队消息",
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	var ids []string
-	for _, entry := range f.store.OutboxForChat(chatID) {
-		ids = append(ids, entry.ID)
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("seed%013d", i)
+		seedLegacyOutboxRow(t, f.store, projectionOutboxEntry{
+			ID: id, ChatID: chatID, HostID: pendingBoundHostID,
+			ItemID: outboxItemPrefix + id, Text: "排队消息",
+			CreatedMS: 1762764001000 + int64(i), State: outboxQueued,
+		})
+		ids = append(ids, id)
 	}
 	return ids
 }
@@ -460,7 +458,9 @@ func TestDeleteConfirmationImpactCountsUnsentOutboxMessages(t *testing.T) {
 	if len(ids) != 3 {
 		t.Fatalf("seeded outbox ids = %v, want 3", ids)
 	}
-	f.store.MarkOutboxSent(ids[0]) // one of the three already went out
+	if _, err := f.store.db.Exec(`UPDATE outbox SET state = ? WHERE id = ?`, outboxSent, ids[0]); err != nil {
+		t.Fatal(err)
+	} // one of the three already went out
 
 	var impact string
 	f.loop.do(t, func() {

@@ -240,9 +240,9 @@ func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) 
 	}
 	// Step 1: the send rides chat.doc_append to the local host, not the
 	// projection outbox — with no link up nothing is queued in the
-	// staging cache either (kickChatOutbox finds no link/entry).
-	if entry, ok := a.projection.NextOutbox(ep.HostID); ok {
-		t.Fatalf("proxy send left a projection outbox entry: %+v", entry)
+	// staging cache either.
+	if entries := a.projection.LegacyOutboxEntries(); len(entries) != 0 {
+		t.Fatalf("proxy send left legacy outbox entries: %+v", entries)
 	}
 }
 

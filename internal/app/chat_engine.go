@@ -333,6 +333,10 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 				return
 			}
 			a.applyChatSettingsProjection(c, settings)
+			// Persist the reported engine like the draft path does:
+			// without this the choice lives only in memory until an
+			// unrelated save happens to carry it.
+			a.saveChats()
 			a.mirrorActive(c)
 		})
 	}()

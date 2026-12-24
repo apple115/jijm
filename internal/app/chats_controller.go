@@ -1250,9 +1250,6 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	c.meta.Updated = time.Now().UnixMilli()
 	c.touchItems()
 	a.mirrorActive(c)
-	if item.Kind == ChatUser {
-		a.kickChatOutbox(c)
-	}
 }
 
 // persistChatItem writes one new row to its chat document and returns the
@@ -1458,7 +1455,6 @@ func (a *App) retryRemoteUserItem(c *chatState, item ChatItem) {
 	}
 	c.touchItems()
 	a.mirrorActive(c)
-	a.kickChatOutbox(c)
 }
 
 // appendUser adds the person's message to the active conversation.

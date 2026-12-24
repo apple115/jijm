@@ -15,7 +15,7 @@ import (
 // it keeps two flush goroutines (doc tombstones + presentations) from
 // running for the same host at once. Flush goroutines clear their own
 // flag, so the guard carries its own mutex instead of living on the
-// UI-loop-only outboxBusy map.
+// UI-loop-only state.
 type pendingFlushGuard struct {
 	mu   sync.Mutex
 	busy map[string]bool
@@ -183,9 +183,9 @@ func callDocDelete(link *remoteChatLink, chatID string) {
 // flushPendingHostWrites replays the durable pending queues (presentations
 // first, then doc-delete tombstones) over one host link that is online.
 //
-// Triggers: remoteChatLink.postOpen — the per-connection hook that already
-// flushes the outbox when a link comes up — and flushOutboxHost, which
-// postOpen and every local-host (re)sync funnel through. Both call this
+// Triggers: remoteChatLink.postOpen — the per-connection hook on every
+// link-up — and flushPendingHostWritesForHost, which postOpen and every
+// local-host (re)sync funnel through. Both call this
 // with the just-opened link. The pendingBusy guard makes duplicate
 // triggers harmless: a concurrent flush for the same host returns
 // immediately, and a sequential one finds its entries already removed on

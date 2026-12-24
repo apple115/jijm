@@ -97,8 +97,6 @@ func (a *App) guiDocumentsOpener() func() localDocumentsOpen {
 		}
 		opened.service = newLocalHostDocStore(
 			lazyLocalHostDocCaller{app: a, hostID: endpoint.HostID}, endpoint, dir)
-		// Replay chat writes queued while the local host was unreachable.
-		a.startLocalWriteQueueReplay()
 		return opened
 	}
 }
@@ -171,6 +169,15 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 	a.localDocs = service
 	a.projection = opened.projection
 	a.localDocsFailed = false
+	if opened.projection != nil {
+		// Land sends queued by older builds into the document
+		// library once; afterwards the outbox table only ever drains.
+		a.importLegacyOutboxRows()
+	}
+	// Replay chat writes queued while the local host was unreachable.
+	// Started only after a.localDocs is assigned above, so the replay
+	// goroutine never races the assignment.
+	a.startLocalWriteQueueReplay()
 	if opened.endpoint != nil {
 		ep := *opened.endpoint
 		a.localHostEndpoint = &ep

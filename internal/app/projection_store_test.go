@@ -32,14 +32,15 @@ func TestProjectionStoreRoundTrip(t *testing.T) {
 	if err := store.CreateChatRow(chat); err != nil {
 		t.Fatal(err)
 	}
-	docID, err := store.AppendChatItem(chat.ID, ChatItem{ID: "msg:1", Kind: ChatUser, Text: "hello"})
-	if err != nil {
+	if _, err := store.AppendChatItem(chat.ID, ChatItem{ID: "msg:1", Kind: ChatUser, Text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	if docID == "" {
-		t.Fatal("append did not return a local item id")
-	}
-	store.QueueChatItems(chat.ID, []ChatItem{{ID: "msg:1", DocID: docID, Kind: ChatUser, Text: "hello"}})
+	store.QueueChatItems(chat.ID, []ChatItem{{ID: "msg:1", Kind: ChatUser, Text: "hello"}})
+	seedLegacyOutboxRow(t, store, projectionOutboxEntry{
+		ID: "9999888877776666", ChatID: chat.ID, HostID: "0123456789abcdef", ProjectID: "p1",
+		ItemID: outboxItemPrefix + "9999888877776666", Text: "hello",
+		CreatedMS: 1762764001000, State: outboxQueued,
+	})
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -60,16 +61,16 @@ func TestProjectionStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].Text != "hello" || items[0].DocID != docID {
+	if len(items) != 1 || items[0].Text != "hello" {
 		t.Fatalf("chat items = %+v", items)
 	}
-	entry, ok := reopened.NextOutbox("0123456789abcdef")
-	if !ok || entry.Text != "hello" || entry.ItemID != docID {
-		t.Fatalf("outbox entry = %+v, found=%v", entry, ok)
+	entries := reopened.LegacyOutboxEntries()
+	if len(entries) != 1 || entries[0].Text != "hello" || entries[0].ItemID != outboxItemPrefix+"9999888877776666" {
+		t.Fatalf("legacy outbox entries = %+v", entries)
 	}
 }
 
-func TestProjectionOutboxStoresImageRefOnly(t *testing.T) {
+func TestProjectionAppendStoresImageBlobRef(t *testing.T) {
 	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
 	if err != nil {
 		t.Fatal(err)
@@ -90,16 +91,8 @@ func TestProjectionOutboxStoresImageRefOnly(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := store.NextOutbox("0123456789abcdef")
-	if !ok || len(entry.Images) != 1 {
-		t.Fatalf("outbox entry = %+v, found=%v", entry, ok)
-	}
-	ref := entry.Images[0]
-	if ref.BlobID != wantID || ref.Name != "shot.jpg" || ref.MediaType != "image/jpeg" {
-		t.Fatalf("queued image = %+v, want ref %s", ref, wantID)
-	}
-	if len(ref.Data) != 0 {
-		t.Fatalf("outbox still stores %d image bytes; want only the blob id", len(ref.Data))
+	if entries := store.LegacyOutboxEntries(); len(entries) != 0 {
+		t.Fatalf("append created legacy outbox entries: %+v", entries)
 	}
 	got, _, eof, err := store.BlobRange(wantID, 0, int64(len(data)+1))
 	if err != nil || !eof || string(got) != string(data) {
@@ -148,14 +141,17 @@ func TestProjectionOutboxSurvivesRestart(t *testing.T) {
 	if err := store.CreateChatRow(Chat{ID: "abcdef21", HostID: "0123456789abcdef"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.AppendChatItem("abcdef21", ChatItem{ID: "msg:1", Kind: ChatUser, Text: "queued"}); err != nil {
-		t.Fatal(err)
-	}
-	entry, ok := store.NextOutbox("0123456789abcdef")
-	if !ok {
-		t.Fatal("no outbox entry")
-	}
-	store.MarkOutboxSending(entry.ID)
+	seedLegacyOutboxRow(t, store, projectionOutboxEntry{
+		ID: "5555444433332222", ChatID: "abcdef21", HostID: "0123456789abcdef",
+		ItemID: outboxItemPrefix + "5555444433332222", Text: "queued",
+		CreatedMS: 1762764001000, State: outboxSending,
+	})
+	seedLegacyOutboxRow(t, store, projectionOutboxEntry{
+		ID: "1111222233334444", ChatID: "abcdef21", HostID: "0123456789abcdef",
+		ItemID: outboxItemPrefix + "1111222233334444", Text: "sent",
+		// Recent: sent rows older than a week are GC'd at open.
+		CreatedMS: time.Now().UnixMilli(), State: outboxSent,
+	})
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -165,17 +161,19 @@ func TestProjectionOutboxSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	again, ok := reopened.NextOutbox("0123456789abcdef")
-	if !ok || again.ID != entry.ID || again.Text != "queued" {
-		t.Fatalf("reopened outbox = %+v, found=%v", again, ok)
+	entries := reopened.LegacyOutboxEntries()
+	if len(entries) != 2 || entries[0].ID != "5555444433332222" || entries[0].Text != "queued" {
+		t.Fatalf("reopened legacy entries = %+v", entries)
 	}
-	reopened.MarkOutboxSent(again.ID)
-	if entries := reopened.OutboxForChat("abcdef21"); len(entries) != 1 || entries[0].State != outboxSent {
-		t.Fatalf("sent entries = %+v", entries)
+	if entries[0].State != outboxQueued {
+		t.Fatalf("sending entry after reopen = %q, want queued (reset on open)", entries[0].State)
 	}
-	reopened.DeleteOutbox(again.ID)
-	if entries := reopened.OutboxForChat("abcdef21"); len(entries) != 0 {
-		t.Fatalf("outbox not cleared: %+v", entries)
+	if sent := reopened.OutboxForChat("abcdef21"); len(sent) != 2 {
+		t.Fatalf("outbox entries for chat = %+v, want queued+sent", sent)
+	}
+	reopened.DeleteOutbox(entries[0].ID)
+	if left := reopened.OutboxForChat("abcdef21"); len(left) != 1 || left[0].State != outboxSent {
+		t.Fatalf("outbox after delete = %+v", left)
 	}
 }
 
@@ -239,18 +237,14 @@ func TestReconcileOutboxEchoRemovesLocalRow(t *testing.T) {
 	if err := store.CreateChatRow(chat); err != nil {
 		t.Fatal(err)
 	}
-	docID, err := store.AppendChatItem(chat.ID, ChatItem{ID: "msg:1", Kind: ChatUser, Text: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	seedLegacyOutboxRow(t, store, projectionOutboxEntry{
+		ID: "abcd1234abcd1234", ChatID: chat.ID, HostID: chat.HostID,
+		ItemID: outboxItemPrefix + "abcd1234abcd1234", Text: "hello",
+		CreatedMS: 1762764001000, State: outboxSent,
+	})
 	c := &chatState{meta: chat}
-	c.items = []ChatItem{{ID: "msg:1", DocID: docID, Kind: ChatUser, Text: "hello"}}
+	c.items = []ChatItem{{ID: "msg:1", DocID: outboxItemPrefix + "abcd1234abcd1234", Kind: ChatUser, Text: "hello"}}
 	a.chats = []*chatState{c}
-	entry, ok := store.NextOutbox(chat.HostID)
-	if !ok {
-		t.Fatal("no outbox entry")
-	}
-	store.MarkOutboxSent(entry.ID)
 
 	a.reconcileOutboxEcho(chat.ID, []remote.ChatItem{{ID: "1111111111111111", Kind: "user", Text: "hello"}})
 	if len(c.items) != 0 {
@@ -258,105 +252,6 @@ func TestReconcileOutboxEchoRemovesLocalRow(t *testing.T) {
 	}
 	if entries := store.OutboxForChat(chat.ID); len(entries) != 0 {
 		t.Fatalf("outbox after echo = %+v", entries)
-	}
-}
-
-func TestProjectionOutboxSendsThroughHostLink(t *testing.T) {
-	hostSvc := mustOpenLocalDocs(t, t.TempDir())
-	device, err := remote.NewDevice("Mac client")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv, backend, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, "127.0.0.1:0")
-	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
-
-	cache, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cache.Close() })
-	a := New("")
-	a.localDocs = cache
-	a.projection = cache
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	loop := newTestUILoop(a)
-	t.Cleanup(loop.stop)
-	a.runCtx = ctx
-
-	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
-	if err := reg.load(); err != nil {
-		t.Fatal(err)
-	}
-	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
-		ReconcileEvery: time.Hour,
-		DialTimeout:    250 * time.Millisecond,
-	})
-	if err := mgr.start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(mgr.stop)
-	if _, err := mgr.addHost(uri); err != nil {
-		t.Fatal(err)
-	}
-	a.remoteHosts = mgr
-
-	chat := Chat{ID: "abcdef21", Title: "remote", HostID: hostSvc.DeviceID()}
-	if err := cache.CreateChatRow(chat); err != nil {
-		t.Fatal(err)
-	}
-	c := &chatState{meta: chat}
-	a.chats = []*chatState{c}
-	a.activeChatID = chat.ID
-	a.chat = c.items
-
-	loop.do(t, func() { a.syncRemoteChatLink() })
-	waitFor(t, "the host link to open", 10*time.Second, func() bool {
-		var online bool
-		loop.do(t, func() {
-			link := a.remoteChatLinkForHost(chat.HostID)
-			online = link != nil && link.State() == remoteChatOnline
-		})
-		return online
-	})
-
-	loop.do(t, func() { a.appendUserDocFor(c, "hello", nil, nil, "") })
-	waitFor(t, "the host to receive chat.send", 10*time.Second, func() bool {
-		return len(backend.sentTexts()) == 1
-	})
-	srv.Publish()
-	waitFor(t, "the echo to clear the outbox", 10*time.Second, func() bool {
-		return len(cache.OutboxForChat(chat.ID)) == 0
-	})
-
-	var rows []ChatItem
-	loop.do(t, func() { rows = append([]ChatItem(nil), c.items...) })
-	if len(rows) != 1 || rows[0].Text != "hello" || rows[0].DocID == "" {
-		t.Fatalf("projected rows = %+v", rows)
-	}
-	if rows[0].DocID == "" || rows[0].DocID[:len(outboxItemPrefix)] == outboxItemPrefix {
-		t.Fatalf("row still points at the local outbox: %+v", rows[0])
-	}
-	if got := backend.sentTexts(); len(got) != 1 || got[0] != "hello" {
-		t.Fatalf("host sends = %+v", got)
-	}
-}
-
-func TestOutboxSendParamsIncludesClientMsgID(t *testing.T) {
-	params := outboxSendParams(projectionOutboxEntry{
-		ID:     "outbox-123",
-		ChatID: "c1",
-		Text:   "hi",
-	})
-	if got := params["client_msg_id"]; got != "outbox-123" {
-		t.Fatalf("client_msg_id = %v, want outbox-123", got)
-	}
-	emptyParams := outboxSendParams(projectionOutboxEntry{
-		ChatID: "c1",
-		Text:   "hi",
-	})
-	if _, exists := emptyParams["client_msg_id"]; exists {
-		t.Fatalf("unexpected client_msg_id for empty entry ID: %+v", emptyParams)
 	}
 }
 
@@ -436,8 +331,12 @@ func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 
+	guiSvc := mustOpenLocalDocs(t, t.TempDir())
+	if err := guiSvc.AdoptWorkspace(hostSvc.WorkspaceID()); err != nil {
+		t.Fatal(err)
+	}
 	a := New("")
-	a.localDocs = cache
+	a.localDocs = guiSvc
 	a.projection = cache
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -449,7 +348,7 @@ func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
 	if err := reg.load(); err != nil {
 		t.Fatal(err)
 	}
-	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 		DialTimeout:    250 * time.Millisecond,
 	})
@@ -462,25 +361,12 @@ func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
 	}
 	a.remoteHosts = mgr
 
-	var createdID string
+	var createdID, createdTitle string
 	loop.do(t, func() {
 		a.applyLoadedChats(nil, 1)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		createdID = a.active().meta.ID
-		backend.setUnknownChat(createdID, true)
-		backend.setOnCreateChat(func(params remote.NewChatParams) {
-			backend.setChatSnapshotFor(params.ChatID, remote.ChatSnapshot{Version: 1})
-			backend.setSnapshot(remote.Snapshot{
-				Version: 1,
-				Chats: []remote.ChatSummary{{
-					ID:        params.ChatID,
-					Title:     params.Title,
-					UpdatedMS: time.Now().UnixMilli(),
-					HostID:    hostSvc.DeviceID(),
-				}},
-			})
-			srv.Publish()
-		})
+		createdTitle = a.active().meta.Title
 		a.syncRemoteChatLink()
 	})
 	waitFor(t, "the host link to open", 10*time.Second, func() bool {
@@ -496,8 +382,28 @@ func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
 		a.draft = "first message"
 		a.send(a.draft)
 	})
+	backend.setChatSnapshotFor(createdID, remote.ChatSnapshot{Version: 1})
+	backend.setSnapshot(remote.Snapshot{
+		Version: 1,
+		Chats: []remote.ChatSummary{{
+			ID:        createdID,
+			Title:     createdTitle,
+			UpdatedMS: time.Now().UnixMilli(),
+			HostID:    hostSvc.DeviceID(),
+		}},
+	})
+	srv.Publish()
 	waitFor(t, "host to adopt client chat_id and receive send", 10*time.Second, func() bool {
-		return len(backend.sentTexts()) == 1
+		items, err := hostSvc.LoadChatItems(createdID)
+		if err != nil {
+			return false
+		}
+		for _, item := range items {
+			if item.Kind == ChatUser && item.Text == "first message" {
+				return true
+			}
+		}
+		return false
 	})
 	waitFor(t, "host watch to project newly created chat", 10*time.Second, func() bool {
 		var projected bool
@@ -711,7 +617,7 @@ func TestProjectionStoreTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 	})
 }
 
-func TestProjectionOutboxStoresAttachmentBlob(t *testing.T) {
+func TestProjectionAppendStoresAttachmentBlob(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cache")
 	store, err := openProjectionStore(dir)
 	if err != nil {
@@ -731,16 +637,8 @@ func TestProjectionOutboxStoresAttachmentBlob(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := store.NextOutbox("0123456789abcdef")
-	if !ok || len(entry.Attachments) != 1 {
-		t.Fatalf("outbox entry = %+v, found=%v", entry, ok)
-	}
-	ref := entry.Attachments[0]
-	if ref.BlobID != wantID || ref.Name != "report.pdf" || ref.MediaType != "application/pdf" || ref.Size != int64(len(data)) {
-		t.Fatalf("queued attachment = %+v", ref)
-	}
-	if len(ref.Data) != 0 {
-		t.Fatalf("outbox stored attachment bytes; want only blob id")
+	if entries := store.LegacyOutboxEntries(); len(entries) != 0 {
+		t.Fatalf("append created legacy outbox entries: %+v", entries)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
