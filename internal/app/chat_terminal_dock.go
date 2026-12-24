@@ -196,9 +196,8 @@ func (a *App) chatTerminalHost(chat *chatState) (host.Host, string, error) {
 	return nil, hostID, errors.New(i18n.T("Host is unavailable", "主机不可用"))
 }
 
-// hostChatTerminals supplies the embedded desktop host's chat terminal backend
-// when running without a separate jijm-host process (e.g. JIJM_ROLE=embedded
-// or unit tests).
+// hostChatTerminals supplies the chat terminal backend for the
+// in-process LocalHost (unit tests and the phone's built-in runtime).
 func (a *App) hostChatTerminals() host.ChatTerminalsBackend {
 	return host.NewHCChatTerminals(host.HCChatTerminalsConfig{
 		HC: func() host.ChatTerminalsHC {

@@ -2,8 +2,7 @@
 
 给 jijm 移动端用的 Cloudflare 中转：一个 Worker 接 WebSocket，按 room 路由到
 Durable Object。DO 只做字节透传，不解析、不落盘、不记录消息内容；聊天和终端
-仍由两端的 PSK 派生 AEAD 保护。协议见
-`docs/ryugi/specs/2026-11-10-cloudflare-relay-design.md` §8。
+仍由两端的 PSK 派生 AEAD 保护。协议见本目录与 `internal/remote/` 的实现。
 
 每个 room 一个 DO，最多 1 个主机和 8 台设备。主机先连、设备后连；知道 room
 的人可以在 Mac 离线时抢占主机槽（TOFU），所以 room 按秘密处理。

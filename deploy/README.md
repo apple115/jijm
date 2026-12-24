@@ -2,7 +2,7 @@
 
 `jijm-host` 是 jijm 的无窗口 host：它打开本机文档、监听手机连接、提供
 `sync` 与 `blob.check/put/get`，并按文档执行绑定到本机的 chat。设计见
-[local-first-sync §5、§15](../docs/ryugi/specs/2026-11-10-local-first-sync-design.md)。
+[Local-first 离线行为设计 §7](../docs/ryugi/specs/2026-12-24-local-first-offline-behavior-design.md)。
 命令行行为见 [docs/headless-host.md](../docs/headless-host.md)。
 
 - **Linux / VPS**：用 [jijm-host.service](jijm-host.service)（systemd）常驻，
