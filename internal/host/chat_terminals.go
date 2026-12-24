@@ -2,13 +2,14 @@ package host
 
 import (
 	"context"
+	"jijm/internal/model"
 	"strings"
 )
 
 const (
 	// ChatTerminalAddressPrefix marks a terminal.attach run_id that targets a
 	// chat terminal's raw hc address instead of a worker run id.
-	ChatTerminalAddressPrefix = "term:"
+	ChatTerminalAddressPrefix = model.ChatTerminalAddressPrefix
 	// MaxChatTerminals bounds how many terminals one chat can hold at once.
 	MaxChatTerminals = 8
 )

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"jijm/internal/model"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -11,7 +12,7 @@ import (
 const (
 	MaxMessageImages = 8
 	MaxImageBytes    = 5 << 20
-	MaxImagePixels   = 40 << 20
+	MaxImagePixels   = model.MaxImagePixels
 )
 
 var markdownImageRE = regexp.MustCompile(`!\[[^\]]*\]\(([^)]+)\)`)

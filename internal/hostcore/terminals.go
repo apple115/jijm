@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/host"
 	"jijm/internal/model"
 	"jijm/internal/remote"
 )
@@ -37,7 +36,10 @@ type TerminalsConfig struct {
 	Context context.Context
 	Client  TerminalHC
 	// Attach opens a framed terminal stream. Nil disables attaching.
-	Attach func(context.Context, string, model.AttachOptions) (host.Conn, error)
+	Attach func(context.Context, string, model.AttachOptions) (core.TerminalConn, error)
+	// NewFrameStream wraps an attach stream into framed VT chunks. Nil
+	// disables shell/run stream panels.
+	NewFrameStream func(conn core.TerminalConn, cols, rows int) core.TerminalStream
 	// LocalShellArgv resolves the local login shell argv. Nil falls back
 	// to $SHELL (or /bin/sh); production injects hc.LocalShellArgv.
 	LocalShellArgv func(string) []string
@@ -89,7 +91,7 @@ type textState struct {
 type shellSession struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
-	stream   *host.FrameStream
+	stream   core.TerminalStream
 	cols     int
 	rows     int
 	starting bool
@@ -99,7 +101,7 @@ type shellSession struct {
 
 type runSession struct {
 	cancel context.CancelFunc
-	stream *host.FrameStream
+	stream core.TerminalStream
 }
 
 type Terminals struct {
@@ -109,7 +111,7 @@ type Terminals struct {
 	cancel context.CancelFunc
 
 	hc     TerminalHC
-	attach func(context.Context, string, model.AttachOptions) (host.Conn, error)
+	attach func(context.Context, string, model.AttachOptions) (core.TerminalConn, error)
 
 	mu        sync.Mutex
 	state     model.State
@@ -136,8 +138,8 @@ func NewTerminals(cfg TerminalsConfig) *Terminals {
 		texts:     make(map[string]*textState),
 		shells:    make(map[string]*shellSession),
 		runs:      make(map[string]map[string]*runSession),
-		shellCols: host.DefaultTerminalCols,
-		shellRows: host.DefaultTerminalRows,
+		shellCols: model.DefaultTerminalCols,
+		shellRows: model.DefaultTerminalRows,
 	}
 	t.attach = cfg.Attach
 	return t
@@ -158,6 +160,13 @@ func (t *Terminals) localShellArgv() []string {
 		shell = "/bin/sh"
 	}
 	return []string{shell, "-l"}
+}
+
+func (t *Terminals) newFrameStream(conn core.TerminalConn, cols, rows int) core.TerminalStream {
+	if t == nil || t.cfg.NewFrameStream == nil {
+		return nil
+	}
+	return t.cfg.NewFrameStream(conn, cols, rows)
 }
 
 func (t *Terminals) Stop() {

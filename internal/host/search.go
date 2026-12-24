@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"jijm/internal/model"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,9 +13,9 @@ import (
 
 const (
 	FilesSearchDefaultLimit = 40
-	FilesSearchMaxLimit     = 200
-	FilesSearchScanLimit    = 6000
-	FilesSearchDeadline     = time.Second
+	FilesSearchMaxLimit     = model.FilesSearchMaxLimit
+	FilesSearchScanLimit    = model.FilesSearchScanLimit
+	FilesSearchDeadline     = model.FilesSearchDeadline
 	FilesSearchTimeout      = 5 * time.Second
 )
 

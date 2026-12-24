@@ -6,7 +6,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
-	"jijm/internal/host"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -86,7 +86,7 @@ func (r ImageRequest) loadAssistant() (remote.ChatImageResult, error) {
 }
 
 func normalizeChatImage(raw []byte) (remote.ChatImageResult, error) {
-	mediaType, width, height, data, err := host.NormalizeWireImage(raw, remote.MaxChatImageBytes)
+	mediaType, width, height, data, err := model.NormalizeWireImage(raw, remote.MaxChatImageBytes)
 	if err != nil {
 		return remote.ChatImageResult{}, remote.ErrUnsupported
 	}

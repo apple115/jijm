@@ -14,7 +14,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
-	"jijm/internal/host"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -155,7 +155,7 @@ func loadChatDir(abs, rootClean, displayPath, notice string) (remote.ChatFileRes
 	if err != nil {
 		return remote.ChatFileResult{}, chatFileReadError(err)
 	}
-	entries := make([]host.FileEntry, 0, min(len(rawEntries), host.MaxFilesListEntries))
+	entries := make([]model.FileEntry, 0, min(len(rawEntries), model.MaxFilesListEntries))
 	for _, entry := range rawEntries {
 		name := entry.Name()
 		childAbs := filepath.Join(abs, name)
@@ -173,7 +173,7 @@ func loadChatDir(abs, rootClean, displayPath, notice string) (remote.ChatFileRes
 		if entryPath == "" {
 			entryPath = childAbs
 		}
-		entries = append(entries, host.FileEntry{
+		entries = append(entries, model.FileEntry{
 			Name: name,
 			Path: entryPath,
 			Dir:  isDir,
@@ -187,8 +187,8 @@ func loadChatDir(abs, rootClean, displayPath, notice string) (remote.ChatFileRes
 		return entries[i].Name < entries[j].Name
 	})
 	truncated := false
-	if len(entries) > host.MaxFilesListEntries {
-		entries = entries[:host.MaxFilesListEntries]
+	if len(entries) > model.MaxFilesListEntries {
+		entries = entries[:model.MaxFilesListEntries]
 		truncated = true
 	}
 	return remote.ChatFileResult{
@@ -232,7 +232,7 @@ func loadChatImageFile(abs, displayPath string, size int64, notice string) (remo
 			Notice: notice,
 		}, nil
 	}
-	mt, w, h, data, err := host.NormalizeWireImage(raw, remote.MaxChatImageBytes)
+	mt, w, h, data, err := model.NormalizeWireImage(raw, remote.MaxChatImageBytes)
 	if err != nil {
 		return remote.ChatFileResult{
 			Path:   displayPath,
@@ -265,7 +265,7 @@ func loadChatTextFile(abs, displayPath string, size int64, notice string) (remot
 		}
 		size = handleInfo.Size()
 	}
-	limit := int64(host.MaxFilesReadBytes)
+	limit := int64(model.MaxFilesReadBytes)
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return remote.ChatFileResult{}, chatFileReadError(err)
@@ -275,8 +275,8 @@ func loadChatTextFile(abs, displayPath string, size int64, notice string) (remot
 		data = data[:limit]
 	}
 	sample := data
-	if len(sample) > host.FilesBinarySampleBytes {
-		sample = sample[:host.FilesBinarySampleBytes]
+	if len(sample) > model.FilesBinarySampleBytes {
+		sample = sample[:model.FilesBinarySampleBytes]
 	}
 	if bytes.IndexByte(sample, 0) >= 0 || !utf8.Valid(sample) {
 		return remote.ChatFileResult{
@@ -322,7 +322,7 @@ func findChatFileSuffix(root, query string) []string {
 	if needle == "" {
 		return nil
 	}
-	deadline := time.Now().Add(host.FilesSearchDeadline)
+	deadline := time.Now().Add(model.FilesSearchDeadline)
 	pending := []string{root}
 	var hits []string
 	scanned := 0
@@ -336,7 +336,7 @@ func findChatFileSuffix(root, query string) []string {
 		var children []string
 		for _, entry := range entries {
 			scanned++
-			if scanned > host.FilesSearchScanLimit || time.Now().After(deadline) {
+			if scanned > model.FilesSearchScanLimit || time.Now().After(deadline) {
 				sort.Strings(hits)
 				return hits
 			}
@@ -361,7 +361,7 @@ func findChatFileSuffix(root, query string) []string {
 			rel = filepath.ToSlash(rel)
 			if strings.HasSuffix("/"+rel, "/"+needle) {
 				hits = append(hits, rel)
-				if len(hits) >= host.FilesSearchMaxLimit {
+				if len(hits) >= model.FilesSearchMaxLimit {
 					sort.Strings(hits)
 					return hits
 				}

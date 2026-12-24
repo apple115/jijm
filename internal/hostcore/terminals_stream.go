@@ -6,24 +6,24 @@ import (
 	"strings"
 	"time"
 
-	"jijm/internal/host"
+	"jijm/internal/core"
 	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
 const terminalAttachTimeout = 10 * time.Second
 
-var _ host.TerminalConnector = (*Terminals)(nil)
+var _ core.TerminalConnector = (*Terminals)(nil)
 var _ remote.ShellBackend = (*Terminals)(nil)
 var _ remote.RunTerminalBackend = (*Terminals)(nil)
 
-func (t *Terminals) TerminalAddress(ctx context.Context, target host.ProjectRef) (string, error) {
+func (t *Terminals) TerminalAddress(ctx context.Context, target model.ProjectRef) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	address := strings.TrimSpace(target.TerminalAddress)
-	if strings.HasPrefix(address, host.ChatTerminalAddressPrefix) {
-		address = strings.TrimSpace(strings.TrimPrefix(address, host.ChatTerminalAddressPrefix))
+	if strings.HasPrefix(address, model.ChatTerminalAddressPrefix) {
+		address = strings.TrimSpace(strings.TrimPrefix(address, model.ChatTerminalAddressPrefix))
 	}
 	if address != "" {
 		return address, nil
@@ -31,7 +31,7 @@ func (t *Terminals) TerminalAddress(ctx context.Context, target host.ProjectRef)
 	if runID := strings.TrimSpace(target.RunID); runID != "" {
 		r, ok := t.run(runID)
 		if !ok || r.Terminal == "" {
-			return "", host.ErrTerminalUnavailable
+			return "", model.ErrTerminalUnavailable
 		}
 		return r.Terminal, nil
 	}
@@ -42,14 +42,14 @@ func (t *Terminals) TerminalAddress(ctx context.Context, target host.ProjectRef)
 	address = t.shell.address
 	t.mu.Unlock()
 	if address == "" {
-		return "", host.ErrTerminalUnavailable
+		return "", model.ErrTerminalUnavailable
 	}
 	return address, nil
 }
 
-func (t *Terminals) AttachTerminal(ctx context.Context, on, address string, cols, rows int) (host.Conn, error) {
+func (t *Terminals) AttachTerminal(ctx context.Context, on, address string, cols, rows int) (core.TerminalConn, error) {
 	if address == "" || t.attach == nil {
-		return nil, host.ErrTerminalUnavailable
+		return nil, model.ErrTerminalUnavailable
 	}
 	cols, rows = clampSize(cols, rows)
 	conn, err := t.attach(ctx, address, model.AttachOptions{
@@ -77,7 +77,7 @@ func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (remote.
 	cols, rows = clampSize(cols, rows)
 	ctx, cancel := context.WithCancel(t.ctx)
 	type attached struct {
-		conn host.Conn
+		conn core.TerminalConn
 		err  error
 	}
 	done := make(chan attached, 1)
@@ -105,7 +105,7 @@ func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (remote.
 		cancel()
 		return remote.ShellAttachResult{}, remote.ErrNotReady
 	}
-	stream := host.NewFrameStream(got.conn, cols, rows)
+	stream := t.newFrameStream(got.conn, cols, rows)
 	session := &runSession{cancel: cancel, stream: stream}
 	t.mu.Lock()
 	if t.stopped {
@@ -240,7 +240,7 @@ func (t *Terminals) ShellAttach(id string, cols, rows int) (remote.ShellAttachRe
 	}
 	old := t.shells[id]
 	t.shells[id] = session
-	var streams []*host.FrameStream
+	var streams []core.TerminalStream
 	for _, other := range t.shells {
 		if other != session && other.stream != nil {
 			streams = append(streams, other.stream)
@@ -316,7 +316,7 @@ func (t *Terminals) ShellResize(cols, rows int) error {
 		return remote.ErrUnsupported
 	}
 	t.shellCols, t.shellRows = cols, rows
-	streams := make([]*host.FrameStream, 0, len(t.shells))
+	streams := make([]core.TerminalStream, 0, len(t.shells))
 	for _, session := range t.shells {
 		if session.stream != nil {
 			streams = append(streams, session.stream)
@@ -346,7 +346,7 @@ func (t *Terminals) ShellDetach(id string) {
 
 func (t *Terminals) beginShellAttach(id string, session *shellSession, address string) {
 	type attached struct {
-		conn host.Conn
+		conn core.TerminalConn
 		err  error
 	}
 	done := make(chan attached, 1)
@@ -378,7 +378,7 @@ func (t *Terminals) beginShellAttach(id string, session *shellSession, address s
 		t.failShellSession(id, session, got.err)
 		return
 	}
-	stream := host.NewFrameStream(got.conn, session.cols, session.rows)
+	stream := t.newFrameStream(got.conn, session.cols, session.rows)
 	t.mu.Lock()
 	if t.stopped || t.shells[id] != session {
 		t.mu.Unlock()
@@ -411,8 +411,8 @@ func (t *Terminals) failShellSession(id string, session *shellSession, err error
 
 func (t *Terminals) runAddressForAttach(runID string) (string, error) {
 	runID = strings.TrimSpace(runID)
-	if strings.HasPrefix(runID, host.ChatTerminalAddressPrefix) {
-		address := strings.TrimSpace(strings.TrimPrefix(runID, host.ChatTerminalAddressPrefix))
+	if strings.HasPrefix(runID, model.ChatTerminalAddressPrefix) {
+		address := strings.TrimSpace(strings.TrimPrefix(runID, model.ChatTerminalAddressPrefix))
 		if address == "" {
 			return "", remote.ErrUnknownRun
 		}
@@ -434,7 +434,7 @@ func (t *Terminals) runAddressForAttach(runID string) (string, error) {
 	return r.Terminal, nil
 }
 
-func (t *Terminals) anyShellStream() *host.FrameStream {
+func (t *Terminals) anyShellStream() core.TerminalStream {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, session := range t.shells {
@@ -451,7 +451,7 @@ func (t *Terminals) stoppedNow() bool {
 	return t.stopped
 }
 
-func terminalFrame(runID string, frame host.Frame) remote.ShellFrame {
+func terminalFrame(runID string, frame model.TerminalFrame) remote.ShellFrame {
 	return remote.ShellFrame{
 		Cols:     frame.Cols,
 		Rows:     frame.Rows,
@@ -466,11 +466,11 @@ func terminalFrame(runID string, frame host.Frame) remote.ShellFrame {
 
 func clampSize(cols, rows int) (int, int) {
 	if cols <= 0 || rows <= 0 {
-		return host.DefaultTerminalCols, host.DefaultTerminalRows
+		return model.DefaultTerminalCols, model.DefaultTerminalRows
 	}
-	return min(cols, host.MaxTerminalCols), min(rows, host.MaxTerminalRows)
+	return min(cols, model.MaxTerminalCols), min(rows, model.MaxTerminalRows)
 }
 
 func validSize(cols, rows int) bool {
-	return cols > 0 && rows > 0 && cols <= host.MaxTerminalCols && rows <= host.MaxTerminalRows
+	return cols > 0 && rows > 0 && cols <= model.MaxTerminalCols && rows <= model.MaxTerminalRows
 }

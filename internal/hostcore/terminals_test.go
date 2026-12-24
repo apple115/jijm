@@ -233,6 +233,9 @@ func newTerminalHarness(t *testing.T, fake *terminalFakeHC) (*Terminals, func() 
 	var conns []*terminalFakeConn
 	var addresses []string
 	term := NewTerminals(TerminalsConfig{
+		NewFrameStream: func(conn core.TerminalConn, cols, rows int) core.TerminalStream {
+			return host.NewFrameStream(conn, cols, rows)
+		},
 		Post: func(fn func()) { fn() },
 		Run: func(id string) (core.Run, bool) {
 			switch id {
@@ -523,6 +526,9 @@ func TestTerminalsFrameStreamWakesPublishImmediately(t *testing.T) {
 	var mu sync.Mutex
 	var conns []*terminalFakeConn
 	term := NewTerminals(TerminalsConfig{
+		NewFrameStream: func(conn core.TerminalConn, cols, rows int) core.TerminalStream {
+			return host.NewFrameStream(conn, cols, rows)
+		},
 		Post: func(fn func()) { fn() },
 		Run: func(id string) (core.Run, bool) {
 			if id == "r1" {

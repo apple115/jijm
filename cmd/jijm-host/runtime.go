@@ -160,8 +160,11 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 
 	r.Terminals = hostcore.NewTerminals(hostcore.TerminalsConfig{
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, HasTerminal: r.chatTerms.HasAddress, Active: r.activeTarget, Notice: r.notice,
-		Attach: func(ctx context.Context, address string, opts model.AttachOptions) (host.Conn, error) {
+		Attach: func(ctx context.Context, address string, opts model.AttachOptions) (core.TerminalConn, error) {
 			return r.client.Attach(ctx, address, opts)
+		},
+		NewFrameStream: func(conn core.TerminalConn, cols, rows int) core.TerminalStream {
+			return host.NewFrameStream(conn, cols, rows)
 		},
 		LocalShellArgv: hc.LocalShellArgv,
 		Changed:        r.mobileChanged, Wake: r.mobileWakePublish,

@@ -13,13 +13,8 @@ const (
 	defaultFrameStreamFrame   = 192 << 10
 )
 
-type Frame struct {
-	Cols, Rows int
-	Data       []byte
-	Closed     bool
-	ExitCode   *int
-	Error      string
-}
+// Frame is defined in internal/model; aliased here.
+type Frame = model.TerminalFrame
 
 type frameChunk struct {
 	data       []byte

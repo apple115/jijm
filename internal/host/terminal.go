@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"sync"
 	"time"
 )
@@ -24,16 +26,8 @@ type Terminal interface {
 	Attach(ctx context.Context, target ProjectRef, cols, rows int) (Conn, error)
 }
 
-// Conn is one attachment to a host screen. It is an io.ReadWriteCloser with
-// the two things a terminal view needs beyond a pipe: the size it asks the
-// host to take, and the signal that the screen ended.
-type Conn interface {
-	io.ReadWriteCloser
-	// Resize asks the host to draw its screen at this size.
-	Resize(cols, rows int) error
-	// Done is closed when the attachment ends, on its own or by Close.
-	Done() <-chan struct{}
-}
+// Conn is defined in internal/core; aliased here.
+type Conn = core.TerminalConn
 
 // ExitInfo is a Conn that reports why its screen ended, for a panel that keeps
 // a run's last screen with its exit state. Code is the program's exit code when
@@ -59,32 +53,22 @@ type TerminalAttachResult struct {
 	Rows int `json:"rows"`
 }
 
-// TerminalConnector is how a LocalHost reaches a terminal on this machine. The
-// app supplies it: this package names the target and the size, and the app
-// knows how the personal shell is started and how hc is attached, so the host
-// package never imports the terminal client.
-type TerminalConnector interface {
-	// TerminalAddress resolves the hc address an attachment follows: this
-	// machine's personal shell, which is started or adopted exactly as the
-	// local terminal tab does, or one run's terminal.
-	TerminalAddress(ctx context.Context, target ProjectRef) (string, error)
-	// AttachTerminal opens one hc attach stream at that address.
-	AttachTerminal(ctx context.Context, on, address string, cols, rows int) (Conn, error)
-}
+// TerminalConnector is defined in internal/core; aliased here.
+type TerminalConnector = core.TerminalConnector
 
 // Bounds of one attachment, shared with the wire so a request cannot name a
 // size or a write the protocol cannot carry. internal/remote reuses them.
 const (
 	// MaxTerminalCols and MaxTerminalRows bound the size a view may ask for.
-	MaxTerminalCols = 1000
-	MaxTerminalRows = 500
+	MaxTerminalCols = model.MaxTerminalCols
+	MaxTerminalRows = model.MaxTerminalRows
 	// MaxTerminalRawBytes caps one input write. A terminal sends whole key
 	// sequences and bracketed pastes; a larger chunk is split.
 	MaxTerminalRawBytes = 4 << 10
 	// DefaultTerminalCols and DefaultTerminalRows stand in for a view that
 	// has not laid out yet.
-	DefaultTerminalCols = 100
-	DefaultTerminalRows = 30
+	DefaultTerminalCols = model.DefaultTerminalCols
+	DefaultTerminalRows = model.DefaultTerminalRows
 )
 
 // remoteTermCallTimeout bounds one attach, write or resize over the live link.
@@ -102,11 +86,9 @@ type FrameSource interface {
 
 // Errors the Terminal domain reports.
 var (
-	// ErrTerminalUnavailable means the host has no screen to attach to now:
-	// no personal shell is running and one could not start, the run has no
-	// terminal, or this host build cannot stream the screen. It travels as
-	// not_ready.
-	ErrTerminalUnavailable = errors.New("host: terminal unavailable")
+	// ErrTerminalUnavailable is defined in internal/model; aliased here.
+	// It travels as not_ready.
+	ErrTerminalUnavailable = model.ErrTerminalUnavailable
 )
 
 // clampTerminalSize keeps one attachment inside the bounds the wire and the

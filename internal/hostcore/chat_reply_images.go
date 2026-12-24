@@ -14,7 +14,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
-	"jijm/internal/host"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -144,7 +144,7 @@ func (r *ChatRuntime) loopbackPagePictures(client *http.Client, rawURL, dir stri
 		if err != nil || len(raw) > core.MaxImageBytes {
 			continue
 		}
-		mediaType, _, _, data, err := host.NormalizeWireImage(raw, remote.MaxChatImageBytes)
+		mediaType, _, _, data, err := model.NormalizeWireImage(raw, remote.MaxChatImageBytes)
 		if err != nil {
 			continue
 		}

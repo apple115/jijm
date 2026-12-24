@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"jijm/internal/fileutil"
+	"jijm/internal/model"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,15 +25,15 @@ import (
 const (
 	// MaxFilesListEntries caps one listing. A larger directory still answers
 	// with its first entries instead of an error.
-	MaxFilesListEntries = 2000
+	MaxFilesListEntries = model.MaxFilesListEntries
 
 	// MaxFilesReadBytes caps one file read's text. A longer file is cut and
 	// marked Truncated.
-	MaxFilesReadBytes = 1 << 20
+	MaxFilesReadBytes = model.MaxFilesReadBytes
 
 	// FilesBinarySampleBytes is how much of a file decides whether it is
 	// binary: a NUL byte or invalid UTF-8 in this prefix means no text.
-	FilesBinarySampleBytes = 8 << 10
+	FilesBinarySampleBytes = model.FilesBinarySampleBytes
 
 	// FilesEditLimit is the most a Files document may hold when it is saved.
 	// It matches the file helper's own limit.
@@ -83,15 +84,8 @@ type FilesListResult struct {
 	Entries []FileEntry `json:"entries"`
 }
 
-// FileEntry is one row of a listing. Path is project-relative and
-// slash-separated, so it can be passed unchanged to a later List dir or a
-// Read path. Size is a file's size in bytes; it is zero for a directory.
-type FileEntry struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Dir  bool   `json:"dir"`
-	Size int64  `json:"size"`
-}
+// FileEntry is defined in internal/model; aliased here.
+type FileEntry = model.FileEntry
 
 // DirEntry is one row of a DirList result: a name inside the requested
 // directory, whether it is a directory (a symlink to one counts), and a

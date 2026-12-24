@@ -13,6 +13,7 @@ import (
 	"errors"
 
 	"jijm/internal/git"
+	"jijm/internal/model"
 )
 
 const HostAPIVersion = 14
@@ -164,17 +165,8 @@ func (c Caps) HasPreviewProxy() bool { return c.Version >= HostPreviewProxyAPIVe
 // how a same-version host says "no exceptions".
 func (c Caps) Has(domain uint32) bool { return c.Domains == 0 || c.Domains&domain != 0 }
 
-// ProjectRef is the target a panel reads from, not only a project id: the
-// app chooses the LocalHost or one machine's RemoteHost from Machine, and Cwd
-// carries a panel's worktree choice. ProjectID and RunID are the two
-// selections the Git panel already follows.
-type ProjectRef struct {
-	ProjectID       string
-	RunID           string
-	TerminalAddress string
-	Machine         string
-	Cwd             string
-}
+// ProjectRef is defined in internal/model; aliased here.
+type ProjectRef = model.ProjectRef
 
 // Host is one machine this app can read from.
 type Host interface {
