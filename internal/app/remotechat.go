@@ -542,7 +542,9 @@ func (l *remoteChatLink) serve(ctx context.Context, client core.PairedClient, ge
 			}
 
 			l.deliverFrames(ev)
-			l.app.submit(func() { l.handleEvent(gen, ev) })
+			if apply := l.parseEvent(gen, ev); apply != nil {
+				l.app.submit(apply)
+			}
 		}
 	}
 }
@@ -780,8 +782,14 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 }
 
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
+	if apply := l.parseEvent(gen, ev); apply != nil {
+		apply()
+	}
+}
+
+func (l *remoteChatLink) parseEvent(gen int, ev remote.Event) func() {
 	if l == nil || l.closed || gen != l.gen {
-		return
+		return nil
 	}
 	if ev.Name == "hello" {
 		var payload struct {
@@ -810,10 +818,13 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			ObservedRev      uint64            `json:"observed_rev"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
-		l.applyObserved(payload.ChatID, payload.ObservedRepo, payload.ObservedWorktree, payload.ObservedRev)
-		l.applyChatData(payload.ChatID, payload.Version, payload.Items, payload.Truncated)
+		return func() {
+			l.applyObserved(payload.ChatID, payload.ObservedRepo, payload.ObservedWorktree, payload.ObservedRev)
+			l.applyChatData(payload.ChatID, payload.Version, payload.Items, payload.Truncated)
+			l.dispatchEvent(ev)
+		}
 	case "chat.delta":
 		var payload struct {
 			ChatID           string            `json:"chat_id"`
@@ -827,26 +838,35 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			ObservedRev      uint64            `json:"observed_rev"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
-		l.applyObserved(payload.ChatID, payload.ObservedRepo, payload.ObservedWorktree, payload.ObservedRev)
-		l.applyChatDeltaData(payload.ChatID, payload.BaseVersion, payload.Version, payload.Upsert, payload.Remove, payload.Reset)
+		return func() {
+			l.applyObserved(payload.ChatID, payload.ObservedRepo, payload.ObservedWorktree, payload.ObservedRev)
+			l.applyChatDeltaData(payload.ChatID, payload.BaseVersion, payload.Version, payload.Upsert, payload.Remove, payload.Reset)
+			l.dispatchEvent(ev)
+		}
 	case "chats":
 		var payload struct {
 			Chats []remote.ChatSummary `json:"chats"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
-		l.applyHostChats(payload.Chats)
+		return func() {
+			l.applyHostChats(payload.Chats)
+			l.dispatchEvent(ev)
+		}
 	case "projects":
 		var payload struct {
 			Projects []remote.ProjectSummary `json:"projects"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
-		l.app.refreshProjects()
+		return func() {
+			l.app.refreshProjects()
+			l.dispatchEvent(ev)
+		}
 	case "docs.changed":
 
 		var payload struct {
@@ -856,7 +876,7 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			Doc        string `json:"doc"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
 		docID := payload.DocID
 		if docID == "" {
@@ -869,42 +889,57 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			docID = payload.Doc
 		}
 
-		if store, ok := l.app.localDocs.(*localHostDocStore); ok {
-			store.InvalidateBindingCaches()
+		return func() {
+			if store, ok := l.app.localDocs.(*localHostDocStore); ok {
+				store.InvalidateBindingCaches()
+			}
+			l.app.onLocalDocumentChanged(docID)
+			l.dispatchEvent(ev)
 		}
-		l.app.onLocalDocumentChanged(docID)
 	case "chat.settings":
 		var payload struct {
 			ChatID   string              `json:"chat_id"`
 			Settings remote.ChatSettings `json:"settings"`
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
-		applyRemoteChatSettings(l, payload.ChatID, payload.Settings)
+		return func() {
+			applyRemoteChatSettings(l, payload.ChatID, payload.Settings)
+			l.dispatchEvent(ev)
+		}
 	case "chat.commands":
 		var payload struct {
 			ChatID string `json:"chat_id"`
 			remote.ChatCommandsResult
 		}
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
-		applyRemoteChatCommands(l, payload.ChatID, payload.ChatCommandsResult, false)
+		return func() {
+			applyRemoteChatCommands(l, payload.ChatID, payload.ChatCommandsResult, false)
+			l.dispatchEvent(ev)
+		}
 	case "chat.btw":
 		var payload remote.ChatBtwState
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
-		applyRemoteChatBtw(l, payload)
+		return func() {
+			applyRemoteChatBtw(l, payload)
+			l.dispatchEvent(ev)
+		}
 	case "chat.agent_status":
 		var payload remote.ChatAgentStatus
 		if err := json.Unmarshal(ev.Data, &payload); err != nil {
-			return
+			return nil
 		}
-		applyRemoteChatAgentStatus(l, payload)
+		return func() {
+			applyRemoteChatAgentStatus(l, payload)
+			l.dispatchEvent(ev)
+		}
 	}
-	l.dispatchEvent(ev)
+	return func() { l.dispatchEvent(ev) }
 }
 
 func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.ChatSettings) {
@@ -1591,35 +1626,60 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 	}
 	live := wasProjected && l.State() == remoteChatOnline
 	applied := make(map[string]bool, len(incomingIndex))
-	out := make([]ChatItem, 0, len(c.items)+len(incomingRows))
-	for _, row := range c.items {
-		if len(incomingRows) > 0 && row.Kind == ChatNotice && isHistoryNoticeText(row.Text) {
-			continue
-		}
-		key := liveRowKey(row)
-		if key != "" && removed[key] {
-			if row.Kind == ChatPermission {
-				l.app.dismissNotificationPrompt(c, row)
+	inPlace := len(removed) == 0 && len(incomingRows) > 0
+	if inPlace {
+		for i := range c.items {
+			row := c.items[i]
+			if row.Kind == ChatNotice && isHistoryNoticeText(row.Text) {
+				inPlace = false
+				break
 			}
-			continue
-		}
-		if key != "" {
-			if idx, ok := incomingIndex[key]; ok && !applied[key] {
-				merged := mergeLiveRow(row, incomingRows[idx])
-				out = append(out, merged)
-				applied[key] = true
+			key := liveRowKey(row)
+			if key == "" {
 				continue
 			}
+			if idx, ok := incomingIndex[key]; ok && !applied[key] {
+				c.items[i] = mergeLiveRow(row, incomingRows[idx])
+				applied[key] = true
+			}
 		}
-		out = append(out, row)
+		if inPlace && len(applied) != len(incomingRows) {
+			inPlace = false
+		}
 	}
-	for _, row := range incomingRows {
-		key := liveRowKey(row)
-		if applied[key] || removed[key] {
-			continue
+	if !inPlace {
+		applied = make(map[string]bool, len(incomingIndex))
+		out := make([]ChatItem, 0, len(c.items)+len(incomingRows))
+		for _, row := range c.items {
+			if len(incomingRows) > 0 && row.Kind == ChatNotice && isHistoryNoticeText(row.Text) {
+				continue
+			}
+			key := liveRowKey(row)
+			if key != "" && removed[key] {
+				if row.Kind == ChatPermission {
+					l.app.dismissNotificationPrompt(c, row)
+				}
+				continue
+			}
+			if key != "" {
+				if idx, ok := incomingIndex[key]; ok && !applied[key] {
+					merged := mergeLiveRow(row, incomingRows[idx])
+					out = append(out, merged)
+					applied[key] = true
+					continue
+				}
+			}
+			out = append(out, row)
 		}
-		applied[key] = true
-		out = append(out, row)
+		for _, row := range incomingRows {
+			key := liveRowKey(row)
+			if applied[key] || removed[key] {
+				continue
+			}
+			applied[key] = true
+			out = append(out, row)
+		}
+		c.items = out
 	}
 	for _, row := range incomingRows {
 		if row.Kind != ChatPermission {
@@ -1631,7 +1691,6 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 			l.app.notifyPromptCard(c, row)
 		}
 	}
-	c.items = out
 	c.touchItems()
 	l.noteChatRows(chatID, true)
 	l.recordAppliedVersion(chatID, version)
@@ -1669,6 +1728,23 @@ func resumeSnapshotBase(c *chatState) []remote.ChatItem {
 }
 
 func mergeChatDeltaItems(prev, upsert []remote.ChatItem, remove []string) []remote.ChatItem {
+	if len(remove) == 0 && len(upsert) <= 4 {
+		out := prev
+		for _, item := range upsert {
+			found := false
+			for i := len(out) - 1; i >= 0; i-- {
+				if out[i].ID == item.ID {
+					out[i] = item
+					found = true
+					break
+				}
+			}
+			if !found {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
 	out := make([]remote.ChatItem, 0, len(prev)+len(upsert))
 	index := make(map[string]int, len(prev)+len(upsert))
 	for _, item := range prev {

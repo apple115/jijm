@@ -504,23 +504,27 @@ func (a *App) submit(fn func()) {
 		wrap = func() {
 			fn()
 			if !a.stopping {
-				a.mobileHousekeepingPass()
+				a.mobileUI.dirty.Store(true)
 			}
 		}
 	}
+	a.submitRaw(wrap)
+}
+
+func (a *App) submitRaw(fn func()) {
 	if a.post != nil {
-		a.post(wrap)
+		a.post(fn)
 		return
 	}
 	if a.frames != nil {
-		a.frames.post(wrap)
+		a.frames.post(fn)
 		return
 	}
 	win := a.win
 	if win == nil {
 		return
 	}
-	win.Update(wrap)
+	win.Update(fn)
 }
 
 func (a *App) runAsync(fn func()) {

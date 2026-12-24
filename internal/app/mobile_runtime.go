@@ -66,6 +66,7 @@ const (
 type mobileUIState struct {
 	foreground atomic.Bool
 	inTicker   atomic.Bool
+	dirty      atomic.Bool
 
 	activeMod mobileModule
 	pairInput string
@@ -170,12 +171,12 @@ func (a *App) startMobileHousekeepingLoop(ctx context.Context) {
 				continue
 			}
 			a.mobileUI.inTicker.Store(true)
-			a.submit(func() {
+			a.submitRaw(func() {
 				defer a.mobileUI.inTicker.Store(false)
 				if a.stopping {
 					return
 				}
-				if a.mobileNeedsTick() {
+				if a.mobileNeedsTick() || a.mobileUI.dirty.Load() {
 					a.mobileHousekeepingPass()
 				}
 			})
@@ -199,6 +200,7 @@ func (a *App) mobileHousekeepingPass() {
 	if a.stopping || a.uiCtx == nil {
 		return
 	}
+	a.mobileUI.dirty.Store(false)
 	a.applyThemeIfChanged()
 	a.syncBindings()
 	a.syncFolds()
