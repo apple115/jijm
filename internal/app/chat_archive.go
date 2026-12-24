@@ -91,11 +91,10 @@ func (a *App) applyChatArchive(c *chatState, archived bool, now time.Time) (bool
 
 // setChatArchived applies the requested state and persists it. It is
 // idempotent: a chat already in that state changes nothing and writes
-// nothing. When the desktop runs against a host, the change is also sent
-// through chat.presentation so the host's next chats snapshot does not revert
-// it and paired devices stay in step. A host that is offline (or has no
-// link) does not roll the archive back: submitChatPresentation queues the
-// change in pending_presentations and it replays when the host returns.
+// nothing. The archived_at field rides the workspace document (LWW,
+// spec §5.1): it lands in this machine's document library first and
+// sync carries it to every device, so a host snapshot can never revert
+// it and an offline archive never rolls back.
 func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool, error) {
 	if c == nil {
 		return false, fmt.Errorf("%w: chat is not loaded", ErrChatArchiveRefused)

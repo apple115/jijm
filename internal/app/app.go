@@ -377,8 +377,10 @@ type App struct {
 	chatsLoadSeq int
 	chatsSaveSeq int
 
-	// localDocs is the workspace document service: this shell's read
-	// projection cache of the host's documents.
+	// localDocs is this machine's document service: the local host's
+	// document library through the local channel (desktop), or the
+	// app's own synced library (phone). It is the only read source
+	// for lists and history (spec §7).
 	// Start opens it before hc; a test leaves it nil and injects
 	// docsOverride instead.
 	localDocs localDocsAPI

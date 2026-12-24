@@ -33,6 +33,16 @@ const historyTailBytes = 8 << 20
 // conversation content, so a retryable failure may try again later.
 const historyNotice = "已恢复会话，历史未加载"
 
+// notSyncedNotice is the row an open remote chat shows when its workspace
+// row reached this machine ahead of its chat document: the history exists
+// on the bound host, no copy has landed here yet (spec §3/§7.3). It is
+// thread-local like historyNotice and is replaced by a successful retry.
+const notSyncedNotice = "尚未同步到本机：连接绑定的 host 后将自动同步"
+
+// errChatNotSyncedLocally marks a document replay that found no local
+// document for a host-bound chat that already ran turns elsewhere.
+var errChatNotSyncedLocally = errors.New("chat document not synced to this machine")
+
 // errHistoryMissing marks a replay that cannot succeed by retrying: the
 // transcript is absent, tail is unavailable, or the session path is invalid.
 // Transport, timeout and truncation errors are deliberately not wrapped in
@@ -275,7 +285,11 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 			// A permanent failure has nothing left to retry.
 			c.historyPending = false
 		}
-		a.appendHistoryNotice(c)
+		if errors.Is(err, errChatNotSyncedLocally) {
+			a.appendNotSyncedNotice(c)
+		} else {
+			a.appendHistoryNotice(c)
+		}
 		a.mirrorActive(c)
 		return
 	}
@@ -430,12 +444,18 @@ func hasHistoryRows(c *chatState) bool {
 // hasHistoryNotice reports whether a previous replay already failed for this
 // chat. One notice is all it leaves, and it stays until a successful replay
 // replaces the rows.
+// isHistoryNoticeText reports whether a notice row is one of the two
+// replay-failure rows a retry is allowed to replace.
+func isHistoryNoticeText(text string) bool {
+	return text == historyNotice || text == notSyncedNotice
+}
+
 func hasHistoryNotice(c *chatState) bool {
 	if c == nil {
 		return false
 	}
 	for _, it := range c.items {
-		if it.Kind == ChatNotice && it.Text == historyNotice {
+		if it.Kind == ChatNotice && isHistoryNoticeText(it.Text) {
 			return true
 		}
 	}
@@ -447,7 +467,7 @@ func hasHistoryNotice(c *chatState) bool {
 func withoutHistoryNotice(items []ChatItem) []ChatItem {
 	kept := items[:0]
 	for _, it := range items {
-		if it.Kind == ChatNotice && it.Text == historyNotice {
+		if it.Kind == ChatNotice && isHistoryNoticeText(it.Text) {
 			continue
 		}
 		kept = append(kept, it)
@@ -464,6 +484,17 @@ func (a *App) appendHistoryNotice(c *chatState) {
 		}
 	}
 	a.appendNoticeFor(c, historyNotice, false)
+}
+
+// appendNotSyncedNotice leaves the not-yet-synced row (spec §3): the chat
+// ran on its bound host, but no document copy has reached this machine.
+func (a *App) appendNotSyncedNotice(c *chatState) {
+	for _, it := range c.items {
+		if it.Kind == ChatNotice && it.Text == notSyncedNotice {
+			return
+		}
+	}
+	a.appendNoticeFor(c, notSyncedNotice, false)
 }
 
 // historyItems maps the neutral transcript rows onto the chat. Text blocks

@@ -441,15 +441,6 @@ type ChatItem struct {
 	ExecError   string `json:"exec_error,omitempty"`
 }
 
-// ChatPresentation is one client's change to the fields a chat row shows. A nil
-// field stays as it is. The caller sends intent, never a stamp: the host owns
-// the archive time, and the policy that decides whether it may move, so every
-// device refuses for the same reasons the desktop does.
-type ChatPresentation struct {
-	Title    *string `json:"title,omitempty"`
-	Archived *bool   `json:"archived,omitempty"`
-}
-
 type ChatPrompt struct {
 	ItemID   string `json:"item_id"`
 	Tool     string `json:"tool"`

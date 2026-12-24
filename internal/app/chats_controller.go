@@ -1262,9 +1262,10 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 	if item.Kind == ChatRun || strings.HasPrefix(item.ID, historyRowPrefix) {
 		return ""
 	}
-	if item.Kind == ChatNotice && item.Text == historyNotice {
-		// The replay failure notice describes a read, not the conversation;
-		// writing it would make it outlive the failure it reports.
+	if item.Kind == ChatNotice && isHistoryNoticeText(item.Text) {
+		// A replay failure notice (history-not-loaded or not-synced)
+		// describes a read, not the conversation; writing it would
+		// make it outlive the failure it reports.
 		return ""
 	}
 	// Assign the durable document id before the first write attempt:

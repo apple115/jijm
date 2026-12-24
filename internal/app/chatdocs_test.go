@@ -221,3 +221,37 @@ func TestChatDocRunCardsNotPersisted(t *testing.T) {
 		t.Fatalf("run card reached the chat document: %+v", loaded)
 	}
 }
+
+// TestChatDocHistoryNotSyncedNotice covers spec §3/§7.3: a host-bound chat
+// whose workspace row (session already stamped) is present but whose chat
+// document has not landed locally shows “尚未同步到本机” in the thread
+// instead of a silent blank, and a later replay replaces the notice once
+// the document arrives.
+func TestChatDocHistoryNotSyncedNotice(t *testing.T) {
+	a, svc, c, _ := newChatDocsHarness(t)
+	c.meta.HostID = "fedcba9876543210"
+	if err := svc.CreateChatRow(c.meta); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+
+	a.replayChatDocHistory(c)
+	waitChatDocPost(t, posted)
+	if len(c.items) != 1 || c.items[0].Kind != ChatNotice || c.items[0].Text != notSyncedNotice {
+		t.Fatalf("thread = %+v, want the single not-synced notice", c.items)
+	}
+
+	// The document lands (sync) and the next open replays successfully:
+	// the notice is replaced by the real rows.
+	if _, err := svc.AppendChatItem(c.meta.ID, ChatItem{
+		Kind: ChatUser, Time: time.Now(), Text: "synced hello",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.replayChatDocHistory(c)
+	waitChatDocPost(t, posted)
+	if len(c.items) != 1 || c.items[0].Kind != ChatUser || c.items[0].Text != "synced hello" {
+		t.Fatalf("thread after sync = %+v, want the synced row without the notice", c.items)
+	}
+}

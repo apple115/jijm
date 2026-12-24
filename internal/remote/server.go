@@ -223,8 +223,6 @@ type ChatFileBackend = core.ChatFileBackend
 
 type ChatReadBackend = core.ChatReadBackend
 
-type ChatPresentationBackend = core.ChatPresentationBackend
-
 type ChatDocDeleteBackend = core.ChatDocDeleteBackend
 
 type ChatDocBackend = core.ChatDocBackend
@@ -4144,37 +4142,6 @@ func (c *conn) handleRequest(req request) {
 		}
 		var callErr error
 		if !s.callUI(func() { callErr = reader.MarkChatRead(params.ChatID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
-
-	case "chat.presentation":
-		var params struct {
-			ChatID   string  `json:"chat_id"`
-			Title    *string `json:"title,omitempty"`
-			Archived *bool   `json:"archived,omitempty"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
-			c.respondError(req.ID, "bad_request", "chat_id required")
-			return
-		}
-		if params.Title == nil && params.Archived == nil {
-			c.respondError(req.ID, "bad_request", "nothing to change")
-			return
-		}
-		writer, ok := s.backend.(ChatPresentationBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "chat presentation is not supported")
-			return
-		}
-		want := ChatPresentation{Title: params.Title, Archived: params.Archived}
-		var callErr error
-		if !s.callUI(func() { callErr = writer.UpdateChatPresentation(params.ChatID, want) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}

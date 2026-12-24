@@ -75,7 +75,6 @@ type remoteHostTestBackend struct {
 	createdChats    []remote.NewChatParams
 	onCreateChat    func(remote.NewChatParams)
 	onSend          func(chatID, text string)
-	onPresentation  func(chatID string, want remote.ChatPresentation) error
 	// syncErr makes every Sync call fail with err. It fails the session while
 	// leaving the transport and the connection healthy, so a test can tell a
 	// session error from a transport error.

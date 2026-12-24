@@ -153,15 +153,6 @@ type ChatFileBackend interface {
 	ChatFile(chatID, refPath string) (model.ChatFileResult, error)
 }
 
-// ChatPresentationBackend is optionally implemented by a Backend that owns the
-// fields a chat row shows. chat.presentation carries a phone's archive and
-// rename requests, and the backend keeps the one policy the desktop applies,
-// so a refused archive answers with the host's own reason instead of the
-// client's guess at one.
-type ChatPresentationBackend interface {
-	UpdateChatPresentation(chatID string, want model.ChatPresentation) error
-}
-
 // ChatDocDeleteBackend is optionally implemented by a Backend that owns the
 // document store. chat.doc_delete carries any client's request to delete a
 // chat: DeleteChatDoc writes the chat.delete tombstone operation into the

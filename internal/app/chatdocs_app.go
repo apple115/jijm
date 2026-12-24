@@ -123,7 +123,12 @@ func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err erro
 		// The projection belongs to a state the chat has left.
 		return
 	}
-	c.items = mergeDocRefreshRows(items, c.items)
+	live := c.items
+	if len(items) > 0 {
+		// Real document rows supersede a replay-failure notice.
+		live = withoutHistoryNotice(live)
+	}
+	c.items = mergeDocRefreshRows(items, live)
 	// touchItems invalidates the row memo; the list is keyed by row id, so
 	// untouched rows keep the person's scroll anchor and an unchanged
 	// selection is not re-made.
@@ -186,10 +191,20 @@ func (a *App) replayChatDocHistory(c *chatState) {
 		projectID:  c.meta.ProjectID,
 		generation: c.generation,
 		seq:        c.seq,
+		retry:      hasHistoryNotice(c),
 	}
+	hostBound := a.chatIsRemote(c)
 	go func() {
 		items, err := service.LoadChatItems(req.chatID)
 		deriveChatDocRows(items)
+		if err == nil && len(items) == 0 && req.sessionID != "" && hostBound {
+			// The workspace row (session already stamped by the bound
+			// host) reached this machine ahead of the chat document.
+			// The history exists; no local copy has landed yet, so the
+			// thread says so instead of showing a silent blank that
+			// reads as an empty chat (spec §3/§7.3).
+			err = errChatNotSyncedLocally
+		}
 		a.submit(func() { a.applyChatHistory(req, items, err) })
 	}()
 }

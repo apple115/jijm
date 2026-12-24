@@ -36,7 +36,7 @@ host B：只有 B 的动作能执行排队消息。槽 1 初始为 `executed`（
 | `va` / `vb` | View | 客户端视图（可见性、归档、两槽执行态） | GUI 经本机通道读本机 host 文档库渲染的视图；只能由本机 Doc 填充（`refresh`） |
 | `deleted` / `everDeleted` | bool | 墓碑是否在本机文档中；本机是否见过墓碑 | `internal/doc/workspace.go` 的 `ChatMeta.Deleted` + `mergeTombstone`；`everDeleted` 是观测 instrumentation，用于检出“合并丢了墓碑”的复活 |
 | `archived` / `archStamp` | bool / int | `archived_at` 非零与否及该次写盖章 | `ChatMeta.ArchivedAt` + `localFieldWins`（`archived_at` 按 stamp 合并） |
-| `m1` / `m2` | `none`/`queued`/`executed`/`void` | 每条消息在本机文档中的执行态 | 文档 item 的 exec 状态；排队消息另有 GUI outbox 行状态（`internal/app/projection_outbox.go`），定版后以文档为准 |
+| `m1` / `m2` | `none`/`queued`/`executed`/`void` | 每条消息在本机文档中的执行态 | 文档 item 的 exec 状态；排队消息的执行态只活在文档里，GUI 无第二份行状态 |
 | `off1` / `off2` | bool | 该槽是否在链路断开时入队 | 规格 §8-2 的离线排队 instrumentation |
 | `linkUp` / `needsSync` | bool | 同步链路是否连通；是否有本地写未同步 | 远端 host 在线/离线；`needsSync` 为“两库可合法分叉”的窗口，`ArchiveConverges` 只在窗口外断言一致 |
 | `hlc`、`latestArchStamp/Val` | int / int / bool | 盖章分配器与最新归档写 | HLC 时间戳的抽象（见 §5 已知边界）兼 LWW oracle |
@@ -84,9 +84,9 @@ witness（`quint run --witnesses` 覆盖统计 + `quint test` 确定性场景双
 | 行为 | Mac GUI | Linux host | host / 同步层 | 手机 app | 模型 |
 |---|---|---|---|---|---|
 | 读列表/历史 | 经本机通道读本机 host 的 docs，不再以 gui-cache 投影行为数据源（§11-1 迁移中） | 远端关机只断同步链路，不影响 Mac 本机读 | `docs/` 由各机 host 进程持有、同步引擎维护；GUI 不直读目录文件（进程锁不变） | app 自持 docs/ 直连各 host，读本机副本 | `readView("A")` + `ViewReadsLocalCopy`；场景 `t3` |
-| 写消息（离线排队） | 先落本机文档库并进同步日志，发送行显示排队状态，重启后仍明确（§8-2） | 只执行同步到本机且绑定自己的排队消息 | 本地文档队列（幂等可重放）+ 同步传播；GUI 出站现经 outbox（`projection_outbox.go` 的 `flushOutboxHost`/`runOutboxHost`），定版后以文档队列为准（§11-3） | 同下：落 app 自持文档库，同步到绑定 host 执行 | `queueMessage` + `execute2`（仅 B）；场景 `t2` |
+| 写消息（离线排队） | 先落本机文档库并进同步日志，发送行显示排队状态，重启后仍明确（§8-2） | 只执行同步到本机且绑定自己的排队消息 | 本地文档队列（幂等可重放）+ 同步传播；桌面出站经 durable 本地写入队列落本机文档库（§11-3 已收口，GUI outbox 已删） | 同下：落 app 自持文档库，同步到绑定 host 执行 | `queueMessage` + `execute2`（仅 B）；场景 `t2` |
 | 执行排队消息 | 不执行（非绑定 host 只同步文档） | 绑定 host 执行，且只执行一次 | 执行态回写文档并同步回各节点 | 不执行 | `QueuedExecutesAtMostOnce`；执行计数 instrumentation |
-| 删除 | 离线先在本机文档库落墓碑操作，含排队消息时确认框明说一并放弃 | 收到墓碑后会话行不可见；已知墓碑后不再执行排队消息 | `mergeTombstone`：墓碑吸收、永久保留；`deletedChats`（`projection_store.go`）在定版后只是本机文档墓碑的派生投影 | 离线删落 app 文档库，同步传播，语义与桌面同一（§5） | `deleteChat` + `syncDocs`；`NoResurrectAfterDelete`、`QueuedVoidOnDelete`；场景 `t1`、`t5` |
+| 删除 | 离线先在本机文档库落墓碑操作，含排队消息时确认框明说一并放弃 | 收到墓碑后会话行不可见；已知墓碑后不再执行排队消息 | `mergeTombstone`：墓碑吸收、永久保留；墓碑唯一来源是各机文档库（投影缓存已删） | 离线删落 app 文档库，同步传播，语义与桌面同一（§5） | `deleteChat` + `syncDocs`；`NoResurrectAfterDelete`、`QueuedVoidOnDelete`；场景 `t1`、`t5` |
 | 归档/取消归档 | 写 `archived_at` 并同步 | 同步收敛到同一值 | `archived_at` 按 stamp LWW 合并（`localFieldWins`） | 同一 LWW 语义 | `setArchive` + `ArchiveConverges`；场景 `t4` |
 | 新消息到达归档会话 | 保持归档，仅归档视图有活动标记 | 同左 | 无自动取消归档的文档规则 | 同左 | `queueMessage` 不写归档位；场景 `t4` 后段。现行 `unarchiveChatForTurn` 自动行为与之冲突，§11-3 删除（不在本次范围） |
 | 对端删除打开中的会话 | 同步墓碑落本机后关页切走，不留可发送死会话 | — | 视图不可见由墓碑吸收保证；切页动画属 UI 层 | 同桌面语义 | `NoResurrectAfterDelete`（视图必不可见）；场景 `t5`。切页本身由 spec §10 的 UI 测试守门 |

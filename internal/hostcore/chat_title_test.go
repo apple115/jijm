@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/remote"
 )
 
 func TestAutoTitleUpdatesAfterTopicChange(t *testing.T) {
@@ -83,10 +82,12 @@ func TestAutoTitleSkipsLockedAndDropsStaleResult(t *testing.T) {
 	loop.do(t, func() {
 		c := r.chat(meta.ID)
 		// A manual rename locks the row and the updater never even calls the model.
-		if err := r.UpdateChatPresentation(meta.ID, remote.ChatPresentation{Title: ptr("手动名字")}); err != nil {
+		c.meta.Title = "手动名字"
+		c.meta.TitleLocked = true
+		c.meta.AutoTitle = false
+		if err := svc.UpdateChatFields(c.meta); err != nil {
 			t.Fatalf("rename: %v", err)
 		}
-		c = r.chat(meta.ID)
 		if !c.meta.TitleLocked {
 			t.Fatal("manual rename did not lock the title")
 		}
@@ -108,7 +109,11 @@ func TestAutoTitleSkipsLockedAndDropsStaleResult(t *testing.T) {
 	})
 	waitRuntime(t, loop, "title call", func() bool { return calls.Load() == 1 })
 	loop.do(t, func() {
-		if err := r.UpdateChatPresentation(meta2.ID, remote.ChatPresentation{Title: ptr("新的手动名字")}); err != nil {
+		c := r.chat(meta2.ID)
+		c.meta.Title = "新的手动名字"
+		c.meta.TitleLocked = true
+		c.meta.AutoTitle = false
+		if err := svc.UpdateChatFields(c.meta); err != nil {
 			t.Fatalf("rename in flight: %v", err)
 		}
 	})

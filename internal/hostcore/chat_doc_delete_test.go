@@ -1,13 +1,33 @@
 package hostcore
 
 import (
+	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"jijm/internal/doc"
+	"jijm/internal/localstore"
 	"jijm/internal/model"
 )
+
+// newDocRuntime is a host loop that never starts an engine: the doc
+// channel only reads a chat row and writes it back.
+func newDocRuntime(t *testing.T, svc *localstore.Service) (*ChatRuntime, *sessionLoop) {
+	t.Helper()
+	loop := newSessionLoop()
+	t.Cleanup(loop.stop)
+	r := NewChatRuntime(SessionConfig{
+		Docs:     svc,
+		Context:  context.Background(),
+		Post:     loop.post,
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:   func(string, bool) {},
+	})
+	return r, loop
+}
 
 // chatDeleteOpsSince counts chat.delete tombstones for chatID in the
 // workspace sync log after vv.
@@ -31,7 +51,7 @@ func chatDeleteOpsSince(t *testing.T, svc interface {
 func TestDeleteChatDocWritesTombstoneAndIsIdempotent(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "d0000001")
-	r, loop := newPresentationRuntime(t, svc)
+	r, loop := newDocRuntime(t, svc)
 
 	vvBefore, err := svc.SyncVV("workspace")
 	if err != nil {

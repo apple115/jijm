@@ -185,8 +185,6 @@ type ChatReplyAttention = model.ChatReplyAttention
 
 type ChatPrompt = model.ChatPrompt
 
-type ChatPresentation = model.ChatPresentation
-
 type RunSummary = model.RunSummary
 
 type ProjectSummary = model.ProjectSummary

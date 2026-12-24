@@ -12,8 +12,8 @@ import (
 // The send outbox retired with the projection-as-data-source era:
 // sends are document writes stamped queued and claimed by the bound
 // host after sync, so there is no GUI-side send pump any more. Rows
-// queued by older builds are imported into the document library once
-// at startup (legacy_outbox_import.go). What remains here is the
+// queued by older builds migrate through scripts/migrate-projection.py
+// into the durable local write queue. What remains here is the
 // per-host pending-writes trigger and host chat materialization for
 // live settings calls.
 
@@ -27,7 +27,7 @@ func newChatSettings(meta Chat) *remote.NewChatSettings {
 }
 
 // createHostChat materializes chatID on its host and returns the id the host
-// settled on. A chat created in this window lives only in the projection until
+// settled on. A chat created in this window lives only in memory until
 // its first send reaches the host; every live chat write asks for the same
 // creation first, so the host knows the chat.
 func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title string, settings *remote.NewChatSettings) (string, error) {
@@ -76,7 +76,7 @@ func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title stri
 }
 
 // callChatSetting sends one live chat setting to the host. A chat created in
-// this window lives only in the projection until its first send reaches the
+// this window lives only in memory until its first send reaches the
 // host; unknown_chat therefore materializes it first and retries once. The
 // second result is the id the host settled on.
 func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method, chatID, projectID, title, value string, createSettings *remote.NewChatSettings) (remote.ChatSettings, string, error) {
