@@ -36,11 +36,11 @@ func (a *App) chatMarkdownForChatItemCapped(item ChatItem, origin chatFileOrigin
 }
 
 func (a *App) chatMarkdownForReply(item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {
-	a.chatMarkdownReply(item.Text, origin, item.ID, proseMaxWidth)
+	a.chatMarkdownReply(item.Text, origin, item.ID, proseMaxWidth, a.chatItemStreaming(item))
 }
 
-func (a *App) chatMarkdownReply(text string, origin chatFileOrigin, itemID string, proseMaxWidth float32) {
-	a.chatMarkdownRowStripImages(text, origin, itemID, proseMaxWidth)
+func (a *App) chatMarkdownReply(text string, origin chatFileOrigin, itemID string, proseMaxWidth float32, streaming bool) {
+	a.chatMarkdownRowWith(text, origin, itemID, streaming, proseMaxWidth, true)
 }
 
 func (a *App) chatMarkdownRow(text string, origin chatFileOrigin, itemID string, streaming bool) {
@@ -49,10 +49,6 @@ func (a *App) chatMarkdownRow(text string, origin chatFileOrigin, itemID string,
 
 func (a *App) chatMarkdownRowCapped(text string, origin chatFileOrigin, itemID string, streaming bool, proseMaxWidth float32) {
 	a.chatMarkdownRowWith(text, origin, itemID, streaming, proseMaxWidth, false)
-}
-
-func (a *App) chatMarkdownRowStripImages(text string, origin chatFileOrigin, itemID string, proseMaxWidth float32) {
-	a.chatMarkdownRowWith(text, origin, itemID, false, proseMaxWidth, true)
 }
 
 func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID string, streaming bool, proseMaxWidth float32, stripImages bool) {
@@ -195,9 +191,32 @@ func (a *App) newChatMarkdownOptions(origin chatFileOrigin, itemID string, block
 	}
 }
 
+func (a *App) chatItemStreaming(item ChatItem) bool {
+	if item.Kind != ChatAssistant || item.Subagent || item.ID == "" {
+		return false
+	}
+	c := a.active()
+	if c == nil {
+		return false
+	}
+	candidate := ""
+	for i := len(c.items) - 1; i >= 0; i-- {
+		if c.items[i].Subagent {
+			continue
+		}
+		if c.items[i].Kind == ChatAssistant {
+			candidate = c.items[i].ID
+		}
+		break
+	}
+	if candidate == "" || candidate != item.ID {
+		return false
+	}
+	return c.sending || a.remoteChatWorking(c)
+}
+
 func renderChatMarkdownSegment(text string, o *markdown.Options, streaming bool) *markdown.ViewElement {
 	if streaming {
-		o.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 		return markdown.Stream(text, false, o)
 	}
 	o.Reveal = nil
