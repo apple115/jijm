@@ -17,12 +17,21 @@ import (
 // ChatExecItem is the document view of one user item the executor may run.
 type ChatExecItem = core.ChatExecItem
 
-// execUserItemLocked reports whether one document item is a remote user
-// message the executor may take: only the author's own user rows run here.
-// A row this device authored is either history (legacy migration) or already
-// delivered through the live chat.send path, so it is never a queued item.
-func (s *Service) execUserItemLocked(item *doc.Item) bool {
-	return item != nil && item.Kind == "user" && item.Author != "" && item.Author != s.deviceID
+// execRunnableLocked is the executor's only admission rule: a user row
+// is runnable exactly when it carries an explicit queued exec state.
+// A deposit stamps item.exec=queued (or waiting_blob) in the same
+// operation batch as item.add — every sending client does this, and the
+// host doc channel enforces it for RPC deposits. The author is never
+// consulted: the store stamps the appending device as author, so author
+// cannot distinguish a deposit from history, and routing is decided by
+// the chat binding the callers check, not by the row. Rows with no exec
+// record (history, live-delivered turns) and rows in terminal states
+// are never runnable; item.retry is the only way back to queued.
+func (s *Service) execRunnableLocked(item *doc.Item) bool {
+	if item == nil || item.Kind != "user" || item.Exec == nil {
+		return false
+	}
+	return item.Exec.State == "queued" || item.Exec.State == "waiting_blob"
 }
 
 // chatExecBoundLocked reports whether this device runs the chat. An empty
@@ -73,7 +82,7 @@ func (s *Service) ChatExecCandidatesLocked(chatID string) (items []ChatExecItem,
 	if s.chats[chatID] == nil && s.index != nil {
 		if entry, ok := s.index.ValidEntry(s.store, chatID); ok {
 			s.observeHLC(entry.MaxHLC)
-			if !entry.HasPendingExecFor(s.deviceID) {
+			if !entry.HasPendingExecFor() {
 				return nil, true, nil
 			}
 		}
@@ -88,16 +97,7 @@ func (s *Service) ChatExecCandidatesLocked(chatID string) (items []ChatExecItem,
 	}
 	entries := make([]entry, 0, len(chat.Items))
 	for id, item := range chat.Items {
-		if !s.execUserItemLocked(item) {
-			continue
-		}
-		state := ""
-		if item.Exec != nil {
-			state = item.Exec.State
-		}
-		switch state {
-		case "", "queued", "waiting_blob":
-		default:
+		if !s.execRunnableLocked(item) {
 			continue
 		}
 		entries = append(entries, entry{id: id, item: item})
@@ -140,18 +140,10 @@ func (s *Service) ClaimChatExec(chatID, itemID string, wantAttempt int) (ChatExe
 		return ChatExecItem{}, 0, false, err
 	}
 	item := chat.Items[itemID]
-	if !s.execUserItemLocked(item) {
+	if !s.execRunnableLocked(item) {
 		return ChatExecItem{}, 0, false, nil
 	}
-	state, attempt := "", 0
-	if item.Exec != nil {
-		state, attempt = item.Exec.State, item.Exec.Attempt
-	}
-	switch state {
-	case "", "queued", "waiting_blob":
-	default:
-		return ChatExecItem{}, 0, false, nil
-	}
+	attempt := item.Exec.Attempt
 	if attempt <= 0 {
 		attempt = 1
 	}
@@ -175,10 +167,11 @@ func (s *Service) ClaimChatExec(chatID, itemID string, wantAttempt int) (ChatExe
 	}, attempt, true, nil
 }
 
-// ChatExecItem re-reads one item the executor may act on. The blob timeout
-// uses it to decide, at the deadline, whether the item still waits for bytes
-// and which bytes it names. ok is false when the item vanished, is not a
-// remote user row, or the chat is bound to another host.
+// ChatExecItem re-reads one runnable item. The blob timeout uses it to
+// decide, at the deadline, whether the item still waits for bytes and
+// which bytes it names. ok is false when the item vanished, is not a
+// queued user row (see execRunnableLocked), or the chat is bound to
+// another host.
 func (s *Service) ChatExecItem(chatID, itemID string) (ChatExecItem, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -193,7 +186,7 @@ func (s *Service) ChatExecItem(chatID, itemID string) (ChatExecItem, bool, error
 		return ChatExecItem{}, false, err
 	}
 	item := chat.Items[itemID]
-	if !s.execUserItemLocked(item) {
+	if !s.execRunnableLocked(item) {
 		return ChatExecItem{}, false, nil
 	}
 	state, attempt := "", 0
@@ -265,7 +258,7 @@ func (s *Service) StartupChatExecScan() ([]string, error) {
 		if s.chats[chatID] == nil && s.index != nil {
 			if entry, ok := s.index.ValidEntry(s.store, chatID); ok {
 				s.observeHLC(entry.MaxHLC)
-				if !entry.HasRunningExec && !entry.HasPendingExecFor(s.deviceID) {
+				if !entry.HasRunningExec && !entry.HasPendingExecFor() {
 					s.mu.Unlock()
 					continue
 				}

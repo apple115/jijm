@@ -223,7 +223,10 @@ func TestStartupChatExecScanCoversEveryDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartupChatExecScan: %v", err)
 	}
-	if want := []string{localChat, plainChat}; !reflect.DeepEqual(candidates, want) {
+	// plainChat's row carries no exec state: under the single sending
+	// semantics it is history, not a stranded deposit, so the scan
+	// does not return it.
+	if want := []string{localChat}; !reflect.DeepEqual(candidates, want) {
 		t.Fatalf("candidates = %v, want %v", candidates, want)
 	}
 	if state, _, _ := chatItemExecForTest(t, reopened, localChat, "1111111111111111"); state != "interrupted" {

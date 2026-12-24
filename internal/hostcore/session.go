@@ -2750,6 +2750,10 @@ func (r *ChatRuntime) appendUser(c *runtimeSession, text string, images []core.C
 	if c == nil || r.cfg.Docs == nil {
 		return ""
 	}
+	// Deliberately unqueued: this direct-send path executes the turn
+	// itself (enqueue after append), so the document executor must
+	// never also claim the row. Deposits that arrive unexecuted
+	// (doc channel, cross-device sync) are stamped queued instead.
 	row := core.ChatItem{Kind: core.ChatUser, Text: text, Images: images, Attachments: attachments, Time: time.Now()}
 	if !c.meta.TitleLocked && core.IsDefaultChatTitle(c.meta.Title) {
 		title := core.TruncateRunes(text, core.ChatTitleRunes)

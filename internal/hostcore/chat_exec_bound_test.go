@@ -94,7 +94,7 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 		t.Fatalf("CreateChatRow on A: %v", err)
 	}
 	itemID, err := svcA.AppendChatItem(chatID, core.ChatItem{
-		Kind: core.ChatUser, Text: text, Time: time.UnixMilli(1762764002000),
+		Kind: core.ChatUser, Text: text, ExecState: "queued", Time: time.UnixMilli(1762764002000),
 	})
 	if err != nil {
 		t.Fatalf("AppendChatItem on A: %v", err)
@@ -180,5 +180,84 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 	// The non-bound library still shows no execution of its own.
 	if state, exists, err := svcA.ChatItemExec(chatID, itemID); err != nil || exists && (state == "running" || state == "done") {
 		t.Fatalf("A exec state after B ran = %q exists=%v err=%v, want untouched (no local claim)", state, exists, err)
+	}
+}
+
+// TestChatExecDocChannelDepositRunsOnBoundHost is the desktop send path:
+// the GUI deposits its message through the chat doc channel into the
+// bound host's own store, which stamps the author with the host's device
+// id. The channel's queued mark is the only thing distinguishing that
+// deposit from history, and the bound runtime must claim it and run
+// exactly one turn — before the fix it was silently never a candidate.
+func TestChatExecDocChannelDepositRunsOnBoundHost(t *testing.T) {
+	const (
+		idB    = "bbbbbbbbbbbbbbbb"
+		chatID = "5a6d2c93"
+		text   = "desktop deposit"
+	)
+	dirB := t.TempDir()
+	seedBoundRuntimeDevice(t, dirB, idB)
+	svcB := openBoundRuntimeService(t, dirB)
+	if err := svcB.CreateChatRow(core.Chat{
+		ID: chatID, Title: "local chat", HostID: idB,
+		Created: 1762764001, Updated: 1762764001000,
+	}); err != nil {
+		t.Fatalf("CreateChatRow on B: %v", err)
+	}
+
+	loop := newSessionLoop()
+	defer loop.stop()
+	var fakes []*fakeRuntimeChat
+	var starts []runtimeStart
+	oldStart := startRuntimeSession
+	startRuntimeSession = func(_ context.Context, start runtimeStart) (chatSession, error) {
+		starts = append(starts, start)
+		fake := newFakeRuntimeChatForEngine(start.id, "sess-deposit")
+		fakes = append(fakes, fake)
+		return fake, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+
+	rtB := NewChatRuntime(SessionConfig{
+		Docs:     svcB,
+		Context:  context.Background(),
+		Post:     loop.post,
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:   func(string, bool) {},
+	})
+	loop.do(t, rtB.Start)
+	defer loop.do(t, rtB.Stop)
+
+	var itemID string
+	var depErr error
+	loop.do(t, func() {
+		itemID, depErr = rtB.AppendChatDocItem(chatID, core.ChatItem{
+			Kind: core.ChatUser, Text: text, Time: time.UnixMilli(1762764002000),
+		})
+	})
+	if depErr != nil {
+		t.Fatalf("AppendChatDocItem: %v", depErr)
+	}
+	// The composition root's document-change hook delivers this pump.
+	loop.do(t, func() { rtB.DocumentsChanged("chat-" + chatID) })
+
+	waitRuntime(t, loop, "channel deposit turn done", func() bool {
+		state, exists, err := svcB.ChatItemExec(chatID, itemID)
+		return err == nil && exists && state == "done"
+	})
+	var totalStarts int
+	var texts []string
+	loop.do(t, func() {
+		totalStarts = len(starts)
+		if len(fakes) > 0 {
+			texts = fakes[0].textsSnapshot()
+		}
+	})
+	if totalStarts != 1 {
+		t.Fatalf("engine sessions started = %d, want exactly 1", totalStarts)
+	}
+	if len(texts) != 1 || texts[0] != text {
+		t.Fatalf("engine turns = %v, want [%q]", texts, text)
 	}
 }

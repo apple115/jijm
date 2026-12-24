@@ -118,7 +118,7 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 	}
 
 	item1, err := a.AppendChatItem(chatID, core.ChatItem{
-		Kind: core.ChatUser, Text: "run me on B (snapshot)",
+		Kind: core.ChatUser, Text: "run me on B (snapshot)", ExecState: "queued",
 		Time: time.UnixMilli(1762764002000),
 	})
 	if err != nil {
@@ -147,7 +147,7 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 
 	// A second item arrives by incremental delta, the steady-state path.
 	item2, err := a.AppendChatItem(chatID, core.ChatItem{
-		Kind: core.ChatUser, Text: "run me on B (delta)",
+		Kind: core.ChatUser, Text: "run me on B (delta)", ExecState: "queued",
 		Time: time.UnixMilli(1762764003000),
 	})
 	if err != nil {
@@ -217,5 +217,123 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 	}
 	if !bBound || len(bItems) != 1 || bItems[0].ItemID != item2 {
 		t.Fatalf("B candidates after claim = %+v bound=%v, want only %q", bItems, bBound, item2)
+	}
+}
+
+// TestChatExecOwnAuthoredQueuedDeposit is the desktop doc-channel
+// contract: the GUI deposits its sends into the bound host's own store,
+// which stamps the author with the host's device id, so the author alone
+// cannot distinguish a deposit from history. The explicit queued exec
+// state stamped in the append batch is what makes the deposit runnable;
+// an own-authored row without it stays history and is never claimed.
+func TestChatExecOwnAuthoredQueuedDeposit(t *testing.T) {
+	_, b, _, idB := openExecBoundPair(t)
+	const chatID = "5a6d2c92"
+	if err := b.CreateChatRow(core.Chat{
+		ID: chatID, Title: "local chat", HostID: idB,
+		Created: 1762764001, Updated: 1762764001000,
+	}); err != nil {
+		t.Fatalf("CreateChatRow on B: %v", err)
+	}
+
+	historyID, err := b.AppendChatItem(chatID, core.ChatItem{
+		Kind: core.ChatUser, Text: "old history",
+		Time: time.UnixMilli(1762764002000),
+	})
+	if err != nil {
+		t.Fatalf("AppendChatItem history: %v", err)
+	}
+	depositID, err := b.AppendChatItem(chatID, core.ChatItem{
+		Kind: core.ChatUser, Text: "desktop send", ExecState: "queued",
+		Time: time.UnixMilli(1762764003000),
+	})
+	if err != nil {
+		t.Fatalf("AppendChatItem deposit: %v", err)
+	}
+
+	items, bound, err := b.ChatExecCandidates(chatID)
+	if err != nil {
+		t.Fatalf("B ChatExecCandidates: %v", err)
+	}
+	if !bound || len(items) != 1 || items[0].ItemID != depositID {
+		t.Fatalf("B candidates = %+v bound=%v, want only queued deposit %q", items, bound, depositID)
+	}
+	if _, _, ok, err := b.ClaimChatExec(chatID, historyID, 1); err != nil || ok {
+		t.Fatalf("B claim history = ok=%v err=%v, want false/nil", ok, err)
+	}
+	if _, _, ok, err := b.ClaimChatExec(chatID, depositID, 1); err != nil || !ok {
+		t.Fatalf("B claim deposit = ok=%v err=%v, want true/nil", ok, err)
+	}
+	// Claimed rows leave the runnable set: ChatExecItem (the blob-wait
+	// re-read) reports ok=false, while the persisted state is running.
+	if _, ok, err := b.ChatExecItem(chatID, depositID); err != nil || ok {
+		t.Fatalf("B ChatExecItem(deposit after claim) ok=%v err=%v, want false/nil", ok, err)
+	}
+	if state, exists, err := b.ChatItemExec(chatID, depositID); err != nil || !exists || state != "running" {
+		t.Fatalf("B ChatItemExec(deposit) = %q exists=%v err=%v, want running", state, exists, err)
+	}
+}
+
+// TestChatIndexHasPendingExecForQueuedOwnAuthored pins the cold-chat gate:
+// an explicitly queued own-authored deposit must read as pending for its
+// own host, while the same row unqueued (history) must not.
+func TestChatIndexHasPendingExecForQueuedOwnAuthored(t *testing.T) {
+	const deviceID = "bbbbbbbbbbbbbbbb"
+	chat := doc.NewChatDoc("5a6d2c92")
+	chat.Items["item1"] = &doc.Item{
+		Kind: "user", Author: deviceID,
+		Exec: &doc.Exec{State: "queued"},
+	}
+	entry := BuildChatIndexEntry(chat, nil, nil)
+	if !entry.HasQueuedExec {
+		t.Fatalf("entry HasQueuedExec = false for a queued deposit")
+	}
+	if !entry.HasPendingExecFor() {
+		t.Fatalf("HasPendingExecFor() = false for a queued own-authored deposit")
+	}
+
+	chat.Items["item1"].Exec = nil
+	entry = BuildChatIndexEntry(chat, nil, nil)
+	if entry.HasPendingExecFor() {
+		t.Fatalf("HasPendingExecFor() = true for unqueued own-authored history")
+	}
+}
+
+// TestChatExecUnstampedDepositNeverClaimed pins the single sending
+// semantics: there is no author-based admission path. A user row that
+// arrives by sync without an explicit queued exec state — whatever its
+// author — is history to the bound host's executor and is never claimed;
+// senders stamp queued at deposit time (see TestChatExecOwnAuthoredQueuedDeposit).
+func TestChatExecUnstampedDepositNeverClaimed(t *testing.T) {
+	a, b, _, idB := openExecBoundPair(t)
+	const chatID = "5a6d2c93"
+	row := core.Chat{
+		ID: chatID, Title: "bound chat", HostID: idB,
+		Created: 1762764001, Updated: 1762764001000,
+	}
+	if err := a.CreateChatRow(row); err != nil {
+		t.Fatalf("CreateChatRow on A: %v", err)
+	}
+	if err := b.CreateChatRow(row); err != nil {
+		t.Fatalf("CreateChatRow on B: %v", err)
+	}
+	itemID, err := a.AppendChatItem(chatID, core.ChatItem{
+		Kind: core.ChatUser, Text: "unstamped deposit",
+		Time: time.UnixMilli(1762764002000),
+	})
+	if err != nil {
+		t.Fatalf("AppendChatItem on A: %v", err)
+	}
+	syncSnapshotTo(t, a, b, "chat-"+chatID)
+
+	items, bound, err := b.ChatExecCandidates(chatID)
+	if err != nil {
+		t.Fatalf("B ChatExecCandidates: %v", err)
+	}
+	if !bound || len(items) != 0 {
+		t.Fatalf("B candidates = %+v bound=%v, want none for an unstamped deposit", items, bound)
+	}
+	if _, _, ok, err := b.ClaimChatExec(chatID, itemID, 1); err != nil || ok {
+		t.Fatalf("B claim unstamped deposit = ok=%v err=%v, want false/nil", ok, err)
 	}
 }

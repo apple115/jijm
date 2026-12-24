@@ -23,7 +23,7 @@ import (
 const (
 	chatIndexFileName     = "chat-index.json"
 	chatIndexDBFileName   = "chat-index.db"
-	chatIndexVersion      = 1
+	chatIndexVersion      = 2
 	chatItemCacheMaxChats = 64
 )
 
@@ -119,26 +119,26 @@ type ChatIndexEntry struct {
 	BlobIDs        []string   `json:"blob_ids,omitempty"`
 	HasActiveExec  bool       `json:"has_active_exec,omitempty"`
 	HasRunningExec bool       `json:"has_running_exec,omitempty"`
-	Preview        string     `json:"preview,omitempty"`
-	HasSummary     bool       `json:"has_summary,omitempty"`
-	AssistantTurns int        `json:"assistant_turns,omitempty"`
-	LastExecError  string     `json:"last_exec_error,omitempty"`
-	PendingAuthors []string   `json:"pending_authors,omitempty"`
+	// HasQueuedExec marks a user item carrying an explicit queued exec
+	// state (queued/waiting_blob) — the only admission signal the
+	// executor has ever had under the current protocol.
+	HasQueuedExec  bool   `json:"has_queued_exec,omitempty"`
+	Preview        string `json:"preview,omitempty"`
+	HasSummary     bool   `json:"has_summary,omitempty"`
+	AssistantTurns int    `json:"assistant_turns,omitempty"`
+	LastExecError  string `json:"last_exec_error,omitempty"`
 }
 
-// HasPendingExecFor reports whether the indexed chat holds a non-running
-// user item authored by a device other than deviceID. Legacy index entries
-// without summary metadata fall back conservatively to HasActiveExec.
-func (e ChatIndexEntry) HasPendingExecFor(deviceID string) bool {
+// HasPendingExecFor reports whether the indexed chat holds a user item
+// explicitly queued for the executor (the caller has already established
+// the chat is bound to this host). Legacy index entries without summary
+// metadata fall back conservatively to HasActiveExec, which only widens
+// the scan to loading the document; the queued-state rule still decides.
+func (e ChatIndexEntry) HasPendingExecFor() bool {
 	if !e.HasSummary {
 		return e.HasActiveExec
 	}
-	for _, author := range e.PendingAuthors {
-		if author != "" && author != deviceID {
-			return true
-		}
-	}
-	return false
+	return e.HasQueuedExec
 }
 
 type chatIndexFile struct {
@@ -500,8 +500,7 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 		vv[k] = v
 	}
 	var maxHLC doc.HLC
-	var hasActive, hasRunning bool
-	var pendingAuthorSet map[string]struct{}
+	var hasActive, hasRunning, hasQueued bool
 	for _, item := range chat.Items {
 		if item == nil {
 			continue
@@ -529,30 +528,13 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 				hasActive = true
 			case "", "queued", "waiting_blob":
 				hasActive = true
-				if item.Kind == "user" && item.Author != "" {
-					if pendingAuthorSet == nil {
-						pendingAuthorSet = make(map[string]struct{})
-					}
-					pendingAuthorSet[item.Author] = struct{}{}
+				if item.Kind == "user" && item.Exec.State != "" {
+					hasQueued = true
 				}
 			}
 		} else if item.Kind == "user" {
 			hasActive = true
-			if item.Author != "" {
-				if pendingAuthorSet == nil {
-					pendingAuthorSet = make(map[string]struct{})
-				}
-				pendingAuthorSet[item.Author] = struct{}{}
-			}
 		}
-	}
-	var pendingAuthors []string
-	if len(pendingAuthorSet) > 0 {
-		pendingAuthors = make([]string, 0, len(pendingAuthorSet))
-		for author := range pendingAuthorSet {
-			pendingAuthors = append(pendingAuthors, author)
-		}
-		sort.Strings(pendingAuthors)
 	}
 	items := chatItemsFromDoc(chat)
 	// HasRunningExec above is computed from the raw doc items; the summary's
@@ -569,11 +551,11 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 		BlobIDs:        blobs,
 		HasActiveExec:  hasActive,
 		HasRunningExec: hasRunning,
+		HasQueuedExec:  hasQueued,
 		Preview:        preview,
 		HasSummary:     true,
 		AssistantTurns: assistantTurns,
 		LastExecError:  lastExecError,
-		PendingAuthors: pendingAuthors,
 	}
 }
 
@@ -1444,9 +1426,6 @@ func cloneChatIndexEntry(e ChatIndexEntry) ChatIndexEntry {
 	}
 	if len(e.BlobIDs) > 0 {
 		cp.BlobIDs = append([]string(nil), e.BlobIDs...)
-	}
-	if len(e.PendingAuthors) > 0 {
-		cp.PendingAuthors = append([]string(nil), e.PendingAuthors...)
 	}
 	return cp
 }

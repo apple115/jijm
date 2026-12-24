@@ -127,7 +127,7 @@ done
 	if err := replica.CreateChatRow(chat); err != nil {
 		t.Fatal(err)
 	}
-	itemID, err := replica.AppendChatItem(chat.ID, core.ChatItem{Kind: core.ChatUser, Text: "Finish after disconnect"})
+	itemID, err := replica.AppendChatItem(chat.ID, core.ChatItem{Kind: core.ChatUser, Text: "Finish after disconnect", ExecState: "queued"})
 	if err != nil {
 		t.Fatal(err)
 	}

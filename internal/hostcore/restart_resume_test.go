@@ -176,7 +176,7 @@ func TestRestartResumeRemoteExecItemRetriesAndSettlesDone(t *testing.T) {
 	settings := filepath.Join(t.TempDir(), "settings.json")
 
 	// Seed a remote user item authored by the phone and claimed as running on host.
-	itemID, err := phone.AppendChatItem(meta.ID, core.ChatItem{Kind: core.ChatUser, Text: "run ios build"})
+	itemID, err := phone.AppendChatItem(meta.ID, core.ChatItem{Kind: core.ChatUser, Text: "run ios build", ExecState: "queued"})
 	if err != nil {
 		t.Fatal(err)
 	}

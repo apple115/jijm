@@ -395,6 +395,20 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 		}
 		batch = append(batch, fieldOps...)
 	}
+	if item.Kind == core.ChatUser && (item.ExecState == "queued" || item.ExecState == "waiting_blob") {
+		// A caller depositing a message for the bound host's executor (the
+		// chat doc channel) stamps the initial exec state inline, in the
+		// same op batch, so a crash cannot leave an unqueued row behind:
+		// an own-authored row without a queued state is history to the
+		// executor and would never run.
+		execOp, err := s.applyChatOpLocked(chatID, "item.exec", chatExecPayload{
+			ItemID: docID, State: item.ExecState, HostID: s.deviceID, Attempt: item.ExecAttempt,
+		})
+		if err != nil {
+			return docID, storedBytes, err
+		}
+		batch = append(batch, execOp)
+	}
 	urgent := item.Kind == core.ChatUser || item.Kind == core.ChatPermission
 	if err := s.enqueueChatOpsLocked(chatID, batch, urgent); err != nil {
 		return docID, storedBytes, err

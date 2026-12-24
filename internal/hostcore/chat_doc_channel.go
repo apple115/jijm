@@ -91,11 +91,19 @@ func (r *ChatRuntime) DocSetRaw(name string, value json.RawMessage, version uint
 }
 
 // AppendChatDocItem appends one item to a chat's document and returns
-// the stored item's document id.
+// the stored item's document id. A user item arriving over the doc
+// channel is a deposit for the bound host's executor, so it is marked
+// queued in the append batch: the store stamps the author with its own
+// device id, and the executor takes own-authored rows only when they
+// were explicitly queued — without the mark a desktop send would sit in
+// the document forever, never claimed and never answered.
 func (r *ChatRuntime) AppendChatDocItem(chatID string, item core.ChatItem) (string, error) {
 	svc, err := r.docService()
 	if err != nil {
 		return "", err
+	}
+	if item.Kind == core.ChatUser {
+		item.ExecState = "queued"
 	}
 	return svc.AppendChatItem(chatID, item)
 }

@@ -362,7 +362,15 @@ func TestChatExecCandidatesSkipsHostAuthoredColdChats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SyncApply("chat-c1", []doc.Op{op}); err != nil {
+	// The sender stamps its deposit queued in the same batch; author
+	// alone never admits a row to the executor.
+	execOp, err := doc.NewOp("chat-c1", "phone-dev", 2, doc.HLC{MS: time.Now().UnixMilli()}, "item.exec", map[string]any{
+		"item_id": "rem1", "state": "queued",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SyncApply("chat-c1", []doc.Op{op, execOp}); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.Flush(context.Background()); err != nil {

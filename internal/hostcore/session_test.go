@@ -760,7 +760,7 @@ func TestChatRuntimeSettlesQueuedDocumentTurn(t *testing.T) {
 	phone := openRuntimeService(t)
 	meta := createRuntimeChat(t, host, "33333333")
 	createRuntimeChat(t, phone, meta.ID)
-	itemID, err := phone.AppendChatItem(meta.ID, core.ChatItem{Kind: core.ChatUser, Text: "from the phone"})
+	itemID, err := phone.AppendChatItem(meta.ID, core.ChatItem{Kind: core.ChatUser, Text: "from the phone", ExecState: "queued"})
 	if err != nil {
 		t.Fatalf("phone AppendChatItem: %v", err)
 	}
@@ -802,7 +802,7 @@ func TestChatRuntimeWaitsForMissingBlobThenRuns(t *testing.T) {
 	createRuntimeChat(t, phone, meta.ID)
 	image := []byte("\x89PNG\r\n\x1a\nruntime blob")
 	itemID, err := phone.AppendChatItem(meta.ID, core.ChatItem{
-		Kind: core.ChatUser, Text: "with a picture",
+		Kind: core.ChatUser, Text: "with a picture", ExecState: "queued",
 		Images: []core.ChatImage{{Name: "a.png", MediaType: "image/png", Data: image}},
 	})
 	if err != nil {

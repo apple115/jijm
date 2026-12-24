@@ -1476,6 +1476,11 @@ func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, at
 		Text:        text,
 		Images:      images,
 		Attachments: attachments,
+		// A send is a deposit for the bound host's executor: stamp it
+		// queued at the source (the one sending semantics — the store
+		// writes it into the append batch, the bound host claims it
+		// after sync). History/replay rows never come through here.
+		ExecState: "queued",
 	}
 	if itemID != "" {
 		item.DocID = itemID
