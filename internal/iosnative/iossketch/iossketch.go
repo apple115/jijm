@@ -11,6 +11,7 @@ type UndoState struct {
 	CanRedo bool
 }
 
+//mygo:native
 type SketchCanvas interface {
 	native.View
 	io.Closer

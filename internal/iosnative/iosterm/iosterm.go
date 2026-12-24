@@ -11,6 +11,7 @@ type TermSize struct {
 	Rows int
 }
 
+//mygo:native
 type TermView interface {
 	native.View
 	io.Closer

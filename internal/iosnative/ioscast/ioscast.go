@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/native"
 )
 
+//mygo:native
 type CastView interface {
 	native.View
 	io.Closer
