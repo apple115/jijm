@@ -225,6 +225,8 @@ type ChatReadBackend = core.ChatReadBackend
 
 type ChatPresentationBackend = core.ChatPresentationBackend
 
+type ChatDocDeleteBackend = core.ChatDocDeleteBackend
+
 type ChatMirrorBackend = core.ChatMirrorBackend
 
 func captureChat(backend PublishSource, chatID string) (ChatSnapshot, func([]ChatItem), error) {
@@ -3764,6 +3766,30 @@ func (c *conn) handleRequest(req request) {
 		want := ChatPresentation{Title: params.Title, Archived: params.Archived}
 		var callErr error
 		if !s.callUI(func() { callErr = writer.UpdateChatPresentation(params.ChatID, want) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.doc_delete":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		deleter, ok := s.backend.(ChatDocDeleteBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat doc delete is not supported")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = deleter.DeleteChatDoc(params.ChatID) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}

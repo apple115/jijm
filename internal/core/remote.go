@@ -161,6 +161,16 @@ type ChatPresentationBackend interface {
 	UpdateChatPresentation(chatID string, want model.ChatPresentation) error
 }
 
+// ChatDocDeleteBackend is optionally implemented by a Backend that owns the
+// document store. chat.doc_delete carries any client's request to delete a
+// chat: DeleteChatDoc writes the chat.delete tombstone operation into the
+// workspace document and it enters the sync log, which is the source of
+// deletion propagation to every other device. It is idempotent: an unknown
+// or already-deleted chat is a successful no-op.
+type ChatDocDeleteBackend interface {
+	DeleteChatDoc(chatID string) error
+}
+
 // ChatMirrorBackend is optionally implemented by a Backend that can serve a
 // read-only full-history mirror of one chat (chat.mirror) to a client that
 // is away from the live projection: the document store still holds every
