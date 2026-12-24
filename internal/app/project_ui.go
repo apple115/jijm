@@ -181,7 +181,7 @@ func (a *App) projectList() {
 		for i, p := range projects {
 			keys[i] = "settings-project:" + p.ID
 		}
-		tr := a.listExitTransition("settings-projects:"+cleanName(a.sidebarFilter), keys, jui.ListRowExitTransition)
+		tr := a.listExitTransition("settings-projects:"+cleanName(a.sidebarFilter), keys, jui.ListRowExitMotion())
 		for _, p := range projects {
 			a.projectSettingsRow(p, tr)
 		}
@@ -378,7 +378,7 @@ func (a *App) projectTargetChooser() {
 		a.publishUI()
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.Style(jui.PopoverIn, s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		panel.Style(jui.PopoverMotion(), s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 		row := 0
 		ui.For(a.projectTargetOptions(), func(opt projectTargetOption) string { return opt.key }, func(opt projectTargetOption) {
 			i := row

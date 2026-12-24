@@ -28,7 +28,7 @@ func (a *App) mobilePhoneView() {
 	ui.Box().Label("phone shell").Style(
 		s.Position(s.Relative), s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip),
 	).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip), jui.RecedeMotion(a.overlayRecede)).Children(func() {
 			r.View(func(rt *ui.Route) {
 				rt.Page().Style(s.Background(s.Palette.Background), s.Overflow(s.Clip))
 				switch {
@@ -196,20 +196,22 @@ func (a *App) mobilePhoneListView() {
 		// Body by bottom tab.
 		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			ui.DynamicOn(tab.Get, func(cur phoneTab) {
-				switch cur {
-				case phoneTabActivity:
-					a.mobilePhoneActivityList()
-				case phoneTabBot:
-					a.mobilePhoneBotList()
-				default:
-					a.mobilePhoneChatList()
-				}
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip), jui.PageInMotion()).Children(func() {
+					switch cur {
+					case phoneTabActivity:
+						a.mobilePhoneActivityList()
+					case phoneTabBot:
+						a.mobilePhoneBotList()
+					default:
+						a.mobilePhoneChatList()
+					}
+				})
 			})
 		})
 
 		// Thumb-reachable search bar directly above bottom dock.
 		ui.Show(searchOn, func() {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space12, jui.SpaceTight, jui.Space12)).Children(func() {
+			ui.Row().Style(jui.BannerMotion(), s.Width(s.Fill), s.Padding(jui.Space4, jui.Space12, jui.SpaceTight, jui.Space12)).Children(func() {
 				ui.Row().Style(
 					s.Width(s.Fill), s.Height(38), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Radius(20),
 					s.Align(s.Center), s.Background(s.Palette.Surface),
@@ -247,7 +249,7 @@ func (a *App) mobilePhoneListView() {
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 			).PopoverMenuButton(func(m *ui.Menu) {
-				m.Style(jui.MenuStyle())
+				m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideTop, Align: s.Start}))
 				archiveLabel := i18n.T("Show archived chats", "查看归档对话")
 				if a.mobileUI.phoneArchive {
 					archiveLabel = i18n.T("Show active chats", "查看活跃对话")
@@ -516,7 +518,14 @@ func (a *App) mobilePhoneChatList() {
 					a.mobilePhoneProjectHeader(e.projID)
 					return
 				}
-				a.mobilePhoneChatRow(e.chatID)
+				idx := 0
+				for i, other := range entries.Peek() {
+					if other.key == e.key {
+						idx = i
+						break
+					}
+				}
+				a.mobilePhoneChatRow(e.chatID, idx)
 			})
 		})
 	})
@@ -635,7 +644,7 @@ type mobileChatDot struct {
 	color s.Color
 }
 
-func (a *App) mobilePhoneChatRow(chatID string) {
+func (a *App) mobilePhoneChatRow(chatID string, index int) {
 	title := sel(a, func() string {
 		if chat := a.chatByID(chatID); chat != nil {
 			return mobileChatTitle(chat)
@@ -675,7 +684,11 @@ func (a *App) mobilePhoneChatRow(chatID string) {
 		return mobileChatDot{}
 	}, func(x, y mobileChatDot) bool { return x == y })
 	menuOpen := sel(a, func() bool { return a.phoneChatMenuOpenSig(chatID).Get() })
+	// MenuItemMotion, not ListItemMotion: its FLIP Position transition makes
+	// Bounds() a moving target while rows enter, and the long-press row menu
+	// anchors to the pressed row's Bounds(). Pose-only here is safe.
 	row := ui.ButtonBase().Label("phone.chat."+chatID).Style(
+		jui.MenuItemMotion(index),
 		s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16),
 		s.Background(func() s.Color {
 			if menuOpen.Get() {
@@ -727,7 +740,7 @@ func (a *App) mobilePhoneChatRow(chatID string) {
 		}
 	})
 	row.PopoverMenuButton(func(m *ui.Menu) {
-		m.Style(jui.MenuStyle())
+		m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideBottom, Align: s.End}))
 		chat := a.chatByID(chatID)
 		if chat == nil {
 			return
@@ -815,6 +828,7 @@ func (a *App) mobilePhoneActivityList() {
 				preview := sel(a, func() string { return rowOf(chatID).preview })
 				dot := selFunc(a, func() workbenchActivityRow { return rowOf(chatID) }, func(x, y workbenchActivityRow) bool { return x == y })
 				card := ui.ButtonBase().Label("phone.activity."+chatID).Style(
+					jui.ListItemMotion(slices.Index(ids.Peek(), chatID)),
 					s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center),
 					s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 				)
@@ -880,6 +894,7 @@ func (a *App) mobilePhoneBotList() {
 				name := sel(a, func() string { return entryOf(key).name })
 				projName := sel(a, func() string { return entryOf(key).project.Name })
 				row := ui.ButtonBase().Label("phone.bot."+labelName).Style(
+					jui.ListItemMotion(slices.Index(keys.Peek(), key)),
 					s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center),
 					s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 				)
@@ -945,6 +960,7 @@ func (a *App) mobilePhoneChatView() {
 			more := ui.ButtonBase().Label("chat.more").Style(
 				s.Width(34), s.Height(34), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
 			).Menu(func(m *ui.Menu) {
+				m.Style(jui.MenuStyleAt(1, 0))
 				m.Item(i18n.T("Workbench (Changes / Files)", "工作区（变更 / 文件）")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() {
 					a.mobileUI.phoneWBTab = wbTabGit
 					a.inspector.tab = inspectorGit
@@ -1007,12 +1023,14 @@ func (a *App) mobilePhoneProjectSheet() {
 		).Children(func() {
 			ui.Box().Style(
 				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+				jui.ScrimMotion(),
 				s.Background(s.Palette.Text), s.Opacity(0.28),
 			).OnClick(func() {
 				a.mobileUI.phoneProjectSheet = false
 				a.publishUI()
 			})
 			ui.Column().Style(
+				jui.DrawerMotion(),
 				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
 				s.MaxHeight(460), s.Padding(jui.Space12, jui.Space16, jui.Space20, jui.Space16), s.Gap(jui.Space8),
 				s.Radius(20, 20, 0, 0), s.Background(s.Palette.Surface),
@@ -1186,15 +1204,17 @@ func (a *App) mobilePhoneWorkbenchView() {
 		mobileHairline(0)
 		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			ui.DynamicOn(tab.Get, func(cur workbenchTab) {
-				switch cur {
-				case wbTabFiles:
-					a.inspector.tab = inspectorFiles
-					a.chatTools()
-				case wbTabCron:
-					a.workbenchSchedulesPage()
-				default:
-					a.chatGitPanel()
-				}
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip), jui.PageInMotion()).Children(func() {
+					switch cur {
+					case wbTabFiles:
+						a.inspector.tab = inspectorFiles
+						a.chatTools()
+					case wbTabCron:
+						a.workbenchSchedulesPage()
+					default:
+						a.chatGitPanel()
+					}
+				})
 			})
 		})
 		mobileHairline(0)

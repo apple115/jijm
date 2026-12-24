@@ -12,6 +12,7 @@ func (a *App) mobileSketchView() {
 	open := sel(a, func() bool { return a.mobileUI.sketchOpen })
 	ui.Show(open, func() {
 		ui.Box().Label("mobile.sketch.cover").Style(
+			jui.PageInMotion(),
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 			s.Background(s.Palette.Background),
 		).Children(a.mobileSketchBody)
@@ -73,7 +74,7 @@ func (a *App) mobileSketchBody() {
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 			).PopoverMenuButton(func(m *ui.Menu) {
-				m.Style(jui.MenuStyle())
+				m.Style(jui.MenuStyleForPlacement(ui.Placement{Align: s.End}))
 				m.Item(i18n.T("Clear canvas", "清空画板")).Icon(jui.MenuIcon(jui.IconTrash)).Danger().OnClick(func() {
 					st.confirmClear = true
 					a.publishUI()
@@ -92,6 +93,15 @@ func (a *App) mobileSketchBody() {
 
 		ui.Show(confirmClear, func() {
 			ui.Row().Style(
+				s.Enter(s.Opacity(0), s.Y(-6)),
+				s.Exit(s.Opacity(0), s.Y(-4)),
+				ui.Animate(&ui.Transition{
+					Animation:    ui.Animation{Duration: jui.ScaledMs(180), Ease: jui.FastOut()},
+					ExitDuration: jui.ScaledMs(120),
+					ExitEase:     jui.EaseInLeave(),
+					Opacity:      true,
+					Pose:         true,
+				}),
 				s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 			).Children(func() {

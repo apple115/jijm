@@ -252,9 +252,9 @@ func (a *App) archiveGroupSection(key string) {
 	chats := selFunc(a, func() []*chatState { return a.archiveGroupChats(key) }, slices.Equal)
 	name := sel(a, func() string { return a.archiveGroupName(key) })
 	count := sel(a, func() int { return len(a.archiveGroupChats(key)) })
-	archiveGroupHeader(key, name, count, jui.ListRowExitTransition)
+	archiveGroupHeader(key, name, count, jui.ListRowExitMotion())
 	ui.For(chats, func(chat *chatState) string { return chat.meta.ID }, func(chat *chatState) {
-		a.archiveChatRow(chat, jui.ListRowExitTransition)
+		a.archiveChatRow(chat, jui.ListRowExitMotion())
 	})
 }
 

@@ -1349,6 +1349,6 @@ func (a *App) workbenchGitHeader() {
 				a.git.moreOpen = !a.git.moreOpen
 				a.publishUI()
 			})
-			ui.Popover(more, a.bindBool(&a.git.moreOpen), func(panel ui.Element) { panel.Style(jui.PopoverIn); a.gitMorePanel() })
+			ui.Popover(more, a.bindBool(&a.git.moreOpen), func(panel ui.Element) { panel.Style(jui.PopoverMotion()); a.gitMorePanel() })
 		})
 }

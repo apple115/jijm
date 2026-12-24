@@ -21,7 +21,7 @@ func (a *App) mobileIPadView() {
 		return a.mobileUI.ipadShowTools && a.mobileUI.activeMod == mobileModChat && c.Size().Get().Width >= 1000
 	})
 
-	ui.Row().Label("ipad shell").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+	ui.Row().Label("ipad shell").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip), jui.RecedeMotion(a.overlayRecede)).Children(func() {
 		ui.Show(sidebarOpen, func() {
 			a.mobileIPadSidebar()
 		})
@@ -34,6 +34,7 @@ func (a *App) mobileIPadView() {
 				})
 				ui.Show(showTools, func() {
 					ui.Box().Style(
+						jui.DrawerMotion(),
 						s.Width(340), s.NoShrink(true), s.Height(s.Fill),
 						s.BorderWidth(0, 0, 0, 0.5), s.BorderColor(s.Palette.Border),
 						s.Background(s.Palette.Background),
@@ -126,6 +127,7 @@ func (a *App) mobileIPadSidebar() {
 	filterSig := a.bindString(&a.mobileUI.ipadFilter)
 
 	ui.Column().Label("ipad sidebar").Style(
+		jui.DrawerMotion(),
 		s.Width(mobileIPadSidebarWidth), s.NoShrink(true), s.Height(s.Fill),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 0.5, 0, 0), s.BorderColor(s.Palette.Border),
@@ -225,7 +227,7 @@ func (a *App) mobileIPadSidebar() {
 					return jui.ControlSurface(ui.Current().Theme())
 				}),
 			).PopoverMenuButton(func(m *ui.Menu) {
-				m.Style(jui.MenuStyle())
+				m.Style(jui.MenuStyleForPlacement(ui.Placement{Align: s.End}))
 				m.Item(i18n.T("Files", "文件")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() { a.mobileOpenModule(mobileModFiles) })
 				m.Item(i18n.T("Schedules", "定时任务")).Icon(jui.MenuIcon(jui.IconClock)).OnClick(func() { a.mobileOpenModule(mobileModCron) })
 				m.Item(i18n.T("Screen Cast", "投屏")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() { a.mobileOpenModule(mobileModScreenCast) })
@@ -355,6 +357,7 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 		}),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Menu(func(m *ui.Menu) {
+		m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideRight, Align: s.Center}))
 		m.Item(i18n.T("Rename", "重命名")).OnClick(func() {
 			a.openRename("chat", id, chat.meta.Title)
 		})
@@ -384,34 +387,36 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 func (a *App) mobileIPadStageBody() {
 	activeMod := sel(a, func() mobileModule { return a.mobileUI.activeMod })
 	ui.DynamicOn(activeMod.Get, func(mod mobileModule) {
-		switch mod {
-		case mobileModBot:
-			a.mobileBotBody(&a.mobileUI.ipadBotTab)
-		case mobileModGit:
-			a.workbenchGitPage()
-		case mobileModFiles:
-			a.inspector.tab = inspectorFiles
-			a.chatTools()
-		case mobileModTerminal:
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-				a.mobileTerminalTabBar(false)
-				ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(a.chatTerminalDockBody)
-				a.mobileTerminalAccessoryBar()
-			})
-		case mobileModCron:
-			a.workbenchSchedulesPage()
-		case mobileModScreenCast:
-			a.mobileScreenCastBody()
-		case mobileModSketch:
-			a.mobileSketchBody()
-		case mobileModSettings:
-			a.mobileSettingsBody()
-		default:
-			showOnboarding := sel(a, func() bool {
-				return !a.mobileHasPairedHosts() && len(a.chats) <= 1
-			})
-			ui.Show(showOnboarding, a.mobileOnboardingView, a.chatColumnContent)
-		}
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip), jui.PageInMotion()).Children(func() {
+			switch mod {
+			case mobileModBot:
+				a.mobileBotBody(&a.mobileUI.ipadBotTab)
+			case mobileModGit:
+				a.workbenchGitPage()
+			case mobileModFiles:
+				a.inspector.tab = inspectorFiles
+				a.chatTools()
+			case mobileModTerminal:
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+					a.mobileTerminalTabBar(false)
+					ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(a.chatTerminalDockBody)
+					a.mobileTerminalAccessoryBar()
+				})
+			case mobileModCron:
+				a.workbenchSchedulesPage()
+			case mobileModScreenCast:
+				a.mobileScreenCastBody()
+			case mobileModSketch:
+				a.mobileSketchBody()
+			case mobileModSettings:
+				a.mobileSettingsBody()
+			default:
+				showOnboarding := sel(a, func() bool {
+					return !a.mobileHasPairedHosts() && len(a.chats) <= 1
+				})
+				ui.Show(showOnboarding, a.mobileOnboardingView, a.chatColumnContent)
+			}
+		})
 	})
 }
 

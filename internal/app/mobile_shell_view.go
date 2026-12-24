@@ -50,6 +50,10 @@ func (a *App) MobileView() {
 		a.botGoalsView()
 		a.newBotDialogView()
 		a.botProjectsDialogView()
+		// The motion tuning panel, on the same terms as desktop: it shows
+		// only while Developer mode is on (see settingsDeveloper/mobile
+		// settings), and writes the same tokens every helper here reads.
+		a.motionTunerView()
 	})
 }
 
@@ -68,6 +72,7 @@ func (a *App) mobileNoticeBanner() {
 	})
 	ui.Show(sel(a, func() bool { return top.Get() != "" }), func() {
 		ui.Row().Label("mobile notice banner").Style(
+			jui.BannerMotion(),
 			s.Position(s.Absolute), s.Top(8), s.Left(12), s.Right(12),
 			s.Padding(jui.Space12, jui.Space16), s.Radius(jui.RadiusMD), s.Gap(jui.Space8), s.Align(s.Center),
 			s.Background(func() s.Color {
@@ -97,6 +102,7 @@ func (a *App) mobileOfflineBanner() {
 	})
 	ui.Show(offline, func() {
 		ui.Row().Label("mobile offline banner").Style(
+			jui.BannerMotion(),
 			s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 			s.Background(s.Palette.SurfaceHover),
 			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
@@ -452,7 +458,7 @@ func (a *App) mobileNewChatButtonWith(label string, size, radius float32, primar
 		ui.Icon(jui.IconPlus).Style(s.FontSize(17), s.TextColor(fg))
 	})
 	b.PopoverMenuButton(func(m *ui.Menu) {
-		m.Style(jui.MenuStyle())
+		m.Style(jui.MenuStyleForPlacement(placement))
 		if opts := a.newChatHostOptions(); len(opts) > 1 {
 			for _, opt := range opts {
 				hostID := opt.HostID

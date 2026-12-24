@@ -498,6 +498,7 @@ func (a *App) renameView() {
 	errText := sel(a, func() string { return a.renameDialog.err })
 	hasErr := sel(a, func() bool { return a.renameDialog.err != "" })
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
+		panel.Style(jui.DialogMotion())
 		dialogBody(dialogWidthForm, func() {
 			limit := a.renameLimit()
 			dialogHeader(jui.IconPencil, "重命名", "", "cancel rename", a.cancelRename)
@@ -763,7 +764,7 @@ func (a *App) confirmDeleteView() {
 		return no
 	})
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
-		panel.Style(s.BorderWidth(0), s.Padding(jui.Space16, jui.Space20), s.Radius(jui.RadiusMD), s.Background(s.Palette.Background))
+		panel.Style(jui.DialogMotion(), s.BorderWidth(0), s.Padding(jui.Space16, jui.Space20), s.Radius(jui.RadiusMD), s.Background(s.Palette.Background))
 		dialogBody(dialogWidthConfirm, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {

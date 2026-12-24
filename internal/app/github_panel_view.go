@@ -101,7 +101,7 @@ func (a *App) githubMoreButton() {
 		a.publishUI()
 	})
 	ui.PopoverBase(b, a.bindBool(&a.github.moreOpen), func(panel ui.Element) {
-		panel.Style(jui.PopoverIn, s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Width(210)).
+		panel.Style(jui.PopoverMotion(), s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Width(210)).
 			Label("github more menu")
 		panel.Children(func() {
 			if login := a.github.data.login; login != "" {
@@ -160,7 +160,7 @@ func (a *App) githubRepoPopover(panel ui.Element) {
 	query := a.bindString(&a.github.repoQuery)
 	recent := selFunc(a, func() []model.Repo { return a.filteredGitHubRepos(a.githubRecentRepos()) }, slices.Equal)
 	other := selFunc(a, func() []model.Repo { return a.filteredGitHubRepos(a.githubOtherRepos()) }, slices.Equal)
-	panel.Style(jui.PopoverIn, s.Width(width), s.MaxHeight(430), s.Padding(jui.Space8), s.Radius(jui.RadiusMD),
+	panel.Style(jui.PopoverMotion(), s.Width(width), s.MaxHeight(430), s.Padding(jui.Space8), s.Radius(jui.RadiusMD),
 		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
 		Label("github repo picker").Children(func() {
 		ui.Row().Style(s.Height(28), s.Margin(2, 2, 6, 2), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusSM), s.BorderWidth(0.5), s.BorderColor(s.Palette.

@@ -129,7 +129,7 @@ func ManagementDialog(open *ui.Signal[bool], label string, body func(width, heig
 			sz := size.Get()
 			width, height := min(float32(560), sz.Width-32), sz.Height-32
 			panel.Style(
-				DialogPanelIn,
+				DialogMotion(),
 				s.Width(width),
 				s.MaxHeight(height),
 				s.Padding(Space20),
@@ -143,8 +143,6 @@ func ManagementDialog(open *ui.Signal[bool], label string, body func(width, heig
 		})
 	})
 }
-
-var DialogPanelIn = DialogMotion()
 
 // ButtonKind is the shared button vocabulary (shadcn-style variants on
 // the mygo base). Secondary is the form's resting face, Primary the one

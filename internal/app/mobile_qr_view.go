@@ -41,6 +41,7 @@ func (a *App) mobileQRScannerView() {
 
 		pairSig := a.bindString(&a.mobileUI.pairInput)
 		ui.Column().Label("mobile.qr.cover").Style(
+			jui.PageInMotion(),
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 			s.Background(s.Palette.Background),
 		).Children(func() {

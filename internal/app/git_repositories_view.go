@@ -42,7 +42,7 @@ func (a *App) gitRepositorySelector() {
 			ui.Text(label).Style(s.SingleLine(true), s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.Grow(1))
 		})
 		pick.Popup(func(panel ui.Element) {
-			panel.Style(jui.PopoverIn, s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+			panel.Style(jui.PopoverMotion(), s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 			row := 0
 			ui.For(r.paths, func(path string) string { return path }, func(path string) {
 				i := row

@@ -211,7 +211,7 @@ func (a *App) settingsRemoteHosts() {
 			for i, state := range states {
 				keys[i] = "remote host " + state.HostID
 			}
-			tr := a.listExitTransition("settings-remote-hosts", keys, jui.ListRowExitTransition)
+			tr := a.listExitTransition("settings-remote-hosts", keys, jui.ListRowExitMotion())
 			for _, state := range states {
 				a.settingsRemoteHostRow(state, now, tr)
 			}

@@ -535,7 +535,7 @@ func (a *App) chatHistory() {
 	ui.Show(activityOpen, func() { a.workbenchActivityView() })
 	ui.Show(chatsView, func() { a.sidebarBotsTray(standalone) })
 	ui.Show(chatsView, func() {
-		tr := a.listExitTransition("history", nil, jui.ListRowExitTransition)
+		tr := a.listExitTransition("history", nil, jui.ListRowExitMotion())
 		ui.ScrollView().Label("workbench chat list scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(jui.SpaceTight, historyScrollGutter, 0, 0)).Children(func() {
 			list := ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight))
 			historyHighlight.setContainer(list)

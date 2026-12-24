@@ -69,7 +69,7 @@ func (a *App) mobileSettingsBody() {
 									s.Align(s.Center), s.Justify(s.Center),
 									s.Hover(s.Background(s.Palette.SurfacePressed)),
 								).PopoverMenuButton(func(m *ui.Menu) {
-									m.Style(jui.MenuStyle())
+									m.Style(jui.MenuStyleForPlacement(ui.Placement{Align: s.End}))
 									m.Item(i18n.T("Reconnect", "重连")).Icon(jui.MenuIcon(jui.IconRefresh)).OnClick(a.mobileReconnectAll)
 									m.Separator()
 									m.Item(i18n.T("Remove", "移除")).Icon(jui.MenuIcon(jui.IconTrash)).Danger().OnClick(func() {
@@ -161,6 +161,26 @@ func (a *App) mobileSettingsBody() {
 					})
 					ui.Switch(notifSig, "").Label("settings.notifications").OnChange(func() {
 						a.mobileSetNotifications(notifSig.Peek())
+					})
+				})
+			})
+
+			// Developer: the same switch as the desktop settings page. It
+			// reveals the floating motion tuning panel (MobileView mounts it),
+			// which writes the live motion tokens the helpers read.
+			mobileSectionGroup(i18n.T("Developer", "开发者"), func() {
+				dev := ui.NewSignal(a.cfg.DeveloperMode)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
+						ui.Text(i18n.T("Motion tuning panel", "动效调参面板")).Style(mobileFontSize(14), s.TextColor(s.Palette.Text))
+						ui.Text(i18n.T("Tune entrances live, replay the current element, and copy the motion tokens back into code.", "实时调整入场动效、重播当前元素，并把令牌复制回代码。")).Style(mobileFontSize(12), s.TextColor(s.Palette.TextMuted))
+					})
+					ui.Switch(dev, "").Label("settings.developerMode").OnChange(func() {
+						on := dev.Peek()
+						a.cfg.DeveloperMode = on
+						a.motionTuner.open = on
+						queueSettings(func(st *settingsState) { st.DeveloperMode = on })
+						a.publishUI()
 					})
 				})
 			})

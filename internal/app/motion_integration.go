@@ -248,6 +248,10 @@ func (a *App) motionTunerView() {
 		return
 	}
 	c := ui.Current()
+	panelW := float32(470)
+	if w := c.Size().Get().Width - 32; w < panelW {
+		panelW = max(w, 240)
+	}
 	t := &a.motionTuner
 	t.ensure(c)
 	if !t.open {
@@ -256,7 +260,7 @@ func (a *App) motionTunerView() {
 	th := c.Theme()
 	ui.Overlay(func() {
 		ui.Column().Key("motion-tuner").Style(
-			s.Position(s.Absolute), s.Right(16), s.Bottom(16), s.Width(470), s.MaxHeight(680),
+			s.Position(s.Absolute), s.Right(16), s.Bottom(16), s.Width(panelW), s.MaxHeight(680),
 			s.Padding(jui.Space16), s.Gap(jui.Space8), s.Radius(jui.RadiusLG),
 			s.Background(jui.RaisedSurface(th)), s.BorderWidth(0.5), s.BorderColor(th.Border),
 			s.Shadow(s.BoxShadow{Y: 14, Blur: 38, Spread: -8, Color: s.RGBA(0, 0, 0, 0.35)}),

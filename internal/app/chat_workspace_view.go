@@ -247,7 +247,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 	errText := sel(a, func() string { return a.workspace.err })
 	loading := sel(a, func() bool { return a.git.loading || a.git.repositories.loading })
 
-	panel.Style(jui.PopoverIn, s.Width(300), s.MaxWidth(300), s.Padding(jui.Space8), s.Radius(jui.RadiusMD),
+	panel.Style(jui.PopoverMotion(), s.Width(300), s.MaxWidth(300), s.Padding(jui.Space8), s.Radius(jui.RadiusMD),
 		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 24, Spread: 0, Color: s.RGBA(27, 27, 24, 0.12)})).
 		Label("chat workspace picker").Children(func() {
 		ui.Dynamic(func() {

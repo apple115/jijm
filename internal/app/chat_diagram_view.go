@@ -105,7 +105,7 @@ func (a *App) diagramView() {
 			if v.ready && v.height > 0 {
 				panelH = min(maxH, v.height+header+pad*2+8)
 			}
-			panel.Style(jui.DialogPanelIn, s.Width(panelW), s.Height(panelH), s.Padding(pad), s.Gap(jui.Space8), s.Radius(jui.RadiusMD),
+			panel.Style(jui.DialogMotion(), s.Width(panelW), s.Height(panelH), s.Padding(pad), s.Gap(jui.Space8), s.Radius(jui.RadiusMD),
 				s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).
 				Label("Mermaid diagram")
 			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {

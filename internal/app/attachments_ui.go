@@ -25,7 +25,7 @@ func (a *App) draftAttachmentView() {
 		return append([]uint64(nil), a.draftAttachmentKeys...)
 	}, slices.Equal)
 	ui.Show(sel(a, func() bool { return len(a.draftAttachmentKeys) > 0 }), func() {
-		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Padding(0, jui.Space4, jui.Space8, jui.Space4), s.Gap(jui.Space8)).Key("draft-attachments:" + a.activeChatID).
+		ui.ScrollView().Style(jui.BannerMotion(), s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Padding(0, jui.Space4, jui.Space8, jui.Space4), s.Gap(jui.Space8)).Key("draft-attachments:" + a.activeChatID).
 			Children(func() {
 				ui.For(keys, func(k uint64) uint64 { return k }, func(k uint64) {
 					a.draftAttachmentChip(k)
@@ -41,7 +41,7 @@ func (a *App) draftAttachmentChip(key uint64) {
 	}
 	att := a.draftAttachments[idx]
 	label := fmt.Sprintf("file attachment %d %s", idx+1, att.Name)
-	ui.Row().Key(fmt.Sprintf("draft-file:%d", key)).Style(jui.ChipExitTransition).
+	ui.Row().Key(fmt.Sprintf("draft-file:%d", key)).Style(jui.ChipMotion()).
 		Style(s.Gap(jui.Space8), s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusSM), s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Align(s.Center)).Children(func() {
 		ui.Icon(attachmentIcon(att.MediaType)).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		ui.Column().Style(s.Gap(0), s.MinWidth(0)).Children(func() {

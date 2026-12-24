@@ -371,7 +371,7 @@ func (a *App) hostRebindPopover(anchor ui.Element, kind, id string) {
 			heading = "更换项目 host"
 		}
 		ui.Popover(anchor, a.bindBool(&target.open), func(panel ui.Element) {
-			panel.Style(jui.PopoverIn)
+			panel.Style(jui.PopoverMotion())
 			a.hostPickerPanel(hostPickerConfig{
 				key:       "rebind " + kind + " host",
 				panel:     "host rebind picker",

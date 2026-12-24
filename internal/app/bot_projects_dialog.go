@@ -125,6 +125,7 @@ func (a *App) botProjectsDialogView() {
 	d := &a.botProjectsDialog
 	snapshot := sel(a, func() botProjectsDialogKey { return a.botProjectsDialogSnapshot(d) })
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
+		panel.Style(jui.DialogMotion())
 		ui.DynamicOn(snapshot.Get, func(botProjectsDialogKey) {
 			dialogBody(dialogWidthForm, func() {
 				if d.confirm != nil {

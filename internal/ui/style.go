@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"time"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -47,34 +45,6 @@ const (
 	// RowHeightDense is the same row in a picker read as a table — a file
 	// tree, a command catalogue — where more lines matter more than air.
 	RowHeightDense float32 = 28
-)
-
-// ListRowExitTransition collapses and fades removed list rows while keeping
-// remaining siblings sliding smoothly in step with the collapsing row.
-var ListRowExitTransition = s.Of(
-	s.Exit(s.Opacity(0), s.Height(0)),
-	ui.Animate(&ui.Transition{
-		Animation:    ui.Animation{Duration: scaled(Motion().ListDuration, Motion().Speed), Ease: FastOut()},
-		ExitDuration: scaled(150, Motion().Speed),
-		ExitEase:     FastOut(),
-		Height:       true,
-		Opacity:      true,
-		Position:     true,
-	}),
-)
-
-// ChipExitTransition collapses and fades removed attachment chips smoothly.
-var ChipExitTransition = s.Of(
-	s.Exit(s.Opacity(0), s.Height(0), s.Scale(0.9)),
-	ui.Animate(&ui.Transition{
-		Animation:    ui.Animation{Duration: scaled(160, Motion().Speed), Ease: FastOut()},
-		ExitDuration: scaled(140, Motion().Speed),
-		ExitEase:     FastOut(),
-		Height:       true,
-		Opacity:      true,
-		Pose:         true,
-		Position:     true,
-	}),
 )
 
 var (
@@ -341,15 +311,13 @@ func MarginAttr(vals []float32) s.Attr {
 	return s.Margin(vals[0], vals[1:]...)
 }
 
-var PopoverIn = PopoverMotion()
-
 func ItemStagger(i int) s.Attr {
 	return MenuItemMotion(i)
 }
 
 func ItemColorMotion() s.Attr {
 	return s.Of(ui.Animate(&ui.Transition{
-		Animation: ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.EaseOut},
+		Animation: ui.Animation{Duration: scaled(100, Motion().Speed), Ease: ui.EaseOut},
 		Colors:    true,
 	}))
 }

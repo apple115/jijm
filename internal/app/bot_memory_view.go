@@ -841,7 +841,7 @@ func (a *App) botMemoryPage() {
 											keys = append(keys, "memory-row:"+row.key)
 										}
 									}
-									tr := a.listExitTransition("memory-list:"+filter.Get(), keys, jui.ListRowExitTransition)
+									tr := a.listExitTransition("memory-list:"+filter.Get(), keys, jui.ListRowExitMotion())
 									ui.Column().Key("memory-list:"+filter.Get()).Style(style.Width(style.Fill), style.Padding(jui.Space12, jui.Space8), style.Gap(jui.Space8)).Children(func() {
 										for _, group := range rows {
 											a.botMemoryGroupView(group, tr, selKey)
@@ -1050,7 +1050,7 @@ func (a *App) botMemoryDeleteDialog() {
 		}
 		back.Style(style.Background(jui.DialogScrim(t)))
 		panel.Style(
-			jui.DialogPanelIn,
+			jui.DialogMotion(),
 			style.Width(func() float32 { return min(float32(420), size.Get().Width-32) }),
 			style.MaxHeight(func() float32 { return min(float32(360), size.Get().Height-32) }),
 			style.Padding(jui.Space20), style.Gap(jui.Space12), style.Radius(jui.RadiusMD), style.Background(jui.RaisedSurface(t)),

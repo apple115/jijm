@@ -343,7 +343,7 @@ func (a *App) draftImageView() {
 		return append([]uint64(nil), a.draftImageKeys...)
 	}, slices.Equal)
 	ui.Show(sel(a, func() bool { return len(a.draftImageKeys) > 0 }), func() {
-		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space4), s.Gap(jui.Space8)).Key("draft-images:" + a.activeChatID).
+		ui.ScrollView().Style(jui.BannerMotion(), s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space4), s.Gap(jui.Space8)).Key("draft-images:" + a.activeChatID).
 			Children(func() {
 				ui.For(keys, func(k uint64) uint64 { return k }, func(k uint64) {
 					a.draftImageChip(k)
@@ -366,7 +366,7 @@ func (a *App) draftImageChip(key uint64) {
 		}
 		return fmt.Sprintf("attachment %d %s", i+1, img.Name)
 	}
-	ui.Row().Key(fmt.Sprintf("draft-img:%d", key)).Style(jui.ChipExitTransition).
+	ui.Row().Key(fmt.Sprintf("draft-img:%d", key)).Style(jui.ChipMotion()).
 		Style(s.Gap(jui.SpaceTight), s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.Background), s.Align(s.Center)).Children(func() {
 		a.previewableImage(chatImageSourceOf(&img), "image preview "+img.Name, func() {
 			a.imageThumb(&img, imageChipPixels).Label(label).Tooltip(img.Name)

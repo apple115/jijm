@@ -66,6 +66,7 @@ func (a *App) mobileScreenCastView() {
 	open := sel(a, func() bool { return a.mobileUI.castOpen })
 	ui.Show(open, func() {
 		ui.Box().Label("mobile.screencast.cover").Style(
+			jui.PageInMotion(),
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 			s.Background(s.Palette.Background),
 		).Children(a.mobileScreenCastBody)
@@ -940,6 +941,7 @@ func (a *App) mobileScreenCastBody() {
 	renderAppPicker := func() {
 		ui.Show(appsOpen, func() {
 			ui.Column().Label("cast.appPicker").Style(
+				jui.DialogMotion(), s.Origin(0.5, 0),
 				s.Position(s.Absolute), s.Top(12), s.Left(12), s.Right(12), s.MaxHeight(420),
 				s.Radius(jui.RadiusLG), s.Padding(jui.Space12), s.Gap(jui.Space8),
 				s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),

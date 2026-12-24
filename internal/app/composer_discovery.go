@@ -23,7 +23,7 @@ func styleComposerPalette(panel ui.Element, label string, box ui.Element, maxWid
 	size := ui.Current().Size()
 	boxSize := box.Size()
 	attrs := []style.Attr{
-		jui.PopoverIn,
+		jui.PopoverMotion(),
 		style.Margin(8, 0),
 		style.Width(func() float32 {
 			w := boxSize.Get().Width

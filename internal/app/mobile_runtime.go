@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+	jui "jijm/internal/ui"
 )
 
 type mobileModule int
@@ -496,11 +497,16 @@ func (a *App) mobileOpenModule(mod mobileModule) {
 }
 
 func (a *App) mobilePhoneRouter() *ui.Router {
+	// The framework owns the slide direction (and fades instead under
+	// reduced motion); the tokens own how long it takes and its curve.
+	anim := ui.Animation{Duration: jui.ScaledMs(jui.Motion().TabDuration), Ease: jui.FastOut()}
 	if a.mobileUI.phoneRouter != nil {
+		a.mobileUI.phoneRouter.Animation = &anim
 		return a.mobileUI.phoneRouter
 	}
 	r := ui.NewRouter("/")
 	r.Transition = ui.PageSlide
+	r.Animation = &anim
 	r.SystemStack = false
 	r.BeforeNavigate = func(ev ui.NavigationEvent) bool {
 		if a.mobileUI.castOpen || a.mobileUI.sketchOpen || a.mobileUI.qrOpen {

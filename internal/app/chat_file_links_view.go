@@ -325,7 +325,8 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 	}
 	trigger.Children(func() {
 		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
-			s.Rotate(func() float32 { return chatDisclosureAngle(openSig.Get()) })).Label("chat changes disclosure")
+			s.Rotate(func() float32 { return chatDisclosureAngle(openSig.Get()) }),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: jui.ScaledMs(jui.Motion().AccordionDuration), Ease: jui.FastOut()}, Pose: true})).Label("chat changes disclosure")
 		ui.Textf("改动 %d 个文件", len(refs)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
 			TextMuted), s.SingleLine(true), s.NoShrink(true))
 		ui.Spacer()
@@ -410,6 +411,7 @@ func (a *App) mobileChatChangeRow(itemID string, origin chatFileOrigin, ref chat
 			ui.Icon(jui.IconDown).Style(
 				s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
 				s.Rotate(func() float32 { return chatDisclosureAngle(snap.Get().open) }),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: jui.ScaledMs(jui.Motion().AccordionDuration), Ease: jui.FastOut()}, Pose: true}),
 			)
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 				ui.Text(name).Style(s.Font("monospace"), s.FontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
@@ -440,6 +442,7 @@ func (a *App) mobileChatChangeRow(itemID string, origin chatFileOrigin, ref chat
 				return
 			}
 			ui.Column().Style(
+				jui.AccordionPanelMotion(),
 				s.Width(s.Fill), s.Radius(jui.RadiusSM), s.Background(s.Palette.Background),
 				s.Padding(jui.SpaceTight, 0, jui.Space8, 0), s.Overflow(s.Clip),
 			).Children(func() {

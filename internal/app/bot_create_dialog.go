@@ -67,6 +67,7 @@ func (a *App) newBotDialogView() {
 		width = min(width, sz.Width-32)
 	}
 	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
+		panel.Style(jui.DialogMotion())
 		dialogBody(width, func() {
 			dialogHeader(jui.IconBot, "新建独立 Bot", "不属于任何项目；创建后再把项目交给它负责", "cancel new bot", a.cancelNewBotDialog)
 

@@ -256,7 +256,7 @@ func (a *App) commandPaletteView() {
 			}
 			panelStyle := []s.Attr{}
 			if !a.commandPalette.slowOpen {
-				panelStyle = append(panelStyle, jui.DialogPanelIn)
+				panelStyle = append(panelStyle, jui.DialogMotion())
 			}
 			panelStyle = append(panelStyle,
 				s.Width(width), s.MaxHeight(maxH), s.Padding(jui.Space12), s.Gap(jui.Space8),

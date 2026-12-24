@@ -189,6 +189,10 @@ func (a *App) mobileComposer() {
 		}
 
 		capsule := ui.Row().Label("mobile composer capsule").Style(
+			ui.Animate(&ui.Transition{
+				Animation: ui.Animation{Duration: jui.ScaledMs(jui.Motion().ListDuration), Ease: jui.FastOut()},
+				Pose:      true,
+			}),
 			s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusXL),
 			s.Direction(stackedAxis),
 			s.Align(func() s.Alignment {
@@ -319,7 +323,7 @@ func (a *App) mobileComposer() {
 							ui.Icon(jui.IconPlus).Style(s.FontSize(16), s.TextColor(s.Palette.Text))
 						})
 						addBtn.PopoverMenuButton(func(m *ui.Menu) {
-							m.Style(jui.MenuStyle())
+							m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideTop, Align: s.End}))
 							m.Item(i18n.T("Camera", "拍照")).Icon(jui.MenuIcon(jui.IconEye)).OnClick(a.pickCameraPhoto)
 							m.Item(i18n.T("Photos", "相册图片")).Icon(jui.MenuIcon(jui.IconImage)).OnClick(a.pickImages)
 							m.Item(i18n.T("Files", "添加文件")).Icon(jui.MenuIcon(jui.IconPaperclip)).OnClick(a.pickAttachments)
