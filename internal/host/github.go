@@ -15,7 +15,7 @@ import (
 // one snapshot runs five reads, so its budget is the larger figure.
 const (
 	GitHubCommandTimeout = 15 * time.Second
-	GitHubLoadTimeout    = 90 * time.Second
+	GitHubLoadTimeout    = model.GitHubLoadTimeout
 )
 
 // GitHub is the GitHub domain: one repository's GitHub state as the
@@ -31,157 +31,34 @@ type GitHub interface {
 	PullRequestActivity(ctx context.Context, project ProjectRef, repo string, number int) (GitHubActivity, error)
 }
 
-// PullRequestQuery names one repo-level PR list. Scope is
-// review_requested or authored; State is open (default) or all.
-type PullRequestQuery struct {
-	Scope string `json:"scope,omitempty"`
-	State string `json:"state,omitempty"`
-	Limit int    `json:"limit,omitempty"`
-}
+type PullRequestQuery = model.HostPullRequestQuery
 
-// GitHubReview is one submitted review on a PR. AtMS is Unix milliseconds.
-type GitHubReview struct {
-	Author string `json:"author"`
-	State  string `json:"state"`
-	Body   string `json:"body,omitempty"`
-	AtMS   int64  `json:"at_ms,omitempty"`
-}
+type GitHubReview = model.HostGitHubReview
 
-// GitHubComment is one conversation comment on a PR. AtMS is Unix
-// milliseconds.
-type GitHubComment struct {
-	Author string `json:"author"`
-	Body   string `json:"body"`
-	AtMS   int64  `json:"at_ms,omitempty"`
-}
+type GitHubComment = model.HostGitHubComment
 
-// GitHubActivity is one PR with its checks, reviews and comments.
-type GitHubActivity struct {
-	PR       GitHubPullRequest `json:"pr"`
-	Checks   []GitHubCheck     `json:"checks,omitempty"`
-	Reviews  []GitHubReview    `json:"reviews,omitempty"`
-	Comments []GitHubComment   `json:"comments,omitempty"`
-}
+type GitHubActivity = model.HostGitHubActivity
 
-// GitHubPullRequestsResult is one PR search page.
-type GitHubPullRequestsResult struct {
-	PRs []GitHubPullRequest `json:"prs,omitempty"`
-}
+type GitHubPullRequestsResult = model.GitHubPullRequestsResult
 
-// GitHubChecksResult is one PR's detailed checks.
-type GitHubChecksResult struct {
-	Checks []GitHubCheck `json:"checks,omitempty"`
-}
+type GitHubChecksResult = model.GitHubChecksResult
 
-// GitHubPRCommitResult is the PR one commit belongs to, if any.
-type GitHubPRCommitResult struct {
-	PR *GitHubPullRequest `json:"pr,omitempty"`
-}
+type GitHubPRCommitResult = model.GitHubPRCommitResult
 
-// GitHubError is a fatal GitHub read state with the wire code Snapshot
-// already uses (gh_missing, not_logged_in, no_remote, project_missing,
-// git_missing). Callers read ErrorCode without importing the wire package.
-type GitHubError struct {
-	Code    string
-	Message string
-}
+type GitHubError = model.GitHubError
 
-func (e *GitHubError) Error() string {
-	if e == nil {
-		return "github: error"
-	}
-	if e.Message == "" {
-		return "github: " + e.Code
-	}
-	return e.Message
-}
-
-// ErrorCode names the wire code.
-func (e *GitHubError) ErrorCode() string {
-	if e == nil {
-		return ""
-	}
-	return e.Code
-}
-
-// GitHubRepo is the checkout the host inspected: its name and path on the
-// host, its GitHub remote as owner/name when it has one, and its branch.
-type GitHubRepo struct {
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	Remote    string `json:"remote,omitempty"`
-	HasRemote bool   `json:"has_remote,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-}
+type GitHubRepo = model.GitHubRepo
 
 // GitHubCheck is one CI check or status context.
 type GitHubCheck = model.Check
 
-// GitHubPullRequest is one branch's pull request with the checks rollup gh
-// returned in the same read. UpdatedAtMS is Unix milliseconds.
-type GitHubPullRequest struct {
-	Number          int           `json:"number"`
-	Title           string        `json:"title"`
-	State           string        `json:"state"`
-	IsDraft         bool          `json:"is_draft,omitempty"`
-	Author          string        `json:"author,omitempty"`
-	URL             string        `json:"url,omitempty"`
-	HeadRefName     string        `json:"head_ref_name,omitempty"`
-	BaseRefName     string        `json:"base_ref_name,omitempty"`
-	UpdatedAtMS     int64         `json:"updated_at_ms,omitempty"`
-	ReviewDecision  string        `json:"review_decision,omitempty"`
-	ReviewRequested bool          `json:"review_requested,omitempty"`
-	Checks          []GitHubCheck `json:"checks,omitempty"`
-}
+type GitHubPullRequest = model.GitHubPullRequest
 
-// GitHubRun is one recent Actions run. CreatedAtMS is Unix milliseconds.
-type GitHubRun struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	DisplayTitle string `json:"display_title,omitempty"`
-	Branch       string `json:"branch,omitempty"`
-	Status       string `json:"status,omitempty"`
-	Conclusion   string `json:"conclusion,omitempty"`
-	Event        string `json:"event,omitempty"`
-	CreatedAtMS  int64  `json:"created_at_ms,omitempty"`
-	URL          string `json:"url,omitempty"`
-}
+type GitHubRun = model.GitHubRun
 
-// GitHubIssue is one open issue row. UpdatedAtMS is Unix milliseconds.
-type GitHubIssue struct {
-	Number      int      `json:"number"`
-	Title       string   `json:"title"`
-	URL         string   `json:"url,omitempty"`
-	Labels      []string `json:"labels,omitempty"`
-	Comments    int      `json:"comments"`
-	UpdatedAtMS int64    `json:"updated_at_ms,omitempty"`
-}
+type GitHubIssue = model.GitHubIssue
 
-// GitHubSnapshotResult is one host-side read of a repository's GitHub state.
-// Repo always describes the checkout the host inspected, even when a fatal
-// state stopped the gh reads. ErrCode carries the fatal states a client
-// renders specially ("gh_missing", "not_logged_in", "no_remote", and the
-// project checks "project_missing" and "git_missing"); Error is the
-// host-specific text for them. Section errors stay in their own fields, like
-// github.Snapshot.
-type GitHubSnapshotResult struct {
-	ProjectID    string             `json:"project_id"`
-	Repo         GitHubRepo         `json:"repo"`
-	Login        string             `json:"login,omitempty"`
-	PR           *GitHubPullRequest `json:"pr,omitempty"`
-	Checks       []GitHubCheck      `json:"checks,omitempty"`
-	Runs         []GitHubRun        `json:"runs,omitempty"`
-	Issues       []GitHubIssue      `json:"issues,omitempty"`
-	BranchPushed bool               `json:"branch_pushed,omitempty"`
-	PushChecked  bool               `json:"push_checked,omitempty"`
-	PRErr        string             `json:"pr_error,omitempty"`
-	ChecksErr    string             `json:"checks_error,omitempty"`
-	RunsErr      string             `json:"runs_error,omitempty"`
-	IssuesErr    string             `json:"issues_error,omitempty"`
-	PushErr      string             `json:"push_error,omitempty"`
-	ErrCode      string             `json:"error_code,omitempty"`
-	Error        string             `json:"error,omitempty"`
-}
+type GitHubSnapshotResult = model.GitHubSnapshotResult
 
 // GitHubDeps is the machine the local GitHub read runs on. A nil Runner
 // factory uses the direct-exec runner; FindGH and FindGit default to the

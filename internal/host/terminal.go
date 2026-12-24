@@ -46,12 +46,7 @@ type FrameResizer interface {
 	BindFrameSize(resize func(cols, rows int))
 }
 
-// TerminalAttachResult is one attachment's reply: the size the host's screen
-// is drawn at. A client takes it before it reads the frames.
-type TerminalAttachResult struct {
-	Cols int `json:"cols"`
-	Rows int `json:"rows"`
-}
+type TerminalAttachResult = model.TerminalAttachResult
 
 // TerminalConnector is defined in internal/core; aliased here.
 type TerminalConnector = core.TerminalConnector
@@ -64,7 +59,7 @@ const (
 	MaxTerminalRows = model.MaxTerminalRows
 	// MaxTerminalRawBytes caps one input write. A terminal sends whole key
 	// sequences and bracketed pastes; a larger chunk is split.
-	MaxTerminalRawBytes = 4 << 10
+	MaxTerminalRawBytes = model.MaxTerminalRawBytes
 	// DefaultTerminalCols and DefaultTerminalRows stand in for a view that
 	// has not laid out yet.
 	DefaultTerminalCols = model.DefaultTerminalCols

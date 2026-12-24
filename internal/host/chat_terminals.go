@@ -14,25 +14,9 @@ const (
 	MaxChatTerminals = 8
 )
 
-// ChatTerminalInfo describes one chat-scoped terminal living on a host.
-type ChatTerminalInfo struct {
-	Address   string `json:"address"`
-	ChatID    string `json:"chat_id"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	Cwd       string `json:"cwd,omitempty"`
-	StartedAt int64  `json:"started_at,omitempty"`
-}
+type ChatTerminalInfo = model.ChatTerminalInfo
 
-// CreateChatTerminalReq starts a new chat-scoped login shell terminal.
-// ProjectID is an optional hint for brand-new draft chats not yet persisted on
-// the host; persisted chats always resolve their project from the host's store.
-type CreateChatTerminalReq struct {
-	ProjectID string `json:"project_id,omitempty"`
-	// Cwd names the chat's bound workspace on the host. Empty uses the
-	// project root. The host ignores a path outside the project root.
-	Cwd string `json:"cwd,omitempty"`
-}
+type CreateChatTerminalReq = model.CreateChatTerminalReq
 
 // ChatTerminals is the chat-scoped terminal domain served by a Host.
 type ChatTerminals interface {

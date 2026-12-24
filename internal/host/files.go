@@ -46,7 +46,7 @@ const (
 
 // FilesTimeout is one Files command's budget: a directory listing, a read or
 // the file helper.
-const FilesTimeout = 20 * time.Second
+const FilesTimeout = model.FilesTimeout
 
 // Files is the Files domain. Paths are project-relative and slash-separated,
 // exactly as the wire names them; empty means the project root. Both
@@ -69,66 +69,18 @@ type Files interface {
 	CanWrite() bool
 }
 
-// FilesSaveResult is one save's answer. Revision identifies the bytes now on
-// disk, so the editor can save again without another read.
-type FilesSaveResult struct {
-	Revision string `json:"revision"`
-}
+type FilesSaveResult = model.FilesSaveResult
 
-// FilesListResult is one directory's listing. Path echoes the requested
-// project-relative directory, empty for the project root. Entries is one
-// level, dirs first and then by name on the wire; a panel sorts what it
-// shows.
-type FilesListResult struct {
-	Path    string      `json:"path"`
-	Entries []FileEntry `json:"entries"`
-}
+type FilesListResult = model.FilesListResult
 
 // FileEntry is defined in internal/model; aliased here.
 type FileEntry = model.FileEntry
 
-// DirEntry is one row of a DirList result: a name inside the requested
-// directory, whether it is a directory (a symlink to one counts), and a
-// file's size. The name is a base name; the caller joins it.
-type DirEntry struct {
-	Name string `json:"name"`
-	Dir  bool   `json:"dir"`
-	Size int64  `json:"size,omitempty"`
-}
+type DirEntry = model.DirEntry
 
-// DirListResult is one directory listing of the host's own filesystem. Path
-// echoes the resolved absolute directory: an empty request lists the host
-// user's home and answers with it.
-type DirListResult struct {
-	Path    string     `json:"path"`
-	Entries []DirEntry `json:"entries"`
-}
+type DirListResult = model.DirListResult
 
-// FilesReadResult is one file's content. Size is the file's size on disk.
-// Binary means the sample held a NUL byte or was not valid UTF-8, in which
-// case Text is empty. Truncated says the text was cut at MaxFilesReadBytes.
-//
-// Revision identifies the exact bytes read, so a save can refuse a file that
-// changed underneath the editor. An empty revision means the file is not
-// editable right now (a large, binary, linked or not-owned file).
-//
-// Image says the host read picture bytes; Data holds them. A remote host does
-// not send bytes, so a remote image keeps the binary placeholder. ImageErr
-// explains a picture whose bytes could not be recovered, so the panel can say
-// why the thumbnail is missing.
-type FilesReadResult struct {
-	Path           string `json:"path"`
-	Size           int64  `json:"size"`
-	Binary         bool   `json:"binary"`
-	Truncated      bool   `json:"truncated"`
-	Text           string `json:"text"`
-	Revision       string `json:"revision,omitempty"`
-	ImageMediaType string `json:"image_media_type,omitempty"`
-	ImageData      []byte `json:"image_data,omitempty"`
-	Image          bool   `json:"-"`
-	Data           []byte `json:"-"`
-	ImageErr       string `json:"-"`
-}
+type FilesReadResult = model.FilesReadResult
 
 // FilesCommand is one command's answer from a FilesRunner. Code is nil when a
 // signal ended the process.
@@ -147,14 +99,8 @@ type FilesRunner interface {
 	Exec(ctx context.Context, on, cwd string, argv []string, input []byte, timeout time.Duration) (FilesCommand, error)
 }
 
-// ValidDirListPath reports whether raw is an acceptable DirList argument:
-// empty (the host user's home) or an absolute path with no NUL bytes.
-func ValidDirListPath(raw string) bool {
-	if strings.IndexByte(raw, 0) >= 0 {
-		return false
-	}
-	return raw == "" || filepath.IsAbs(raw)
-}
+// ValidDirListPath is defined in internal/model; aliased here.
+var ValidDirListPath = model.ValidDirListPath
 
 // FilesRelPath validates one project-relative path from the wire or a panel.
 // It refuses absolute paths, NUL bytes and any ".." component. The result is

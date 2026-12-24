@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"fmt"
+	"jijm/internal/model"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,80 +14,37 @@ import (
 // answer the same question, and the server validates paths in one place,
 // exactly as the read methods do.
 
-// Write kind names. Each one uses only the fields its comment lists.
+// Write kinds are defined in internal/model; aliased here.
 const (
-	// WriteStage stages one repository-relative path, deletion included.
-	WriteStage = "stage"
-	// WriteUnstage moves one path's changes back out of the index.
-	WriteUnstage = "unstage"
-	// WriteStageAll stages the whole working tree.
-	WriteStageAll = "stage_all"
-	// WriteUnstageAll unstages every staged path.
-	WriteUnstageAll = "unstage_all"
-	// WriteCommit commits the index with Message.
-	WriteCommit = "commit"
-	// WriteStash pushes the tracked changes into the stash with Message.
-	WriteStash = "stash"
-	// WriteDiscard restores one path from the index.
-	WriteDiscard = "discard"
-	// WriteSwitchBranch switches the worktree to the branch Name.
-	WriteSwitchBranch = "switch_branch"
-	// WriteCreateBranch creates branch Name from HEAD and switches to it.
-	WriteCreateBranch = "create_branch"
-	// WriteDeleteBranch deletes branch Name; Force is git's -D.
-	WriteDeleteBranch = "delete_branch"
-	// WriteAddWorktree adds a worktree at Worktree on Branch, which Create
-	// makes new from HEAD.
-	WriteAddWorktree = "add_worktree"
-	// WriteRemoveWorktree removes the worktree at Worktree; Force discards
-	// its uncommitted changes.
-	WriteRemoveWorktree = "remove_worktree"
-	// WriteFetch updates the remote-tracking refs.
-	WriteFetch = "fetch"
-	// WritePull fast-forwards the current branch from its upstream.
-	WritePull = "pull"
-	// WritePush publishes the current branch to its upstream.
-	WritePush = "push"
-	// WriteStashApply applies one stash entry and keeps it in the list.
-	WriteStashApply = "stash_apply"
-	// WriteStashPop applies one stash entry and drops it.
-	WriteStashPop = "stash_pop"
-	// WriteStashDrop drops one stash entry without touching the worktree.
-	WriteStashDrop = "stash_drop"
-	// WriteCherryPick applies Commit onto the current branch.
-	WriteCherryPick = "cherry_pick"
-	// WriteCherryPickAbort abandons a conflicted cherry-pick.
-	WriteCherryPickAbort = "cherry_pick_abort"
+	WriteStage           = model.WriteStage
+	WriteUnstage         = model.WriteUnstage
+	WriteStageAll        = model.WriteStageAll
+	WriteUnstageAll      = model.WriteUnstageAll
+	WriteCommit          = model.WriteCommit
+	WriteStash           = model.WriteStash
+	WriteDiscard         = model.WriteDiscard
+	WriteSwitchBranch    = model.WriteSwitchBranch
+	WriteCreateBranch    = model.WriteCreateBranch
+	WriteDeleteBranch    = model.WriteDeleteBranch
+	WriteAddWorktree     = model.WriteAddWorktree
+	WriteRemoveWorktree  = model.WriteRemoveWorktree
+	WriteFetch           = model.WriteFetch
+	WritePull            = model.WritePull
+	WritePush            = model.WritePush
+	WriteStashApply      = model.WriteStashApply
+	WriteStashPop        = model.WriteStashPop
+	WriteStashDrop       = model.WriteStashDrop
+	WriteCherryPick      = model.WriteCherryPick
+	WriteCherryPickAbort = model.WriteCherryPickAbort
 )
 
-// WriteOp is one repository mutation. Paths are repository-relative and
-// slash-separated; Worktree is absolute on the host and must stay under the
-// project root, like every other path a host accepts.
-type WriteOp struct {
-	Kind     string `json:"kind"`
-	Path     string `json:"path,omitempty"`
-	Message  string `json:"message,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Worktree string `json:"worktree,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Create   bool   `json:"create,omitempty"`
-	Force    bool   `json:"force,omitempty"`
-	// Ref names a stash entry (stash@{n}); Commit names a commit for
-	// cherry-pick or the base of a new branch.
-	Ref    string `json:"ref,omitempty"`
-	Commit string `json:"commit,omitempty"`
-}
+type WriteOp = model.WriteOp
 
-// WriteResult is one write's answer. Error carries git's own refusal text, as
-// a status read carries a failed command's; an empty result means the command
-// finished.
-type WriteResult struct {
-	Error string `json:"error,omitempty"`
-}
+type WriteResult = model.WriteResult
 
 // validate checks the fields one kind uses before any command runs, so an
 // invalid request cannot reach git and a refused path cannot reach the disk.
-func (op WriteOp) validate() error {
+func validateWriteOp(op WriteOp) error {
 	invalid := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrGitPathInvalid, fmt.Sprintf(format, args...))
 	}
@@ -188,7 +146,7 @@ func validateWorktreePath(root, worktree string) error {
 // The repository is confined to the project exactly as a read is, and a
 // worktree path must stay inside the project as well.
 func (g localGit) Write(ctx context.Context, project ProjectRef, repo string, op WriteOp) (WriteResult, error) {
-	if err := op.validate(); err != nil {
+	if err := validateWriteOp(op); err != nil {
 		return WriteResult{}, err
 	}
 	target, runner, err := g.host.repoCwd(ctx, project, repo)

@@ -12,11 +12,11 @@ import (
 )
 
 const (
-	FilesSearchDefaultLimit = 40
+	FilesSearchDefaultLimit = model.FilesSearchDefaultLimit
 	FilesSearchMaxLimit     = model.FilesSearchMaxLimit
 	FilesSearchScanLimit    = model.FilesSearchScanLimit
 	FilesSearchDeadline     = model.FilesSearchDeadline
-	FilesSearchTimeout      = 5 * time.Second
+	FilesSearchTimeout      = model.FilesSearchTimeout
 )
 
 var filesSearchIgnored = map[string]bool{

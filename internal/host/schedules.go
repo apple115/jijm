@@ -3,20 +3,11 @@ package host
 import (
 	"context"
 	"jijm/internal/model"
-	"time"
 )
 
-type ScheduleRequest struct {
-	ProjectID string     `json:"project_id"`
-	Task      model.Task `json:"task,omitempty"`
-	Text      string     `json:"text,omitempty"`
-}
+type ScheduleRequest = model.ScheduleRequest
 
-type ScheduleResponse struct {
-	Tasks []model.Task `json:"tasks,omitempty"`
-	Draft model.Draft  `json:"draft,omitempty"`
-	Times []time.Time  `json:"times,omitempty"`
-}
+type ScheduleResponse = model.ScheduleResponse
 
 type ScheduleHandler func(context.Context, string, ScheduleRequest) (ScheduleResponse, error)
 

@@ -24,7 +24,7 @@ func TestWriteOpExtrasValidation(t *testing.T) {
 		{"branch at bad", WriteOp{Kind: WriteCreateBranch, Name: "feat", Commit: "main"}, true},
 	}
 	for _, tc := range cases {
-		if err := tc.op.validate(); (err != nil) != tc.bad {
+		if err := validateWriteOp(tc.op); (err != nil) != tc.bad {
 			t.Errorf("%s: validate = %v, want bad=%v", tc.name, err, tc.bad)
 		}
 	}
