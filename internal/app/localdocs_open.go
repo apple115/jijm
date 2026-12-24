@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"log"
+	"path/filepath"
 
 	"jijm/internal/core"
 	"jijm/internal/remote"
@@ -59,6 +60,49 @@ func (a *App) guiDocumentsOpener() func() localDocumentsOpen {
 			cache.SetHostIdentity(opened.endpoint.WorkspaceID, opened.endpoint.HostID)
 		}
 		return opened
+	}
+}
+
+// mobileDocsDir is the phone sandbox document library: a "docs" subdirectory
+// of the gui-cache directory that holds the old projection.db. The local
+// document store gets its own directory so the legacy projection file is
+// never opened, migrated, or written by the new store (spec 2026-12-24 §7,
+// step 2: the phone holds its own document library and syncs it directly
+// with each paired host).
+func (a *App) mobileDocsDir() string {
+	dir := a.docsDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "docs")
+}
+
+// mobileDocumentsOpener opens the sandbox localstore.Service as the phone's
+// document library, replacing the projection store as a.localDocs. The
+// returned open carries no projection: the phone no longer opens
+// projection.db at all, so the outbox/pending queues that live there stay
+// dormant and writes ride the document log instead (see
+// chatPresentationLink).
+func (a *App) mobileDocumentsOpener() func() localDocumentsOpen {
+	if a.localDocs != nil || a.docsOverride != nil {
+		return func() localDocumentsOpen { return localDocumentsOpen{} }
+	}
+	dir := a.mobileDocsDir()
+	return func() localDocumentsOpen {
+		if dir == "" {
+			return localDocumentsOpen{
+				err:     errors.New("local documents unavailable: no cache directory"),
+				notices: []notice{{text: "本地缓存目录不可用，本窗口不会保存离线记录", isErr: true}},
+			}
+		}
+		svc, err := openLocalDocs(dir)
+		if err != nil {
+			return localDocumentsOpen{
+				err:     err,
+				notices: []notice{{text: "打开本地文档库失败：" + err.Error(), isErr: true}},
+			}
+		}
+		return localDocumentsOpen{service: svc}
 	}
 }
 

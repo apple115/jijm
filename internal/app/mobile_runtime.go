@@ -143,9 +143,10 @@ func NewMobile() *App {
 	return a
 }
 
-// StartMobile opens the sandbox projection store, restores cached chats and
-// projects immediately, connects all paired hosts, and starts the adaptive
-// housekeeping ticker.
+// StartMobile opens the sandbox local document library (localstore, in the
+// gui-cache "docs" subdirectory), restores its chats and projects
+// immediately, connects all paired hosts with live sync sessions against
+// that library, and starts the adaptive housekeeping ticker.
 func (a *App) StartMobile(parent context.Context) {
 	ctx := a.startContext(parent)
 	if ctx == nil {
@@ -154,7 +155,7 @@ func (a *App) StartMobile(parent context.Context) {
 	a.runCtx = ctx
 	a.mobileUI.foreground.Store(true)
 
-	opened := a.guiDocumentsOpener()()
+	opened := a.mobileDocumentsOpener()()
 	cfg, cfgErr := readSettings()
 	a.applyConfig(cfg, cfgErr)
 	_ = a.installLocalDocuments(opened)

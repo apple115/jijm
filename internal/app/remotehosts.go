@@ -461,7 +461,17 @@ func (a *App) startRemoteHosts() {
 			a.notify("登记本机 host 失败："+err.Error(), true)
 		}
 	}
-	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{
+	// The phone holds its own document library, so in mobile mode the
+	// manager gets the real service and every paired host runs a sync
+	// session against it (spec 2026-12-24 §7, step 2). The desktop stays
+	// cacheOnly with a nil service: its manager manages connections and
+	// chat links only, and switching the desktop to its local document
+	// channel is a separate step.
+	var svc *localstore.Service
+	if a.mobileMode {
+		svc = a.localStore()
+	}
+	mgr := newRemoteHostManager(reg, svc, remoteHostManagerConfig{
 		Notice: func(text string, isErr bool) {
 			a.submit(func() { a.notify(text, isErr) })
 		},
@@ -491,10 +501,18 @@ func (a *App) stopRemoteHosts() {
 // installRemoteHostsDocHook chains the manager after the app's projection
 // refresh. The document service holds one callback and both consumers need
 // every write: the app to refresh open views, the manager to push local
-// changes to remote hosts.
+// changes to remote hosts. The desktop's cacheOnly manager has no document
+// session to push to, so its hook stays exactly the view refresh.
 func (a *App) installRemoteHostsDocHook() {
 	svc := a.localDocs
 	if svc == nil || a.remoteHosts == nil {
+		return
+	}
+	if a.remoteHosts.PairedHostManager != nil {
+		svc.SetDocumentChangeHook(func(docID string) {
+			a.onLocalDocumentChanged(docID)
+			a.remoteHosts.documentChanged(docID)
+		})
 		return
 	}
 	svc.SetDocumentChangeHook(a.onLocalDocumentChanged)

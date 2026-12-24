@@ -9,9 +9,16 @@ import (
 // chatPresentationLink resolves the host connection that owns a chat's
 // presentation fields (archive stamp and title). Direct-docStore unit tests
 // have no projection or host runtime and return hosted=false so they persist
-// straight to the injected store.
+// straight to the injected store. The phone in localstore mode is the same
+// shape: its title/archive writes already landed in its own document
+// library and reach the bound host through the sync log, so the RPC (and
+// its projection-backed pending queue) must not roll an offline change
+// back.
 func (a *App) chatPresentationLink(c *chatState) (*remoteChatLink, bool, error) {
 	if c == nil || strings.TrimSpace(c.meta.ID) == "" {
+		return nil, false, nil
+	}
+	if a.mobileMode && a.localStore() != nil {
 		return nil, false, nil
 	}
 	if a.projection == nil && a.remoteHosts == nil && a.localHostEndpoint == nil {
