@@ -303,6 +303,46 @@ func TestImageLinkUnknownProjectDoesNotReadLocal(t *testing.T) {
 	}
 }
 
+// TestChatImageLinkPairedRemoteOfflineShowsInFilesPanel pins the paired-host
+// image link's offline refusal: no global notice and no preview overlay;
+// the Files panel opens in its error state with the host-offline reason,
+// and no request is planted for a reconnect to replay.
+func TestChatImageLinkPairedRemoteOfflineShowsInFilesPanel(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	hostID := "cccccccccccccccc"
+	writeTestHost(t, svc, hostID, "workspace")
+	a := New("")
+	a.localDocs = svc
+	a.projects = []Project{{ID: "p1", Name: "Work", HostID: hostID, Path: "/home/u/Work"}}
+	c := &chatState{meta: Chat{ID: "c1", ProjectID: "p1", HostID: hostID, Host: "workspace"}}
+	a.chats = []*chatState{c}
+	a.activeChatID = "c1"
+	a.chat = c.items
+	a.files.rpc = &forbiddenFilesRPC{t: t}
+
+	origin := a.chatFileOriginFor(c)
+	if !isRemoteFilesTarget(origin.Target) {
+		t.Fatalf("origin = %+v, want a paired remote target", origin.Target)
+	}
+	a.openChatImageLinkFrom("shot.png", origin)
+
+	if len(a.notices) != 0 {
+		t.Fatalf("offline image click raised a global notice: %+v", a.notices)
+	}
+	if a.imagePreview.open {
+		t.Fatalf("offline image click opened the preview: %+v", a.imagePreview)
+	}
+	if !hostOfflineText(a.files.data.err) {
+		t.Fatalf("files panel error = %q, want the host-offline reason in place", a.files.data.err)
+	}
+	if !a.git.open || a.inspector.tab != inspectorFiles {
+		t.Fatalf("offline click did not open the Files panel in place: git.open=%v tab=%v", a.git.open, a.inspector.tab)
+	}
+	if a.files.req.file != "" || a.files.req.dir != "" {
+		t.Fatalf("offline click planted a request a reconnect could replay: %+v", a.files.req)
+	}
+}
+
 func TestImageLinkRemoteNeverReadsLocalNamesake(t *testing.T) {
 	dir := t.TempDir()
 	path := writeTestPNG(t, dir, "shot.png", 30, 20)

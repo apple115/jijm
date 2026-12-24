@@ -11,6 +11,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/host"
+	"jijm/internal/i18n"
 )
 
 const chatFileLimit = core.ChatFileLimit
@@ -398,6 +399,27 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 	a.beginFilesNavigation(req)
 }
 
+// showRemoteChatLinkHostOffline is the in-place refusal for a chat file or
+// image link whose host link is not online. The link was headed for the
+// Files panel (a file opens there; the image preview has no error field
+// and renders no text without a picture), so the panel opens there and
+// its existing error state carries the offline reason and the usual
+// retry, instead of a global notice. Nothing is queued: the request
+// carries only the target, so a returning link never replays the click
+// and the panel's own reconnect reload takes over from here.
+func (a *App) showRemoteChatLinkHostOffline(target filesTarget) {
+	a.git.open, a.inspector.tab = true, inspectorFiles
+	a.mobileRevealFilesPanel()
+	a.files.req = filesRequest{target: target}
+	a.files.loading = false
+	// The error below is not live panel data. Marking the panel unloaded
+	// also stops the offline panel sync from dropping it as a stale
+	// listing on the next frame.
+	a.files.remote.loaded = false
+	a.files.data = filesData{err: i18n.T("Host offline", "host 离线")}
+	a.publishUI()
+}
+
 func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFileDiffRequest) {
 	chat := a.active()
 	if chat == nil || chat.meta.ID != origin.ChatID {
@@ -419,7 +441,7 @@ func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *c
 	panelTarget, ok := a.remoteFilesPanelTarget()
 	if !ok || panelTarget.link.State() != remoteChatOnline ||
 		remoteFilesTarget(panelTarget) != origin.Target {
-		a.notify("host 离线", true)
+		a.showRemoteChatLinkHostOffline(origin.Target)
 		return
 	}
 	target := origin.Target

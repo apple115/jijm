@@ -215,14 +215,11 @@ func auditDiffPreview(t *testing.T) auditResult {
 	f.selectChat(f.remote)
 	beforeNotices := len(f.app.notices)
 	f.app.openChatFile(remoteOrigin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{workspace: true})
-	refusedText := ""
-	for _, n := range f.app.notices[beforeNotices:] {
-		if n.isErr && strings.Contains(n.text, "host 离线") {
-			refusedText = n.text
-			break
-		}
-	}
-	refused := refusedText != "" && f.app.files.req.diff == nil
+	// The refusal is in place now: the Files panel's error state carries
+	// the offline reason and no global notice is raised.
+	refusedText := f.app.files.data.err
+	refused := refusedText != "" && f.app.files.req.diff == nil &&
+		len(f.app.notices) == beforeNotices
 
 	f.selectChat(f.local)
 	localOrigin := f.app.chatFileOriginFor(f.local)
@@ -232,7 +229,7 @@ func auditDiffPreview(t *testing.T) auditResult {
 	f.app.openChatFile(localOrigin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{workspace: true})
 	localDiff := f.app.files.req.diff != nil
 	if !refused || !localDiff {
-		t.Errorf("diff evidence: remote offline diff notice=%q local diff request=%v", refusedText, localDiff)
+		t.Errorf("diff evidence: remote offline diff err=%q local diff request=%v", refusedText, localDiff)
 	}
 	remoteStatus := auditUnsupported
 	if refused {
@@ -241,7 +238,7 @@ func auditDiffPreview(t *testing.T) auditResult {
 	return auditResult{
 		local:  auditStatus(localDiff),
 		remote: remoteStatus,
-		evidence: fmt.Sprintf("remote diff with no link said %q and installed no local diff; local openChatFile installed files.request.diff=%v; a live remote tool patch and workspace diff are read through the host link in TestParityAppRemoteToolPatchDiffOpens and TestParityAppRemoteWorkspaceDiffReadsHostGit; a dirty Files draft still refuses a workspace diff, and commit/range review still has no git.review RPC",
+		evidence: fmt.Sprintf("remote diff with no link put %q in the Files panel error state (no global notice) and installed no local diff; local openChatFile installed files.request.diff=%v; a live remote tool patch and workspace diff are read through the host link in TestParityAppRemoteToolPatchDiffOpens and TestParityAppRemoteWorkspaceDiffReadsHostGit; a dirty Files draft still refuses a workspace diff, and commit/range review still has no git.review RPC",
 			refusedText, localDiff),
 	}
 }

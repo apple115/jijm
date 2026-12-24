@@ -223,7 +223,10 @@ func (a *App) openPairedRemoteChatImageLink(dest string, origin chatFileOrigin) 
 	panelTarget, ok := a.remoteFilesPanelTarget()
 	if !ok || panelTarget.link == nil || panelTarget.link.State() != remoteChatOnline ||
 		remoteFilesTarget(panelTarget) != origin.Target {
-		a.notify("host 离线", true)
+		// The preview overlay has no place for a reason: without a picture
+		// it renders nothing. Refuse in the Files panel's error state,
+		// like a file link, instead of a global notice.
+		a.showRemoteChatLinkHostOffline(origin.Target)
 		return
 	}
 	project, hasProject := a.projectByID(origin.ProjectID)

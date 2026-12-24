@@ -107,7 +107,7 @@ func TestOpenChatFileOutsideRemoteProjectIsRefused(t *testing.T) {
 	}
 }
 
-func TestOpenChatFileRemoteOfflineNotifies(t *testing.T) {
+func TestOpenChatFileRemoteOfflineShowsInFilesPanel(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	hostID := "cccccccccccccccc"
 	writeTestHost(t, svc, hostID, "workspace")
@@ -123,12 +123,25 @@ func TestOpenChatFileRemoteOfflineNotifies(t *testing.T) {
 	origin := a.chatFileOriginFor(c)
 	a.openChatFile(origin, chatFileRef{Path: "src/main.go", Line: 4}, nil)
 
-	if !hasNotice(a, "host 离线") {
-		t.Fatalf("notices = %+v, want host 离线", a.notices)
+	if len(a.notices) != 0 {
+		t.Fatalf("offline click raised a global notice: %+v", a.notices)
 	}
-	if a.files.req.file != "" || a.git.open {
-		t.Fatalf("an offline host opened something: req=%+v git=%v", a.files.req, a.git.open)
+	if !hostOfflineText(a.files.data.err) {
+		t.Fatalf("files panel error = %q, want the host-offline reason in place", a.files.data.err)
 	}
+	if !a.git.open || a.inspector.tab != inspectorFiles {
+		t.Fatalf("offline click did not open the Files panel in place: git.open=%v tab=%v", a.git.open, a.inspector.tab)
+	}
+	if a.files.req.file != "" || a.files.req.dir != "" {
+		t.Fatalf("offline click planted a request a reconnect could replay: %+v", a.files.req)
+	}
+}
+
+// hostOfflineText accepts the offline reason in either UI language: the
+// refusal uses i18n.T("Host offline", "host 离线"), and tests run under
+// whichever language the harness picked.
+func hostOfflineText(s string) bool {
+	return strings.Contains(s, "Host offline") || strings.Contains(s, "host 离线")
 }
 
 func hasNotice(a *App, want string) bool {
@@ -239,16 +252,31 @@ func TestRemoteChatFileDiffFollowsTheHost(t *testing.T) {
 	var origin chatFileOrigin
 	f.ui.do(t, func() { origin = f.app.chatFileOriginFor(f.app.active()) })
 
+	var noticesBefore int
 	f.ui.do(t, func() {
+		noticesBefore = len(f.app.notices)
 		f.app.openChatFile(origin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{
 			patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1,
 		})
 	})
-	if !hasNotice(f.app, "host 离线") {
-		t.Fatalf("offline diff notices = %+v, want host 离线", f.app.notices)
-	}
 	if got := f.filesData(); got.diff != nil {
 		t.Fatalf("an offline diff installed %+v", got.diff)
+	}
+	var noticesAfter int
+	var panelOpen bool
+	var tab inspectorTab
+	f.ui.do(t, func() {
+		noticesAfter = len(f.app.notices)
+		panelOpen, tab = f.app.git.open, f.app.inspector.tab
+	})
+	if noticesAfter != noticesBefore {
+		t.Fatalf("offline diff raised a global notice: before=%d after=%d", noticesBefore, noticesAfter)
+	}
+	if errText := f.filesData().err; !hostOfflineText(errText) {
+		t.Fatalf("offline diff files error = %q, want the host-offline reason in place", errText)
+	}
+	if !panelOpen || tab != inspectorFiles {
+		t.Fatalf("offline diff did not open the Files panel in place: git.open=%v tab=%v", panelOpen, tab)
 	}
 
 	f.online()
