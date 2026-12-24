@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -333,7 +334,7 @@ func (a *App) fetchProjects(mode docLoadMode) {
 			}
 			if err != nil {
 
-				if !a.projectsLoadErrShown {
+				if !a.projectsLoadErrShown && !errors.Is(err, errRemoteChatOffline) {
 					a.projectsLoadErrShown = true
 					a.notify(i18n.T("Failed to read project list: ", "读取项目列表失败：")+err.Error(), true)
 				}

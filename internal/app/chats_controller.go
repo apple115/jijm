@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -129,8 +130,12 @@ func (a *App) fetchChats(mode docLoadMode) { a.fetchChatsThen(mode, nil) }
 
 func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 	if a.chatsLoading {
-		if mode > a.chatsLoadAgain {
-			a.chatsLoadAgain = mode
+		next := mode
+		if !a.chatsLoaded && next < loadOnChange {
+			next = loadOnChange
+		}
+		if next > a.chatsLoadAgain {
+			a.chatsLoadAgain = next
 		}
 		if after != nil {
 			a.chatsLoadAfter = append(a.chatsLoadAfter, after)
@@ -165,7 +170,7 @@ func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 			}
 			if err != nil {
 
-				if !a.chatsLoadErrShown {
+				if !a.chatsLoadErrShown && !errors.Is(err, errRemoteChatOffline) {
 					a.chatsLoadErrShown = true
 					a.notify("读取聊天列表失败："+err.Error(), true)
 				}

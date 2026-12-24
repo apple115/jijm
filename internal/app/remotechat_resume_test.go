@@ -70,3 +70,33 @@ func TestRemoteChatWindowReplacesHydratedRows(t *testing.T) {
 		t.Fatalf("thread = %+v, want one row for a document both sides name", chat.items)
 	}
 }
+
+func TestRemoteChatSnapshotClearsRestoredHistoryNotice(t *testing.T) {
+	a := New("")
+	chat := newChatState("restored", "p1")
+	chat.meta.ID = "c1"
+	chat.items = []ChatItem{{ID: "notice:1", Kind: ChatNotice, Text: historyNotice}}
+	chat.touchItems()
+	a.chats = []*chatState{chat}
+	link := &remoteChatLink{app: a, chatID: "c1"}
+
+	link.applyChatData("c1", 50, []remote.ChatItem{{ID: "new", Kind: "user", Text: "today"}}, true)
+	if len(chat.items) != 1 || chat.items[0].Text != "today" {
+		t.Fatalf("thread = %+v, want the restored-history notice replaced by live rows", chat.items)
+	}
+}
+
+func TestRemoteChatDeltaClearsRestoredHistoryNotice(t *testing.T) {
+	a := New("")
+	chat := newChatState("restored", "p1")
+	chat.meta.ID = "c1"
+	chat.items = []ChatItem{{ID: "notice:1", Kind: ChatNotice, Text: historyNotice}}
+	chat.touchItems()
+	a.chats = []*chatState{chat}
+	link := &remoteChatLink{app: a, chatID: "c1", version: 50, hasVersion: true, snapshot: remote.ChatSnapshot{Version: 50}}
+
+	link.applyChatDeltaData("c1", 50, 51, []remote.ChatItem{{ID: "new", Kind: "user", Text: "today"}}, nil, false)
+	if len(chat.items) != 1 || chat.items[0].Text != "today" {
+		t.Fatalf("thread = %+v, want the restored-history notice replaced by live rows", chat.items)
+	}
+}

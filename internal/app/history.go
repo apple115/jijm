@@ -336,7 +336,7 @@ func hasHistoryRows(c *chatState) bool {
 		return false
 	}
 	for _, it := range c.items {
-		if strings.HasPrefix(it.ID, historyRowPrefix) || strings.HasPrefix(it.ID, docRowPrefix) {
+		if strings.HasPrefix(it.ID, historyRowPrefix) || strings.HasPrefix(it.ID, docRowPrefix) || strings.HasPrefix(it.ID, remoteRowPrefix) {
 			return true
 		}
 	}

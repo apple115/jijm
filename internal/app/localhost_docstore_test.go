@@ -695,3 +695,73 @@ func TestPostOpenReloadsListsThroughLocalHostProxy(t *testing.T) {
 		return fake.count("docs.get") >= 2
 	})
 }
+
+type offlineThenOnlineDocCaller struct {
+	*fakeDocCaller
+	mu      sync.Mutex
+	calls   int
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *offlineThenOnlineDocCaller) Call(ctx context.Context, method string, params, result any) error {
+	if method == "docs.get" {
+		c.mu.Lock()
+		c.calls++
+		n := c.calls
+		c.mu.Unlock()
+		if n == 1 {
+			close(c.started)
+			<-c.release
+			return errRemoteChatOffline
+		}
+	}
+	return c.fakeDocCaller.Call(ctx, method, params, result)
+}
+
+func (c *offlineThenOnlineDocCaller) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func TestChatListReloadsWhenRequestedDuringOfflineLoad(t *testing.T) {
+	caller := &offlineThenOnlineDocCaller{
+		fakeDocCaller: &fakeDocCaller{},
+		started:       make(chan struct{}),
+		release:       make(chan struct{}),
+	}
+	a := New("")
+	ui := newTestUILoop(a)
+	t.Cleanup(ui.stop)
+	store := newLocalHostDocStore(caller, testLocalEndpoint(), "/tmp/gui-cache")
+	ui.do(t, func() { a.localDocs = store })
+	ui.do(t, func() { a.loadChats() })
+	select {
+	case <-caller.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first chats load never started")
+	}
+	ui.do(t, func() { a.loadChats() })
+	close(caller.release)
+	deadline := time.After(3 * time.Second)
+	for {
+		var loaded bool
+		var notices int
+		ui.do(t, func() {
+			loaded = a.chatsLoaded
+			notices = len(a.notices)
+		})
+		if loaded && caller.count() >= 2 {
+			if notices != 0 {
+				t.Fatalf("offline load produced notices: %+v", a.notices)
+			}
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("chats never reloaded after link came online: loaded=%v calls=%d notices=%d", loaded, caller.count(), notices)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}

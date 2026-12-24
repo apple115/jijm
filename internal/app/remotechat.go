@@ -1390,6 +1390,9 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	var retiredStreamAssistants []ChatItem
 	for _, row := range c.items {
 		key := liveRowKey(row)
+		if len(items) > 0 && row.Kind == ChatNotice && isHistoryNoticeText(row.Text) {
+			continue
+		}
 
 		if !incoming[key] && (isEphemeralStreamRow(row) || (!truncated && (rows[key] || chatProjectionRow(row)))) {
 			if isEphemeralStreamRow(row) && row.Kind == ChatAssistant {
@@ -1590,6 +1593,9 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 	applied := make(map[string]bool, len(incomingIndex))
 	out := make([]ChatItem, 0, len(c.items)+len(incomingRows))
 	for _, row := range c.items {
+		if len(incomingRows) > 0 && row.Kind == ChatNotice && isHistoryNoticeText(row.Text) {
+			continue
+		}
 		key := liveRowKey(row)
 		if key != "" && removed[key] {
 			if row.Kind == ChatPermission {

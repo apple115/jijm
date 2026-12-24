@@ -469,8 +469,10 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 	a.installChatBlobImageHook()
 
 	a.startRemoteHosts()
-	a.loadProjects()
-	a.loadChats()
+	if _, proxied := a.localDocs.(*localHostDocStore); !proxied {
+		a.loadProjects()
+		a.loadChats()
+	}
 	a.startHCClient(ctx)
 	a.startPower()
 	go a.reconcileLoop(ctx)
