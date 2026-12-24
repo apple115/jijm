@@ -94,6 +94,82 @@ jobs:
       - name: Build Go
         run: go build ./...
 
+  formal:
+    name: Formal models
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          # The affected-paths check diffs against the base commit, so
+          # the base commit must be in the clone.
+          fetch-depth: 0
+
+      - name: Decide whether formal models are affected
+        id: filter
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
+          changed=""
+          if [ -n "$base" ] && ! printf '%s' "$base" | grep -Eq '^0+$' &&
+            git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "git diff --name-only ${base}...HEAD"
+            changed="$(git diff --name-only "${base}...HEAD")"
+          else
+            # No usable base (workflow_dispatch, or the first push of a
+            # branch): diff the whole tree against Git's empty tree,
+            # which reaches the formal paths, so the models run.
+            echo "No usable base commit; diffing the whole tree."
+            changed="$(git diff --name-only 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD)"
+          fi
+          if [ -n "$changed" ]; then
+            echo "Changed files:"
+            printf '%s\n' "$changed"
+          fi
+          if printf '%s\n' "$changed" | grep -Eq '^(docs/formal/|internal/doc/|internal/localsync/|internal/localstore/|internal/remote/|internal/hostcore/|internal/app/remotechat\.go$|internal/app/chat_mirror\.go$)'; then
+            echo "affected=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "affected=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Formal models skipped"
+              echo ""
+              echo "No formal-relevant paths (docs/formal/**, internal/doc/**, internal/localsync/**, internal/localstore/**, internal/remote/**, internal/hostcore/**, internal/app/remotechat.go, internal/app/chat_mirror.go) changed; \`make formal\` was not run."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Set up Java
+        if: steps.filter.outputs.affected == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # node/npm ship with the ubuntu runner; jq does too, but install it
+      # if a future image drops it. Java is for TLC and the Apalache
+      # bounded check in the local-first model (which would otherwise
+      # skip silently).
+      - name: Ensure jq and node
+        if: steps.filter.outputs.affected == 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y jq
+          fi
+          jq --version
+          node --version
+          npm --version
+          java -version
+
+      - name: Run formal models
+        if: steps.filter.outputs.affected == 'true'
+        run: make formal
+
   chat-e2e:
     name: Chat E2E
     uses: ./.github/workflows/chat-e2e.yml

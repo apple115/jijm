@@ -1,4 +1,4 @@
-.PHONY: check fmt-check vet archcheck archcheck-test test chat-e2e
+.PHONY: check fmt-check vet archcheck archcheck-test test chat-e2e formal
 
 ARCHCHECK_BIN := .cache/bin/archcheck
 
@@ -28,3 +28,7 @@ test:
 
 chat-e2e:
 	go test -tags=e2e -count=1 -v -timeout=5m ./e2e/chat
+
+formal:
+	bash docs/formal/chat-interrupt/run.sh
+	bash docs/formal/local-first-offline/run.sh
