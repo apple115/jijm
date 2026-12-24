@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"jijm/internal/core"
 	"jijm/internal/model"
 	"strings"
 )
@@ -18,14 +19,8 @@ type ChatTerminalInfo = model.ChatTerminalInfo
 
 type CreateChatTerminalReq = model.CreateChatTerminalReq
 
-// ChatTerminals is the chat-scoped terminal domain served by a Host.
-type ChatTerminals interface {
-	Supported() bool
-	List(ctx context.Context, chatID string) ([]ChatTerminalInfo, error)
-	Create(ctx context.Context, chatID string, req CreateChatTerminalReq) (ChatTerminalInfo, error)
-	Close(ctx context.Context, chatID, address string) error
-	CloseAll(ctx context.Context, chatID string) error
-}
+// ChatTerminals is defined in internal/core; aliased here.
+type ChatTerminals = core.ChatTerminalsPort
 
 // ChatTerminalsBackend is the host-local implementation supplied by jijm-host
 // or embedded desktop.

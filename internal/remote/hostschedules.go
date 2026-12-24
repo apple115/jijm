@@ -2,19 +2,19 @@ package remote
 
 import (
 	"context"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"strings"
 	"time"
-
-	"jijm/internal/host"
 )
 
-func hostSchedule(c *conn, h host.Host, req request) {
-	var params host.ScheduleRequest
+func hostSchedule(c *conn, h core.HostPort, req request) {
+	var params model.ScheduleRequest
 	if err := decodeParams(req.Params, &params); err != nil || strings.TrimSpace(params.ProjectID) == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
 		return
 	}
-	schedules, ok := h.(host.ScheduleHost)
+	schedules, ok := h.(core.ScheduleHost)
 	if !ok || !h.Caps().HasSchedules() {
 		c.respondError(req.ID, "unsupported", "schedules unavailable")
 		return

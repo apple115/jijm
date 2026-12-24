@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/core"
 	"jijm/internal/fileutil"
 	"jijm/internal/model"
 	"os"
@@ -48,26 +49,8 @@ const (
 // the file helper.
 const FilesTimeout = model.FilesTimeout
 
-// Files is the Files domain. Paths are project-relative and slash-separated,
-// exactly as the wire names them; empty means the project root. Both
-// implementations resolve and protect them against ProjectRef, so a panel
-// never joins a local absolute path for a remote target.
-//
-// DirList names no project: it browses the host's own filesystem for the
-// project picker, whose choice is where a project will live.
-//
-// Save writes one existing file's text through the same safety rules the read
-// uses: the revision must match the bytes the editor opened, and the write
-// replaces the file through a temporary file. CanWrite gates it: a host below
-// the write version answers false, so its Files tab can never save into a
-// file on this machine.
-type Files interface {
-	List(ctx context.Context, project ProjectRef, dir string) (FilesListResult, error)
-	Read(ctx context.Context, project ProjectRef, path string) (FilesReadResult, error)
-	Save(ctx context.Context, project ProjectRef, path, text, revision string) (FilesSaveResult, error)
-	DirList(ctx context.Context, path string) (DirListResult, error)
-	CanWrite() bool
-}
+// Files is defined in internal/core; aliased here.
+type Files = core.FilesPort
 
 type FilesSaveResult = model.FilesSaveResult
 

@@ -9,8 +9,7 @@
 package host
 
 import (
-	"context"
-
+	"jijm/internal/core"
 	"jijm/internal/model"
 )
 
@@ -67,52 +66,16 @@ type Caps = model.Caps
 // ProjectRef is defined in internal/model; aliased here.
 type ProjectRef = model.ProjectRef
 
-// Host is one machine this app can read from.
-type Host interface {
-	ID() string
-	Caps() Caps
-	Git() Git
-	Files() Files
-	GitHub() GitHub
-	Terminal() Terminal
-	ChatTerminals() ChatTerminals
-}
+// Host is defined in internal/core; aliased here.
+type Host = core.HostPort
 
 type GitChange = model.HostGitChange
 
-// GitWatcher is the optional host capability behind git.watch. WatchGit
-// validates project/repo exactly like the read methods, starts a recursive
-// filesystem watcher on the host machine, and returns a non-blocking stop
-// function. Calling onChange after stop or context cancellation is harmless.
-type GitWatcher interface {
-	WatchGit(ctx context.Context, project ProjectRef, repo string, onChange func(GitChange)) (stop func(), err error)
-}
+// GitWatcher is defined in internal/core; aliased here.
+type GitWatcher = core.GitWatcherPort
 
-// Git is the Git domain. Every method is synchronous; the UI calls it on a
-// background goroutine and submits the result back to the UI thread.
-//
-// Repo is an absolute path on the host; empty means the project root.
-// Status reads a working-tree state with a history page of limit commits
-// (zero keeps the default, larger requests are clamped). Worktrees and
-// Branches are best-effort reads, as the local panel has always treated
-// them. Write runs one repository mutation; a command git refuses is the
-// repository's answer and rides in WriteResult.Error, not as an error.
-// CanWrite gates every mutating entry point: a host below the write version
-// answers false, so its panel can never stage, commit or push into a
-// repository on this machine.
-type Git interface {
-	Repos(ctx context.Context, project ProjectRef) (ReposResult, error)
-	Status(ctx context.Context, project ProjectRef, repo string, limit int) (StatusResult, error)
-	Worktrees(ctx context.Context, project ProjectRef, repo string) (WorktreesResult, error)
-	Branches(ctx context.Context, project ProjectRef, repo string) (BranchesResult, error)
-	Stashes(ctx context.Context, project ProjectRef, repo string) ([]Stash, error)
-	LogSearch(ctx context.Context, project ProjectRef, repo string, q LogQuery) ([]CommitSummary, error)
-	FileDiff(ctx context.Context, project ProjectRef, repo string, entry Entry, contextLines int) (FileDiffResult, error)
-	CommitDiff(ctx context.Context, project ProjectRef, repo, hash string, contextLines int) (DiffResult, error)
-	WorktreeDiff(ctx context.Context, project ProjectRef, repo string, contextLines int) (FileDiffResult, error)
-	Write(ctx context.Context, project ProjectRef, repo string, op WriteOp) (WriteResult, error)
-	CanWrite() bool
-}
+// Git is defined in internal/core; aliased here.
+type Git = core.GitPort
 
 // Entry is one porcelain v1 status row. Orig is the previous path of a
 // rename or copy and is omitted otherwise.

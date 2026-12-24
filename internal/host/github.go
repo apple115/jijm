@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"jijm/internal/core"
 	"jijm/internal/fileutil"
 	"jijm/internal/model"
 	"os/exec"
@@ -18,18 +19,8 @@ const (
 	GitHubLoadTimeout    = model.GitHubLoadTimeout
 )
 
-// GitHub is the GitHub domain: one repository's GitHub state as the
-// inspector shows it. Repo is an absolute path on the host; empty means the
-// project root. A missing gh, an unauthenticated gh and a checkout without a
-// GitHub remote are not errors: they travel in the result's ErrCode and
-// Error, which a panel turns into an actionable state.
-type GitHub interface {
-	Snapshot(ctx context.Context, project ProjectRef, repo string) (GitHubSnapshotResult, error)
-	SearchPullRequests(ctx context.Context, project ProjectRef, repo string, q PullRequestQuery) ([]GitHubPullRequest, error)
-	PullRequestChecks(ctx context.Context, project ProjectRef, repo string, number int) ([]GitHubCheck, error)
-	PullRequestForCommit(ctx context.Context, project ProjectRef, repo, hash string) (*GitHubPullRequest, error)
-	PullRequestActivity(ctx context.Context, project ProjectRef, repo string, number int) (GitHubActivity, error)
-}
+// GitHub is defined in internal/core; aliased here.
+type GitHub = core.GitHubPort
 
 type PullRequestQuery = model.HostPullRequestQuery
 

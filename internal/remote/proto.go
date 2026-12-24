@@ -8,8 +8,8 @@ import (
 	"unicode/utf8"
 
 	"jijm/internal/core"
-	"jijm/internal/host"
 	"jijm/internal/localsync"
+	"jijm/internal/model"
 )
 
 // Protocol constants shared with the iOS client.
@@ -61,13 +61,13 @@ const (
 	// pastes at this bound, and a hostile client cannot spray a shell faster
 	// than shell.input lets it. The host's own Conn uses the same bound, so
 	// the client never sends a chunk the host would refuse.
-	MaxShellRawBytes = host.MaxTerminalRawBytes
+	MaxShellRawBytes = model.MaxTerminalRawBytes
 
 	// MaxShellCols and MaxShellRows bound a size a client may ask the host's
 	// screen to take, so a hostile client cannot make the host lay out an
 	// absurd grid. They are the host Conn's own bounds.
-	MaxShellCols = host.MaxTerminalCols
-	MaxShellRows = host.MaxTerminalRows
+	MaxShellCols = model.MaxTerminalCols
+	MaxShellRows = model.MaxTerminalRows
 
 	// MaxBlobBytes caps one attachment's total bytes. The host keeps durable
 	// copies of a bound chat's pictures, and one phone screenshot is never
@@ -93,28 +93,28 @@ const (
 	// still answers with its first entries, dirs first and then by name,
 	// without an error. The host package owns the bound, so a host-backed
 	// read and the wire clamp agree.
-	MaxFilesListEntries = host.MaxFilesListEntries
+	MaxFilesListEntries = model.MaxFilesListEntries
 
 	// MaxFilesReadBytes caps one files.read's text. A longer file is cut to
 	// this many bytes and marked Truncated.
-	MaxFilesReadBytes = host.MaxFilesReadBytes
+	MaxFilesReadBytes = model.MaxFilesReadBytes
 
 	// FilesBinarySampleBytes is how much of a file decides whether it is
 	// binary: a NUL byte or invalid UTF-8 in this prefix means files.read
 	// returns no text.
-	FilesBinarySampleBytes = host.FilesBinarySampleBytes
+	FilesBinarySampleBytes = model.FilesBinarySampleBytes
 )
 
 // ErrorCodeFileNotRegular is the wire code for ErrFileNotRegular. The
 // client turns it into a directory listing instead of an error, as the
 // desktop's local Files panel does.
-const ErrorCodeFileNotRegular = host.WireCodeFileNotRegular
+const ErrorCodeFileNotRegular = model.WireCodeFileNotRegular
 
 // ValidDirListPath reports whether raw is an acceptable dir.list argument:
 // empty (the host user's home) or an absolute path with no NUL bytes. The
 // host resolves empty to its own home.
 func ValidDirListPath(raw string) bool {
-	return host.ValidDirListPath(raw)
+	return model.ValidDirListPath(raw)
 }
 
 // ValidBlobID accepts one blob id: a SHA-256 in lowercase hex. Nothing else
@@ -128,9 +128,9 @@ var (
 	// ErrUnknownProject and ErrNotReady are shared with the host package:
 	// a host-backed read and an older fixture answer resolve to the same
 	// error, so a caller checks one sentinel.
-	ErrUnknownProject = host.ErrUnknownProject
+	ErrUnknownProject = model.ErrUnknownProject
 	ErrBusy           = errors.New("busy")
-	ErrNotReady       = host.ErrNotReady
+	ErrNotReady       = model.ErrNotReady
 	ErrStale          = errors.New("stale")
 	ErrUnknownRun     = errors.New("unknown_run")
 	ErrUnsupported    = errors.New("unsupported")
@@ -153,19 +153,19 @@ var (
 	// leaves the project root. It travels as bad_request. The shared host
 	// package defines it, so a host-backed read and a legacy fixture answer
 	// to the same check.
-	ErrFileInvalid = host.ErrFileInvalid
+	ErrFileInvalid = model.ErrFileInvalid
 	// ErrFileNotRegular means files.read named a directory or another
 	// non-regular file. It travels as file_not_regular so the client can
 	// list the directory instead of reporting an error, as the local Files
 	// panel does.
-	ErrFileNotRegular = host.ErrFileNotRegular
+	ErrFileNotRegular = model.ErrFileNotRegular
 	// ErrGitRepoInvalid means a repo-aware git.status or git.diff named a
 	// repository that is not one of the project's: a relative or escaping
 	// path, a subdirectory of a repository, or a directory Git does not
 	// report as the worktree toplevel. It travels as bad_request. The shared
 	// host package defines it, so a host-backed read and a legacy fixture
 	// answer to the same check.
-	ErrGitRepoInvalid = host.ErrGitRepoInvalid
+	ErrGitRepoInvalid = model.ErrGitRepoInvalid
 	// ErrBotInvalid means a bot.rename named a chat that is not a bot chat,
 	// or a name that is empty or longer than a bot name may be. It travels
 	// as bad_request so the client shows the reason instead of retrying.
@@ -436,19 +436,19 @@ type ChatImageResult struct {
 // ChatFileResult is one file, directory, image, or candidate list fetched by
 // chat.file for a chat link reference.
 type ChatFileResult struct {
-	Path           string           `json:"path"`
-	Dir            bool             `json:"dir,omitempty"`
-	Entries        []host.FileEntry `json:"entries,omitempty"`
-	Size           int64            `json:"size,omitempty"`
-	Binary         bool             `json:"binary,omitempty"`
-	Truncated      bool             `json:"truncated,omitempty"`
-	Text           string           `json:"text,omitempty"`
-	ImageMediaType string           `json:"image_media_type,omitempty"`
-	ImageWidth     int              `json:"image_width,omitempty"`
-	ImageHeight    int              `json:"image_height,omitempty"`
-	ImageData      []byte           `json:"image_data,omitempty"`
-	Candidates     []string         `json:"candidates,omitempty"`
-	Notice         string           `json:"notice,omitempty"`
+	Path           string            `json:"path"`
+	Dir            bool              `json:"dir,omitempty"`
+	Entries        []model.FileEntry `json:"entries,omitempty"`
+	Size           int64             `json:"size,omitempty"`
+	Binary         bool              `json:"binary,omitempty"`
+	Truncated      bool              `json:"truncated,omitempty"`
+	Text           string            `json:"text,omitempty"`
+	ImageMediaType string            `json:"image_media_type,omitempty"`
+	ImageWidth     int               `json:"image_width,omitempty"`
+	ImageHeight    int               `json:"image_height,omitempty"`
+	ImageData      []byte            `json:"image_data,omitempty"`
+	Candidates     []string          `json:"candidates,omitempty"`
+	Notice         string            `json:"notice,omitempty"`
 }
 
 // ChatImageUpload is one picture attached to chat.send. New clients send a
@@ -591,63 +591,63 @@ type ChatSettings struct {
 // GitEntry is one porcelain v1 status row. The Git domain's types are the
 // wire types: the desktop panel, the host process and the phone all speak the
 // same shape, so a read has exactly one mapping.
-type GitEntry = host.Entry
+type GitEntry = model.Entry
 
 // GitText is one block of Git output.
-type GitText = host.Text
+type GitText = model.Diff
 
 // GitCommitSummary is one row of the recent history.
-type GitCommitSummary = host.CommitSummary
+type GitCommitSummary = model.GitCommitSummary
 
 // GitStatusResult is one project's working-tree state. Error carries the
 // first command failure's text; the other sections still fill.
-type GitStatusResult = host.StatusResult
+type GitStatusResult = model.StatusResult
 
 // GitFileDiffResult is one status entry's patch, split by where the change
 // is, like git.FileDiff.
-type GitFileDiffResult = host.FileDiffResult
+type GitFileDiffResult = model.FileDiffResult
 
 // GitUntrackedEntry is one untracked path of a whole-tree patch.
-type GitUntrackedEntry = host.UntrackedEntry
+type GitUntrackedEntry = model.UntrackedEntry
 
 // GitReposResult is one project's repository discovery.
-type GitReposResult = host.ReposResult
+type GitReposResult = model.ReposResult
 
 // GitCommitResult is one commit's patch, the wire shape of the Git domain's
 // DiffResult.
-type GitCommitResult = host.CommitResult
+type GitCommitResult = model.CommitResult
 
 // GitWorktreesResult is every worktree of one repository, the main one first.
-type GitWorktreesResult = host.WorktreesResult
+type GitWorktreesResult = model.WorktreesResult
 
 // GitWorktree is one worktree row.
-type GitWorktree = host.Worktree
+type GitWorktree = model.Worktree
 
 // GitBranchesResult is every local branch of one repository.
-type GitBranchesResult = host.BranchesResult
+type GitBranchesResult = model.BranchesResult
 
 // GitBranch is one local branch row.
-type GitBranch = host.Branch
+type GitBranch = model.Branch
 
 // The GitHub and Files domains' types are the host types, exactly as the Git
 // domain's are: the desktop panel, the host process and the phone all speak
 // one shape, so a read has exactly one mapping.
 type (
-	GitHubRepo           = host.GitHubRepo
-	GitHubCheck          = host.GitHubCheck
-	GitHubPullRequest    = host.GitHubPullRequest
-	GitHubRun            = host.GitHubRun
-	GitHubIssue          = host.GitHubIssue
-	GitHubSnapshotResult = host.GitHubSnapshotResult
-	FileEntry            = host.FileEntry
-	FilesListResult      = host.FilesListResult
-	DirEntry             = host.DirEntry
-	DirListResult        = host.DirListResult
-	FilesReadResult      = host.FilesReadResult
-	FilesSaveResult      = host.FilesSaveResult
+	GitHubRepo           = model.GitHubRepo
+	GitHubCheck          = model.Check
+	GitHubPullRequest    = model.GitHubPullRequest
+	GitHubRun            = model.GitHubRun
+	GitHubIssue          = model.GitHubIssue
+	GitHubSnapshotResult = model.GitHubSnapshotResult
+	FileEntry            = model.FileEntry
+	FilesListResult      = model.FilesListResult
+	DirEntry             = model.DirEntry
+	DirListResult        = model.DirListResult
+	FilesReadResult      = model.FilesReadResult
+	FilesSaveResult      = model.FilesSaveResult
 )
 
-type FilesSearchResult = host.FilesSearchResult
+type FilesSearchResult = model.FilesSearchResult
 
 // TerminalText is the latest cached terminal projection for a run. Address is
 // the hc address used by the desktop app and is never sent in events; the
@@ -1559,26 +1559,26 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrFileNotRegular):
 		return ErrorCodeFileNotRegular
-	case errors.Is(err, ErrGitRepoInvalid), errors.Is(err, host.ErrGitRepoInvalid),
-		errors.Is(err, host.ErrGitPathInvalid):
+	case errors.Is(err, ErrGitRepoInvalid), errors.Is(err, model.ErrGitRepoInvalid),
+		errors.Is(err, model.ErrGitPathInvalid):
 		return "bad_request"
 	case errors.Is(err, ErrBotInvalid), errors.Is(err, ErrChatTitleInvalid):
 		return "bad_request"
 	case errors.Is(err, ErrChatRefused):
 		return "chat_refused"
-	case errors.Is(err, host.ErrGitWatchUnavailable):
+	case errors.Is(err, model.ErrGitWatchUnavailable):
 		return "unsupported"
-	case errors.Is(err, host.ErrUnknownChat):
+	case errors.Is(err, model.ErrUnknownChat):
 		return "unknown_chat"
-	case errors.Is(err, host.ErrUnknownProject):
+	case errors.Is(err, model.ErrUnknownProject):
 		return "unknown_project"
-	case errors.Is(err, host.ErrChatTerminalLimit):
+	case errors.Is(err, model.ErrChatTerminalLimit):
 		return "bad_request"
-	case errors.Is(err, host.ErrTerminalUnavailable):
+	case errors.Is(err, model.ErrTerminalUnavailable):
 		return "not_ready"
-	case errors.Is(err, host.ErrNotReady):
+	case errors.Is(err, model.ErrNotReady):
 		return "not_ready"
-	case errors.Is(err, host.ErrOutdated):
+	case errors.Is(err, model.ErrOutdated):
 		return "unsupported"
 	default:
 		// A phone synced with a link for another workspace. The typed error is

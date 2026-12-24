@@ -2,8 +2,8 @@ package remote
 
 import (
 	"context"
-
-	"jijm/internal/host"
+	"jijm/internal/core"
+	"jijm/internal/model"
 )
 
 // The Files domain's wire handlers. They are thin: every read runs through
@@ -11,7 +11,7 @@ import (
 // answer, and only a fixture backend without a host keeps the legacy code.
 
 // hostFilesList serves files.list: one project-relative directory listing.
-func hostFilesList(c *conn, h host.Host, req request) {
+func hostFilesList(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Dir       string `json:"dir"`
@@ -21,9 +21,9 @@ func hostFilesList(c *conn, h host.Host, req request) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), host.FilesTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), model.FilesTimeout)
 		defer cancel()
-		result, err := h.Files().List(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Dir)
+		result, err := h.Files().List(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Dir)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -33,7 +33,7 @@ func hostFilesList(c *conn, h host.Host, req request) {
 }
 
 // hostFilesRead serves files.read: one project-relative file's content.
-func hostFilesRead(c *conn, h host.Host, req request) {
+func hostFilesRead(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Path      string `json:"path"`
@@ -47,9 +47,9 @@ func hostFilesRead(c *conn, h host.Host, req request) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), host.FilesTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), model.FilesTimeout)
 		defer cancel()
-		result, err := h.Files().Read(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Path)
+		result, err := h.Files().Read(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Path)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -60,7 +60,7 @@ func hostFilesRead(c *conn, h host.Host, req request) {
 				result.Path = params.Path
 			}
 			if len(result.Data) > 0 && result.ImageErr == "" {
-				if mt, _, _, data, normErr := host.NormalizeWireImage(result.Data, MaxChatImageBytes); normErr == nil && len(data) <= MaxChatImageBytes {
+				if mt, _, _, data, normErr := model.NormalizeWireImage(result.Data, MaxChatImageBytes); normErr == nil && len(data) <= MaxChatImageBytes {
 					result.ImageMediaType = mt
 					result.ImageData = data
 				}
@@ -72,7 +72,7 @@ func hostFilesRead(c *conn, h host.Host, req request) {
 
 // hostFilesSave serves files.save: one project-relative file's text, written
 // only when the revision matches the bytes the panel read.
-func hostFilesSave(c *conn, h host.Host, req request) {
+func hostFilesSave(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Path      string `json:"path"`
@@ -88,9 +88,9 @@ func hostFilesSave(c *conn, h host.Host, req request) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), host.FilesTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), model.FilesTimeout)
 		defer cancel()
-		result, err := h.Files().Save(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Path, params.Text, params.Revision)
+		result, err := h.Files().Save(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Path, params.Text, params.Revision)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -101,7 +101,7 @@ func hostFilesSave(c *conn, h host.Host, req request) {
 
 // hostDirList serves dir.list: one directory of the host's own filesystem for
 // a client choosing where a project will live.
-func hostDirList(c *conn, h host.Host, req request) {
+func hostDirList(c *conn, h core.HostPort, req request) {
 	var params struct {
 		Path string `json:"path"`
 	}
@@ -114,7 +114,7 @@ func hostDirList(c *conn, h host.Host, req request) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), host.FilesTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), model.FilesTimeout)
 		defer cancel()
 		result, err := h.Files().DirList(ctx, params.Path)
 		if err != nil {

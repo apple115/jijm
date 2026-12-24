@@ -19,12 +19,8 @@ import (
 // the app's hc attach stream; RemoteHost answers with a Conn over the live
 // link. A panel cannot tell the two apart.
 
-// Terminal is the Terminal domain. Attach binds one terminal to a host screen:
-// the personal shell when target.RunID is empty, otherwise that run's terminal.
-// Cols and Rows are the size the view lays out at attach time.
-type Terminal interface {
-	Attach(ctx context.Context, target ProjectRef, cols, rows int) (Conn, error)
-}
+// Terminal is defined in internal/core; aliased here.
+type Terminal = core.TerminalPort
 
 // Conn is defined in internal/core; aliased here.
 type Conn = core.TerminalConn

@@ -2,12 +2,12 @@ package remote
 
 import (
 	"context"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"strings"
-
-	"jijm/internal/host"
 )
 
-func hostFilesSearch(c *conn, h host.Host, req request) {
+func hostFilesSearch(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Query     string `json:"query"`
@@ -22,15 +22,15 @@ func hostFilesSearch(c *conn, h host.Host, req request) {
 		c.respondError(req.ID, "bad_request", "query required")
 		return
 	}
-	searcher, ok := h.(host.FileSearch)
+	searcher, ok := h.(core.FileSearchPort)
 	if !ok {
 		c.respondError(req.ID, "unsupported", "files.search is unavailable")
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), host.FilesSearchTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), model.FilesSearchTimeout)
 		defer cancel()
-		result, err := searcher.SearchFiles(ctx, host.ProjectRef{ProjectID: params.ProjectID}, query, params.Limit)
+		result, err := searcher.SearchFiles(ctx, model.ProjectRef{ProjectID: params.ProjectID}, query, params.Limit)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return

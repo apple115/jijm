@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"jijm/internal/core"
 	"jijm/internal/model"
 )
 
@@ -12,7 +13,5 @@ type ChatControl interface {
 
 type FilesSearchResult = model.FilesSearchResult
 
-type FileSearch interface {
-	SearchFiles(ctx context.Context, project ProjectRef, query string, limit int) (FilesSearchResult, error)
-	CanSearch() bool
-}
+// FileSearch is defined in internal/core; aliased here.
+type FileSearch = core.FileSearchPort

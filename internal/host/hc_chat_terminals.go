@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"jijm/internal/core"
 	"jijm/internal/model"
@@ -25,10 +24,8 @@ const (
 )
 
 var (
-	// ErrUnknownChat means the requested chat id is empty or unknown.
-	ErrUnknownChat = errors.New("host: unknown chat")
-	// ErrChatTerminalLimit means the chat already holds MaxChatTerminals open terminals.
-	ErrChatTerminalLimit = errors.New("host: chat terminal limit reached")
+	ErrUnknownChat       = model.ErrUnknownChat
+	ErrChatTerminalLimit = model.ErrChatTerminalLimit
 )
 
 // ChatTerminalsHC is the narrow hc subset needed to manage chat-scoped PTYs.

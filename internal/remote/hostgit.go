@@ -2,9 +2,9 @@ package remote
 
 import (
 	"context"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"time"
-
-	"jijm/internal/host"
 )
 
 // hostGitReadTimeout bounds one Git read over the host interface. The desktop
@@ -13,18 +13,18 @@ import (
 const hostGitReadTimeout = 45 * time.Second
 
 // HostBackend is implemented by a Backend that serves the host interface: the
-// desktop app, the jijm-host process and test fixtures register a host.Host.
+// desktop app, the jijm-host process and test fixtures register a core.HostPort.
 // When a backend implements it, the Git, Files and GitHub methods below run
 // through one table and there is no per-feature server logic.
 type HostBackend interface {
-	Host() host.Host
+	Host() core.HostPort
 }
 
 // hostMethod is one RPC served by the host's own implementation.
-type hostMethod func(c *conn, h host.Host, req request)
+type hostMethod func(c *conn, h core.HostPort, req request)
 
 // hostMethods is the one method table for every domain the host serves.
-// Adding a read to host.Git, host.Files or host.GitHub means adding its entry
+// Adding a read to core.GitPort, core.FilesPort or core.GitHubPort means adding its entry
 // here; a missing entry fails the host table test instead of silently
 // degrading a remote panel.
 var hostMethods = map[string]hostMethod{
@@ -62,7 +62,7 @@ var hostMethods = map[string]hostMethod{
 
 // handleHostMethod dispatches one request through the host method table. When
 // the method is in hostMethods, it either runs on h or answers unsupported if
-// the backend does not provide a host.Host.
+// the backend does not provide a core.HostPort.
 func (c *conn) handleHostMethod(req request, backend Backend) bool {
 	method := hostMethods[req.Method]
 	if method == nil {
@@ -100,7 +100,7 @@ func readProject(c *conn, req request, params *gitProjectParams) bool {
 }
 
 // hostGitRepos serves git.repos: repository discovery for one project.
-func hostGitRepos(c *conn, h host.Host, req request) {
+func hostGitRepos(c *conn, h core.HostPort, req request) {
 	var params gitProjectParams
 	if !readProject(c, req, &params) {
 		return
@@ -110,7 +110,7 @@ func hostGitRepos(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().Repos(ctx, host.ProjectRef{ProjectID: params.ProjectID})
+		result, err := h.Git().Repos(ctx, model.ProjectRef{ProjectID: params.ProjectID})
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -121,7 +121,7 @@ func hostGitRepos(c *conn, h host.Host, req request) {
 
 // hostGitStatus serves git.status, including the repository and history page
 // parameters the panel already sends.
-func hostGitStatus(c *conn, h host.Host, req request) {
+func hostGitStatus(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Repo      string `json:"repo"`
@@ -134,7 +134,7 @@ func hostGitStatus(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().Status(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Limit)
+		result, err := h.Git().Status(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Limit)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -144,7 +144,7 @@ func hostGitStatus(c *conn, h host.Host, req request) {
 }
 
 // hostGitDiff serves git.diff: one status entry's patch.
-func hostGitDiff(c *conn, h host.Host, req request) {
+func hostGitDiff(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string   `json:"project_id"`
 		Repo      string   `json:"repo"`
@@ -158,7 +158,7 @@ func hostGitDiff(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().FileDiff(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Entry, params.Context)
+		result, err := h.Git().FileDiff(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Entry, params.Context)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -169,7 +169,7 @@ func hostGitDiff(c *conn, h host.Host, req request) {
 
 // hostGitCommit serves git.commit: one commit's patch, in the response shape
 // the phone already decodes.
-func hostGitCommit(c *conn, h host.Host, req request) {
+func hostGitCommit(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Repo      string `json:"repo"`
@@ -187,7 +187,7 @@ func hostGitCommit(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().CommitDiff(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Hash, params.Context)
+		result, err := h.Git().CommitDiff(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Hash, params.Context)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -202,7 +202,7 @@ func hostGitCommit(c *conn, h host.Host, req request) {
 }
 
 // hostGitWorktree serves git.worktree: the whole working tree's patch.
-func hostGitWorktree(c *conn, h host.Host, req request) {
+func hostGitWorktree(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Repo      string `json:"repo"`
@@ -215,7 +215,7 @@ func hostGitWorktree(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().WorktreeDiff(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Context)
+		result, err := h.Git().WorktreeDiff(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Context)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -225,7 +225,7 @@ func hostGitWorktree(c *conn, h host.Host, req request) {
 }
 
 // hostGitWorktrees serves git.worktrees: the repository's worktrees.
-func hostGitWorktrees(c *conn, h host.Host, req request) {
+func hostGitWorktrees(c *conn, h core.HostPort, req request) {
 	var params gitRepoParams
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
@@ -234,7 +234,7 @@ func hostGitWorktrees(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().Worktrees(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo)
+		result, err := h.Git().Worktrees(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -250,11 +250,11 @@ func hostGitWorktrees(c *conn, h host.Host, req request) {
 // implementation confines the repository and every path to the project before
 // any command runs, exactly as its reads do; a refused path answers
 // bad_request through the shared error codes.
-func hostGitWrite(c *conn, h host.Host, req request) {
+func hostGitWrite(c *conn, h core.HostPort, req request) {
 	var params struct {
-		ProjectID string       `json:"project_id"`
-		Repo      string       `json:"repo"`
-		Op        host.WriteOp `json:"op"`
+		ProjectID string        `json:"project_id"`
+		Repo      string        `json:"repo"`
+		Op        model.WriteOp `json:"op"`
 	}
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
@@ -263,7 +263,7 @@ func hostGitWrite(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().Write(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Op)
+		result, err := h.Git().Write(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Op)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
@@ -273,7 +273,7 @@ func hostGitWrite(c *conn, h host.Host, req request) {
 }
 
 // hostGitStashes serves git.stashes: the repository's stash entries.
-func hostGitStashes(c *conn, h host.Host, req request) {
+func hostGitStashes(c *conn, h core.HostPort, req request) {
 	var params gitRepoParams
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
@@ -282,20 +282,20 @@ func hostGitStashes(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().Stashes(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo)
+		result, err := h.Git().Stashes(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
 		}
 		if result == nil {
-			result = []host.Stash{}
+			result = []model.HostStash{}
 		}
-		c.respond(req.ID, host.StashesResult{Stashes: result})
+		c.respond(req.ID, model.StashesResult{Stashes: result})
 	}()
 }
 
 // hostGitLog serves git.log: a whole-history search.
-func hostGitLog(c *conn, h host.Host, req request) {
+func hostGitLog(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Repo      string `json:"repo"`
@@ -310,21 +310,21 @@ func hostGitLog(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().LogSearch(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo,
-			host.LogQuery{Text: params.Text, Author: params.Author, Limit: params.Limit})
+		result, err := h.Git().LogSearch(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo,
+			model.HostLogQuery{Text: params.Text, Author: params.Author, Limit: params.Limit})
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
 		}
 		if result == nil {
-			result = []host.CommitSummary{}
+			result = []model.GitCommitSummary{}
 		}
-		c.respond(req.ID, host.LogSearchResult{Commits: result})
+		c.respond(req.ID, model.LogSearchResult{Commits: result})
 	}()
 }
 
 // hostGitBranches serves git.branches: the repository's local branches.
-func hostGitBranches(c *conn, h host.Host, req request) {
+func hostGitBranches(c *conn, h core.HostPort, req request) {
 	var params gitRepoParams
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
@@ -333,7 +333,7 @@ func hostGitBranches(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
-		result, err := h.Git().Branches(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo)
+		result, err := h.Git().Branches(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo)
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return

@@ -633,3 +633,9 @@ func ValidDirListPath(raw string) bool {
 	}
 	return raw == "" || filepath.IsAbs(raw)
 }
+
+// ErrUnknownChat means the requested chat id is empty or unknown.
+var ErrUnknownChat = errors.New("host: unknown chat")
+
+// ErrChatTerminalLimit means the chat already holds MaxChatTerminals open terminals.
+var ErrChatTerminalLimit = errors.New("host: chat terminal limit reached")

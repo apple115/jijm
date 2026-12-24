@@ -2,15 +2,15 @@ package remote
 
 import (
 	"context"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"strings"
 	"time"
-
-	"jijm/internal/host"
 )
 
 const hostChatTerminalTimeout = 20 * time.Second
 
-func hostChatTerminalList(c *conn, h host.Host, req request) {
+func hostChatTerminalList(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ChatID string `json:"chat_id"`
 	}
@@ -32,13 +32,13 @@ func hostChatTerminalList(c *conn, h host.Host, req request) {
 			return
 		}
 		if items == nil {
-			items = []host.ChatTerminalInfo{}
+			items = []model.ChatTerminalInfo{}
 		}
 		c.respond(req.ID, map[string]any{"terminals": items})
 	}()
 }
 
-func hostChatTerminalCreate(c *conn, h host.Host, req request) {
+func hostChatTerminalCreate(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ChatID    string `json:"chat_id"`
 		ProjectID string `json:"project_id"`
@@ -56,7 +56,7 @@ func hostChatTerminalCreate(c *conn, h host.Host, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostChatTerminalTimeout)
 		defer cancel()
-		info, err := ct.Create(ctx, strings.TrimSpace(params.ChatID), host.CreateChatTerminalReq{
+		info, err := ct.Create(ctx, strings.TrimSpace(params.ChatID), model.CreateChatTerminalReq{
 			ProjectID: strings.TrimSpace(params.ProjectID),
 			Cwd:       strings.TrimSpace(params.Cwd),
 		})
@@ -68,7 +68,7 @@ func hostChatTerminalCreate(c *conn, h host.Host, req request) {
 	}()
 }
 
-func hostChatTerminalClose(c *conn, h host.Host, req request) {
+func hostChatTerminalClose(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ChatID  string `json:"chat_id"`
 		Address string `json:"address"`
@@ -97,7 +97,7 @@ func hostChatTerminalClose(c *conn, h host.Host, req request) {
 	}()
 }
 
-func hostChatTerminalCloseAll(c *conn, h host.Host, req request) {
+func hostChatTerminalCloseAll(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ChatID string `json:"chat_id"`
 	}

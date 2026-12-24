@@ -25,8 +25,8 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"jijm/internal/core"
-	"jijm/internal/host"
 	"jijm/internal/localsync"
+	"jijm/internal/model"
 )
 
 const (
@@ -167,7 +167,7 @@ type Config struct {
 	// run a packaged app.
 	Version string
 	// HostAPI is the host interface version announced in hello. Zero reports
-	// host.HostAPIVersion, the version this build implements; a negative
+	// model.HostAPIVersion, the version this build implements; a negative
 	// value omits the field, which is how a test (or an older build) presents
 	// a host the client must ask to upgrade.
 	HostAPI int
@@ -2693,9 +2693,9 @@ func (s *Server) startServing(c *conn, deviceName string) {
 	if s.cfg.HostAPI >= 0 {
 		helloEv.HostAPI = s.cfg.HostAPI
 		if helloEv.HostAPI == 0 {
-			helloEv.HostAPI = host.HostAPIVersion
+			helloEv.HostAPI = model.HostAPIVersion
 		}
-		if (host.Caps{Version: helloEv.HostAPI}).HasChatRestart() {
+		if (model.Caps{Version: helloEv.HostAPI}).HasChatRestart() {
 			_, canRestart := s.backend.(ChatRestartBackend)
 			helloEv.ChatRestart = &canRestart
 		}
@@ -2707,14 +2707,14 @@ func (s *Server) startServing(c *conn, deviceName string) {
 	helloEv.ScreenCast = screenCastCapabilityFor(c)
 	helloEv.Domains = s.cfg.Domains
 	if helloEv.Domains == 0 {
-		helloEv.Domains = host.DomainsAll
+		helloEv.Domains = model.DomainsAll
 	}
 	if s.cfg.Hosts != nil {
 		helloEv.Hosts = s.cfg.Hosts()
 	}
 	if backend, ok := s.backend.(HostBackend); ok {
 		if h := backend.Host(); h != nil {
-			helloEv.Domains |= h.Caps().Domains & host.DomainSchedules
+			helloEv.Domains |= h.Caps().Domains & model.DomainSchedules
 		}
 	}
 	c.pushEvent("hello", helloEv)

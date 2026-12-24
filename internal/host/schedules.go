@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"jijm/internal/core"
 	"jijm/internal/model"
 )
 
@@ -9,11 +10,11 @@ type ScheduleRequest = model.ScheduleRequest
 
 type ScheduleResponse = model.ScheduleResponse
 
-type ScheduleHandler func(context.Context, string, ScheduleRequest) (ScheduleResponse, error)
+// ScheduleHandler is defined in internal/core; aliased here.
+type ScheduleHandler = core.ScheduleHandler
 
-type ScheduleHost interface {
-	Schedule(context.Context, string, ScheduleRequest) (ScheduleResponse, error)
-}
+// ScheduleHost is defined in internal/core; aliased here.
+type ScheduleHost = core.ScheduleHost
 
 func (h *LocalHost) WithSchedules(handler ScheduleHandler) *LocalHost {
 	h.schedules = handler

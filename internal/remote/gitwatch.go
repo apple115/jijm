@@ -2,9 +2,9 @@ package remote
 
 import (
 	"context"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"strings"
-
-	"jijm/internal/host"
 )
 
 // gitChangedEvent is pushed when a host-side repository watcher sees a
@@ -105,14 +105,14 @@ func (c *conn) serveGitWatch(req request) {
 		c.respondError(req.ID, "unsupported", "git.watch is unavailable")
 		return
 	}
-	watcher, ok := h.(host.GitWatcher)
+	watcher, ok := h.(core.GitWatcherPort)
 	if !ok {
 		c.respondError(req.ID, "unsupported", "git.watch is unavailable")
 		return
 	}
 	seq, ctx, cancel := c.replaceGitWatch()
 	go func() {
-		stop, err := watcher.WatchGit(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo, func(change host.GitChange) {
+		stop, err := watcher.WatchGit(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo, func(change model.HostGitChange) {
 			if !c.gitWatchCurrent(seq, ctx) {
 				return
 			}
