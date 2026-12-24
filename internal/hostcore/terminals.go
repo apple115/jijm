@@ -3,6 +3,7 @@ package hostcore
 import (
 	"context"
 	"errors"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,8 +11,8 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/hc"
 	"jijm/internal/host"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -33,31 +34,37 @@ const (
 )
 
 type TerminalsConfig struct {
-	Context     context.Context
-	Client      *hc.Client
-	Post        func(func())
-	Run         func(string) (core.Run, bool)
-	HasTerminal func(address string) bool
-	Active      func() (on, cwd string)
-	Shell       string
-	Changed     func()
-	Wake        func()
-	Notice      func(string, bool)
+	Context context.Context
+	Client  TerminalHC
+	// Attach opens a framed terminal stream. Nil disables attaching.
+	Attach func(context.Context, string, model.AttachOptions) (host.Conn, error)
+	// LocalShellArgv resolves the local login shell argv. Nil falls back
+	// to $SHELL (or /bin/sh); production injects hc.LocalShellArgv.
+	LocalShellArgv func(string) []string
+	Post           func(func())
+	Run            func(string) (core.Run, bool)
+	HasTerminal    func(address string) bool
+	Active         func() (on, cwd string)
+	Shell          string
+	Changed        func()
+	Wake           func()
+	Notice         func(string, bool)
 }
 
-type terminalHC interface {
-	List(ctx context.Context) (hc.ListResult, error)
-	Get(ctx context.Context, address string) (hc.Terminal, error)
-	Read(ctx context.Context, address string, lines int) (hc.ReadResult, error)
-	Send(ctx context.Context, address, text string, force bool) (hc.SendResult, error)
-	Keys(ctx context.Context, address string, keys ...string) (hc.KeysResult, error)
-	Interrupt(ctx context.Context, address string) (hc.InterruptResult, error)
-	Run(ctx context.Context, spec hc.RunSpec) (hc.RunResult, error)
-	Kill(ctx context.Context, address string) (hc.Terminal, error)
-	Rm(ctx context.Context, address string) (hc.RemoveResult, error)
+// TerminalHC is the terminal operations the host runtime needs from hc.
+// *hc.Client implements it; the compile-time assertion lives in
+// cmd/jijm-host, the composition root that wires the concrete client.
+type TerminalHC interface {
+	List(ctx context.Context) (model.ListResult, error)
+	Get(ctx context.Context, address string) (model.Terminal, error)
+	Read(ctx context.Context, address string, lines int) (model.ReadResult, error)
+	Send(ctx context.Context, address, text string, force bool) (model.SendResult, error)
+	Keys(ctx context.Context, address string, keys ...string) (model.KeysResult, error)
+	Interrupt(ctx context.Context, address string) (model.InterruptResult, error)
+	Run(ctx context.Context, spec model.RunSpec) (model.RunResult, error)
+	Kill(ctx context.Context, address string) (model.Terminal, error)
+	Rm(ctx context.Context, address string) (model.RemoveResult, error)
 }
-
-var _ terminalHC = (*hc.Client)(nil)
 
 type shellTerminal struct {
 	address string
@@ -101,11 +108,11 @@ type Terminals struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	hc     terminalHC
-	attach func(context.Context, string, hc.AttachOptions) (host.Conn, error)
+	hc     TerminalHC
+	attach func(context.Context, string, model.AttachOptions) (host.Conn, error)
 
 	mu        sync.Mutex
-	state     hc.State
+	state     model.State
 	shell     shellTerminal
 	texts     map[string]*textState
 	shells    map[string]*shellSession
@@ -132,12 +139,25 @@ func NewTerminals(cfg TerminalsConfig) *Terminals {
 		shellCols: host.DefaultTerminalCols,
 		shellRows: host.DefaultTerminalRows,
 	}
-	if cfg.Client != nil {
-		t.attach = func(ctx context.Context, address string, opts hc.AttachOptions) (host.Conn, error) {
-			return cfg.Client.Attach(ctx, address, opts)
-		}
-	}
+	t.attach = cfg.Attach
 	return t
+}
+
+// localShellArgv resolves the local login shell argv, preferring the
+// injected resolver (production: hc.LocalShellArgv, which also consults
+// the OS account shell) and falling back to $SHELL.
+func (t *Terminals) localShellArgv() []string {
+	if t.cfg.LocalShellArgv != nil {
+		return t.cfg.LocalShellArgv(t.cfg.Shell)
+	}
+	shell := strings.TrimSpace(t.cfg.Shell)
+	if shell == "" {
+		shell = strings.TrimSpace(os.Getenv("SHELL"))
+	}
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	return []string{shell, "-l"}
 }
 
 func (t *Terminals) Stop() {
@@ -176,7 +196,7 @@ func (t *Terminals) Stop() {
 	}
 }
 
-func (t *Terminals) ApplySnapshot(state hc.State) {
+func (t *Terminals) ApplySnapshot(state model.State) {
 	t.mu.Lock()
 	if t.stopped {
 		t.mu.Unlock()
@@ -448,10 +468,10 @@ func (t *Terminals) startShell(gen int, restart bool) {
 
 	// A configured shell (an absolute path from the settings) wins; otherwise
 	// hc picks $SHELL or the OS account shell. A remote host resolves its own.
-	argv := hc.LocalShellArgv(t.cfg.Shell)
+	argv := t.localShellArgv()
 	localShell := argv[0]
 	if on != "" {
-		argv = hc.RemoteShellArgv()
+		argv = core.RemoteShellArgv()
 		localShell = ""
 	}
 	labels := map[string]string{
@@ -459,8 +479,8 @@ func (t *Terminals) startShell(gen int, restart bool) {
 		terminalNameLabel:   name,
 		terminalHCNameLabel: hcName,
 	}
-	spec := hc.RunSpec{
-		Env:      hc.ShellEnv(localShell),
+	spec := model.RunSpec{
+		Env:      core.ShellEnv(localShell),
 		Argv:     argv,
 		Cwd:      cwd,
 		On:       on,
@@ -509,15 +529,15 @@ func (t *Terminals) shellStartFailed(gen int, err error) {
 	t.changed()
 }
 
-func (t *Terminals) findOwnedTerminal() (hc.Terminal, bool) {
+func (t *Terminals) findOwnedTerminal() (model.Terminal, bool) {
 	if t.hc == nil {
-		return hc.Terminal{}, false
+		return model.Terminal{}, false
 	}
 	ctx, cancel := context.WithTimeout(t.ctx, shellGetTimeout)
 	defer cancel()
 	list, err := t.hc.List(ctx)
 	if err != nil {
-		return hc.Terminal{}, false
+		return model.Terminal{}, false
 	}
 	return chooseShellTerminal(list.Terminals)
 }
@@ -548,7 +568,7 @@ func (t *Terminals) adoptShellLocked() {
 		}
 		return
 	}
-	terms := make([]hc.Terminal, 0, len(t.state.Terminals))
+	terms := make([]model.Terminal, 0, len(t.state.Terminals))
 	for _, term := range t.state.Terminals {
 		if ownedTerminal(term) {
 			terms = append(terms, term)
@@ -561,7 +581,7 @@ func (t *Terminals) adoptShellLocked() {
 	t.applyShellTerminalLocked(term)
 }
 
-func (t *Terminals) applyShellTerminalLocked(term hc.Terminal) {
+func (t *Terminals) applyShellTerminalLocked(term model.Terminal) {
 	if term.Address == "" {
 		return
 	}
@@ -616,7 +636,7 @@ func (t *Terminals) nextShellNameLocked() (string, string) {
 		if !usedName[name] {
 			for m := 1; ; m++ {
 				hcName := "terminal-" + strconv.Itoa(m)
-				if !usedHC[hcName] && hc.ValidName(hcName) {
+				if !usedHC[hcName] && core.ValidName(hcName) {
 					return name, hcName
 				}
 			}
@@ -624,13 +644,13 @@ func (t *Terminals) nextShellNameLocked() (string, string) {
 	}
 }
 
-func chooseShellTerminal(terms []hc.Terminal) (hc.Terminal, bool) {
+func chooseShellTerminal(terms []model.Terminal) (model.Terminal, bool) {
 	if len(terms) == 0 {
-		return hc.Terminal{}, false
+		return model.Terminal{}, false
 	}
-	sorted := append([]hc.Terminal(nil), terms...)
+	sorted := append([]model.Terminal(nil), terms...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Address < sorted[j].Address })
-	var live, liveAny, last hc.Terminal
+	var live, liveAny, last model.Terminal
 	for _, term := range sorted {
 		last = term
 		if term.State != "live" {
@@ -650,7 +670,7 @@ func chooseShellTerminal(terms []hc.Terminal) (hc.Terminal, bool) {
 	return last, last.Address != ""
 }
 
-func ownedTerminal(term hc.Terminal) bool {
+func ownedTerminal(term model.Terminal) bool {
 	return term.Labels[terminalLabel] == "1" || term.Labels[shellLabel] == "1"
 }
 

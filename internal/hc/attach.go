@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/model"
 	"strings"
 	"sync"
 )
@@ -37,18 +38,8 @@ const (
 	helloJSONRPCID  = 0
 )
 
-// AttachOptions sizes the stream's screen and chooses what the viewer may
-// do. Cols and Rows are required: they are the viewer's size in cells, and
-// must be 1..65535.
-type AttachOptions struct {
-	Cols, Rows uint16
-	History    uint
-	// Observe watches without typing or resizing: Write and Resize return
-	// ErrObserveOnly, and the stream asks the core for RESIZE
-	// notifications so the viewer can follow another viewer's size.
-	Observe             bool
-	ResizeNotifications bool
-}
+// AttachOptions is defined in internal/model; aliased here.
+type AttachOptions = model.AttachOptions
 
 var (
 	// ErrObserveOnly is returned by Write and Resize on an observe stream.

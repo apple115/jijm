@@ -80,3 +80,88 @@ type ListResult struct {
 	Seq       uint64
 	Terminals []Terminal
 }
+
+// Snapshot is the terminal set returned by events.subscribe.
+type Snapshot struct {
+	Seq       uint64
+	Terminals []Terminal
+	// Reconnected is true for every snapshot after the first one: seq
+	// resets with the connection, so it must not be compared across
+	// connections (docs/architecture.md 4.2, 9.3).
+	Reconnected bool
+}
+
+// Event is one notification of the events.subscribe stream.
+type Event struct {
+	Seq      uint64
+	Type     string // created / restarted / finished / lost / removed / status / turn / ...
+	Terminal string
+	Data     json.RawMessage
+}
+
+// Missed tells the GUI that it missed notifications and gives the
+// terminals to rebuild from (docs/architecture.md 7.2).
+type Missed struct {
+	Seq       uint64
+	Terminals []Terminal
+}
+
+// ReadResult is terminal.read: the screen plus the history asked for.
+// Complete is false when part of what was asked for may be missing, and
+// Why says why only the screen came back (working / blocked / error).
+type ReadResult struct {
+	Text     string  `json:"text"`
+	Complete bool    `json:"complete"`
+	How      string  `json:"how"` // screen / history / stitched
+	Why      *string `json:"why,omitempty"`
+}
+
+// SendResult is terminal.send: the turn the text went into and the status
+// it saw. Started is nil when the program does not report status.
+type SendResult struct {
+	Turn    uint64  `json:"turn"`
+	Status  *string `json:"status,omitempty"`
+	Started *bool   `json:"started,omitempty"`
+}
+
+// KeysResult is terminal.keys.
+type KeysResult struct {
+	Turn   uint64  `json:"turn"`
+	Status *string `json:"status,omitempty"`
+}
+
+// InterruptResult is terminal.interrupt: the key pressed and what came of
+// it (stopped / exited / still_working / unknown).
+type InterruptResult struct {
+	Key     string `json:"key"`
+	Outcome string `json:"outcome"`
+}
+
+// MachineView is one entry of machine.list: a configured remote core and
+// its line now.
+type MachineView struct {
+	Name      string  `json:"name"`
+	Target    string  `json:"target"`
+	ID        string  `json:"id"`
+	Host      string  `json:"host"`
+	Version   string  `json:"version"`
+	State     string  `json:"state"` // connecting / connected / needs_login / unreachable
+	Session   *string `json:"session,omitempty"`
+	Temporary bool    `json:"temporary,omitempty"`
+	Via       bool    `json:"via,omitempty"`
+	Why       *string `json:"why,omitempty"`
+	SinceMS   *uint64 `json:"since_ms,omitempty"`
+}
+
+// AttachOptions sizes the stream's screen and chooses what the viewer may
+// do. Cols and Rows are required: they are the viewer's size in cells, and
+// must be 1..65535.
+type AttachOptions struct {
+	Cols, Rows uint16
+	History    uint
+	// Observe watches without typing or resizing: Write and Resize return
+	// ErrObserveOnly, and the stream asks the core for RESIZE
+	// notifications so the viewer can follow another viewer's size.
+	Observe             bool
+	ResizeNotifications bool
+}

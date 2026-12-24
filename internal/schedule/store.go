@@ -11,25 +11,14 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/fileutil"
+	"jijm/internal/model"
 )
 
-type Task struct {
-	ID         string    `json:"id"`
-	ProjectID  string    `json:"project_id"`
-	Title      string    `json:"title"`
-	Message    string    `json:"message"`
-	Expression string    `json:"expression"`
-	Zone       string    `json:"zone"`
-	Enabled    bool      `json:"enabled"`
-	Bypass     bool      `json:"bypass_permissions"`
-	Next       time.Time `json:"next"`
-}
+// Task is defined in internal/model; aliased here for existing callers.
+type Task = model.Task
 
-type Draft struct {
-	Title      string `json:"title"`
-	Expression string `json:"expression"`
-	Message    string `json:"message"`
-}
+// Draft is defined in internal/model; aliased here for existing callers.
+type Draft = model.Draft
 
 // Store is owned by the host event loop, alongside its chat runtime.
 type Store struct {

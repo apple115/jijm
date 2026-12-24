@@ -2,9 +2,8 @@ package hostcore
 
 import (
 	"context"
+	"jijm/internal/model"
 	"time"
-
-	"jijm/internal/hc"
 )
 
 func (t *Terminals) requestRead(address string, lines int) {
@@ -42,7 +41,7 @@ func (t *Terminals) readText(address string, lines int) {
 	})
 }
 
-func (t *Terminals) finishRead(address string, lines int, result hc.ReadResult, err error) {
+func (t *Terminals) finishRead(address string, lines int, result model.ReadResult, err error) {
 	t.mu.Lock()
 	if t.stopped {
 		t.mu.Unlock()

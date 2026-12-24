@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"jijm/internal/hc"
 	"jijm/internal/host"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -52,7 +52,7 @@ func (t *Terminals) AttachTerminal(ctx context.Context, on, address string, cols
 		return nil, host.ErrTerminalUnavailable
 	}
 	cols, rows = clampSize(cols, rows)
-	conn, err := t.attach(ctx, address, hc.AttachOptions{
+	conn, err := t.attach(ctx, address, model.AttachOptions{
 		Cols:                uint16(cols),
 		Rows:                uint16(rows),
 		ResizeNotifications: true,
@@ -82,7 +82,7 @@ func (t *Terminals) RunTerminalAttach(id, runID string, cols, rows int) (remote.
 	}
 	done := make(chan attached, 1)
 	go func() {
-		conn, err := t.attach(ctx, address, hc.AttachOptions{
+		conn, err := t.attach(ctx, address, model.AttachOptions{
 			Cols:                uint16(cols),
 			Rows:                uint16(rows),
 			ResizeNotifications: true,
@@ -351,7 +351,7 @@ func (t *Terminals) beginShellAttach(id string, session *shellSession, address s
 	}
 	done := make(chan attached, 1)
 	go func() {
-		conn, err := t.attach(session.ctx, address, hc.AttachOptions{
+		conn, err := t.attach(session.ctx, address, model.AttachOptions{
 			Cols:                uint16(session.cols),
 			Rows:                uint16(session.rows),
 			ResizeNotifications: true,

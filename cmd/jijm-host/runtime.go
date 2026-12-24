@@ -24,6 +24,7 @@ import (
 	"jijm/internal/localstore"
 	"jijm/internal/localsync"
 	"jijm/internal/memory"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 	"jijm/internal/schedule"
 	"jijm/internal/workflow"
@@ -155,9 +156,15 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		TurnCompleted: r.turnCompleted,
 		ChatArchived:  r.closeChatTerminalsAsync,
 	})
+	var _ hostcore.TerminalHC = (*hc.Client)(nil)
+
 	r.Terminals = hostcore.NewTerminals(hostcore.TerminalsConfig{
 		Context: ctx, Client: r.client, Post: r.post, Run: r.run, HasTerminal: r.chatTerms.HasAddress, Active: r.activeTarget, Notice: r.notice,
-		Changed: r.mobileChanged, Wake: r.mobileWakePublish,
+		Attach: func(ctx context.Context, address string, opts model.AttachOptions) (host.Conn, error) {
+			return r.client.Attach(ctx, address, opts)
+		},
+		LocalShellArgv: hc.LocalShellArgv,
+		Changed:        r.mobileChanged, Wake: r.mobileWakePublish,
 	})
 	r.BotReadBackend = &hostcore.BotReadBackend{Project: r.project, Projects: r.docs.ProjectList, Chats: r.boardChats, Runs: r.boardRuns, Memory: r.botMemoryStore}
 	r.bot = hostcore.NewBotRuntime(hostcore.BotRuntimeConfig{

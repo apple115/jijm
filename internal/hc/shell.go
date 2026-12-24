@@ -2,6 +2,7 @@ package hc
 
 import (
 	"context"
+	"jijm/internal/core"
 	"os"
 	"os/exec"
 	"runtime"
@@ -40,31 +41,9 @@ func LocalShellArgv(configured string) []string {
 	return []string{shell, "-l"}
 }
 
-// RemoteShellArgv lets a remote machine resolve its own login shell.
-func RemoteShellArgv() []string {
-	return []string{"sh", "-lc", `exec "${SHELL:-/bin/sh}" -l`}
-}
+var RemoteShellArgv = core.RemoteShellArgv
 
-// ShellEnv returns terminal environment defaults for PTY shells: 256-color and
-// truecolor support, BSD/macOS CLICOLOR, UTF-8 LANG when the GUI/daemon lacks
-// a locale, and SHELL when running locally.
-func ShellEnv(localShell string) map[string]string {
-	env := map[string]string{
-		"TERM":      "xterm-256color",
-		"COLORTERM": "truecolor",
-		"CLICOLOR":  "1",
-	}
-	if s := strings.TrimSpace(localShell); s != "" {
-		env["SHELL"] = s
-	}
-	if runtime.GOOS != "windows" &&
-		strings.TrimSpace(os.Getenv("LANG")) == "" &&
-		strings.TrimSpace(os.Getenv("LC_ALL")) == "" &&
-		strings.TrimSpace(os.Getenv("LC_CTYPE")) == "" {
-		env["LANG"] = "en_US.UTF-8"
-	}
-	return env
-}
+var ShellEnv = core.ShellEnv
 
 func systemUserShell() string {
 	if runtime.GOOS == "windows" {

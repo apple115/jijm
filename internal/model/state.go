@@ -1,4 +1,4 @@
-package hc
+package model
 
 import (
 	"encoding/json"
@@ -156,15 +156,15 @@ func applyStatus(t *Terminal, data json.RawMessage) {
 		return
 	}
 	var wrapper struct {
-		Status   *Status `json:"status"`
+		Status   *TerminalStatus `json:"status"`
 		Reported *bool   `json:"reported"`
 	}
 	_ = json.Unmarshal(data, &wrapper)
 	if wrapper.Status != nil {
 		t.Status = wrapper.Status
 	} else {
-		var direct Status
-		if err := json.Unmarshal(data, &direct); err == nil && direct != (Status{}) {
+		var direct TerminalStatus
+		if err := json.Unmarshal(data, &direct); err == nil && direct != (TerminalStatus{}) {
 			t.Status = &direct
 		}
 	}
