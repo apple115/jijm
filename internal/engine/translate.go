@@ -4,18 +4,18 @@ import (
 	"context"
 	"strings"
 
-	"jijm/internal/claude"
+	"jijm/internal/core"
 	"jijm/internal/model"
 )
 
 type messageSession interface {
-	Turn(ctx context.Context, text string, images ...claude.Image) error
+	Turn(ctx context.Context, text string, images ...model.ClaudeImage) error
 	Interrupt(ctx context.Context) error
 	Close() error
-	Events() <-chan claude.Message
+	Events() <-chan model.ClaudeMessage
 }
 
-type translateFunc func(claude.Message) []Event
+type translateFunc func(model.ClaudeMessage) []Event
 
 type messageTurn struct {
 	session         messageSession
@@ -49,9 +49,9 @@ func (t *messageTurn) forward() {
 }
 
 func (t *messageTurn) Send(ctx context.Context, text string, images ...Image) error {
-	converted := make([]claude.Image, 0, len(images))
+	converted := make([]model.ClaudeImage, 0, len(images))
 	for _, image := range images {
-		converted = append(converted, claude.Image{MediaType: image.MediaType, Data: image.Data})
+		converted = append(converted, model.ClaudeImage{MediaType: image.MediaType, Data: image.Data})
 	}
 	return t.session.Turn(ctx, text, converted...)
 }
@@ -89,15 +89,15 @@ func (t *messageTurn) Events() <-chan Event { return t.events }
 
 func (t *messageTurn) Close() error { return t.session.Close() }
 
-func nativeTranslate(message claude.Message) []Event {
+func nativeTranslate(message model.ClaudeMessage) []Event {
 	var events []Event
-	for _, fact := range claude.ParseMessage(message) {
+	for _, fact := range core.ParseClaudeMessage(message) {
 		switch fact.Kind {
-		case claude.StreamSessionReady:
+		case model.StreamSessionReady:
 			events = append(events, Event{Kind: Started, SessionID: fact.SessionID, EngineSession: fact.EngineSession})
-		case claude.StreamTurnEnd:
+		case model.StreamTurnEnd:
 			events = append(events, endedEvent(fact))
-		case claude.StreamEngineEvent:
+		case model.StreamEngineEvent:
 			events = append(events, engineEvent(fact.EngineEvent)...)
 		default:
 			if event, ok := translatedEvent(fact); ok {
@@ -108,23 +108,23 @@ func nativeTranslate(message claude.Message) []Event {
 	return events
 }
 
-func translatedEvent(fact claude.StreamFact) (Event, bool) {
+func translatedEvent(fact model.StreamFact) (Event, bool) {
 	switch fact.Kind {
-	case claude.StreamCommands:
+	case model.StreamCommands:
 		return Event{Kind: Commands, Commands: portCommands(fact.Commands)}, true
-	case claude.StreamModels:
+	case model.StreamModels:
 		return Event{Kind: Models, Models: portModels(fact.Models)}, true
-	case claude.StreamModelCurrent:
+	case model.StreamModelCurrent:
 		return Event{Kind: ModelCurrent, Model: fact.Model}, true
-	case claude.StreamPermissionRequest:
+	case model.StreamPermissionRequest:
 		return Event{Kind: PermissionRequest, RequestID: fact.RequestID, ToolName: fact.ToolName, Data: fact.Data, Note: fact.Note}, true
-	case claude.StreamPermissionExpired:
+	case model.StreamPermissionExpired:
 		return Event{Kind: PermissionExpired, RequestID: fact.RequestID}, true
-	case claude.StreamUsage:
+	case model.StreamUsage:
 		return Event{Kind: Usage, Usage: fact.Usage}, true
-	case claude.StreamBotRequest:
+	case model.StreamBotRequest:
 		return Event{Kind: BotRequest, RequestID: fact.RequestID, Op: fact.Op, Args: fact.Args}, true
-	case claude.StreamError:
+	case model.StreamError:
 		if fact.Scope == "commands" || fact.Scope == "models" {
 			return Event{Kind: Error, Scope: fact.Scope, Error: fact.Error, IsError: true}, true
 		}
@@ -133,7 +133,7 @@ func translatedEvent(fact claude.StreamFact) (Event, bool) {
 	return Event{}, false
 }
 
-func endedEvent(fact claude.StreamFact) Event {
+func endedEvent(fact model.StreamFact) Event {
 	return Event{
 		Kind:      Ended,
 		SessionID: fact.SessionID,
@@ -164,7 +164,7 @@ func nativeReplyID(replyID string) string {
 	return "as:" + strings.TrimSpace(replyID) + ":0"
 }
 
-func portModels(models []claude.ModelInfo) []Model {
+func portModels(models []model.ClaudeModelInfo) []Model {
 	if len(models) == 0 {
 		return nil
 	}
@@ -185,7 +185,7 @@ func portModels(models []claude.ModelInfo) []Model {
 	return out
 }
 
-func portCommands(commands []claude.SlashCommand) []Command {
+func portCommands(commands []model.ClaudeSlashCommand) []Command {
 	if len(commands) == 0 {
 		return nil
 	}

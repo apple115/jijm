@@ -8,6 +8,8 @@ import (
 	"sync"
 
 	"jijm/internal/claude"
+	"jijm/internal/core"
+	"jijm/internal/model"
 )
 
 type claudeEngine struct{}
@@ -63,7 +65,7 @@ type claudeControlResponder interface {
 type claudeTranslator struct {
 	mu      sync.Mutex
 	model   claudeControlResponder
-	parser  claude.StreamParser
+	parser  core.ClaudeStreamParser
 	control map[int]claudeControl
 	seq     int
 	result  string
@@ -127,7 +129,7 @@ func (t *claudeTranslator) answer(requestID int, answers map[string]string) erro
 	})
 }
 
-func (t *claudeTranslator) translate(message claude.Message) []Event {
+func (t *claudeTranslator) translate(message model.ClaudeMessage) []Event {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.mapFacts(t.parser.Parse(message))
@@ -137,31 +139,31 @@ func (t *claudeTranslator) event(raw json.RawMessage) []Event {
 	return t.mapFacts(t.parser.ParseEvent(raw))
 }
 
-func (t *claudeTranslator) mapFacts(facts []claude.StreamFact) []Event {
+func (t *claudeTranslator) mapFacts(facts []model.StreamFact) []Event {
 	var events []Event
 	for _, fact := range facts {
 		switch fact.Kind {
-		case claude.StreamSessionReady:
+		case model.StreamSessionReady:
 			if !fact.EngineSession {
 				events = append(events, Event{Kind: Started, SessionID: fact.SessionID})
 			}
-		case claude.StreamTurnStart:
+		case model.StreamTurnStart:
 			events = append(events, Event{Kind: TurnStart, Subtype: fact.Subtype})
-		case claude.StreamTurnEnd:
+		case model.StreamTurnEnd:
 			event := endedEvent(fact)
 			event.Text = t.result
 			t.result = ""
 			events = append(events, event)
-		case claude.StreamTextDelta:
+		case model.StreamTextDelta:
 			events = append(events, Event{
 				Kind:     TextDelta,
 				ReplyID:  fmt.Sprintf("as:%s:%d", fact.MessageID, fact.Index),
 				Text:     fact.Text,
 				Subagent: engineSubagent(fact),
 			})
-		case claude.StreamTextFinal:
+		case model.StreamTextFinal:
 			events = append(events, engineTextFinal(fact))
-		case claude.StreamUserText:
+		case model.StreamUserText:
 			if note, ok := ParseTaskNotification(fact.Text); ok {
 				events = append(events, Event{
 					Kind:   TaskUpdate,
@@ -171,7 +173,7 @@ func (t *claudeTranslator) mapFacts(facts []claude.StreamFact) []Event {
 					Text:   note.Summary,
 				})
 			}
-		case claude.StreamToolStart:
+		case model.StreamToolStart:
 			events = append(events, Event{
 				Kind:     ToolStart,
 				ToolID:   fact.ToolID,
@@ -179,7 +181,7 @@ func (t *claudeTranslator) mapFacts(facts []claude.StreamFact) []Event {
 				Data:     fact.Data,
 				Subagent: engineSubagent(fact),
 			})
-		case claude.StreamToolEnd:
+		case model.StreamToolEnd:
 			status := Completed
 			if fact.IsError {
 				status = Failed
@@ -191,7 +193,7 @@ func (t *claudeTranslator) mapFacts(facts []claude.StreamFact) []Event {
 				Status:     status,
 				Structured: fact.Structured,
 			})
-		case claude.StreamControlRequest:
+		case model.StreamControlRequest:
 			t.seq++
 			requestID := t.seq
 			if t.control == nil {
@@ -204,7 +206,7 @@ func (t *claudeTranslator) mapFacts(facts []claude.StreamFact) []Event {
 				ToolName:  fact.ToolName,
 				Data:      fact.Data,
 			})
-		case claude.StreamResult:
+		case model.StreamResult:
 			t.result = fact.Text
 			if fact.IsError {
 				events = append(events, Event{Kind: Error, Scope: "models", Error: fact.Text, IsError: true})
@@ -218,11 +220,11 @@ func (t *claudeTranslator) mapFacts(facts []claude.StreamFact) []Event {
 	return events
 }
 
-func engineSubagent(fact claude.StreamFact) bool {
+func engineSubagent(fact model.StreamFact) bool {
 	return fact.IsSidechain || strings.TrimSpace(fact.Parent) != ""
 }
 
-func engineTextFinal(fact claude.StreamFact) Event {
+func engineTextFinal(fact model.StreamFact) Event {
 	if fact.Compact {
 		return Event{Kind: TextFinal, ReplyID: "compact:" + fact.UUID, Text: fact.Text, Subagent: engineSubagent(fact)}
 	}
@@ -242,8 +244,8 @@ func engineTextFinal(fact claude.StreamFact) Event {
 	}
 }
 
-func claudeOptions(o Options) claude.Options {
-	return claude.Options{
+func claudeOptions(o Options) core.ClaudeOptions {
+	return core.ClaudeOptions{
 		SSHLogsMCPConfig:     o.SSHLogsMCPConfig,
 		Cwd:                  o.Cwd,
 		Resume:               o.Resume,

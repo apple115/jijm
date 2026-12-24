@@ -10,12 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"jijm/internal/claude"
+	"jijm/internal/core"
+	"jijm/internal/model"
 )
 
 // CatalogEffortChoices returns the advertised choices for the selected model.
 // An empty model uses the catalog default when no effective ID is known.
-func CatalogEffortChoices(models []claude.ModelInfo, model string) []string {
+func CatalogEffortChoices(models []model.ClaudeModelInfo, model string) []string {
 	for _, entry := range models {
 		if entry.Reasoning != nil && ((model != "" && entry.Value == model) || (model == "" && entry.Reasoning.IsDefault)) {
 			return append([]string{""}, entry.Reasoning.Efforts...)
@@ -24,7 +25,7 @@ func CatalogEffortChoices(models []claude.ModelInfo, model string) []string {
 	return nil
 }
 
-func OpenNativeSession(ctx context.Context, id ID, opts claude.Options, resume, handoff string) (*MessageSession, error) {
+func OpenNativeSession(ctx context.Context, id ID, opts core.ClaudeOptions, resume, handoff string) (*MessageSession, error) {
 	var engine Engine
 	switch id {
 	case Agy:
@@ -39,7 +40,7 @@ func OpenNativeSession(ctx context.Context, id ID, opts claude.Options, resume, 
 	return OpenNativeSessionEngine(ctx, id, engine, opts, resume, handoff)
 }
 
-func OpenNativeSessionEngine(ctx context.Context, id ID, engine Engine, opts claude.Options, resume, handoff string) (*MessageSession, error) {
+func OpenNativeSessionEngine(ctx context.Context, id ID, engine Engine, opts core.ClaudeOptions, resume, handoff string) (*MessageSession, error) {
 	open := OpenOptions{
 		Cwd:            opts.Cwd,
 		Resume:         resume,
@@ -64,7 +65,7 @@ func OpenNativeSessionEngine(ctx context.Context, id ID, engine Engine, opts cla
 
 type MessageSession struct {
 	session    Session
-	events     chan claude.Message
+	events     chan model.ClaudeMessage
 	turnPrefix string
 	queueWake  chan struct{}
 
@@ -87,7 +88,7 @@ func newEngineTurnPrefix() string {
 func NewMessageSession(session Session, handoff string) *MessageSession {
 	sidecar := &MessageSession{
 		session:    session,
-		events:     make(chan claude.Message, 256),
+		events:     make(chan model.ClaudeMessage, 256),
 		turnPrefix: newEngineTurnPrefix(),
 		queueWake:  make(chan struct{}, 1),
 		handoff:    handoff,
@@ -108,9 +109,9 @@ func (o *MessageSession) wakeQueue() {
 	}
 }
 
-func engineQueuedMessage(depth int) claude.Message {
+func engineQueuedMessage(depth int) model.ClaudeMessage {
 	n := depth
-	return claude.Message{Type: "queued", Queued: &n}
+	return model.ClaudeMessage{Type: "queued", Queued: &n}
 }
 
 func engineToolID(turnID, toolID string) string {
@@ -120,7 +121,7 @@ func engineToolID(turnID, toolID string) string {
 	return turnID + ":" + toolID
 }
 
-func (o *MessageSession) Turn(ctx context.Context, text string, images ...claude.Image) error {
+func (o *MessageSession) Turn(ctx context.Context, text string, images ...model.ClaudeImage) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -208,7 +209,7 @@ func (o *MessageSession) Close() error {
 	return o.session.Close()
 }
 
-func (o *MessageSession) Events() <-chan claude.Message { return o.events }
+func (o *MessageSession) Events() <-chan model.ClaudeMessage { return o.events }
 
 func (o *MessageSession) forward() {
 	defer func() {
@@ -294,7 +295,7 @@ func (o *MessageSession) handleTurnEnd(event Event) {
 	}
 }
 
-func (o *MessageSession) emit(m claude.Message) {
+func (o *MessageSession) emit(m model.ClaudeMessage) {
 	defer func() { _ = recover() }()
 	o.events <- m
 }
@@ -330,7 +331,7 @@ func (o *MessageSession) dispatchQueuedTurn(next TurnInput, queuedAfter int) {
 	}
 }
 
-func (o *MessageSession) translateTurnEnd(event Event) []claude.Message {
+func (o *MessageSession) translateTurnEnd(event Event) []model.ClaudeMessage {
 	subtype := "success"
 	if event.Status != Completed {
 		subtype = "error_during_execution"
@@ -338,20 +339,20 @@ func (o *MessageSession) translateTurnEnd(event Event) []claude.Message {
 			subtype = "interrupted"
 		}
 	}
-	end := claude.Message{Type: "turn_end", Subtype: subtype, IsError: event.Status != Completed}
+	end := model.ClaudeMessage{Type: "turn_end", Subtype: subtype, IsError: event.Status != Completed}
 	if end.IsError && event.Error != "" {
 		end.Errors = []string{event.Error}
 	}
-	return []claude.Message{end}
+	return []model.ClaudeMessage{end}
 }
 
-func (o *MessageSession) translate(event Event) []claude.Message {
+func (o *MessageSession) translate(event Event) []model.ClaudeMessage {
 	switch event.Kind {
 	case SessionReady:
 		if event.SessionID == "" {
-			return []claude.Message{{Type: "ready"}}
+			return []model.ClaudeMessage{{Type: "ready"}}
 		}
-		return []claude.Message{
+		return []model.ClaudeMessage{
 			{Type: "engine_session", SessionID: event.SessionID},
 			{Type: "ready"},
 		}
@@ -363,7 +364,7 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 				ev.Data = json.RawMessage(`""`)
 			}
 		}
-		return []claude.Message{{Type: "engine_event", EngineEvent: &ev}}
+		return []model.ClaudeMessage{{Type: "engine_event", EngineEvent: &ev}}
 	case TurnEnd:
 		o.mu.Lock()
 		if o.turnID == event.TurnID {
@@ -373,22 +374,22 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 		return o.translateTurnEnd(event)
 	case ModelList:
 		if event.Error != "" {
-			return []claude.Message{{Type: "error", Scope: "models", Error: event.Error}}
+			return []model.ClaudeMessage{{Type: "error", Scope: "models", Error: event.Error}}
 		}
-		var models []claude.ModelInfo
-		for _, model := range event.Models {
-			info := claude.ModelInfo{Value: model.ID, DisplayName: model.Name, Description: model.Description}
-			if model.ReasoningEfforts != nil || model.IsDefault {
-				info.Reasoning = &claude.ModelReasoning{Efforts: model.ReasoningEfforts, IsDefault: model.IsDefault}
+		var models []model.ClaudeModelInfo
+		for _, m := range event.Models {
+			info := model.ClaudeModelInfo{Value: m.ID, DisplayName: m.Name, Description: m.Description}
+			if m.ReasoningEfforts != nil || m.IsDefault {
+				info.Reasoning = &model.ClaudeModelReasoning{Efforts: m.ReasoningEfforts, IsDefault: m.IsDefault}
 			}
 			models = append(models, info)
 		}
-		return []claude.Message{{Type: "models", Models: models}}
+		return []model.ClaudeMessage{{Type: "models", Models: models}}
 	case ModelCurrent:
 		if event.Model == "" {
 			return nil
 		}
-		return []claude.Message{{Type: "model", Model: event.Model}}
+		return []model.ClaudeMessage{{Type: "model", Model: event.Model}}
 	case PermissionRequest:
 		payload, err := json.Marshal(map[string]any{
 			"tool_name": event.ToolName,
@@ -398,11 +399,11 @@ func (o *MessageSession) translate(event Event) []claude.Message {
 		if err != nil {
 			return nil
 		}
-		return []claude.Message{{Type: "permission_request", RequestID: event.RequestID, Payload: payload}}
+		return []model.ClaudeMessage{{Type: "permission_request", RequestID: event.RequestID, Payload: payload}}
 	case PermissionExpired:
-		return []claude.Message{{Type: "permission_expired", RequestID: event.RequestID}}
+		return []model.ClaudeMessage{{Type: "permission_expired", RequestID: event.RequestID}}
 	case Failure:
-		return []claude.Message{{Type: "error", Scope: "engine_notice", Error: event.Error}}
+		return []model.ClaudeMessage{{Type: "error", Scope: "engine_notice", Error: event.Error}}
 	}
 	return nil
 }

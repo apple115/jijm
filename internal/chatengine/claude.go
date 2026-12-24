@@ -3,47 +3,47 @@ package chatengine
 import (
 	"encoding/json"
 	"fmt"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"strings"
-
-	"jijm/internal/claude"
 )
 
 type ClaudeEvents struct {
-	parser *claude.StreamParser
+	parser *core.ClaudeStreamParser
 }
 
-func (c *ClaudeEvents) Translate(m claude.Message) []Event {
+func (c *ClaudeEvents) Translate(m model.ClaudeMessage) []Event {
 	if c.parser == nil {
-		c.parser = &claude.StreamParser{}
+		c.parser = &core.ClaudeStreamParser{}
 	}
 	var events []Event
 	var structured json.RawMessage
 	for _, fact := range c.parser.Parse(m) {
 		switch fact.Kind {
-		case claude.StreamSessionReady:
+		case model.StreamSessionReady:
 			if !fact.EngineSession {
 				events = append(events, Event{Kind: SessionReady, SessionID: fact.SessionID})
 			}
-		case claude.StreamTurnEnd:
+		case model.StreamTurnEnd:
 			c.parser.ClearCurrent()
 			status := Completed
 			if fact.IsError {
 				status = Failed
 			}
 			events = append(events, Event{Kind: TurnEnd, Status: status, SessionID: fact.SessionID, Error: strings.Join(fact.Errors, "\n")})
-		case claude.StreamTextDelta:
+		case model.StreamTextDelta:
 			events = append(events, Event{Kind: TextDelta, ReplyID: claudeReplyID(fact.MessageID, "", fact.Index), Text: fact.Text, Subagent: subagentOf(fact)})
-		case claude.StreamTextFlush:
+		case model.StreamTextFlush:
 			events = append(events, Event{Kind: TextFlush, ReplyID: claudeReplyID(fact.MessageID, "", fact.Index), Subagent: subagentOf(fact)})
-		case claude.StreamTextFinal:
+		case model.StreamTextFinal:
 			replyID := claudeReplyID(fact.MessageID, fact.UUID, fact.BlockIndex)
 			if fact.Compact {
 				replyID = claudeReplyID("", fact.UUID, 0)
 			}
 			events = append(events, Event{Kind: TextFinal, ReplyID: replyID, Text: fact.Text, Subagent: subagentOf(fact)})
-		case claude.StreamToolStart:
+		case model.StreamToolStart:
 			events = append(events, Event{Kind: ToolStart, ToolID: fact.ToolID, ToolName: fact.ToolName, Data: fact.Data, Subagent: subagentOf(fact)})
-		case claude.StreamToolEnd:
+		case model.StreamToolEnd:
 			status := Completed
 			if fact.IsError {
 				status = Failed
@@ -58,7 +58,7 @@ func (c *ClaudeEvents) Translate(m claude.Message) []Event {
 	return events
 }
 
-func subagentOf(fact claude.StreamFact) bool {
+func subagentOf(fact model.StreamFact) bool {
 	return fact.IsSidechain || fact.Parent != ""
 }
 
