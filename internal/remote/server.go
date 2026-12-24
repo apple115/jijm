@@ -953,6 +953,7 @@ type Server struct {
 	casting atomic.Pointer[conn]
 	cfg     Config
 	backend Backend
+	sshLogs SSHLogsPort
 	post    func(func())
 
 	mu   sync.Mutex
@@ -1050,6 +1051,14 @@ type deviceChatSeen struct {
 	observedRepo     string
 	observedWorktree string
 	observedRev      uint64
+}
+
+// WithSSHLogs gives the server its ssh resource store. Composition
+// roots inject the internal/sshlogs implementation; without one the
+// ssh.* methods answer as not configured.
+func (s *Server) WithSSHLogs(port SSHLogsPort) *Server {
+	s.sshLogs = port
+	return s
 }
 
 // New creates a server. Nothing is bound until Start.
@@ -1378,6 +1387,7 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 		Version:         ProtocolVersion,
 		DeviceID:        deviceID,
 		DeviceName:      deviceName,
+		HostName:        core.LocalHostname(),
 		CertFingerprint: fingerprint,
 		PSK:             device.PSK,
 		Port:            port,

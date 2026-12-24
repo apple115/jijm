@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/model"
 	"net"
 	"net/http"
 	"os"
@@ -21,23 +22,8 @@ import (
 
 var errSourceDenied = errors.New("SSH log source is unavailable to this project")
 
-type Resource struct {
-	Target
-	PasswordFile   string   `json:"password_file"`
-	Projects       []string `json:"project_ids"`
-	Sources        map[string]Source
-	Docker         DockerPolicy `json:"docker,omitempty"`
-	Disabled       bool
-	MaxLines       int `json:"max_lines,omitempty"`
-	MaxOutputKiB   int `json:"max_output_kib,omitempty"`
-	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
-}
-
-// Active reports whether the resource is enabled and grants at least one
-// read-only capability (Docker or log sources).
-func (r Resource) Active() bool {
-	return !r.Disabled && (len(r.Sources) > 0 || r.Docker.Enabled)
-}
+// Resource is defined in internal/model; aliased here.
+type Resource = model.SSHResource
 
 func resourcesFor(filename, project string) (map[string]Resource, error) {
 	resources, err := List(filename, project)
@@ -116,7 +102,7 @@ func runTool(ctx context.Context, filename, project string, tool ToolCall) (stri
 		}
 		catalog := make(map[string]targetCatalog, len(resources))
 		for target, r := range resources {
-			entry := targetCatalog{MaxLines: r.maxLines()}
+			entry := targetCatalog{MaxLines: resourceMaxLines(r)}
 			for source := range r.Sources {
 				if validAlias(source) {
 					entry.Sources = append(entry.Sources, source)
@@ -144,7 +130,7 @@ func runTool(ctx context.Context, filename, project string, tool ToolCall) (stri
 		if !exists {
 			return "", errSourceDenied
 		}
-		query, err := ParseQuery(args.Query, resource.maxLines())
+		query, err := ParseQuery(args.Query, resourceMaxLines(resource))
 		if err != nil {
 			return "", err
 		}
@@ -156,7 +142,7 @@ func runTool(ctx context.Context, filename, project string, tool ToolCall) (stri
 		if err != nil {
 			return "", err
 		}
-		result, err := Read(ctx, resource.Target, password, source, query, resource.timeout(), resource.maxOutputKiB()<<10)
+		result, err := Read(ctx, resource.SSHTarget, password, source, query, resourceTimeout(resource), resourceMaxOutputKiB(resource)<<10)
 		if err != nil {
 			return "", err
 		}
@@ -188,7 +174,7 @@ func runTool(ctx context.Context, filename, project string, tool ToolCall) (stri
 		if err != nil {
 			return "", err
 		}
-		containers, err := ListContainers(ctx, resource.Target, password, resource.Docker, resource.timeout())
+		containers, err := ListContainers(ctx, resource.SSHTarget, password, resource.Docker, resourceTimeout(resource))
 		if err != nil {
 			return "", err
 		}
@@ -222,18 +208,18 @@ func runTool(ctx context.Context, filename, project string, tool ToolCall) (stri
 		if !resource.Docker.Enabled {
 			return "", errDockerDenied
 		}
-		if !resource.Docker.AllowsContainer(args.Container) {
+		if !dockerAllowsContainer(resource.Docker, args.Container) {
 			return "", errContainerDenied
 		}
 		lines := args.Lines
 		if lines == 0 {
-			lines = min(200, resource.maxLines())
+			lines = min(200, resourceMaxLines(resource))
 		}
-		if lines < 1 || lines > resource.maxLines() {
-			return "", fmt.Errorf("lines must be between 1 and %d", resource.maxLines())
+		if lines < 1 || lines > resourceMaxLines(resource) {
+			return "", fmt.Errorf("lines must be between 1 and %d", resourceMaxLines(resource))
 		}
-		if args.Offset < 0 || args.Offset >= resource.maxLines() {
-			return "", fmt.Errorf("offset must be between 0 and %d", resource.maxLines()-1)
+		if args.Offset < 0 || args.Offset >= resourceMaxLines(resource) {
+			return "", fmt.Errorf("offset must be between 0 and %d", resourceMaxLines(resource)-1)
 		}
 		if args.Contains != "" && !resource.Docker.Filter {
 			return "", errFilterDenied
@@ -242,15 +228,15 @@ func runTool(ctx context.Context, filename, project string, tool ToolCall) (stri
 		if err != nil {
 			return "", err
 		}
-		result, err := ReadDockerLogs(ctx, resource.Target, password, resource.Docker, DockerLogQuery{
+		result, err := ReadDockerLogs(ctx, resource.SSHTarget, password, resource.Docker, DockerLogQuery{
 			Container: args.Container,
 			Lines:     lines,
-			ScanLines: resource.maxLines(),
+			ScanLines: resourceMaxLines(resource),
 			Offset:    args.Offset,
 			Since:     strings.TrimSpace(args.Since),
 			Until:     strings.TrimSpace(args.Until),
 			Contains:  args.Contains,
-		}, resource.timeout(), resource.maxOutputKiB()<<10)
+		}, resourceTimeout(resource), resourceMaxOutputKiB(resource)<<10)
 		if err != nil {
 			return "", err
 		}
@@ -328,7 +314,7 @@ func bridgeHandler(filename, project, chat, token string, allowed func(context.C
 		} else {
 			callErr = errSessionDenied
 		}
-		operation.finish(started, callErr)
+		finishAuditEntry(&operation, started, callErr)
 		if err := saveAudit(filepath.Join(filepath.Dir(filename), "ssh-logs.audit.jsonl"), operation); err != nil {
 			http.Error(w, "cannot save SSH log operation record", http.StatusInternalServerError)
 			return

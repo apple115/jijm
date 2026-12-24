@@ -16,7 +16,7 @@ func (r *hostRuntime) startLocalGUI() error {
 	}
 	socket, endpointPath := core.LocalSocketPath(), core.LocalEndpointPath()
 	local := hostcore.NewHost(hostcore.Deps{Post: r.post})
-	srv := remote.New(remote.Config{Version: version, OnPublishInterest: local.WakePublish}, r, r.post)
+	srv := remote.New(remote.Config{Version: version, OnPublishInterest: local.WakePublish}, r, r.post).WithSSHLogs(remoteSSHLogsAdapter{})
 	if err := srv.StartLocal(socket); err != nil {
 		return err
 	}

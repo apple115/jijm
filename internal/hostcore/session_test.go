@@ -268,8 +268,8 @@ func writeSSHResource(t *testing.T, settings, projectID string) {
 		"projects": map[string]any{
 			projectID: map[string]any{
 				"srv": sshlogs.Resource{
-					Target:  sshlogs.Target{Address: "127.0.0.1:22", User: "root", Fingerprint: "SHA256:" + base64Raw32()},
-					Sources: map[string]sshlogs.Source{"app": {File: "/var/log/app.log"}},
+					SSHTarget: sshlogs.Target{Address: "127.0.0.1:22", User: "root", Fingerprint: "SHA256:" + base64Raw32()},
+					Sources:   map[string]sshlogs.Source{"app": {File: "/var/log/app.log"}},
 				},
 			},
 		},

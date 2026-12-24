@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/model"
 	"net"
 	"path"
 	"regexp"
@@ -32,25 +33,16 @@ const (
 	maxTimeoutSeconds = 30
 )
 
-type Target struct {
-	Address     string
-	User        string
-	Fingerprint string
-}
+// Target is defined in internal/model; aliased here.
+type Target = model.SSHTarget
 
-type Source struct {
-	File   string
-	Unit   string
-	Filter bool
-}
+// Source is defined in internal/model; aliased here.
+type Source = model.SSHSource
 
-type DockerPolicy struct {
-	Enabled    bool     `json:"enabled,omitempty"`
-	Containers []string `json:"containers,omitempty"`
-	Filter     bool     `json:"filter,omitempty"`
-}
+// DockerPolicy is defined in internal/model; aliased here.
+type DockerPolicy = model.SSHDockerPolicy
 
-func (d DockerPolicy) Validate() error {
+func validateDockerPolicy(d DockerPolicy) error {
 	for _, pattern := range d.Containers {
 		if !validContainerPattern(pattern) {
 			return fmt.Errorf("无效的容器限制规则：%q", pattern)
@@ -59,7 +51,7 @@ func (d DockerPolicy) Validate() error {
 	return nil
 }
 
-func (d DockerPolicy) AllowsContainer(name string) bool {
+func dockerAllowsContainer(d DockerPolicy, name string) bool {
 	if !d.Enabled || !validContainerName(name) {
 		return false
 	}
@@ -78,12 +70,8 @@ func (d DockerPolicy) AllowsContainer(name string) bool {
 	return false
 }
 
-type Container struct {
-	Name   string `json:"name"`
-	Image  string `json:"image"`
-	Status string `json:"status"`
-	Ports  string `json:"ports,omitempty"`
-}
+// Container is defined in internal/model; aliased here.
+type Container = model.SSHContainer
 
 type DockerLogQuery struct {
 	Container string
@@ -116,7 +104,7 @@ func Read(ctx context.Context, target Target, password string, source Source, qu
 	if query.Contains != "" && !source.Filter {
 		return Result{}, errFilterDenied
 	}
-	command, err := source.command(query.Lines)
+	command, err := sourceCommand(source, query.Lines)
 	if err != nil {
 		return Result{}, err
 	}
@@ -158,7 +146,7 @@ func parseContainers(data []byte, policy DockerPolicy) []Container {
 		}
 		parts := strings.SplitN(line, "\t", 4)
 		name := strings.TrimSpace(parts[0])
-		if !policy.AllowsContainer(name) {
+		if !dockerAllowsContainer(policy, name) {
 			continue
 		}
 		c := Container{Name: name}
@@ -182,7 +170,7 @@ func ReadDockerLogs(ctx context.Context, target Target, password string, policy 
 	if !policy.Enabled {
 		return Result{}, errDockerDenied
 	}
-	if !policy.AllowsContainer(query.Container) {
+	if !dockerAllowsContainer(policy, query.Container) {
 		return Result{}, errContainerDenied
 	}
 	if query.Lines < 1 || query.Lines > maxQueryLines || query.Offset < 0 || query.Offset >= maxQueryLines || timeout <= 0 || timeout > maxTimeoutSeconds*time.Second || maxOutput < 1 || maxOutput > maxOutputKiBLimit<<10 {
@@ -262,7 +250,7 @@ func runRemote(ctx context.Context, target Target, password, command string, tim
 	return data, nil
 }
 
-func (s Source) command(lines int) (string, error) {
+func sourceCommand(s Source, lines int) (string, error) {
 	count := strconv.Itoa(lines)
 	switch {
 	case s.File != "" && s.Unit == "" && path.IsAbs(s.File) && path.Clean(s.File) == s.File && s.File != "/" && strings.IndexFunc(s.File, unicode.IsControl) == -1:

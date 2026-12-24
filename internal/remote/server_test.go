@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -20,6 +21,8 @@ import (
 
 	"jijm/internal/host"
 	"jijm/internal/localsync"
+	"jijm/internal/model"
+	"jijm/internal/sshlogs"
 )
 
 type sendCall struct {
@@ -954,7 +957,7 @@ func newTestServerWith(t *testing.T, backend Backend) (*Server, Device, []byte) 
 		CertPEM: certPEM,
 		KeyPEM:  keyPEM,
 		Devices: []Device{device},
-	}, backend, func(fn func()) { fn() })
+	}, backend, func(fn func()) { fn() }).WithSSHLogs(testSSHLogsAdapter{})
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1995,4 +1998,36 @@ func TestServerNotice(t *testing.T) {
 	if notice.Text != "hc 不可用" || !notice.IsError {
 		t.Fatalf("notice = %+v", notice)
 	}
+}
+
+// testSSHLogsAdapter delegates to the real sshlogs store over a temp
+// filename, as the production composition root does.
+type testSSHLogsAdapter struct{}
+
+func (testSSHLogsAdapter) List(filename, project string) (map[string]model.SSHResource, error) {
+	return sshlogs.List(filename, project)
+}
+
+func (testSSHLogsAdapter) Save(filename, project, id, password string, resource model.SSHResource) error {
+	return sshlogs.Save(filename, project, id, password, resource)
+}
+
+func (testSSHLogsAdapter) Delete(filename, project, id string) error {
+	return sshlogs.Delete(filename, project, id)
+}
+
+func (testSSHLogsAdapter) ProbeFingerprint(ctx context.Context, address, user string) (string, error) {
+	return sshlogs.ProbeFingerprint(ctx, address, user)
+}
+
+func (testSSHLogsAdapter) TestDocker(ctx context.Context, filename, project, id string) ([]model.SSHContainer, error) {
+	return sshlogs.TestDocker(ctx, filename, project, id)
+}
+
+func (testSSHLogsAdapter) TestSource(ctx context.Context, filename, project, id, source string) error {
+	return sshlogs.TestSource(ctx, filename, project, id, source)
+}
+
+func (testSSHLogsAdapter) Recent(filename, project, target string) ([]model.SSHLogsAuditEntry, error) {
+	return sshlogs.Recent(filepath.Join(filepath.Dir(filename), "ssh-logs.audit.jsonl"), project, target)
 }

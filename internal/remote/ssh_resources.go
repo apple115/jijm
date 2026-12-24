@@ -2,13 +2,25 @@ package remote
 
 import (
 	"context"
-	"path/filepath"
 	"time"
 
-	"jijm/internal/sshlogs"
+	"jijm/internal/model"
 )
 
 const sshResourceRPCTimeout = 35 * time.Second
+
+// SSHLogsPort is the ssh resource store the ssh.* methods need. The
+// composition root injects the internal/sshlogs implementation; a nil
+// port answers those methods as not configured.
+type SSHLogsPort interface {
+	List(filename, project string) (map[string]model.SSHResource, error)
+	Save(filename, project, id, password string, resource model.SSHResource) error
+	Delete(filename, project, id string) error
+	ProbeFingerprint(ctx context.Context, address, user string) (string, error)
+	TestDocker(ctx context.Context, filename, project, id string) ([]model.SSHContainer, error)
+	TestSource(ctx context.Context, filename, project, id, source string) error
+	Recent(filename, project, target string) ([]model.SSHLogsAuditEntry, error)
+}
 
 // SSHResourcesBackend is an optional Backend interface implemented by hosts
 // that manage project-scoped SSH resources (ssh-logs.json and audit records).
@@ -18,7 +30,7 @@ type SSHResourcesBackend interface {
 }
 
 type SSHResourcesListResult struct {
-	Resources map[string]sshlogs.Resource `json:"resources"`
+	Resources map[string]model.SSHResource `json:"resources"`
 }
 
 type SSHResourceProbeResult struct {
@@ -26,11 +38,11 @@ type SSHResourceProbeResult struct {
 }
 
 type SSHResourceTestDockerResult struct {
-	Containers []sshlogs.Container `json:"containers"`
+	Containers []model.SSHContainer `json:"containers"`
 }
 
 type SSHResourceAuditResult struct {
-	Entries []sshlogs.AuditEntry `json:"entries"`
+	Entries []model.SSHLogsAuditEntry `json:"entries"`
 }
 
 type sshResourceMethod func(c *conn, b SSHResourcesBackend, req request)
@@ -72,13 +84,17 @@ func hostSSHList(c *conn, b SSHResourcesBackend, req request) {
 		c.respondError(req.ID, "internal", "无法定位 host 配置目录")
 		return
 	}
+	if c.srv.sshLogs == nil {
+		c.respondError(req.ID, "internal", "ssh logs not configured")
+		return
+	}
 	go func() {
-		resources, err := sshlogs.List(config, params.ProjectID)
+		resources, err := c.srv.sshLogs.List(config, params.ProjectID)
 		if err != nil {
 			c.respondError(req.ID, "internal", err.Error())
 			return
 		}
-		sanitized := make(map[string]sshlogs.Resource, len(resources))
+		sanitized := make(map[string]model.SSHResource, len(resources))
 		for id, r := range resources {
 			r.PasswordFile = ""
 			sanitized[id] = r
@@ -89,10 +105,10 @@ func hostSSHList(c *conn, b SSHResourcesBackend, req request) {
 
 func hostSSHSave(c *conn, b SSHResourcesBackend, req request) {
 	var params struct {
-		ProjectID string           `json:"project_id"`
-		ID        string           `json:"id"`
-		Password  string           `json:"password"`
-		Resource  sshlogs.Resource `json:"resource"`
+		ProjectID string            `json:"project_id"`
+		ID        string            `json:"id"`
+		Password  string            `json:"password"`
+		Resource  model.SSHResource `json:"resource"`
 	}
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" || params.ID == "" {
 		c.respondError(req.ID, "bad_request", "project_id and id required")
@@ -103,8 +119,12 @@ func hostSSHSave(c *conn, b SSHResourcesBackend, req request) {
 		c.respondError(req.ID, "internal", "无法定位 host 配置目录")
 		return
 	}
+	if c.srv.sshLogs == nil {
+		c.respondError(req.ID, "internal", "ssh logs not configured")
+		return
+	}
 	go func() {
-		if err := sshlogs.Save(config, params.ProjectID, params.ID, params.Password, params.Resource); err != nil {
+		if err := c.srv.sshLogs.Save(config, params.ProjectID, params.ID, params.Password, params.Resource); err != nil {
 			c.respondError(req.ID, "bad_request", err.Error())
 			return
 		}
@@ -127,8 +147,12 @@ func hostSSHDelete(c *conn, b SSHResourcesBackend, req request) {
 		c.respondError(req.ID, "internal", "无法定位 host 配置目录")
 		return
 	}
+	if c.srv.sshLogs == nil {
+		c.respondError(req.ID, "internal", "ssh logs not configured")
+		return
+	}
 	go func() {
-		if err := sshlogs.Delete(config, params.ProjectID, params.ID); err != nil {
+		if err := c.srv.sshLogs.Delete(config, params.ProjectID, params.ID); err != nil {
 			c.respondError(req.ID, "bad_request", err.Error())
 			return
 		}
@@ -145,10 +169,14 @@ func hostSSHProbe(c *conn, _ SSHResourcesBackend, req request) {
 		c.respondError(req.ID, "bad_request", "address required")
 		return
 	}
+	if c.srv.sshLogs == nil {
+		c.respondError(req.ID, "internal", "ssh logs not configured")
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		fp, err := sshlogs.ProbeFingerprint(ctx, params.Address, params.User)
+		fp, err := c.srv.sshLogs.ProbeFingerprint(ctx, params.Address, params.User)
 		if err != nil {
 			c.respondError(req.ID, "internal", err.Error())
 			return
@@ -171,10 +199,14 @@ func hostSSHTestDocker(c *conn, b SSHResourcesBackend, req request) {
 		c.respondError(req.ID, "internal", "无法定位 host 配置目录")
 		return
 	}
+	if c.srv.sshLogs == nil {
+		c.respondError(req.ID, "internal", "ssh logs not configured")
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sshResourceRPCTimeout)
 		defer cancel()
-		containers, err := sshlogs.TestDocker(ctx, config, params.ProjectID, params.ID)
+		containers, err := c.srv.sshLogs.TestDocker(ctx, config, params.ProjectID, params.ID)
 		if err != nil {
 			c.respondError(req.ID, "internal", err.Error())
 			return
@@ -198,10 +230,14 @@ func hostSSHTestSource(c *conn, b SSHResourcesBackend, req request) {
 		c.respondError(req.ID, "internal", "无法定位 host 配置目录")
 		return
 	}
+	if c.srv.sshLogs == nil {
+		c.respondError(req.ID, "internal", "ssh logs not configured")
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sshResourceRPCTimeout)
 		defer cancel()
-		if err := sshlogs.TestSource(ctx, config, params.ProjectID, params.ID, params.Source); err != nil {
+		if err := c.srv.sshLogs.TestSource(ctx, config, params.ProjectID, params.ID, params.Source); err != nil {
 			c.respondError(req.ID, "internal", err.Error())
 			return
 		}
@@ -223,8 +259,12 @@ func hostSSHAudit(c *conn, b SSHResourcesBackend, req request) {
 		c.respondError(req.ID, "internal", "无法定位 host 配置目录")
 		return
 	}
+	if c.srv.sshLogs == nil {
+		c.respondError(req.ID, "internal", "ssh logs not configured")
+		return
+	}
 	go func() {
-		entries, err := sshlogs.Recent(filepath.Join(filepath.Dir(config), "ssh-logs.audit.jsonl"), params.ProjectID, params.Target)
+		entries, err := c.srv.sshLogs.Recent(config, params.ProjectID, params.Target)
 		if err != nil {
 			c.respondError(req.ID, "internal", err.Error())
 			return

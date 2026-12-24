@@ -71,7 +71,7 @@ func Save(filename, project, id, password string, resource Resource) error {
 	if resource.MaxLines < 0 || resource.MaxLines > maxQueryLines || resource.MaxOutputKiB < 0 || resource.MaxOutputKiB > maxOutputKiBLimit || resource.TimeoutSeconds < 0 || resource.TimeoutSeconds > maxTimeoutSeconds {
 		return errors.New("查询限额超出 host 上限")
 	}
-	if err := resource.Docker.Validate(); err != nil {
+	if err := validateDockerPolicy(resource.Docker); err != nil {
 		return err
 	}
 	if len(resource.Sources) == 0 && !resource.Docker.Enabled {
@@ -81,7 +81,7 @@ func Save(filename, project, id, password string, resource Resource) error {
 		if !validAlias(alias) {
 			return errors.New("请输入有效的日志源别名")
 		}
-		if _, err := source.command(1); err != nil {
+		if _, err := sourceCommand(source, 1); err != nil {
 			return err
 		}
 	}
@@ -111,7 +111,7 @@ func Save(filename, project, id, password string, resource Resource) error {
 	}
 	resource.Projects = nil
 	resource.PasswordFile = prior.PasswordFile
-	if password == "" && exists && resource.Target != prior.Target {
+	if password == "" && exists && resource.SSHTarget != prior.SSHTarget {
 		return errors.New("连接身份变更后请重新输入 SSH 密码")
 	}
 	if password != "" {
@@ -169,19 +169,19 @@ func writePolicy(filename string, cfg policy) error {
 	return os.Rename(f.Name(), filename)
 }
 
-func (r Resource) maxLines() int {
+func resourceMaxLines(r Resource) int {
 	if r.MaxLines <= 0 {
 		return 200
 	}
 	return min(maxQueryLines, r.MaxLines)
 }
-func (r Resource) maxOutputKiB() int {
+func resourceMaxOutputKiB(r Resource) int {
 	if r.MaxOutputKiB <= 0 {
 		return 64
 	}
 	return min(maxOutputKiBLimit, r.MaxOutputKiB)
 }
-func (r Resource) timeout() time.Duration {
+func resourceTimeout(r Resource) time.Duration {
 	if r.TimeoutSeconds <= 0 {
 		return 15 * time.Second
 	}
@@ -241,7 +241,7 @@ func TestDocker(ctx context.Context, filename, project, id string) ([]Container,
 	if err != nil {
 		return nil, err
 	}
-	return ListContainers(ctx, resource.Target, password, resource.Docker, resource.timeout())
+	return ListContainers(ctx, resource.SSHTarget, password, resource.Docker, resourceTimeout(resource))
 }
 
 // TestSource verifies a manually selected source without exposing log text.
@@ -259,6 +259,6 @@ func TestSource(ctx context.Context, filename, project, id, sourceID string) err
 	if err != nil {
 		return err
 	}
-	_, err = Read(ctx, resource.Target, password, source, Query{Source: sourceID, Lines: 1}, resource.timeout(), resource.maxOutputKiB()<<10)
+	_, err = Read(ctx, resource.SSHTarget, password, source, Query{Source: sourceID, Lines: 1}, resourceTimeout(resource), resourceMaxOutputKiB(resource)<<10)
 	return err
 }

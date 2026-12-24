@@ -47,6 +47,7 @@ type Deps struct {
 	Identity      func() (workspaceID, hostID, hostKind string)
 	Version       func() string
 	NewServer     func(remote.Config, remote.Backend, func(func())) Server
+	SSHLogs       remote.SSHLogsPort
 	NewRelay      func(remote.RelayConfig, func(string, ...any)) Relay
 	RestoreDelays func() []time.Duration
 	Logf          func(string, ...any)
@@ -100,7 +101,7 @@ const (
 func NewHost(deps Deps) *Host {
 	if deps.NewServer == nil {
 		deps.NewServer = func(cfg remote.Config, backend remote.Backend, post func(func())) Server {
-			return remote.New(cfg, backend, post)
+			return remote.New(cfg, backend, post).WithSSHLogs(deps.SSHLogs)
 		}
 	}
 	if deps.NewRelay == nil {

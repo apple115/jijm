@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/model"
 	"os"
 	"strings"
 	"time"
@@ -16,18 +17,8 @@ import (
 
 var errSessionDenied = errors.New("project session is no longer authorized")
 
-type AuditEntry struct {
-	ID       string    `json:"operation_id"`
-	Project  string    `json:"project_id"`
-	Chat     string    `json:"chat_id"`
-	Target   string    `json:"target,omitempty"`
-	Source   string    `json:"source,omitempty"`
-	Command  string    `json:"command,omitempty"`
-	Error    string    `json:"error,omitempty"`
-	Time     time.Time `json:"time"`
-	Duration int64     `json:"duration_ms"`
-	Status   string    `json:"status"`
-}
+// AuditEntry is defined in internal/model; aliased here.
+type AuditEntry = model.SSHLogsAuditEntry
 
 func newAuditEntry(project, chat string, tool ToolCall, now time.Time) AuditEntry {
 	var id [16]byte
@@ -88,7 +79,7 @@ func newAuditEntry(project, chat string, tool ToolCall, now time.Time) AuditEntr
 	return entry
 }
 
-func (e *AuditEntry) finish(started time.Time, err error) {
+func finishAuditEntry(e *AuditEntry, started time.Time, err error) {
 	e.Duration = time.Since(started).Milliseconds()
 	if err != nil {
 		msg := err.Error()
