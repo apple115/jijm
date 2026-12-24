@@ -158,7 +158,10 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 		s.Background(cardBg),
 		s.BorderWidth(1),
 		s.BorderColor(borderColor),
-		s.Margin(func() s.Edges { return s.Pad(a.chatColumnMargin(8)...) }),
+		// Centered on the chat column, like the status bar and composer:
+		// a side margin alone left-flushes the card on a phone pane.
+		s.AlignSelf(s.Center),
+		s.Margin(0, 0, 8, 0),
 	)
 
 	card.Children(func() {

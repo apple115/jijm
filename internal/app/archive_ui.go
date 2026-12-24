@@ -82,8 +82,9 @@ func (a *App) restoreArchivedChat(chat *chatState) {
 	a.publishUI()
 }
 
-// archiveGroups groups the archive by project in the sidebar's project order.
-// Chats whose project id does not resolve land in one trailing General group.
+// archiveGroups groups the archive in the sidebar's order: the General
+// group first, then projects in their saved order. Chats whose project id
+// does not resolve land in that General group.
 func (a *App) archiveGroups() []archiveGroup {
 	chats := a.archivedChats()
 	groups := make([]archiveGroup, 0, len(a.projects)+1)
@@ -111,7 +112,7 @@ func (a *App) archiveGroups() []archiveGroup {
 		}
 	}
 	if len(loose) > 0 {
-		out = append(out, archiveGroup{Name: generalChatName(), Chats: loose})
+		out = append([]archiveGroup{{Name: generalChatName(), Chats: loose}}, out...)
 	}
 	return out
 }
@@ -175,8 +176,8 @@ func archiveProjectName(p Project) string {
 	return name
 }
 
-// archiveGroupKeys is the groups the page shows, in the sidebar's project
-// order with one trailing General group, each with a chat matching the query.
+// archiveGroupKeys is the groups the page shows, in the sidebar's order
+// with the General group first, each with a chat matching the query.
 func (a *App) archiveGroupKeys() []string {
 	chats := a.archivedChats()
 	byProject := make(map[string][]*chatState, len(a.projects)+1)
@@ -201,7 +202,7 @@ func (a *App) archiveGroupKeys() []string {
 			continue
 		}
 		if archiveChatMatches(a.archive.query, generalChatName(), chat) {
-			keys = append(keys, "")
+			keys = append([]string{""}, keys...)
 			break
 		}
 	}

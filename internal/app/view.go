@@ -383,6 +383,19 @@ func (a *App) conversationColumn() {
 			a.botLaunchRow(a.active())
 			a.botComposer()
 		}, func() {
+			if a.mobileMode && ui.Current().Size().Get().Width >= mobileWideBreakpoint {
+				// The iPad chat gets the desktop status line back above its
+				// composer: workspace chip left, Changes/Git/Terminal right,
+				// aligned to the centered composer column under it. Phones
+				// keep having no status line; the modules live in the dock.
+				ui.Row().Label("ipad composer status line").Style(s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center), s.Height(32), s.Gap(jui.SpaceTight), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					a.chatGitToggle()
+					ui.Spacer()
+					a.agentChangeToggle()
+					a.chatToolsToggle()
+					a.chatTerminalToggle()
+				})
+			}
 			if !a.mobileMode && a.chatDeskVisible() {
 				// One quiet status line above the composer: workspace and changes
 				// on the left, the panel and terminal actions on the right. Its
@@ -447,32 +460,42 @@ func (a *App) chatEmptyGuide() {
 		}
 		ui.Text(i18n.T("Type a message to start, or / for commands", "输入消息开始对话，或输入 / 查看指令")).
 			Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
-		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.Center), s.Wrap(true)).Children(func() {
 			if inProject {
-				chatStarterChip(i18n.T("Explore codebase", "了解项目结构"), func() {
+				a.chatStarterChip(i18n.T("Explore codebase", "了解项目结构"), func() {
 					prefill(i18n.T("Summarize the structure and key entry points of this project.", "帮我梳理这个项目的目录结构和核心入口。"))
 				})
-				chatStarterChip(i18n.T("Review changes", "查看最近改动"), func() {
+				a.chatStarterChip(i18n.T("Review changes", "查看最近改动"), func() {
 					prefill(i18n.T("Check the current git status and summarize recent changes.", "检查当前 Git 状态并总结最近的改动。"))
 				})
 			}
-			chatStarterChip(i18n.T("/ Commands", "/ 指令"), func() {
+			a.chatStarterChip(i18n.T("/ Commands", "/ 指令"), func() {
 				prefill("/")
 			})
-			chatStarterChip(i18n.T("Command palette (⌘⇧P)", "命令面板 (⌘⇧P)"), func() {
+			paletteLabel := i18n.T("Command palette (⌘⇧P)", "命令面板 (⌘⇧P)")
+			if a.mobileMode {
+				paletteLabel = i18n.T("Command palette", "命令面板")
+			}
+			a.chatStarterChip(paletteLabel, func() {
 				a.openCommandPalette()
 			})
 		})
-		ui.Text(i18n.T("Enter to send · Shift+Enter newline · ⌘F find in chat", "Enter 发送 · Shift+Enter 换行 · ⌘F 页内搜索")).
-			Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
+		if !a.mobileMode {
+			ui.Text(i18n.T("Enter to send · Shift+Enter newline · ⌘F find in chat", "Enter 发送 · Shift+Enter 换行 · ⌘F 页内搜索")).
+				Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
+		}
 	})
 }
 
-func chatStarterChip(label string, onClick func()) {
+func (a *App) chatStarterChip(label string, onClick func()) {
 	c := ui.Current()
 	t := c.Theme()
+	chipHeight, chipPadX := float32(26), float32(10)
+	if a.mobileMode {
+		chipHeight, chipPadX = 36, 14
+	}
 	b := ui.ButtonBase().Style(
-		s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusPill),
+		s.Height(chipHeight), s.Padding(0, chipPadX), s.Radius(jui.RadiusPill),
 		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Label("starter " + label)
@@ -1398,7 +1421,7 @@ func (a *App) pendingPromptStrip() {
 			tip = promptQuestionText(item)
 		}
 		ui.Row().Label("pending prompt").Style(
-			s.Width(s.Fill), s.Margin(0, 0, 6, 0),
+			s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center), s.Margin(0, 0, 6, 0),
 			s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.Space8), s.NoShrink(true), s.Align(s.Center),
 			s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Warning),
 		).Children(func() {
@@ -1491,7 +1514,7 @@ func (a *App) outboxStrip() {
 			return
 		}
 		ui.Row().Label("composer outbox").Style(
-			s.Width(s.Fill), s.Margin(0, 0, 4, 0),
+			s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center), s.Margin(0, 0, 4, 0),
 			s.NoShrink(true),
 		).Children(func() {
 			ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(tip)

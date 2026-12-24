@@ -29,6 +29,7 @@ func (a *App) chatTerminalToggleSummary() chatTerminalToggleSummary {
 // bottom terminal dock. A successful dot marks a live terminal; the label
 // turns to ink while the dock is open.
 func (a *App) chatTerminalToggle() {
+	wideAtBuild := ui.Current().Size().Get().Width >= mobileWideBreakpoint
 	b := ui.ButtonBase().KeepFocus().Label("chat terminal toggle").
 		Tooltip(i18n.T("Toggle terminal (⌘J)", "切换终端 (⌘J)")).
 		Style(
@@ -53,7 +54,13 @@ func (a *App) chatTerminalToggle() {
 			}
 		})
 	})
-	b.OnClick(a.toggleChatTerminalDock)
+	b.OnClick(func() {
+		if a.mobileMode && wideAtBuild {
+			a.mobileOpenModule(mobileModTerminal)
+			return
+		}
+		a.toggleChatTerminalDock()
+	})
 }
 
 type chatTerminalDockKey struct {

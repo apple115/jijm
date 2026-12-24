@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>jijm 架构修复完成 v7</title>
+<style>
+body{background:#0b0e14;color:#d6deeb;font-family:-apple-system,"PingFang SC",sans-serif;margin:0;padding:28px;line-height:1.55}
+h1{font-size:22px;margin:0 0 4px} h2{font-size:16px;margin:26px 0 8px;color:#82aaff}
+.sub{color:#8b98a9;font-size:13px} table{border-collapse:collapse;font-size:13px;width:100%;max-width:880px}
+th,td{border:1px solid #263041;padding:6px 10px;text-align:left} th{background:#121826;color:#82aaff}
+code{background:#121826;padding:1px 5px;border-radius:4px;font-size:12px}
+.ok{color:#7ee08a} .warn{color:#ffc777} .mut{color:#8b98a9}
+ul{font-size:13px} li{margin:3px 0}
+</style></head><body>
+<h1>飞线清零（v7）：23 → 0</h1>
+<div class="sub">基线 e9d93fc · 当前 6c8d03f · 共 16 笔提交（7b9f6ac → 6c8d03f）。每步验收：archcheck exit 0、go vet 干净、go test ./... 全绿；最后一步把规则收紧为机器强制。</div>
+
+<h2>最终指标</h2>
+<table>
+<tr><th>指标</th><th>基线</th><th>最终</th></tr>
+<tr><td>LegacyAllowlist 飞线</td><td>12</td><td class="ok">0</td></tr>
+<tr><td>L0→L2 上穿</td><td>3</td><td class="ok">0</td></tr>
+<tr><td>L2 同层直连</td><td>23</td><td class="ok">0</td></tr>
+<tr><td>hostcore fan-out（internal 包）</td><td>17</td><td>9</td></tr>
+<tr><td>remote fan-out</td><td>—</td><td>4</td></tr>
+<tr><td>包数（rules 登记）</td><td>43</td><td>42</td></tr>
+</table>
+
+<h2>收官三步</h2>
+<table>
+<tr><th>步</th><th>收掉的边</th><th>手法</th></tr>
+<tr><td>14 · ed95820</td><td>hostcore→localstore</td><td>core.DocService 端口（49 方法面）+ 同步存储工厂注入；ChatBlobID 等纯函数进 core，附件目录进 fileutil</td></tr>
+<tr><td>15 · 65be875</td><td>hostcore→remote</td><td>remote 线类型/错误进 model（remotewire.go），后端接口与 PairedClient/工厂进 core（remote.go）；PublishBatch 具体类型留 remote、core 只持不透明句柄；工厂在 cmd 与桌面 init 接线</td></tr>
+<tr><td>16 · 6c8d03f</td><td>规则收紧</td><td>layerdep：L2 只能依赖 L1/L0；analysistest 增加 L2→L2 拒绝用例。任何新同层横连都会让 archcheck 失败</td></tr>
+</table>
+
+<h2>现在的依赖形态</h2>
+<ul>
+<li><b>L3</b>（app、cmd 入口）可直连任意层；组合根是唯一允许横向接线的地方：平台工厂在 <code>cmd/jijm-host</code> 与桌面 <code>init()</code> 注入 L2 实现。</li>
+<li><b>L2</b>（remote、host、hostcore、git、hc、localstore 等）彼此零直连，跨界一律走 <b>L1</b>（core）的端口接口或 <b>L0</b>（model/fileutil）的线类型。</li>
+<li><b>L1→L1</b>（core 内部）与 <b>L0→L0</b> 仍允许，这是分层内的正常方向，不是横连。</li>
+</ul>
+
+<h2>未做（不在本轮范围）</h2>
+<ul>
+<li><span class="warn">app 包 fan-out 仍为 30</span>（internal 包级）：视图/控制器同居一包，文件级已隔离（UI 文件不碰存储与网络），包级拆分是 v3 路线图的第 6 步，收益主要是编译与阅读负担，未纳入飞线清理。</li>
+<li>工作区尚有与本轮无关的在途改动，按约定未卷入任何一笔提交。</li>
+</ul>
+
+<div class="sub">复现：<code>./.cache/bin/archcheck ./...</code> 应 exit 0；<code>go list -f '{{.ImportPath}}|{{join .Imports ","}}' ./...</code> 与 rules.PackageLayers 对照即可数出同层边。</div>
+</body></html>

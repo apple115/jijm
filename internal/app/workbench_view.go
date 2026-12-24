@@ -215,10 +215,11 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr, hl *slidingL
 			delBot.Tooltip(i18n.T("The project default Bot cannot be deleted", "项目默认 Bot 不可删除"))
 		}
 		delBot.OnClick(func() {
-			a.requestDeleteBot(projectID, bot.Key())
+			a.requestDeleteBotFrom(projectID, bot.Key(), confirmAnchorBotRow)
 			a.publishUI()
 		})
 	})
+	a.confirmDeletePopover(b, confirmAnchorBotRow, deleteBotKind, bot.Key(), projectID, ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8})
 	if hl != nil && chat != nil {
 		key := chatHighlightKey(chat.meta.ID)
 		hl.register(key, b)
@@ -496,7 +497,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 					})
 				}
 				a.chatRowAction(t, "chat delete "+chat.meta.ID, jui.IconTrash, i18n.T("Delete", "删除"), hovered, func() {
-					a.requestDeleteChat(chat.meta.ID)
+					a.requestDeleteChatFrom(chat.meta.ID, confirmAnchorChatRow)
 					a.publishUI()
 				})
 			})
@@ -511,6 +512,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 	})
 	b.ContextMenu(func(m *ui.Menu) { a.sidebarChatMenuItems(m, chat) })
 	a.hostRebindPopover(b, hostRebindChat, chat.meta.ID)
+	a.confirmDeletePopover(b, confirmAnchorChatRow, deleteChatKind, chat.meta.ID, "", ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8})
 	if hl != nil {
 		key := chatHighlightKey(chat.meta.ID)
 		hl.register(key, b)
@@ -663,9 +665,9 @@ func (a *App) workbenchBotBoardView(chat *chatState, projectName string, board c
 			}
 		})
 		ui.ScrollView().Label("bot board scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(jui.Space4, jui.Space12, jui.Space8, jui.Space12)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
 				for _, group := range board.Groups {
-					ui.Column().Style(s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 						ui.Row().Style(s.Height(24), s.Padding(0, jui.Space4), s.Gap(jui.Space8), s.Align(s.Center)).
 							Label("board group " + group.Key).Children(func() {
 							ui.Text(group.Title).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.
@@ -1194,7 +1196,7 @@ func (a *App) workbenchGitPage() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 							ui.Text(commit.Subject).Key("git header "+commit.Hash).Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.
 								Text), s.Width(s.Fill)).Tooltip(commit.Subject)
-							ui.Row().Style(s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Gap(jui.Space12), s.Align(s.Baseline)).Children(func() {
 								copyHash := ui.ButtonBase().Label("copy commit hash").Tooltip("复制完整 Hash: "+commit.Hash).
 									Style(s.Padding(jui.SpaceTight, jui.Space4), s.Radius(jui.RadiusXS), s.Gap(jui.Space4), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 								copyHash.Children(func() {
@@ -1209,7 +1211,7 @@ func (a *App) workbenchGitPage() {
 									TextMuted), s.SingleLine(true))
 								if commit.Time > 0 {
 									ui.Text(time.Unix(commit.Time, 0).Format("2006-01-02 15:04")).
-										Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+										Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 								}
 								if commit.Refs != "" {
 									ui.Text(commit.Refs).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
@@ -1239,7 +1241,9 @@ func (a *App) workbenchGitPage() {
 								if len(files) == 0 {
 									return
 								}
-								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(jui.Space8), s.Align(s.Center), s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM), s.Background(jui.InspectorSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Children(func() {
+								// No enclosing box: the file chips are the objects, the counts are
+								// plain facts on the same baseline as the heading.
+								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(jui.Space8), s.Align(s.Baseline), s.Padding(jui.Space8, 0)).Children(func() {
 									ui.Text(fmt.Sprintf("%d 个文件", len(files))).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoShrink(true))
 									if counts[0] > 0 {
 										ui.Text(fmt.Sprintf("+%d", counts[0])).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.Success), s.NoShrink(true))

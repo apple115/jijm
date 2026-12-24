@@ -27,7 +27,7 @@ MAP = {
  'Folder':'folder','FolderMenu':'folder','Gear':'settings','Git':'git-branch',
  'GitRepo':'folder-git','Globe':'globe','Hash':'hash','Help':'circle-help','Image':'image',
  'ImageMenu':'image','Info':'info','Issue':'circle-dot','Key':'key-round','Loader':'loader-circle',
- 'Lock':'lock','Memory':'brain','Minus':'minus','Monitor':'monitor','More':'more-horizontal',
+ 'Lock':'lock','Memory':'brain','Mic':'mic','Minus':'minus','Monitor':'monitor','More':'more-horizontal',
  'PanelLeft':'layout-panel-left','PanelLeftClose':'panel-left-close','PanelLeftOpen':'panel-left-open',
  'PanelRight':'panel-right','Paperclip':'paperclip','Pencil':'pencil','PencilMenu':'pencil',
  'Phone':'smartphone','Play':'play','Plug':'plug','PlugOff':'unplug','Plus':'plus','PlusMenu':'plus',

@@ -59,7 +59,21 @@ type confirmDialogState struct {
 	projectID string
 	name      string
 	impact    string
+	// anchor names the row hosting the anchored popover (one of the
+	// confirmAnchor* sites). Empty means the centered dialog: entries with
+	// no row to anchor on (the phone header menu) keep it as the fallback.
+	anchor string
 }
+
+// The rows that host the anchored delete confirmation. Each site owns its
+// popover, so one confirmation can never anchor in two places at once.
+const (
+	confirmAnchorChatRow     = "chat-row"
+	confirmAnchorIPadChatRow = "ipad-chat-row"
+	confirmAnchorProjectRow  = "project-row"
+	confirmAnchorBotRow      = "bot-row"
+	confirmAnchorBotBoard    = "bot-board"
+)
 
 // docStore is the document storage: the private workspace document once
 // Start has opened it, hc only as the legacy fallback before that (and for
@@ -592,11 +606,17 @@ func (a *App) chatNeverSent(c *chatState) bool {
 	return a.liveWorkersForChat(c.meta.ID) == 0
 }
 
-// requestDeleteChat opens the confirmation for a chat. Deletion is reached
-// from the row's context menu, so the confirmation is the centered modal.
+// requestDeleteChat opens the centered confirmation for a chat.
+func (a *App) requestDeleteChat(id string) {
+	a.requestDeleteChatFrom(id, "")
+}
+
+// requestDeleteChatFrom opens the confirmation for a chat, anchored on the
+// row named by anchor when one hosts it: the popover opens beside the row
+// the person just clicked, so the confirm button is a short move away.
 // A chat nothing was ever sent in has nothing to lose, so it is deleted
 // at once instead.
-func (a *App) requestDeleteChat(id string) {
+func (a *App) requestDeleteChatFrom(id, anchor string) {
 	c := a.chatByID(id)
 	if c == nil {
 		return
@@ -612,6 +632,7 @@ func (a *App) requestDeleteChat(id string) {
 		id:     id,
 		name:   sidebarChatTitle(c.meta.Title),
 		impact: impact,
+		anchor: anchor,
 	}
 }
 
@@ -620,10 +641,16 @@ func (a *App) requestDeleteChat(id string) {
 // disk and no transcript is removed.
 const botDeleteImpact = "删除后会归档这个 bot 的 bot 聊天，以及它创建的所有工作聊天；它的 Goals 和记忆会保留在磁盘但不再显示。此操作不会删除聊天记录。"
 
-// requestDeleteBot opens the confirmation for one bot. The primary never
+// requestDeleteBot opens the centered confirmation for one bot.
+func (a *App) requestDeleteBot(projectID, botID string) {
+	a.requestDeleteBotFrom(projectID, botID, "")
+}
+
+// requestDeleteBotFrom opens the confirmation for one bot, anchored on the
+// row or header button named by anchor when one hosts it. The primary never
 // reaches this path: its row menu item is disabled, because the old chats and
 // work chats all point at its key.
-func (a *App) requestDeleteBot(projectID, botID string) {
+func (a *App) requestDeleteBotFrom(projectID, botID, anchor string) {
 	project, ok := a.projectByID(strings.TrimSpace(projectID))
 	if !ok {
 		return
@@ -660,13 +687,20 @@ func (a *App) requestDeleteBot(projectID, botID string) {
 		projectID: project.ID,
 		name:      name,
 		impact:    impact,
+		anchor:    anchor,
 	}
 }
 
-// requestDeleteProject opens the confirmation for a project, naming its
-// running workers. A busy orchestrator is not predicted in prose here: the
-// confirmation disables the delete and states the reason beside it.
+// requestDeleteProject opens the centered confirmation for a project.
 func (a *App) requestDeleteProject(id string) {
+	a.requestDeleteProjectFrom(id, "")
+}
+
+// requestDeleteProjectFrom opens the confirmation for a project, anchored
+// on the row named by anchor when one hosts it, naming its running
+// workers. A busy orchestrator is not predicted in prose here: the
+// confirmation disables the delete and states the reason beside it.
+func (a *App) requestDeleteProjectFrom(id, anchor string) {
 	p, ok := a.projectByID(id)
 	if !ok {
 		return
@@ -677,6 +711,7 @@ func (a *App) requestDeleteProject(id string) {
 		id:     id,
 		name:   p.Name,
 		impact: deleteImpact(a.liveWorkersForProject(p), "项目"),
+		anchor: anchor,
 	}
 }
 
@@ -753,9 +788,54 @@ func (a *App) deleteBotFromUI(projectID, botID string) {
 	a.selectedProjectID = projectID
 }
 
-// confirmDeleteView is the delete confirmation: the name, the impact, and
-// the shared destructive footer, whose cancel takes the initial focus.
+// confirmDeleteView is the centered delete confirmation, the fallback for
+// entries with no row to anchor on. An anchored confirmation never builds
+// it: the hosting row's popover (confirmDeletePopover) owns the question.
 func (a *App) confirmDeleteView() {
+	d := &a.confirmDialog
+	// The Show gate is the lifecycle: a Dialog built unconditionally keeps
+	// its layer registered on the open signal, and would open centered even
+	// while an anchored popover owns the confirmation.
+	shown := sel(a, func() bool { return a.confirmDialog.open && a.confirmDialog.anchor == "" })
+	ui.Show(shown, func() {
+		ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
+			panel.Style(jui.DialogMotion(), s.BorderWidth(0), s.Padding(jui.Space16, jui.Space20), s.Radius(jui.RadiusMD), s.Background(s.Palette.Background))
+			dialogBody(dialogWidthConfirm, func() {
+				a.confirmDeleteBody()
+			})
+		})
+	})
+}
+
+// confirmDeletePopover builds the delete confirmation beside the row that
+// asked for it, in the hostRebindPopover shape: the row carries the anchor
+// element each frame, and only the row the confirmation names builds it.
+// The popover opens next to the click that asked, so confirming is a short
+// move instead of a trip to the screen's center.
+func (a *App) confirmDeletePopover(anchorEl ui.Element, site, kind, id, projectID string, place ui.Placement) {
+	target := &a.confirmDialog
+	targetOpen := sel(a, func() bool {
+		d := a.confirmDialog
+		return d.open && d.anchor == site && d.kind == kind && d.id == id &&
+			(kind != deleteBotKind || d.projectID == projectID)
+	})
+	ui.Show(targetOpen, func() {
+		c := ui.Current()
+		t := c.Theme()
+		ui.Popover(anchorEl, a.bindBool(&target.open), func(panel ui.Element) {
+			panel.Style(jui.MenuStyleForPlacement(place), s.Width(300), s.Padding(jui.Space12), s.Gap(jui.Space12), s.Radius(jui.RadiusMD),
+				s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+				s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 24, Spread: 0, Color: s.RGBA(27, 27, 24, 0.12)})).
+				Label("confirm delete popover")
+			a.confirmDeleteBody()
+		}, place)
+	})
+}
+
+// confirmDeleteBody is the delete confirmation's content, shared by the
+// centered dialog and the anchored popover: the name, the impact, and the
+// shared destructive footer, whose cancel takes the initial focus.
+func (a *App) confirmDeleteBody() {
 	d := &a.confirmDialog
 	impact := sel(a, func() string { return a.confirmDialog.impact })
 	hasImpact := sel(a, func() bool { return a.confirmDialog.impact != "" })
@@ -763,49 +843,44 @@ func (a *App) confirmDeleteView() {
 		_, no := a.deleteRefusal()
 		return no
 	})
-	ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
-		panel.Style(jui.DialogMotion(), s.BorderWidth(0), s.Padding(jui.Space16, jui.Space20), s.Radius(jui.RadiusMD), s.Background(s.Palette.Background))
-		dialogBody(dialogWidthConfirm, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-					ui.Icon(jui.IconTrash).Style(s.FontSize(14), s.TextColor(s.Palette.Danger), s.NoShrink(true)).Label("confirm delete")
-					ui.Text("删除「"+d.name+"」？").Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Icon(jui.IconTrash).Style(s.FontSize(14), s.TextColor(s.Palette.Danger), s.NoShrink(true)).Label("confirm delete")
+			ui.Text("删除「"+d.name+"」？").Style(s.FontSize(textSize(textInterface, 3)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+		})
+		ui.Show(hasImpact, func() {
+			ui.Text(impact).Style(s.FontSize(textSize(textInterface, 0.5)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+		})
+	})
+	ui.Dynamic(func() {
+		canArchive := false
+		var chatToArchive *chatState
+		if d.kind == deleteChatKind {
+			if c := a.chatByID(d.id); c != nil && ChatRoleOf(c.meta) != ChatRoleBot && !chatArchived(c) {
+				canArchive = true
+				chatToArchive = c
+			}
+		}
+		if reason, no := a.deleteRefusal(); reason != "" {
+			_ = no
+			ui.Text(reason).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill))
+		}
+		jui.DialogRule()
+		dialogActionsAuto("", func() {
+			actionButton(actionNeutral, "取消", "cancel delete", "", false, func() {
+				a.cancelDelete()
+				a.publishUI()
+			}).AutoFocus()
+			if canArchive {
+				actionButton(actionSoft, "先归档", "archive instead of delete", "", false, func() {
+					a.cancelDelete()
+					a.archiveChatFromSidebar(chatToArchive)
+					a.publishUI()
 				})
-				ui.Show(hasImpact, func() {
-					ui.Text(impact).Style(s.FontSize(textSize(textInterface, 0.5)), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
-				})
-			})
-			ui.Dynamic(func() {
-				canArchive := false
-				var chatToArchive *chatState
-				if d.kind == deleteChatKind {
-					if c := a.chatByID(d.id); c != nil && ChatRoleOf(c.meta) != ChatRoleBot && !chatArchived(c) {
-						canArchive = true
-						chatToArchive = c
-					}
-				}
-				if reason, no := a.deleteRefusal(); reason != "" {
-					_ = no
-					ui.Text(reason).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill))
-				}
-				jui.DialogRule()
-				dialogActionsAuto("", func() {
-					actionButton(actionNeutral, "取消", "cancel delete", "", false, func() {
-						a.cancelDelete()
-						a.publishUI()
-					})
-					if canArchive {
-						actionButton(actionSoft, "先归档", "archive instead of delete", "", false, func() {
-							a.cancelDelete()
-							a.archiveChatFromSidebar(chatToArchive)
-							a.publishUI()
-						})
-					}
-					actionButton(actionDanger, "删除", "confirm delete action", "", refused.Get(), func() {
-						a.confirmDelete()
-						a.publishUI()
-					})
-				})
+			}
+			actionButton(actionDanger, "删除", "confirm delete action", "", refused.Get(), func() {
+				a.confirmDelete()
+				a.publishUI()
 			})
 		})
 	})

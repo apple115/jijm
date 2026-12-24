@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,6 +23,40 @@ const (
 	permissionGuideTimeout = 10 * time.Minute
 )
 
+// guideTarget returns the app bundle System Settings must receive for p and
+// the name the drag panel shows. macOS attributes Screen Recording to the
+// outer jijm.app even when the request comes from the nested host bundle, so
+// that page needs jijm.app itself; Accessibility belongs to jijm-host.app.
+func guideTarget(p permissionflow.Permission) (appPath, name string) {
+	if p == permissionflow.ScreenRecording {
+		if exe, err := os.Executable(); err == nil {
+			if outer, ok := enclosingAppBundle(exe); ok {
+				return outer, strings.TrimSuffix(filepath.Base(outer), filepath.Ext(outer))
+			}
+		}
+	}
+	return "", permissionGuideAppName
+}
+
+// enclosingAppBundle finds the app that Resources holds hostApp in, as in
+// jijm.app/Contents/Resources/jijm-host.app/Contents/MacOS/jijm-host.
+func enclosingAppBundle(exe string) (string, bool) {
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	hostApp := filepath.Dir(filepath.Dir(filepath.Dir(exe)))
+	resources := filepath.Dir(hostApp)
+	outerContents := filepath.Dir(resources)
+	outer := filepath.Dir(outerContents)
+	if !strings.HasSuffix(hostApp, ".app") || filepath.Base(resources) != "Resources" || filepath.Base(outerContents) != "Contents" || !strings.HasSuffix(outer, ".app") {
+		return "", false
+	}
+	if _, err := os.Stat(filepath.Join(outer, "Contents", "Info.plist")); err != nil {
+		return "", false
+	}
+	return outer, true
+}
+
 // runPermissionGuideCommand opens the matching page of System Settings and
 // shows permissionflow's panel with the app to drag into its list. The helper
 // runs in its own process because it owns a small native event loop; it is
@@ -31,7 +67,8 @@ func runPermissionGuideCommand(p permissionflow.Permission, stdout, stderr io.Wr
 		return 1
 	}
 
-	mygo.App.SetName(permissionGuideAppName)
+	appPath, name := guideTarget(p)
+	mygo.App.SetName(name)
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 
 	type outcome struct {
@@ -43,7 +80,7 @@ func runPermissionGuideCommand(p permissionflow.Permission, stdout, stderr io.Wr
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), permissionGuideTimeout)
 			defer cancel()
-			st, err := permissionflow.Guide(ctx, p, permissionflow.GuideOptions{Name: permissionGuideAppName})
+			st, err := permissionflow.Guide(ctx, p, permissionflow.GuideOptions{App: appPath, Name: name})
 			done <- outcome{status: st, err: err}
 			mygo.App.Quit()
 		}()

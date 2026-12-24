@@ -66,8 +66,19 @@ func (a *App) chatGitSummary() chatGitSummary {
 	return summary
 }
 
+// syncIPadToolsDrawer mirrors the desktop tools card's visibility into
+// the iPad stage's drawer flag, so the shared toggles (Git, Changes)
+// open and close the iPad drawer exactly as they open and close the
+// desktop card. On phones the flag is unused.
+func (a *App) syncIPadToolsDrawer() {
+	if a.mobileMode {
+		a.mobileUI.ipadShowTools = a.chatToolsVisible()
+	}
+}
+
 func (a *App) toggleChatTools() {
 	a.toggleGitPanel()
+	a.syncIPadToolsDrawer()
 	a.publishUI()
 }
 
@@ -416,6 +427,7 @@ func (a *App) openChatTools(tab inspectorTab) {
 	}
 	if chat := a.activeBotChat(); chat != nil {
 		a.git.open = false
+		a.syncIPadToolsDrawer()
 		return
 	}
 	wasOpen, previousTab := a.git.open, a.inspector.tab
@@ -427,5 +439,6 @@ func (a *App) openChatTools(tab inspectorTab) {
 	if tab == inspectorGit && (!wasOpen || previousTab != inspectorGit) {
 		a.loadGit()
 	}
+	a.syncIPadToolsDrawer()
 	a.publishUI()
 }

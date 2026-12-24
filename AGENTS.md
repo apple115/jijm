@@ -1,5 +1,6 @@
 ## UI开发
-快速开发，快速给到我，不需要使用cua-drive进行验证，可以截图确认，然后直接快速更新
+快速开发，快速给到我，不需要使用cua-drive进行验证，可以截图确认，然后直接快速更新。
+本地快速更新用 `sh scripts/install-local.sh`：它用 Apple Development 证书签名并原子替换 `/Applications/jijm.app`，重启后录屏/辅助功能授权仍在。不要用 `-sign -` 的 ad-hoc 构建覆盖 `/Applications/jijm.app`，macOS 会把它当成新应用并收回投屏权限。
 
 ## 工程原则
 

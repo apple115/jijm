@@ -15,6 +15,24 @@ const version = execFileSync(
   { encoding: "utf8" },
 ).trim();
 
+// Local builds use the same Apple Development certificate as CI releases so
+// the designated requirement (and with it Screen Recording and Accessibility
+// grants) survives updates and rebuilds. Ad-hoc signing hashes the whole
+// binary into the requirement, so every build counts as a new app to macOS.
+// CI passes -sign explicitly; JIJM_SIGN_IDENTITY overrides this lookup.
+function localSigningIdentity() {
+  if (process.env.JIJM_SIGN_IDENTITY) return process.env.JIJM_SIGN_IDENTITY;
+  try {
+    const out = execFileSync("security", ["find-identity", "-v", "-p", "codesigning"], {
+      encoding: "utf8",
+    });
+    return /^\s*\d+\)\s+([0-9A-F]{40})\s+"Apple Development: /m.exec(out)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+const signingIdentity = localSigningIdentity();
+
 const config = {
   name: "jijm",
   identifier: "dev.jijm.app",
@@ -43,6 +61,7 @@ const config = {
     },
   },
   macOS: {
+    ...(signingIdentity ? { signingIdentity } : {}),
     infoPlist: {
       NSAppTransportSecurity: {
         // Darwin 25.5's ATS accepts CIDR keys: plain HTTP only for the

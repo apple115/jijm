@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>jijm 目标架构 · 飞线全修后</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--tx:#e6edf3;--mut:#8b949e;--grn:#3fb950;--red:#f85149;--amb:#d29922;--blu:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1560px;margin:0 auto;padding:28px 24px 60px}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:34px 0 10px}h3{font-size:15px;margin:0 0 6px}
+.sub{color:var(--mut)}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:#a5d6ff}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:20px 0 8px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card b{font-size:22px;display:block;color:var(--grn)}.card span{color:var(--mut);font-size:12.5px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;overflow-x:auto}
+svg{min-width:1180px;width:100%;height:auto;display:block}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#1c2330;color:var(--mut);font-weight:600}
+.badge{display:inline-block;min-width:26px;text-align:center;border-radius:999px;padding:1px 7px;font-weight:700;font-size:12px;background:#12351c;color:#7ee787;border:1px solid #1f6f43}
+small{color:var(--mut)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--mut);font-size:12.5px;margin:8px 2px 0}
+.sw{display:inline-block;width:26px;border-top:3px solid var(--grn);vertical-align:middle;margin-right:6px}
+.sw.b{border-top:3px dashed var(--blu)}
+li{margin:4px 0}
+</style></head><body><main>
+<h1>jijm 目标架构 · 飞线全部修掉之后 <span class="badge">v3 目标版</span></h1>
+<p class="sub">这是「正常形态」：F1–F10 全部收口后的分层。规则一句话——<b>依赖只能向内（L3→L1/L2门面→L0），L2 之间不许直连、只能经 L1 的端口接口互连，组合根是唯一允许横向接线的地方</b>。运行时进程图与 v2 相同（桌面 ⇄ Unix socket ⇄ host ⇄ hc 不变），变的只是代码里的依赖方向。</p>
+
+<div class="cards">
+<div class="card"><b>12 → 0</b><span>LegacyAllowlist 飞线<br>archcheck 豁免清零</span></div>
+<div class="card"><b>3 → 0</b><span>L0 → L2 上穿边<br>DomainAllowedInfra 刪除</span></div>
+<div class="card"><b>23 → 0</b><span>L2 同层直连边（不含工具包）<br>全改走 L1 端口</span></div>
+<div class="card"><b>30 → ~7</b><span>internal/app fan-out<br>UI 只依赖门面与端口</span></div>
+<div class="card"><b>17 → ~6</b><span>internal/hostcore fan-out<br>只依赖端口接口 + L0</span></div>
+<div class="card"><b>0</b><span>UI 文件 import os<br>路径/时钟由组合根注入</span></div>
+</div>
+
+<h2>目标分层图（箭头 = import 依赖方向，全部向内，无一横穿）</h2>
+<div class="panel">
+<svg viewBox="0 0 1520 940">
+<defs><marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#58a6ff"/></marker></defs>
+<style>.band{fill:#11161d;stroke:#30363d}.bl{fill:#8b949e;font:700 13px sans-serif}.bt{fill:#e6edf3;font:600 13px sans-serif}.bs{fill:#8b949e;font:11px sans-serif}.node{fill:#1c2330;stroke:#3fb950;stroke-width:1.2}.new{stroke:#58a6ff;stroke-width:1.6}.leaf{fill:#141a22;stroke:#484f58}.eg{fill:none;stroke:#3fb950;stroke-width:1.8}.eb{fill:none;stroke:#58a6ff;stroke-width:1.8;stroke-dasharray:7 5}</style>
+
+<rect class="band" x="10" y="14" width="1500" height="176" rx="12"/><text class="bl" x="26" y="38">L3 · DELIVERY 入口与 GUI 壳 — 只许 ↓ 端口/门面，不许直连 L2 实现、不许 import os 做 I/O</text>
+<rect class="node" x="26" y="52" width="210" height="78" rx="8"/><text class="bt" x="40" y="78">根包 main（桌面组合根）</text><text class="bs" x="40" y="98">唯一 import os / 全部接线处</text><text class="bs" x="40" y="114">new App(AppDeps{…}) 注入</text>
+<rect class="node" x="258" y="52" width="350" height="78" rx="8"/><text class="bt" x="274" y="78">internal/app（瘦身后 · fan-out ~7）</text><text class="bs" x="274" y="98">窗口/聊天/移动端视图只剩展示；文件数可仍多</text><text class="bs" x="274" y="114">只依赖 ui · i18n · L1 ports(core) · L0 模型</text>
+<rect class="node leaf" x="630" y="52" width="200" height="78" rx="8"/><text class="bt" x="646" y="78">internal/ui (+settings)</text><text class="bs" x="646" y="98">tokens/components/motion 不变</text>
+<rect class="node leaf" x="852" y="52" width="120" height="78" rx="8"/><text class="bt" x="866" y="78">i18n</text><text class="bs" x="866" y="98">T() 收口点</text>
+<rect class="node" x="994" y="52" width="240" height="78" rx="8"/><text class="bt" x="1010" y="78">cmd/jijm-host（host 组合根）</text><text class="bs" x="1010" y="98">唯一横向接线处 · park_wake 在此不变</text><text class="bs" x="1010" y="114">把 L2 实现注入 L1 端口</text>
+<rect class="node leaf" x="1256" y="52" width="140" height="78" rx="8"/><text class="bt" x="1270" y="78">remote-fixture</text><text class="bs" x="1270" y="98">测试替身 · 同规则</text>
+<rect class="node leaf" x="1418" y="52" width="82" height="78" rx="8"/><text class="bt" x="1428" y="78">iosnative</text><text class="bs" x="1428" y="98">4 子包</text>
+<text class="bs" x="26" y="156">蓝虚线 = 组合根接线（合法的唯一横向点）：root main 与 cmd/jijm-host 在启动时把下面每个 L2 实现插进 L1 端口，运行时代码里再无横连。</text>
+<text class="bs" x="26" y="176">绿线 = 正常代码依赖（向内）。目标图中没有任何红色——对照 v2 的 F1–F10 逐条看下方收口表。</text>
+
+<!-- composition root wiring (blue, corridors) -->
+<path class="eb" d="M26,130 V300 H150 V332" marker-end="url(#ahb)"/><text class="bs" x="34" y="290" fill="#a5d6ff">桌面根接线</text>
+<path class="eb" d="M1234,130 V300 H1400 V332" marker-end="url(#ahb)"/><text class="bs" x="1290" y="290" fill="#a5d6ff">host 根接线</text>
+
+<!-- app -> ports -->
+<path class="eg" d="M300,130 V620" marker-end="url(#ahg)"/><path class="eg" d="M380,130 V620" marker-end="url(#ahg)"/><path class="eg" d="M460,130 V620" marker-end="url(#ahg)"/><path class="eg" d="M540,130 V620" marker-end="url(#ahg)"/>
+<text class="bs" x="390" y="470" fill="#7ee787">app 视图 → 只调端口接口：HostLink / PathService / ScheduleService / Capabilities</text>
+
+<rect class="band" x="10" y="332" width="1500" height="240" rx="12"/><text class="bl" x="26" y="356">L2 · INFRA 适配器 — 每个只实现一个/一组 L1 端口，彼此零 import（fsutil 拆分后的 executil 是唯一工具包）</text>
+<rect class="node new" x="26" y="370" width="210" height="64" rx="8"/><text class="bt" x="40" y="394">hostlink ★新（桌面端门面）</text><text class="bs" x="40" y="414">实现 HostLink 端口 · 内封 remote.Client</text>
+<rect class="node new" x="258" y="370" width="210" height="64" rx="8"/><text class="bt" x="272" y="394">pathsvc ★新</text><text class="bs" x="272" y="414">本机+远端路径浏览/校验统一实现</text>
+<rect class="node" x="490" y="370" width="180" height="64" rx="8"/><text class="bt" x="504" y="394">schedule</text><text class="bs" x="504" y="414">实现 ScheduleService · 时钟注入</text>
+<rect class="node" x="692" y="370" width="260" height="64" rx="8"/><text class="bt" x="706" y="394">chatengine / claude / engine</text><text class="bs" x="706" y="414">实现 EnginePort/Capabilities · sidecar</text>
+<rect class="node" x="974" y="370" width="150" height="64" rx="8"/><text class="bt" x="988" y="394">hc</text><text class="bs" x="988" y="414">实现 TerminalPort</text>
+<rect class="node" x="1146" y="370" width="180" height="64" rx="8"/><text class="bt" x="1160" y="394">localstore + botstore★</text><text class="bs" x="1160" y="414">实现 StorePort · SQLite 收在这层</text>
+<rect class="node" x="1348" y="370" width="152" height="64" rx="8"/><text class="bt" x="1362" y="394">remote（服务端）</text><text class="bs" x="1362" y="414">手机监听 · 回调走端口，不连 hostcore</text>
+<rect class="node" x="26" y="456" width="300" height="64" rx="8"/><text class="bt" x="40" y="480">hostcore（瘦身后 · fan-out ~6）</text><text class="bs" x="40" y="500">只依赖 L1 端口 + L0 · 不再 import 任何 L2 同层</text>
+<rect class="node leaf" x="348" y="456" width="210" height="64" rx="8"/><text class="bt" x="362" y="480">host（终端操作适配）</text><text class="bs" x="362" y="500">经 TerminalPort · 不直连 git/github</text>
+<rect class="node leaf" x="580" y="456" width="210" height="64" rx="8"/><text class="bt" x="594" y="480">git / github / gitwatch</text><text class="bs" x="594" y="500">gitwatch 经 WatchSink 端口上报事件</text>
+<rect class="node leaf" x="812" y="456" width="200" height="64" rx="8"/><text class="bt" x="826" y="480">screencast / sshlogs</text><text class="bs" x="826" y="500">各实现自己的端口 · 唯一可 Listen 不变</text>
+<rect class="node leaf" x="1034" y="456" width="200" height="64" rx="8"/><text class="bt" x="1048" y="480">platform / workflow / bark / diag</text><text class="bs" x="1048" y="500">通知等 · 不再被 gitwatch 反向引用</text>
+<rect x="1256" y="456" width="244" height="64" rx="8" fill="#141a22" stroke="#484f58"/><text class="bt" x="1270" y="480">executil（拆分后半）</text><text class="bs" x="1270" y="500">LookPath/exec · 仅 L2 可用</text>
+<text class="bs" x="26" y="552">★ = 新增包（3 个）：hostlink / pathsvc / botstore（botstore 与 fileutil 一起拆出，见迁移第 1、6 步）。schedule 本已在 L2，只需补端口接口。</text>
+<!-- L2 -> ports arrows -->
+<path class="eg" d="M120,434 V620" marker-end="url(#ahg)"/><path class="eg" d="M360,434 V620" marker-end="url(#ahg)"/><path class="eg" d="M580,434 V620" marker-end="url(#ahg)"/><path class="eg" d="M820,434 V620" marker-end="url(#ahg)"/><path class="eg" d="M1050,434 V620" marker-end="url(#ahg)"/><path class="eg" d="M1236,434 V620" marker-end="url(#ahg)"/><path class="eg" d="M176,520 V620" marker-end="url(#ahg)"/><path class="eg" d="M1424,434 V620" marker-end="url(#ahg)"/>
+<text class="bs" x="1000" y="580" fill="#7ee787">适配器 → 端口（实现接口，箭头指向接口定义方）</text>
+
+<rect class="band" x="10" y="620" width="1500" height="140" rx="12"/><text class="bl" x="26" y="644">L1 · USECASE + PORTS 接口层 — 全部接口在此定义（面向使用者的语言），实现在 L2，消费者在 L3/hostcore</text>
+<rect class="node" x="26" y="658" width="330" height="66" rx="8"/><text class="bt" x="42" y="682">internal/core（用例）</text><text class="bs" x="42" y="702">聊天/项目/会话用例 · 只 ↓ L0</text>
+<rect class="node new" x="378" y="658" width="1096" height="66" rx="8"/><text class="bt" x="394" y="682">core/ports ★ 接口脊柱（新）— 所有跨层调用收敛于此</text><text class="bs" x="394" y="702">HostLink · PathService · ScheduleService · Capabilities · EnginePort · TerminalPort · StorePort · CastPort · WatchSink · Clock/Paths（注入值）</text>
+<text class="bs" x="26" y="748">读投影走窄接口：workbench 只见 WorkbenchProjection（只读），拿不到 hostcore 本体。</text>
+
+<rect class="band" x="10" y="782" width="1500" height="140" rx="12"/><text class="bl" x="26" y="806">L0 · DOMAIN 纯模型/规则/格式 — 零 L2 import、零基础设施直连（sqlite/网络全下沉 L2）</text>
+<rect class="node new" x="26" y="820" width="170" height="52" rx="8"/><text class="bt" x="40" y="842">fileutil ★新（拆分）</text><text class="bs" x="40" y="860">纯原子写 · bot/doc/memory 改认它</text>
+<rect class="node leaf" x="208" y="820" width="120" height="52" rx="8"/><text class="bt" x="220" y="842">doc</text><text class="bs" x="220" y="860">6</text>
+<rect class="node leaf" x="340" y="820" width="120" height="52" rx="8"/><text class="bt" x="352" y="842">model</text><text class="bs" x="352" y="860">3</text>
+<rect class="node leaf" x="472" y="820" width="140" height="52" rx="8"/><text class="bt" x="484" y="842">localsync</text><text class="bs" x="484" y="860">3</text>
+<rect class="node leaf" x="624" y="820" width="150" height="52" rx="8"/><text class="bt" x="636" y="842">bot（纯化后）</text><text class="bs" x="636" y="860">11 · 去 SQLite</text>
+<rect class="node leaf" x="786" y="820" width="120" height="52" rx="8"/><text class="bt" x="798" y="842">memory</text><text class="bs" x="798" y="860">6</text>
+<rect class="node leaf" x="918" y="820" width="130" height="52" rx="8"/><text class="bt" x="930" y="842">review</text><text class="bs" x="930" y="860">7</text>
+<rect class="node leaf" x="1060" y="820" width="140" height="52" rx="8"/><text class="bt" x="1072" y="842">transcript</text><text class="bs" x="1072" y="860">2</text>
+<rect class="node leaf" x="1212" y="820" width="120" height="52" rx="8"/><text class="bt" x="1224" y="842">blobstore→doc</text><text class="bs" x="1224" y="860">1</text>
+<rect class="node leaf" x="1344" y="820" width="156" height="52" rx="8"/><text class="bt" x="1356" y="842">cron · migrate · iui</text><text class="bs" x="1356" y="860">1+1+4</text>
+<path class="eg" d="M100,724 V820" marker-end="url(#ahg)"/><path class="eg" d="M260,724 V820" marker-end="url(#ahg)"/><path class="eg" d="M450,724 V820" marker-end="url(#ahg)"/><path class="eg" d="M700,724 V820" marker-end="url(#ahg)"/><path class="eg" d="M1100,724 V820" marker-end="url(#ahg)"/>
+<text class="bs" x="26" y="902">验收标准：删除 rules.go 中 DomainAllowedInfra 与全部 LegacyAllowlist 后 archcheck 仍 exit 0 —— 豁免表为空才是真干净。</text>
+</svg>
+<div class="legend"><span><span class="sw"></span>代码依赖（向内：L3→端口/门面→L0）</span><span><span class="sw b"></span>组合根接线（仅两个入口）</span><span>★ 蓝框 = 新增包</span></div>
+</div>
+
+<h2>逐条收口：F1–F10 各修到哪</h2>
+<div class="panel"><table>
+<tr><th>飞线</th><th>目标形态</th><th>关键动作</th></tr>
+<tr><td><span class="badge">F1</span></td><td><code>app.go → remote</code> 消失；桌面经 <code>HostLink</code> 端口调用，<code>remote.Client</code> 被 hostlink 包封在 L2 里</td><td>hostlink 门面 + main 注入</td></tr>
+<tr><td><span class="badge">F2</span></td><td><code>app.go → hc</code> 消失；桌面进程不再直连 hc（只连 host 的 Unix socket），hc 仅由 host 进程的 TerminalPort 实现使用</td><td>embedded 开发模式的直连收进根包 main 的接线分支</td></tr>
+<tr><td><span class="badge">F3</span></td><td>composer 能力查询走 <code>Capabilities</code> 端口，视图只见端口返回的 JSON 形状</td><td>查询逻辑从视图文件搬到 L1 用例 + L2 实现（chatengine/claude）</td></tr>
+<tr><td><span class="badge">F4</span></td><td>workbench 只依赖只读投影端口 <code>WorkbenchProjection</code>，hostcore 本体不可见</td><td>hostcore 对外只剩端口实现，投影接口定义在 L1</td></tr>
+<tr><td><span class="badge">F5</span></td><td><code>path_picker.go</code> 只剩视图；路径浏览/校验统一走 <code>PathService</code> 端口</td><td>新增 pathsvc（L2），本机实现读本地目录、远端实现经 hc machine.exec 共用同一接口</td></tr>
+<tr><td><span class="badge">F6</span></td><td><code>schedule_ui.go</code> 只调 <code>ScheduleService</code> 端口；时区改由注入的 Clock 给</td><td>schedule 包补端口实现，os 时区读取移到组合根注入</td></tr>
+<tr><td><span class="badge">F7</span></td><td>UI 文件 import os 清零（app.go / path_picker.go / schedule_ui.go 三处）</td><td><code>AppDeps{Paths, Clock, HostLink, …}</code> 由根包 main 注入，app 包内不再读进程路径</td></tr>
+<tr><td><span class="badge">F8</span></td><td>bot/doc/memory 改认 L0 的 <code>fileutil</code>；删 DomainAllowedInfra 豁免</td><td>fsutil 按「纯文件工具 / exec 工具」劈开：fileutil→L0，executil 留 L2</td></tr>
+<tr><td><span class="badge">F9</span></td><td>hostcore 对 L2 同层的 10 条直连、remote→host 等横连全部消失：各方只认端口，互连由组合根在启动时插好</td><td>ports 接口层落位 + 两个组合根改接线；hostcore/host/remote 改为只实现自己的端口</td></tr>
+<tr><td><span class="badge">F10</span></td><td><code>gitwatch → platform</code> 消失；事件经 <code>WatchSink</code> 端口上报，platform 订阅而不是被依赖</td><td>WatchSink 接口进 L1，platform 在组合根处订阅</td></tr>
+<tr><td><span class="badge">＋</span></td><td>v1 发现的附带项：L0 的 bot 直连 SQLite —— 拆出 L2 的 <code>botstore</code> 实现 <code>bot.Repository</code>，bot 只剩纯规则</td><td>接口留在 bot 包内（L0），实现在 L2，组合根注入</td></tr>
+</table></div>
+
+<h2>迁移顺序（小步可验，每步后 archcheck 必须仍绿）</h2>
+<div class="panel"><table>
+<tr><th>步</th><th>做什么</th><th>验收</th><th>清掉</th></tr>
+<tr><td>1</td><td>劈 fsutil → fileutil(L0) + executil(L2)，bot/doc/memory 改道</td><td>删 DomainAllowedInfra，archcheck 0</td><td><span class="badge">F8</span></td></tr>
+<tr><td>2</td><td>AppDeps 注入（Paths/Clock），UI 文件去 os</td><td>allowlist 12 → 9</td><td><span class="badge">F7</span></td></tr>
+<tr><td>3</td><td>新增 pathsvc + ScheduleService 端口接线</td><td>allowlist 9 → 5</td><td><span class="badge">F5</span> <span class="badge">F6</span></td></tr>
+<tr><td>4</td><td>hostlink 门面 + Capabilities 端口；app.go 去 hc/remote 直连</td><td>allowlist 5 → 1</td><td><span class="badge">F1</span> <span class="badge">F2</span> <span class="badge">F3</span></td></tr>
+<tr><td>5</td><td>WorkbenchProjection 只读端口，workbench_view 去 hostcore 直连</td><td><b>allowlist 清零</b>，删 LegacyAllowlist 全表</td><td><span class="badge">F4</span></td></tr>
+<tr><td>6</td><td>ports 接口层：TerminalPort/EnginePort/StorePort/WatchSink 落位，hostcore/host/remote 改为「只认端口」；botstore 拆分</td><td>L2 横连 23 → 0；layerdep 可加严到禁止一切 L2→L2</td><td><span class="badge">F9</span> <span class="badge">F10</span> <span class="badge">＋</span></td></tr>
+</table>
+<p style="margin:10px 0 0"><small>第 6 步后可把 layerdep 的 allowedDependency 收紧为「L2 只能 → L1/L0」，把「无横连」从约定变成机器强制的棘轮——与现有 allowlist 的收紧机制一致（条目被删后回流会报错）。每步都可独立发布：先 1–5 步是纯减债（行为不变、只换 import 路径），第 6 步才是结构性改动，需连带改两个组合根的接线。</small></p>
+</div>
+
+<h2>不变的东西（别误伤）</h2>
+<div class="panel"><ul>
+<li><b>运行时拓扑不变</b>：桌面 GUI ⇄ Unix socket ⇄ jijm-host ⇄ hc ⇄ worker、手机 ⇄ QUIC/Relay 全保留，变的只是进程内代码谁 import 谁。</li>
+<li><b>三个入口 + iosterm 的「无入边」不变</b>：那是入口包的正常形态，不是飞线。</li>
+<li><b>Listen 白名单不变</b>：仍只有 remote / sshlogs / remote-fixture 三包可开网络监听。</li>
+<li><b>新增包只有 3 个</b>（hostlink、pathsvc、botstore）+ 1 次拆分（fsutil→fileutil/executil）+ 1 个接口层（core/ports）：总包数 43 → 47 上下，但每条边都有主。</li>
+</ul></div>
+
+<p class="sub" style="margin-top:22px">对照基线：v2（大更新后复测版）。目标验收：<code>tools/archcheck/rules/rules.go</code> 中 <code>LegacyAllowlist</code> 与 <code>DomainAllowedInfra</code> 两表为空、<code>archcheck ./...</code> exit 0、L2→L2 直连边（排除工具包后）为 0。</p>
+</main></body></html>

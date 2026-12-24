@@ -415,3 +415,48 @@ func TestArchiveRunningWorkerRemovesItsHCWorker(t *testing.T) {
 		t.Fatalf("removed = %v, want [t7]", removed)
 	}
 }
+
+// Archiving the active chat from the middle of the sidebar lands on the
+// chat right below it in the displayed list — general group first, then
+// project groups — not on the newest chat at the top. Archiving the last
+// row lands on the one above it, and archiving a chat that is not active
+// leaves the active one alone.
+func TestArchiveActiveChatSelectsNeighbourBelowInSidebarOrder(t *testing.T) {
+	build := func() (*App, map[string]*chatState) {
+		a := New("")
+		a.projects = []Project{{ID: "p1", Name: "Project One", Path: filepath.Join(t.TempDir(), "p1")}}
+		mk := func(id, projectID string, updated int64) *chatState {
+			return &chatState{meta: Chat{ID: id, Title: id, ProjectID: projectID, Updated: updated}}
+		}
+		chats := map[string]*chatState{
+			"g1": mk("g1", "", 40),
+			"g2": mk("g2", "", 30),
+			"g3": mk("g3", "", 20),
+			// Newest overall, but displayed below the whole general group.
+			"p1new": mk("p1new", "p1", 50),
+		}
+		a.chats = []*chatState{chats["g1"], chats["g2"], chats["g3"], chats["p1new"]}
+		return a, chats
+	}
+
+	a, chats := build()
+	a.activeChatID = "g2"
+	a.archiveChatFromSidebar(chats["g2"])
+	if a.activeChatID != "g3" {
+		t.Fatalf("archiving the middle row selected %q, want the row below it g3", a.activeChatID)
+	}
+
+	a, chats = build()
+	a.activeChatID = "p1new"
+	a.archiveChatFromSidebar(chats["p1new"])
+	if a.activeChatID != "g3" {
+		t.Fatalf("archiving the last row selected %q, want the row above it g3", a.activeChatID)
+	}
+
+	a, chats = build()
+	a.activeChatID = "g1"
+	a.archiveChatFromSidebar(chats["g3"])
+	if a.activeChatID != "g1" {
+		t.Fatalf("archiving a non-active chat moved the active chat to %q, want g1", a.activeChatID)
+	}
+}

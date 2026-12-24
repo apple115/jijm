@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>jijm 修复后 · 复测 v5（两笔提交）</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--tx:#e6edf3;--mut:#8b949e;--grn:#3fb950;--amb:#d29922}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:28px 24px 60px}
+h1{font-size:25px;margin:0 0 6px}h2{font-size:18px;margin:28px 0 10px}
+.sub{color:var(--mut)}code{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:#a5d6ff}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#1c2330;color:var(--mut)}
+.badge{display:inline-block;min-width:26px;text-align:center;border-radius:999px;padding:1px 7px;font-weight:700;font-size:12px;background:#12351c;color:#7ee787;border:1px solid #1f6f43}
+.badge.a{background:#33270a;color:#e8b93e;border-color:#6e5518}
+.ok{color:var(--grn)}.warn{color:var(--amb)}
+</style></head><body><main>
+<h1>修复后复测 v5 —— 两笔提交 <span class="badge">7b9f6ac + 2b241b7</span></h1>
+<p class="sub">v4（F1–F8/F10 收口）已提交为 <code>7b9f6ac</code>；本页为其后的 F9 第一档（<code>2b241b7</code>）。两笔都用干净树/精确文件清单提交，未卷入工作区既有在途改动（提交后工作区只剩原有在途修改）。</p>
+
+<div class="panel"><h2 style="margin-top:0">指标三段对照</h2><table>
+<tr><th>指标</th><th>v2（大更新后）</th><th>7b9f6ac 后</th><th>2b241b7 后（实测）</th></tr>
+<tr><td>LegacyAllowlist 飞线豁免</td><td>12</td><td><span class="ok">0</span></td><td><span class="ok">0</span></td></tr>
+<tr><td>L0 → L2 上穿</td><td>3（豁免）</td><td><span class="ok">0</span>（fileutil 下沉 L0）</td><td><span class="ok">0</span></td></tr>
+<tr><td>L2 同层直连（不含工具包）</td><td>23</td><td>21（gitwatch→platform、localstore→hc 消除）</td><td><span class="warn"><b>16</b></span></td></tr>
+<tr><td>hostcore 横连 / fan-out</td><td>10 / 17</td><td>9 / 17</td><td><span class="warn"><b>5 / 13</b></span>（engine、hc、host、localstore、remote）</td></tr>
+<tr><td>workflow → hc</td><td>有</td><td>有</td><td><span class="ok">无</span>（线类型入 model，workflow 只认 model+fileutil）</td></tr>
+</table></div>
+
+<h2>2b241b7 做了什么</h2>
+<div class="panel"><table>
+<tr><th>边</th><th>修法</th></tr>
+<tr><td>hostcore→git</td><td><code>LinkedWorktreeMain/LocalCheckout/ObservedCheckout</code> 是纯路径判定，整文件从 <code>internal/git</code> 搬到 L0 的 <code>internal/fileutil/checkout.go</code>；app/chat_workspace 同改</td></tr>
+<tr><td>hostcore→claude</td><td><code>SupervisorPrompt/EnvironmentPrompt</code>（含原 prompt 全文）、<code>NormalizePermissionMode</code>、DSML 正则+<code>ContainsDSML/StripDSML</code> 定义进 <code>internal/core</code>；claude 侧留别名（含正则别名供其 envelope 解析器共用同一份编译结果）</td></tr>
+<tr><td>workflow→hc</td><td>hc 线类型 <code>Terminal/TerminalStatus/ListResult/RunSpec/RunResult/FirstMessage/RemoveResult/ErrNotConnected</code> 定义进 <code>internal/model/hcwire.go</code>（<code>TerminalStatus</code> 避开 model 已有 git <code>Status</code>），hc 留别名；workflow 改引 model</td></tr>
+<tr><td>hostcore→gitwatch</td><td><code>SessionConfig.WatchPaths</code> 注入（签名纯标准库）；cmd/jijm-host 接线 <code>gitwatch.WatchPaths</code>；监控测试显式注入；nil = 不启用监听</td></tr>
+<tr><td>hostcore→sshlogs</td><td><code>SessionConfig.SSHLogs</code> 端口（<code>hostcore.SSHLogsPort</code>：StartBridge + ListActive）；适配器在 cmd/jijm-host/sshlogs_adapter.go；两处 SSH 测试显式注入同一实现</td></tr>
+</table></div>
+
+<h2>剩余 16 条（F9 深水区，未修）</h2>
+<div class="panel"><table>
+<tr><th>边</th><th>为什么这次没动</th><th>正解路径</th></tr>
+<tr><td>hostcore→engine（155 refs）</td><td>chatSession 类型本体即 engine.Turn 别名，贯穿会话全文</td><td>core 定义 Turn 端口接口，engine 实现，hostcore 只认接口</td></tr>
+<tr><td>hostcore→hc（41 refs）</td><td><code>*hc.Client</code> 具体类型在 Terminals/ChatRuntime 字段与回调签名里</td><td>hc 客户端接口进 core/ports，cmd 组合根注入 <code>*hc.Client</code></td></tr>
+<tr><td>hostcore→host（54 refs）、hostcore→localstore（44 refs）</td><td>运行时组装面：配置/文档服务/终端操作的具体类型</td><td>同上：端口接口 + 现有 Deps/SessionConfig 注入扩展</td></tr>
+<tr><td>hostcore→remote（640 refs）</td><td>remote.Backend/Config/Server 类型在 Deps 与发布管线签名中；remote 包定义了 Host 回调接口反向依赖 host</td><td>先把 remote 的 Host 接口与线类型迁 <code>core/ports</code>+<code>model</code>，再摘 hostcore 的 remote 类型引用</td></tr>
+<tr><td>host→{git,github,gitwatch,hc,schedule}（5）</td><td>host 是操作门面，内部按域分发（gitwatch.go/host_git 等），属刻意组合</td><td>门面内部改端口注入，或承认为「组合层」豁免并写入规则注记</td></tr>
+<tr><td>remote→{host,screencast,sshlogs}（3）</td><td>remote 的 handler 平台接口以 host.Host 为中心</td><td>Host 接口迁 core/ports（同上条）</td></tr>
+<tr><td>engine→{chatengine,claude}（2）、chatengine→claude（1）</td><td>引擎栈本体：claude.Start/StartBot/MessageSession/StreamParser，非纯搬家可解</td><td>引擎端口进 core，claude/chatengine 为其适配器，engine 退化为组合根</td></tr>
+</table>
+<p><small>建议下一档（单独立项）：①core/ports 接口层（Turn、HcClient、Host、Store）②remote 的 Host 接口与线类型迁移 ③hostcore 改认接口（SessionConfig 已有注入先例，本次 WatchPaths/SSHLogs 即是同一模式）。完成后可把 layerdep 收紧为「L2 只能 →L1/L0」。</small></p>
+</div>
+
+<h2>验收（2b241b7，提交前实测）</h2>
+<div class="panel"><table>
+<tr><th>检查</th><th>结果</th></tr>
+<tr><td>archcheck（重编后）/ go vet ./...</td><td><span class="ok">exit 0 / 干净</span></td></tr>
+<tr><td>go test -count=1 ./...</td><td><span class="ok">全仓通过</span>（含 hostcore、workflow、cmd/jijm-host）</td></tr>
+<tr><td>残余横连复测</td><td>16 条（清单如上，与 go list 实测一致）</td></tr>
+</table></div>
+</main></body></html>

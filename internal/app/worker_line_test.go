@@ -53,6 +53,45 @@ func TestAgentStatusChipShowsHostWorkers(t *testing.T) {
 	}
 }
 
+// TestAgentStatusBarAlignsWithComposerOnPhone pins the phone bottom dock
+// to one guide: the status bar and the composer capsule share their left
+// and right edges (the chat column, 12pt in on a 390-wide phone). The bar
+// used to left-flush at the screen edge because its centering relied on
+// the desktop column wrapper a phone pane does not have.
+func TestAgentStatusBarAlignsWithComposerOnPhone(t *testing.T) {
+	a := NewMobile()
+	c := newChatState("Chat", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "every 30s hello world", State: "live", Status: "working", ChatID: c.meta.ID}}
+	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: c.meta.ID})
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+
+	bar, ok := tt.Find("agent status bar")
+	if !ok {
+		t.Fatalf("agent status bar missing on phone: %q", tt.Texts())
+	}
+	capsule, ok := tt.Find("mobile composer capsule")
+	if !ok {
+		t.Fatalf("composer capsule missing on phone: %q", tt.Texts())
+	}
+	if bar.Y+bar.H > capsule.Y {
+		t.Fatalf("status bar %+v does not end above the composer %+v", bar, capsule)
+	}
+	if d := bar.X - capsule.X; d < -1 || d > 1 {
+		t.Fatalf("status bar left edge %+v is not on the composer guide %+v", bar, capsule)
+	}
+	if d := (bar.X + bar.W) - (capsule.X + capsule.W); d < -1 || d > 1 {
+		t.Fatalf("status bar right edge %+v is not on the composer guide %+v", bar, capsule)
+	}
+	if bar.X < 11 || bar.X > 13 {
+		t.Fatalf("status bar at X=%v, want the 12pt phone guide", bar.X)
+	}
+}
+
 // TestAgentStatusChipHidesWhenNothingRuns keeps an idle window quiet.
 func TestAgentStatusChipHidesWhenNothingRuns(t *testing.T) {
 	settingsFile(t)

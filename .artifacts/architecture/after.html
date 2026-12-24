@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>jijm 修复后 · 飞线复测 v4</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--tx:#e6edf3;--mut:#8b949e;--grn:#3fb950;--red:#f85149;--amb:#d29922;--blu:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:28px 24px 60px}
+h1{font-size:25px;margin:0 0 6px}h2{font-size:18px;margin:28px 0 10px}
+.sub{color:var(--mut)}code{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:#a5d6ff}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#1c2330;color:var(--mut)}
+.badge{display:inline-block;min-width:26px;text-align:center;border-radius:999px;padding:1px 7px;font-weight:700;font-size:12px;background:#12351c;color:#7ee787;border:1px solid #1f6f43}
+.badge.a{background:#33270a;color:#e8b93e;border-color:#6e5518}
+.ok{color:var(--grn)}.warn{color:var(--amb)}
+</style></head><body><main>
+<h1>修复后复测（v4）—— 对照 v3 目标 <span class="badge">已修 9/10 组</span></h1>
+<p class="sub">基线构成：已提交 <code>e9d93fc</code> 之上的大更新（v2）→ 本次修复（未提交，留工作区待审）。方法：先看 <code>forbidimp</code> 规则——它只管「导入了 <code>mygo/ui</code> 的文件」，所以 F1–F7 的正解是把代码搬到同包非 UI 文件，而非新建包群。</p>
+
+<div class="panel"><h2 style="margin-top:0">指标对照</h2><table>
+<tr><th>指标</th><th>修前（v2）</th><th>修后（实测）</th></tr>
+<tr><td>LegacyAllowlist 飞线豁免</td><td>12 条</td><td><span class="ok"><b>0 条</b></span>（表已清空，棘轮保留）</td></tr>
+<tr><td>L0 → L2 上穿</td><td>3 条（豁免 DomainAllowedInfra）</td><td><span class="ok"><b>0 条</b></span>（豁免已删，layerdep 改为 L0 只许 →L0）</td></tr>
+<tr><td>gitwatch → platform</td><td>1 条</td><td><span class="ok"><b>0</b></span>（WatchPaths 三件套 + ReadGit 搬入 gitwatch，gitwatch 变零依赖叶子）</td></tr>
+<tr><td>localstore → hc</td><td>1 条（只为借 RPCError 类型）</td><td><span class="ok"><b>0</b></span>（RPCError 定义下沉 model (L0)，hc 留别名）</td></tr>
+<tr><td>包数</td><td>43</td><td>44（新增内部包 <code>fileutil</code>）</td></tr>
+<tr><td>L2 同层直连（不含工具包）</td><td>23</td><td><span class="warn"><b>21</b> —— 见下方未修项</span></td></tr>
+<tr><td>app / hostcore 包级 fan-out</td><td>30 / 17</td><td>仍 30 / 17（本次是文件级收口；端口化瘦身是 v3 第 6 步，见下）</td></tr>
+</table></div>
+
+<h2>逐条修复实录</h2>
+<div class="panel"><table>
+<tr><th>飞线</th><th>修法</th><th>落点</th></tr>
+<tr><td><span class="badge">F1</span> <span class="badge">F2</span></td><td>app.go 中 16 个碰 hc/remote/os 的函数（applyConfig、startHCClient、Stop、reconcileTick、applySnapshot/applyEvent、readLines、readTerminal、finishRead、composerSendReady、launch、waitReady、isNotFound、runError、connConnecting、connHint）整体搬出；App 结构体字段的类型改走别名（<code>hcClient</code> 等在非 UI 文件定义，<code>appCwdHome()</code>/<code>emptyHCState()</code> 收掉 os/hc.EmptyState），app.go 不再 import os/hc/remote</td><td><code>internal/app/app_hc.go</code>（新）</td></tr>
+<tr><td><span class="badge">F3</span></td><td>视图只引别名 <code>composerSlashCommand/composerModelInfo/composerEngineID</code>，具体类型留在原控制器文件——该文件本就是非 UI 的现成归属（恢复时确认无在途修改被覆盖）</td><td><code>composer_capabilities.go</code> 尾部别名；视图文件去掉 claude/chatengine import</td></tr>
+<tr><td><span class="badge">F4</span></td><td><code>workbenchChatPreview</code> 一行 hostcore 调用搬到数据文件，视图只调同包 helper</td><td><code>workbench_data.go</code>（新）</td></tr>
+<tr><td><span class="badge">F5</span></td><td>7 个函数搬出：<code>pickerStartPath/listPathDir/listHostPathDir/openPathPicker/openHostPathPicker/localPickerHome/pathPickerSummary</code>（host.NewLocalHost、remote.DirListResult、os.UserHomeDir 全随之迁移）</td><td><code>path_picker_io.go</code>（新）</td></tr>
+<tr><td><span class="badge">F6</span></td><td><code>scheduleCall/scheduleAction/scheduleLocalZone/edit/schedulePreview/scheduleParse</code> 搬控制器；视图字段与参数改走别名 <code>scheduleTask</code>，时区读取随 scheduleLocalZone 一起迁移</td><td><code>schedule_controller.go</code>（新）</td></tr>
+<tr><td><span class="badge">F7</span></td><td>三处 UI 文件的 os import 随上述搬迁消失（app.go 的经 <code>appCwdHome()</code>；path_picker/schedule 的随函数搬走）</td><td>同上</td></tr>
+<tr><td><span class="badge">F8</span></td><td>fsutil 劈开：纯文件工具（原子写/JSONL/尾修复/PathWithin/IsDir/FileExists/ResolveImagePath + 全部测试）→ 新包 <code>fileutil</code> 注册为 L0，33 个调用文件机械改道；fsutil 只剩 <code>FindExecutable/StandardExecutableCandidates/ExecutableSpec</code>（exec 工具留 L2）；删 <code>DomainAllowedInfra</code> 并收紧 layerdep</td><td><code>internal/fileutil/</code>（新）、<code>tools/archcheck/</code></td></tr>
+<tr><td><span class="badge">F10</span></td><td>platform 的 WatchPaths（darwin FSEvents / linux inotify / other 存根三文件）与 ReadGit 整段搬入 gitwatch；改道三处调用（gitwatch 自身、hostcore/workspace_monitor、app/git_live），platform 少了两个导出函数，hostcore 顺带失去 platform 边</td><td><code>internal/gitwatch/</code>（git_watcher_*.go、git.go）</td></tr>
+<tr><td><span class="badge">＋</span></td><td>localstore→hc 边：RPCError 定义下沉 <code>internal/model</code>（L0），hc/protocol.go 留 <code>type RPCError = model.RPCError</code> 别名（含 Error() 原样语义），localstore 改引 model</td><td><code>internal/model/rpc.go</code>（新）</td></tr>
+</table></div>
+
+<h2>还没修的：F9（21 条 L2 同层直连）</h2>
+<div class="panel">
+<p style="margin-top:0">构成：hostcore→9（claude/engine/git/gitwatch/hc/host/localstore/remote/sshlogs）、host→5、remote→3、engine→2、chatengine→claude、workflow→hc。这一组<b>从未违反规则</b>（layerdep 明确允许 L2→L2），且大多是刻意的组合关系（engine 是 chatengine+claude 的门面、chatengine 是 claude 协议的翻译层、remote 的回调面、hostcore 是运行时组装根，均被 import 计数据支撑：hostcore 对 remote 就有 640 处引用）。</p>
+<p>真修法就是 v3 第 6 步：先在 L1 定义端口接口（Terminal/Engine/Store…），再改两个组合根接线、把 hostcore 改为只认端口——这是独立的一次结构性变更，需动 <code>cmd/jijm-host</code> 与桌面根两处接线及 hostcore 的 24 个调用文件，本次未一并实施以免把已验收的减债混进高风险改写。建议单列一个任务：<code>core/ports</code> 落位 + hostcore 去直连，验收标准同 v3（横连 21→0、layerdep 收紧为 L2 只许 →L1/L0）。</p>
+</div>
+
+<h2>验收证据（2026-12-24 实测）</h2>
+<div class="panel"><table>
+<tr><th>检查</th><th>结果</th></tr>
+<tr><td><code>archcheck ./...</code>（按新规则重编）</td><td><span class="ok">exit 0</span>；<code>tools/archcheck go test ./...</code> 全过</td></tr>
+<tr><td><code>go vet ./...</code></td><td><span class="ok">干净</span></td></tr>
+<tr><td><code>go test -count=1 ./...</code>（全仓 43 包）</td><td><span class="ok">全部 ok</span>（含 internal/app 55s、hostcore 21s）</td></tr>
+<tr><td>Linux 交叉编译</td><td><code>GOOS=linux go build</code> gitwatch/platform/hostcore 通过（inotify 版 WatchPaths 验证可用）</td></tr>
+<tr><td>gofmt</td><td>本次触碰文件干净</td></tr>
+</table>
+<p><small>未提交：全部改动留在工作区（含仓库原有的在途改动未受影响——搬迁全是同包移动或机械改道名，git diff 可逐文件审）。工具脚本留存：<code>.artifacts/architecture/fix_flywires.py</code>（按函数名搬移的实现）。</small></p>
+</div>
+</main></body></html>

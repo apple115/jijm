@@ -352,7 +352,7 @@ func (a *App) commandPaletteView() {
 							} else {
 								ui.Spacer()
 							}
-							if item.shortcut != "" {
+							if item.shortcut != "" && !a.mobileMode {
 								ui.Text(item.shortcut).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 							}
 						})
@@ -364,13 +364,15 @@ func (a *App) commandPaletteView() {
 			})
 
 			// Footer hint
-			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8), s.Gap(jui.Space12), s.Align(s.Center),
-				s.BorderColor(s.Palette.Border), s.BorderWidth(0.5, 0, 0, 0)).Children(func() {
-				ui.Text(i18n.T("↑↓ select · Enter run · Esc close", "↑↓ 选择 · Enter 执行 · Esc 关闭")).
-					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
-				ui.Spacer()
-				ui.Textf("%d", len(items)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)))
-			})
+			if !a.mobileMode {
+				ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8), s.Gap(jui.Space12), s.Align(s.Center),
+					s.BorderColor(s.Palette.Border), s.BorderWidth(0.5, 0, 0, 0)).Children(func() {
+					ui.Text(i18n.T("↑↓ select · Enter run · Esc close", "↑↓ 选择 · Enter 执行 · Esc 关闭")).
+						Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
+					ui.Spacer()
+					ui.Textf("%d", len(items)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)))
+				})
+			}
 		})
 	})
 }

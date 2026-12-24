@@ -23,7 +23,7 @@ go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
   -platform darwin/arm64 -skip-dmg -skip-notarize -sign - -o build/local
 ```
 
-本地构建只用于开发调试：`-sign -` 是 ad-hoc 签名，产物不进 `/Applications`，也不作为更新源。CI 用临时钥匙串里的 Apple Development 证书签名（见[一次性配置 §4](#4-apple-development-证书签名一致性)）。`-skip-dmg` 不生成 DMG。配置了 `updates` 且提供私钥时，`mygo build` 还会写出 mygo updater 使用的签名更新归档和 `update-darwin-arm64.json`。
+本地构建默认探测本机 Apple Development 证书签名（`JIJM_SIGN_IDENTITY` 可覆盖），仅用 `-sign -` 显式指定时是 ad-hoc 签名；ad-hoc 产物不进 `/Applications`，也不作为更新源。本地快速更新用 `sh scripts/install-local.sh`，它构建签名版本、校验嵌套 `jijm-host.app` 的签名后原子替换 `/Applications/jijm.app` 并重启 GUI 与 host；否则 macOS TCC 会因 ad-hoc cdhash 变化收回录屏与辅助功能授权。CI 用临时钥匙串里的 Apple Development 证书签名（见[一次性配置 §4](#4-apple-development-证书签名一致性)）。`-skip-dmg` 不生成 DMG。配置了 `updates` 且提供私钥时，`mygo build` 还会写出 mygo updater 使用的签名更新归档和 `update-darwin-arm64.json`。
 
 官方参考（固定到 mygo v1.0.0-beta.2）：
 
@@ -414,6 +414,12 @@ curl -fsSLO "$base/jijm-host-darwin-$arch.sha256"
 shasum -a 256 -c "jijm-host-darwin-$arch.sha256"
 ```
 
+全新 Linux 主机一条命令安装（创建用户、目录、systemd 单元并启动；已安装时等价于升级）：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/apple115/jijm/master/deploy/install-host.sh | sudo sh
+```
+
 手动安装：
 
 ```sh
@@ -463,7 +469,7 @@ jijm-host version                # 打印构建版本
 - 先读 `host-latest` 的 `jijm-host-manifest.json`，按架构选 asset，比对 size 和 SHA-256，全部通过才停服务；下载不匹配直接失败，服务不动。
 - 备份为 `<bin>.pre-<UTC 时间戳>`；服务启动后 10 秒内没有 active 就恢复备份、重启，并打印 `journalctl -u jijm-host` 的尾部。
 - 默认二进制 `/usr/local/bin/jijm-host`（优先取 `systemctl show -p ExecStart --value jijm-host` 里的 `path=`），服务名 `jijm-host`，release base 是 `https://github.com/apple115/jijm-releases/releases/download/host-latest`；用 `JIJM_HOST_BIN` / `JIJM_HOST_SERVICE` / `JIJM_HOST_RELEASE_BASE` 覆盖。
-- `deploy/update-host.sh` 保留给首次安装（把旧版换成带内置 `update` 的版本）和离线/镜像环境；用法见 [deploy/README.md §6](../deploy/README.md#6-升级)。
+- 全新机器用 [deploy/install-host.sh](../deploy/install-host.sh) 一条命令安装；`deploy/update-host.sh` 保留给没有内置 `update` 的旧版本和离线/镜像环境；用法见 [deploy/README.md §3、§6](../deploy/README.md#3-安装systemd)。
 
 ## 限制
 
@@ -497,4 +503,4 @@ jijm-host version                # 打印构建版本
 
 - **运行成本。** private 仓库的 Actions 分钟数计费，macOS runner 单价高于 Linux；preview 构建包含 `mygo build` 生成客户端、两次 host 交叉编译、`jijm-host.app` 嵌套 bundle 与 `.app` 签名打包。`macos-latest` 会随 GitHub 更新，若需可复现环境可固定具体 `macos-*` 标签。
 
-- **`/Applications` 只收 CI 产物。** 本地构建（ad-hoc `-sign -`）只用于开发调试，不装进 `/Applications`，也不作为更新源；已安装的 app 只通过侧栏提示或 设置 → 关于 的 updater 更新，它只接受 CI 用 Apple Development 证书签名、带 Ed25519 更新签名的产物。
+- **`/Applications` 只收稳定签名的产物。** CI 产物通过 updater 更新，本地快速更新由 `scripts/install-local.sh` 用同一 Apple Development 证书签名并校验后安装；ad-hoc `-sign -` 只用于开发调试，不装进 `/Applications`，也不作为更新源；已安装的 app 只通过侧栏提示或 设置 → 关于 的 updater 更新，它只接受 CI 用 Apple Development 证书签名、带 Ed25519 更新签名的产物。

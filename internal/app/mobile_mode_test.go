@@ -118,7 +118,6 @@ func TestMobileNewChatForProjectAndGeneral(t *testing.T) {
 	a := NewMobile()
 	a.localDocs = store
 	a.remoteHosts = newRemoteHostManager(reg, nil, remoteHostManagerConfig{})
-
 	a.mobileNewChat("proj-bound")
 	c := a.active()
 	if c == nil || c.meta.ProjectID != "proj-bound" || c.meta.HostID != secondHostID {
@@ -1232,6 +1231,11 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 }
 
 func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
+	// Near the bottom of the viewport, popover flips above the pressed row.
+	if top := mobileChatActionPopoverTop(740, 800, 844, 180); top >= 740 {
+		t.Fatalf("expected bottom-row popover to flip above rowTop=740, got top=%v", top)
+	}
+
 	dir := t.TempDir()
 	core.SetAppDataDir(dir)
 	t.Cleanup(func() { core.SetAppDataDir("") })
@@ -1264,7 +1268,7 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 
-	// Long press opens the row's popover menu without navigating into Chat.
+	// Long press opens action sheet without navigating into Chat.
 	longPressRow := func(chatID string) {
 		t.Helper()
 		r, ok := tt.Find("phone.chat." + chatID)
@@ -1275,34 +1279,41 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		// The row answers at two thirds of the system long-press delay on a
 		// real clock, before the finger lifts (the click guard then keeps
 		// the release from opening the chat).
-		waitFor(t, "chat row menu", 2*time.Second, func() bool {
+		waitFor(t, "chat action sheet", 2*time.Second, func() bool {
 			tt.Frame()
-			return a.phoneChatMenuOpenSig(chatID).Peek()
+			return a.mobileUI.phoneChatActionID == chatID
 		})
 		tt.FingerUp(r.Center())
 		tt.Frame()
 		if a.phoneTopRoute().kind != phoneRouteList {
 			t.Fatalf("long press should stay on Home list, got route=%+v", a.phoneTopRoute())
 		}
-		if !tt.HasText("Rename") {
-			t.Fatal("expected the row menu to be drawn")
+		if a.mobileUI.phoneChatActionID != chatID {
+			t.Fatalf("expected action sheet for %s, got %q", chatID, a.mobileUI.phoneChatActionID)
 		}
-	}
-	menuClosed := func(chatID string) bool {
-		return !a.phoneChatMenuOpenSig(chatID).Peek()
+		if _, ok := tt.Find("phone.chatActionSheet"); !ok {
+			t.Fatal("expected phone.chatActionSheet overlay")
+		}
+		menuRect, ok := tt.Find("phone.chatActionMenu")
+		if !ok {
+			t.Fatal("expected anchored phone.chatActionMenu popover")
+		}
+		if menuRect.Y < r.Y+r.H || menuRect.Y > r.Y+r.H+16 {
+			t.Fatalf("expected popover anchored right below pressed row (%+v), got %+v", r, menuRect)
+		}
 	}
 
 	// Archive active chat.
 	longPressRow(c1.meta.ID)
-	if err := tt.Click("Archive chat"); err != nil {
+	if err := tt.Click("phone.chatAction.archive"); err != nil {
 		t.Fatalf("click archive: %v", err)
 	}
 	tt.Frame()
 	if !chatArchived(c1) {
 		t.Fatal("expected c1 to be archived")
 	}
-	if !menuClosed(c1.meta.ID) {
-		t.Fatal("expected row menu closed after archive")
+	if a.mobileUI.phoneChatActionID != "" {
+		t.Fatalf("expected action sheet closed after archive, got %q", a.mobileUI.phoneChatActionID)
 	}
 
 	// Switch to archive view and restore c1.
@@ -1310,7 +1321,7 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	a.publishUI()
 	tt.Frame()
 	longPressRow(c1.meta.ID)
-	if err := tt.Click("Restore to active chats"); err != nil {
+	if err := tt.Click("phone.chatAction.archive"); err != nil {
 		t.Fatalf("click restore: %v", err)
 	}
 	tt.Frame()
@@ -1318,56 +1329,56 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		t.Fatal("expected c1 to be restored")
 	}
 
-	// Switch back to active list and delete c2 through the confirmation.
+	// Switch back to active list and verify 2-step delete on c2.
 	a.mobileUI.phoneArchive = false
 	a.publishUI()
 	tt.Frame()
 	longPressRow(c2.meta.ID)
-	if err := tt.Click("Delete chat"); err != nil {
-		t.Fatalf("click delete: %v", err)
+	if err := tt.Click("phone.chatAction.delete"); err != nil {
+		t.Fatalf("click delete step 1: %v", err)
 	}
 	tt.Frame()
-	if !menuClosed(c2.meta.ID) {
-		t.Fatal("expected row menu closed after delete picked")
+	if !a.mobileUI.phoneChatConfirmDelete || a.deleting[c2.meta.ID] != nil {
+		t.Fatalf("expected delete confirmation state before second tap: confirm=%v deleting=%v", a.mobileUI.phoneChatConfirmDelete, a.deleting[c2.meta.ID] != nil)
 	}
-	if a.deleting[c2.meta.ID] == nil {
-		if !a.confirmDialog.open || a.confirmDialog.id != c2.meta.ID || a.confirmDialog.kind != deleteChatKind {
-			t.Fatalf("expected delete confirmation for c2, got %+v", a.confirmDialog)
-		}
-		if err := tt.Click("confirm delete action"); err != nil {
-			t.Fatalf("click confirm delete: %v", err)
-		}
-		tt.Frame()
+	if err := tt.Click("phone.chatAction.delete"); err != nil {
+		t.Fatalf("click delete step 2: %v", err)
 	}
+	tt.Frame()
 	if a.deleting[c2.meta.ID] == nil {
-		t.Fatal("expected c2 deletion started")
+		t.Fatal("expected c2 deletion started on second tap")
+	}
+	if a.mobileUI.phoneChatActionID != "" || a.mobileUI.phoneChatConfirmDelete {
+		t.Fatalf("expected action sheet reset after delete: id=%q confirm=%v", a.mobileUI.phoneChatActionID, a.mobileUI.phoneChatConfirmDelete)
 	}
 
 	// Long press c1 and open Rename dialog.
 	longPressRow(c1.meta.ID)
-	if err := tt.Click("Rename"); err != nil {
+	if err := tt.Click("phone.chatAction.rename"); err != nil {
 		t.Fatalf("click rename: %v", err)
 	}
 	tt.Frame()
 	if !a.renameDialog.open || a.renameDialog.id != c1.meta.ID {
 		t.Fatalf("expected rename dialog for %s, got %+v", c1.meta.ID, a.renameDialog)
 	}
-	if !menuClosed(c1.meta.ID) {
-		t.Fatal("expected row menu closed after rename")
+	if a.mobileUI.phoneChatActionID != "" {
+		t.Fatalf("expected action sheet closed after rename, got %q", a.mobileUI.phoneChatActionID)
 	}
 
-	// Tapping outside the menu dismisses it.
+	// The pink Cancel pill below the panel dismisses the sheet.
 	a.renameDialog.open = false
 	a.publishUI()
 	tt.Frame()
 	longPressRow(c1.meta.ID)
-	tt.ClickAt(ui.Point{X: 30, Y: 30})
+	if err := tt.Click("phone.chatAction.cancel"); err != nil {
+		t.Fatalf("click cancel: %v", err)
+	}
 	tt.Frame()
-	if !menuClosed(c1.meta.ID) {
-		t.Fatal("expected row menu closed after outside tap")
+	if a.mobileUI.phoneChatActionID != "" {
+		t.Fatalf("expected action sheet closed after cancel, got %q", a.mobileUI.phoneChatActionID)
 	}
 
-	// Moving the held finger past the slop cancels the pending menu: the
+	// Moving the held finger past the slop cancels the pending sheet: the
 	// press is a scroll, not a hold.
 	r, ok := tt.Find("phone.chat." + c1.meta.ID)
 	if !ok {
@@ -1377,11 +1388,55 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	tt.FingerMove(ui.Point{X: r.Center().X, Y: r.Center().Y + 40})
 	time.Sleep(450 * time.Millisecond)
 	tt.Frame()
-	if !menuClosed(c1.meta.ID) {
-		t.Fatal("expected no row menu after move")
+	if a.mobileUI.phoneChatActionID != "" {
+		t.Fatalf("expected no action sheet after move, got %q", a.mobileUI.phoneChatActionID)
 	}
 	tt.FingerUp(ui.Point{X: r.Center().X, Y: r.Center().Y + 40})
 	tt.Frame()
+}
+
+// TestMobileEmptyChatGuideFitsPhoneWidth guards the empty-chat guide on a
+// phone: the starter chips used to sit in one unwrapped row (the last one
+// cut off-screen at 390pt) and carried desktop shortcut text a phone has
+// no keyboard for.
+func TestMobileEmptyChatGuideFitsPhoneWidth(t *testing.T) {
+	dir := t.TempDir()
+	core.SetAppDataDir(dir)
+	t.Cleanup(func() { core.SetAppDataDir("") })
+
+	a := NewMobile()
+	a.projects = []Project{{ID: "p1", Name: "Alpha"}}
+	c1 := newChatState("Alpha chat", "p1")
+	a.chats = []*chatState{c1}
+	a.activeChatID = c1.meta.ID
+	a.loadActiveMirror(c1)
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+	a.mobileOpenChat(c1.meta.ID)
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	for _, label := range []string{
+		"starter Explore codebase",
+		"starter Review changes",
+		"starter / Commands",
+		"starter Command palette",
+	} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("starter chip %q not found", label)
+		}
+		if r.X < 0 || r.X+r.W > 390 {
+			t.Fatalf("starter chip %q overflows phone width: %+v", label, r)
+		}
+		if r.H < 36 {
+			t.Fatalf("starter chip %q below touch height: %+v", label, r)
+		}
+	}
+	if _, ok := tt.Find("starter Command palette (⌘⇧P)"); ok {
+		t.Fatal("phone shows desktop shortcut on the command palette chip")
+	}
 }
 
 // TestMobileListTapSurvivesRepublishMidTap guards the eaten-tap bug: the
@@ -1445,5 +1500,122 @@ func TestMobileListTapSurvivesRepublishMidTap(t *testing.T) {
 	}
 	if a.mobileUI.phoneProjectFilter != "p2" {
 		t.Fatalf("project filter = %q, want p2", a.mobileUI.phoneProjectFilter)
+	}
+}
+
+// On a wide iPad stage the settings column stops at 640 and must sit in the
+// middle of the stage, not hug the sidebar with a dead band on the right.
+// Voice dictation is a near-every-message action, so its button lives in
+// the composer capsule itself; photos/files stay behind the "+" menu.
+func TestIPadSettingsColumnCenteredAndVoiceButtonOutside(t *testing.T) {
+	a := NewMobile()
+	a.mobileUI.activeMod = mobileModSettings
+	a.publishUI()
+
+	tt := ui.NewTester(a.MobileView, 1180, 820)
+	tt.Frame()
+	col, ok := tt.Find("mobile.settings.column")
+	if !ok {
+		t.Fatal("expected settings column to render")
+	}
+	// Sidebar is 300 wide; the 880 stage centers the 640 column at x=420.
+	if col.W < 600 || col.W > 680 {
+		t.Fatalf("expected ~640-wide settings column, got %+v", col)
+	}
+	if col.X < 380 || col.X > 460 {
+		t.Fatalf("expected settings column centered in the stage (X ~420), got %+v", col)
+	}
+
+	// Voice dictation is a direct composer control, left of Send.
+	sonnet := newChatState("Sonnet", "")
+	sonnet.modelsLoaded = true
+	a.chats = []*chatState{sonnet}
+	a.activeChatID = sonnet.meta.ID
+	a.loadActiveMirror(sonnet)
+	a.mobileUI.activeMod = mobileModChat
+	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: sonnet.meta.ID})
+	a.publishUI()
+
+	ttPhone := ui.NewTester(a.MobileView, 390, 844)
+	ttPhone.Frame()
+	add, ok := ttPhone.Find("composer.mobile.add")
+	if !ok {
+		t.Fatal("expected add button in composer")
+	}
+	dict, ok := ttPhone.Find("composer.mobile.dictation")
+	if !ok {
+		t.Fatal("expected voice dictation button outside the add menu")
+	}
+	send, ok := ttPhone.Find("send")
+	if !ok {
+		t.Fatal("expected send button in composer")
+	}
+	if !(add.X < dict.X && dict.X < send.X) {
+		t.Fatalf("expected add < dictation < send left to right, got add=%+v dict=%+v send=%+v", add, dict, send)
+	}
+	if err := ttPhone.Click("composer.mobile.add"); err != nil {
+		t.Fatalf("click composer.mobile.add: %v", err)
+	}
+	ttPhone.Frame()
+	if ttPhone.HasText("语音输入") {
+		t.Fatal("voice dictation must not also hide in the add menu")
+	}
+}
+
+// The iPad chat carries the desktop composer's status line above its
+// (rectangular) composer: workspace chip left, Changes/Git/Terminal right.
+// Git and Changes drive the iPad tools drawer; Terminal switches to the
+// Terminal module. Phones have no status line.
+func TestIPadChatStatusLineAboveComposer(t *testing.T) {
+	a := NewMobile()
+	sonnet := newChatState("Sonnet", "")
+	sonnet.modelsLoaded = true
+	// A second chat keeps the iPad stage off the onboarding page.
+	a.chats = []*chatState{sonnet, newChatState("Other", "")}
+	a.activeChatID = sonnet.meta.ID
+	a.loadActiveMirror(sonnet)
+	a.mobileUI.activeMod = mobileModChat
+	a.publishUI()
+
+	tt := ui.NewTester(a.MobileView, 1180, 820)
+	tt.Frame()
+	for _, want := range []string{"ipad composer status line", "chat workspace trigger", "agent changes toggle", "chat git toggle", "chat terminal toggle", "mobile composer capsule"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("expected iPad chat status-line control %q, texts=%q", want, tt.Texts())
+		}
+	}
+	ws, _ := tt.Find("chat workspace trigger")
+	term, _ := tt.Find("chat terminal toggle")
+	if !(ws.X < term.X) {
+		t.Fatalf("expected workspace chip left of terminal toggle, got ws=%+v term=%+v", ws, term)
+	}
+
+	if err := tt.Click("chat git toggle"); err != nil {
+		t.Fatalf("click chat git toggle: %v", err)
+	}
+	tt.Frame()
+	if !a.mobileUI.ipadShowTools {
+		t.Fatal("expected Git toggle to open the iPad tools drawer")
+	}
+
+	if err := tt.Click("chat terminal toggle"); err != nil {
+		t.Fatalf("click chat terminal toggle: %v", err)
+	}
+	tt.Frame()
+	if a.mobileUI.activeMod != mobileModTerminal {
+		t.Fatalf("expected Terminal toggle to open the Terminal module, activeMod=%v", a.mobileUI.activeMod)
+	}
+
+	// Phones keep the stadium capsule and no status line.
+	a.mobileUI.activeMod = mobileModChat
+	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: sonnet.meta.ID})
+	a.publishUI()
+	ttPhone := ui.NewTester(a.MobileView, 390, 844)
+	ttPhone.Frame()
+	if _, ok := ttPhone.Find("mobile composer capsule"); !ok {
+		t.Fatal("expected phone stadium composer capsule")
+	}
+	if _, ok := ttPhone.Find("ipad composer status line"); ok {
+		t.Fatal("phone composer must not grow an iPad status line")
 	}
 }

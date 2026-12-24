@@ -78,10 +78,10 @@ func (a *App) mobileComposerSummary(chat *chatState) string {
 // The answer depends only on the draft and the window width, never on the
 // current layout, so crossing the threshold while typing flips once and
 // cannot oscillate. The width is estimated (wide runes at a full em, the
-// rest at half) against the single-row text width: the outer 20, the
-// capsule's own 12, the 112 of trailing controls plus their 6 gap, and the
-// text row's 8 left inset. The 0.95 factor leaves room for word wrap
-// breaking a line a little early.
+// rest at half) against the single-row text width: the column's 24 of
+// side air on a phone, the capsule's own 16, the 148 of trailing controls (add, voice, options, send and their
+// plus their 8 gap, and the text row's 8 left inset. The 0.95 factor
+// leaves room for word wrap breaking a line a little early.
 func mobileComposerExpanded(draft string, windowWidth, fontSize float32) bool {
 	if strings.Contains(draft, "\n") {
 		return true
@@ -89,7 +89,7 @@ func mobileComposerExpanded(draft string, windowWidth, fontSize float32) bool {
 	if windowWidth <= 0 || fontSize <= 0 {
 		return false
 	}
-	avail := windowWidth - 20 - 12 - 112 - 6 - 8
+	avail := windowWidth - 24 - 16 - 148 - 8 - 8
 	if avail < 80 {
 		avail = 80
 	}
@@ -147,7 +147,7 @@ func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 	}
 	disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || (len(a.draftImages) == 0 && len(a.draftAttachments) == 0)))
 	b := ui.ButtonBase().Style(
-		s.Width(34), s.Height(34), s.Radius(jui.RadiusLG), s.NoShrink(true),
+		s.Width(34), s.Height(34), s.Radius(jui.RadiusPill), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Palette.Text),
 		s.Disabled(s.Opacity(0.35)),
@@ -169,8 +169,13 @@ func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 // mobileComposerExpanded): only styles change, the same elements stay put,
 // so typing across the threshold never rebuilds the text field.
 func (a *App) mobileComposer() {
+	// The capsule takes the chat column's width, centered: on a phone that
+	// is the pane less 24, so its edges land on the same 12pt guide as the
+	// transcript and the status bar above it; on a wide pane it stops at
+	// the column instead of stretching edge to edge.
 	ui.Column().Label("composer").Style(
-		s.Width(s.Fill), s.Padding(0, jui.Space12, jui.Space4, jui.Space12), s.Gap(jui.Space8), s.NoShrink(true),
+		s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center),
+		s.Padding(0, 0, jui.Space4, 0), s.Gap(jui.Space8), s.NoShrink(true),
 	).Children(func() {
 		ui.Show(sel(a, func() bool {
 			c := a.active()
@@ -188,12 +193,21 @@ func (a *App) mobileComposer() {
 			return s.Horizontal
 		}
 
+		// Phones keep the stadium: at phone widths every point of capsule
+		// height counts. A wide stage has room to spare, so the composer
+		// takes the desktop rectangle (RadiusMD, 8px padding) instead.
+		capsuleRadius := jui.RadiusXL
+		capsulePadV := jui.Space4
+		if c.Size().Get().Width >= mobileWideBreakpoint {
+			capsuleRadius = jui.RadiusMD
+			capsulePadV = jui.Space8
+		}
 		capsule := ui.Row().Label("mobile composer capsule").Style(
 			ui.Animate(&ui.Transition{
 				Animation: ui.Animation{Duration: jui.ScaledMs(jui.Motion().ListDuration), Ease: jui.FastOut()},
 				Pose:      true,
 			}),
-			s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusXL),
+			s.Width(s.Fill), s.Padding(capsulePadV, jui.Space8), s.Gap(jui.Space8), s.Radius(capsuleRadius),
 			s.Direction(stackedAxis),
 			s.Align(func() s.Alignment {
 				if expanded.Get() {
@@ -243,7 +257,7 @@ func (a *App) mobileComposer() {
 				id, "|", btw, "|", working, "|", stopReady, "|", stopTip, "|",
 				ready, "|", note, "|", strings.TrimSpace(a.draft) == "", "|",
 				len(a.draftImages), "|", len(a.draftAttachments), "|",
-				a.mobileUI.composerOptsOpen, "|", pending, "|", hasErr, "|", a.mobileComposerSummary(chat),
+				a.mobileUI.composerOptsOpen, "|", a.mobileUI.dictating, "|", pending, "|", hasErr, "|", a.mobileComposerSummary(chat),
 			)
 		})
 
@@ -313,10 +327,12 @@ func (a *App) mobileComposer() {
 				// to the full width and End puts the buttons back at the right.
 				ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 					if !btwOpen && chat != nil {
+						// Quiet glyphs inside the capsule: only Send is filled, so
+						// the eye lands on the one action that acts. Hover (or
+						// opening Options) still gives a control its ground.
 						addBtn := ui.ButtonBase().Label("composer.mobile.add").Tooltip(i18n.T("Add", "添加")).Style(
-							s.Width(34), s.Height(34), s.Radius(jui.RadiusLG), s.NoShrink(true),
+							s.Width(34), s.Height(34), s.Radius(jui.RadiusPill), s.NoShrink(true),
 							s.Align(s.Center), s.Justify(s.Center),
-							s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 							s.Hover(s.Background(s.Palette.SurfacePressed)),
 						)
 						addBtn.Children(func() {
@@ -332,26 +348,47 @@ func (a *App) mobileComposer() {
 								a.mobileUI.sketchOpen = true
 								a.publishUI()
 							})
-							m.Separator()
-							dictLabel := i18n.T("Voice dictation", "语音输入")
-							if a.mobileUI.dictating {
-								dictLabel = i18n.T("Stop dictation", "停止语音输入")
-							}
-							m.Item(dictLabel).Icon(jui.MenuIcon(jui.IconPrompt)).OnClick(a.toggleMobileDictation)
 						}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: s.End}})
 
+						// Voice input sits outside the Add menu: it is used on nearly
+						// every message, so it earns a permanent seat next to Send;
+						// photos and files stay in the menu behind "+".
+						dictTip := i18n.T("Voice dictation", "语音输入")
+						if a.mobileUI.dictating {
+							dictTip = i18n.T("Stop dictation", "停止语音输入")
+						}
+						dictBtn := ui.ButtonBase().Label("composer.mobile.dictation").Tooltip(dictTip).Style(
+							s.Width(34), s.Height(34), s.Radius(jui.RadiusPill), s.NoShrink(true),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(func() s.Color {
+								if a.mobileUI.dictating {
+									return s.Palette.Text
+								}
+								return s.Transparent
+							}),
+							s.When(a.mobileUI.dictating, s.Hover(s.Opacity(0.88))),
+							s.When(!a.mobileUI.dictating, s.Hover(s.Background(s.Palette.SurfacePressed))),
+						)
+						dictBtn.Children(func() {
+							fg := s.Palette.Text
+							if a.mobileUI.dictating {
+								fg = s.Palette.Background
+							}
+							ui.Icon(jui.IconMic).Style(s.FontSize(15), s.TextColor(fg))
+						})
+						dictBtn.OnClick(a.toggleMobileDictation)
 						optsOpen := a.mobileUI.composerOptsOpen
 						pending := chat.modelPending || chat.enginePending || chat.effortPending || chat.modePending
 						hasErr := chat.modelError != "" || chat.engineError != "" || chat.effortError != "" || chat.modeError != ""
 						summary := a.mobileComposerSummary(chat)
 						optsBtn := ui.ButtonBase().Label("composer.mobile.options").Tooltip(summary).Style(
-							s.Width(34), s.Height(34), s.Radius(jui.RadiusLG), s.NoShrink(true),
+							s.Width(34), s.Height(34), s.Radius(jui.RadiusPill), s.NoShrink(true),
 							s.Align(s.Center), s.Justify(s.Center),
 							s.Background(func() s.Color {
 								if optsOpen {
 									return s.Palette.Text
 								}
-								return jui.ControlSurface(ui.Current().Theme())
+								return s.Transparent
 							}),
 							s.When(optsOpen, s.Hover(s.Opacity(0.88))),
 							s.When(!optsOpen, s.Hover(s.Background(s.Palette.SurfacePressed))),

@@ -53,7 +53,21 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o jijm-host ./cmd/jijm-host
 
 ## 3. 安装（systemd）
 
-创建专用用户和目录。**登录 home 就是数据目录** `/var/lib/jijm`：Claude
+全新 Linux 主机可以一条命令安装：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/apple115/jijm/master/deploy/install-host.sh | sudo sh
+```
+
+脚本按架构下载并校验 `host-latest` 的 `jijm-host`，创建 `jijm` 系统用户和
+`/var/lib/jijm`、`/etc/jijm`，安装 `/usr/local/bin/jijm-host` 与 systemd 单元并
+启动服务。二进制和单元已存在时，重跑同一条命令等价于升级（备份 → 停服务 →
+替换 → 启动，启动失败回滚）；已是同一 SHA-256 时直接退出 0。数据目录不动，
+已配对设备不受影响。它不安装 `hc`、agent CLI，也不登录 Claude；先按 §1 准备
+这些依赖，再用 §4 的 `pair` 配对。镜像/内网用 `JIJM_HOST_RELEASE_BASE` 覆盖
+release 地址。
+
+手动安装时，创建专用用户和目录。**登录 home 就是数据目录** `/var/lib/jijm`：Claude
 凭据（`~/.claude`、`~/.claude.json`）和文档放在一起，单元只需要一条
 `ReadWritePaths`：
 
@@ -190,18 +204,17 @@ jijm-host version                # 打印当前构建版本
 - `JIJM_HOST_SERVICE`：systemd 单元名。
 - `JIJM_HOST_RELEASE_BASE`：asset 基础 URL（镜像或内部地址）。
 
-### 首次安装 / 离线：update-host.sh
+### 旧版本 / 离线：update-host.sh
 
-`deploy/update-host.sh` 保留给两种情况：
+`deploy/update-host.sh` 用于两种情况：
 
-- **首次安装**带内置 `update` 命令的版本：旧二进制还没有 `update` 时，在仓库检出目录运行
-  `sudo sh deploy/update-host.sh`。它按 `uname -m` 选择 asset、下载 `.sha256` 并比对、
-  备份旧二进制、停服务、替换、重启；启动失败会恢复备份。`--check` 只比较 SHA-256，
-  不做修改，已是最新时退出 0，有更新时退出 1。
+- **旧版本还没有内置 `update`**：在仓库检出目录运行 `sudo sh deploy/update-host.sh`。
+  它按 `uname -m` 选择 asset、下载 `.sha256` 并比对、备份旧二进制、停服务、替换、
+  重启；启动失败会恢复备份。`--check` 只比较 SHA-256，不做修改，已是最新时退出 0，
+  有更新时退出 1。
 - **离线 / 镜像环境**：配合 `JIJM_HOST_RELEASE_BASE` 指向本地或内网的 asset 地址。
 
-全新的机器（还没有任何二进制）先按 §2 构建、§3 安装（systemd），之后的升级都走
-`jijm-host update`。
+全新的机器用 §3 的一条命令安装（或手动安装），之后的升级都走 `jijm-host update`。
 
 只想手动下载并校验（不安装）时，可以写成一条 curl 命令（仅 amd64 / arm64）：
 

@@ -313,6 +313,9 @@ func mobileHairline(insetLeft float32) {
 // mobileSectionGroup wraps related rows in a borderless pale fill with an
 // optional quiet heading above. Inside a column with 4px horizontal padding,
 // its 12px inner padding keeps text aligned on the screen's 16px left edge.
+// The gap inside a group (8) stays clearly smaller than the gap between
+// groups (the parent column's 20), so grouping reads from space alone and
+// the fill never needs a border.
 func mobileSectionGroup(title string, build func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 		if title != "" {
@@ -322,7 +325,7 @@ func mobileSectionGroup(title string, build func()) {
 			)
 		}
 		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.Space12),
+			s.Width(s.Fill), s.Padding(jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.Space8),
 			s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 		).Children(build)
 	})
@@ -528,6 +531,44 @@ func (a *App) mobilePillButtonDyn(text func() string, label string, primary bool
 	})
 	b.OnClick(fn)
 	return b
+}
+
+// mobileStatusDot is the one status mark shared by the iPad sidebar and
+// the settings host rows: a 7px disc whose colour carries the state, with
+// the words beside it wherever the row has room for them.
+func mobileStatusDot(color s.Color) {
+	ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(color))
+}
+
+// mobileFact is one short fact in a fact block: a quiet label above its
+// value. The label stays only where the value alone is ambiguous (an ID,
+// a pairing date); a value that says what it is takes no fact wrapper.
+type mobileFact struct {
+	label string
+	value string
+	mono  bool
+}
+
+// mobileFactBlock lays short facts of one kind side by side in aligned
+// columns, label above value, with no box around the block. It replaces
+// the one-fact-per-row "Label: value" list: three facts read as one unit.
+// Long text never goes through here; it takes a full row (see the settings
+// host detail, where addresses and errors sit under their own label).
+func mobileFactBlock(facts ...mobileFact) {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space16), s.Align(s.Start)).Children(func() {
+		for _, f := range facts {
+			fact := f
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
+				ui.Text(fact.label).Style(mobileFontSize(11.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				// No SingleLine: at phone widths a long ID wraps inside its column
+				// instead of being cut.
+				v := ui.Text(fact.value).Style(mobileFontSize(12.5), s.TextColor(s.Palette.Text))
+				if fact.mono {
+					v.Style(s.Font("monospace"), mobileMonoFontSize(11.5))
+				}
+			})
+		}
+	})
 }
 
 func mobileArchivedChats(chats []*chatState) []*chatState {

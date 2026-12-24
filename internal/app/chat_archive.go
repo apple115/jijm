@@ -184,15 +184,22 @@ func (a *App) closeChatHCWorkers(chatID string) {
 
 // archiveChatFromSidebar is the sidebar menu's archive: it applies the
 // policy, reports a refusal, and when the archived chat was the window's
-// conversation it moves to the newest visible chat. With none left it
-// empties the window instead of showing a hidden chat.
+// conversation it moves to the chat right after it in the sidebar list
+// (the one below it), or the one right before it when it was the last.
+// Jumping to the top of the list instead would lose the person's place
+// every time they archive a conversation from the middle. With none left
+// it empties the window instead of showing a hidden chat.
 func (a *App) archiveChatFromSidebar(c *chatState) {
 	if c == nil {
 		return
 	}
 	wasActive := c.meta.ID == a.activeChatID
+	var order []*chatState
 	if wasActive {
 		a.stashActiveMirror()
+		// The sidebar order the person sees, captured before the stamp
+		// hides the row, so the neighbour below it can be found after.
+		order = a.sidebarVisibleChatOrder()
 	}
 	changed, err := a.setChatArchived(c, true, time.Now())
 	if err != nil {
@@ -217,7 +224,7 @@ func (a *App) archiveChatFromSidebar(c *chatState) {
 	if !wasActive {
 		return
 	}
-	if next := a.newestUnarchivedChat(); next != nil {
+	if next := a.chatAfterArchived(c, order); next != nil {
 		a.selectChat(next.meta.ID)
 		return
 	}
@@ -261,6 +268,64 @@ func (a *App) archivedChats() []*chatState {
 		return out[i].meta.ID < out[j].meta.ID
 	})
 	return out
+}
+
+// sidebarVisibleChatOrder is the sidebar's flattened row order: the
+// general group first, then each project group, recency-sorted within a
+// group — the order the person reads the list in.
+func (a *App) sidebarVisibleChatOrder() []*chatState {
+	var order []*chatState
+	for _, group := range a.sidebarProjectGroups() {
+		order = append(order, group.chats...)
+	}
+	return order
+}
+
+// chatAfterArchived is where the window lands after the active chat is
+// archived: the next unarchived chat after it in order (the row below the
+// archived one), else the one before it. When the archived chat is not in
+// order — archived from a surface whose list is not the sidebar's — the
+// same neighbour rule applies to the recency order instead. Nil when no
+// unarchived chat remains.
+func (a *App) chatAfterArchived(archived *chatState, order []*chatState) *chatState {
+	usable := func(c *chatState) bool {
+		return c != nil && c.meta.ID != archived.meta.ID && !chatArchived(c) && !a.chatDeleting(c.meta.ID)
+	}
+	idx := -1
+	for i, c := range order {
+		if c.meta.ID == archived.meta.ID {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		for i := idx + 1; i < len(order); i++ {
+			if usable(order[i]) {
+				return order[i]
+			}
+		}
+		for i := idx - 1; i >= 0; i-- {
+			if usable(order[i]) {
+				return order[i]
+			}
+		}
+	}
+	visible := make([]*chatState, 0, len(a.chats))
+	for _, c := range a.chats {
+		if usable(c) {
+			visible = append(visible, c)
+		}
+	}
+	sortChatsByRecency(visible)
+	for i, c := range visible {
+		if newerChat(archived, c) {
+			return c
+		}
+		if i == len(visible)-1 && len(visible) > 0 {
+			return visible[i]
+		}
+	}
+	return nil
 }
 
 // newestUnarchivedChat is the most recently active visible chat, or nil when

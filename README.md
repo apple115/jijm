@@ -21,7 +21,7 @@ go run .
 
 `go run .` 默认以客户端模式启动，连本机 host；没有 host 时只显示缓存与待发队列。需要旧的进程内嵌运行时，用 `JIJM_ROLE=desktop` 或 `JIJM_ROLE=embedded`（仅开发用，会与 host 争用 `docs/` 锁）。
 
-`mygo build` 会编译 `jijm-host`，放入 `jijm.app/Contents/Resources/jijm-host.app` 并一起签名。打包版第一次打开时，由当前登录会话的 `launchd` 启动本机 host；嵌套 bundle 使用固定标识 `dev.jijm.app.host`，因此 macOS 录屏授权在应用更新和目录移动后仍会保留。
+`mygo build` 会编译 `jijm-host`，放入 `jijm.app/Contents/Resources/jijm-host.app` 并一起签名；本机有 Apple Development 证书时本地构建也默认用它签名（`JIJM_SIGN_IDENTITY` 可覆盖）。打包版第一次打开时，由当前登录会话的 `launchd` 启动本机 host；macOS 把录屏授权记在外层 `jijm.app` 的稳定签名上，把辅助功能授权记在固定标识 `dev.jijm.app.host` 的嵌套 bundle 上，所以用同一证书签名时更新不会丢授权。本地快速更新安装到 `/Applications` 用 `sh scripts/install-local.sh`，它会校验签名后原子替换并重启 GUI 与 host；ad-hoc 构建不允许装进 `/Applications`。
 - 模型、主题、字体、通知开关、hc 路径、Node 路径和 sidecar 路径存在 `~/Library/Application Support/jijm/settings.json`（原子写）；每个 chat 的 session id 存在 `jijm.chats`，settings 保留活动 session 的兼容回退，重启后按 chat resume。通知开关同时约束编排器 turn 结束和 worker 状态通知。hc 路径改动在运行中立即重连（启动前或停止中提示重启）；Node/sidecar 是已启动的子进程，改动保存后提示重启 jijm 生效。
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 不加载用户级 CLAUDE.md、hooks、plugins，只加载项目级 `.claude/settings.json`（项目插件及其 hooks、项目 CLAUDE.md 因此生效，可用来给编排器添加插件），以及 jijm 中明确启用的指令型 Skills 快照。
 - composer 的 `/` 命令列表使用 SDK 实际返回值，按聊天及项目/机器/运行环境保留缓存；加载超过 8 秒显示超时，可通过刷新图标调用 `RefreshCapabilities` 重试，不发送聊天消息或打断当前 turn。`@文件` 在聊天所属项目的机器上搜索（需 Python 3），选中后将真实绝对路径及远端机器信息插入草稿；不读取文件内容、不自动发送。

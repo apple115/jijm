@@ -107,7 +107,7 @@ func (a *App) installMotionToasts(c *ui.Context) {
 func (a *App) overlayRecede() bool {
 	if a.commandPalette.open || a.imagePreview.open || a.diagramModal.open ||
 		a.renameDialog.open || a.newBotDialog.open || a.botProjectsDialog.open ||
-		a.confirmDialog.open || a.newWorkerOpen || a.templateModalOpen ||
+		(a.confirmDialog.open && a.confirmDialog.anchor == "") || a.newWorkerOpen || a.templateModalOpen ||
 		a.pathPicker.open || a.settingsForm.picker.open || a.mobilePairing.open ||
 		a.archive.open || a.botSurface.goalsOpen {
 		return true

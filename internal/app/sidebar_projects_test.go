@@ -25,7 +25,8 @@ func TestSidebarProjectGroupsKeepSavedOwnershipAndMissingProjects(t *testing.T) 
 		query string
 		want  [][]string
 	}{
-		{"", [][]string{{"p1", first.meta.ID}, {"p2", second.meta.ID}, {"p3"}, {"", legacy.meta.ID, missing.meta.ID}}},
+		// The General group leads the list, ahead of every project.
+		{"", [][]string{{"", legacy.meta.ID, missing.meta.ID}, {"p1", first.meta.ID}, {"p2", second.meta.ID}, {"p3"}}},
 		{"review", [][]string{{"p1", first.meta.ID}}},
 		{"Work", [][]string{{"p2", second.meta.ID}}},
 		{"workspace release", [][]string{{"p2", second.meta.ID}}},

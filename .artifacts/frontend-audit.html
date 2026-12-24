@@ -1,0 +1,85 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jijm 前端改造扫描</title>
+<style>
+:root{--bg:#111110;--card:#191918;--line:#31312e;--tx:#eee;--mut:#b5b3ad;--acc:#7dd3a8;--warn:#ffca16;--bad:#ff9592}
+*{box-sizing:border-box}body{margin:0;font:15px/1.65 system-ui;background:var(--bg);color:var(--tx)}
+main{max-width:980px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:26px;margin:0 0 8px}h2{font-size:19px;margin:36px 0 10px;border-bottom:1px solid var(--line);padding-bottom:6px}
+p,li{color:#d8d6d0}.mut{color:var(--mut)}.small{font-size:13px}
+code{background:#222221;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:13px}
+.callout{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--warn);border-radius:12px;padding:14px 18px;margin:16px 0}
+.ok{border-left-color:var(--acc)}.bad{border-left-color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:14px;margin:12px 0}
+th,td{border:1px solid var(--line);padding:9px 10px;vertical-align:top;text-align:left}
+th{background:#222221}td:first-child{white-space:nowrap;font-weight:600}
+.tag{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;border:1px solid var(--line)}
+.t-ok{color:var(--acc);border-color:var(--acc)}.t-mid{color:var(--warn);border-color:var(--warn)}.t-big{color:var(--bad);border-color:var(--bad)}
+ul{margin:8px 0;padding-left:22px}li{margin:4px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.stat b{font-size:24px;display:block}
+</style></head><body><main>
+<h1>Jijm 前端改造扫描：那份 brief 到底要改什么</h1>
+<p class="mut">扫描对象：<code>internal/ui</code> + <code>internal/app</code> 全部 Go UI（245 文件、82,060 行，含 17 个 <code>mobile_*.go</code> 移动端视图）。计数为字面量静态扫描，未含测试文件。iOS Swift 源码当前在工作区处于删除/迁移状态，本页以 mygo 移动端视图为准。</p>
+
+<div class="callout bad"><b>先说最关键的一件事：那份 brief 是给 Web（React）写的，我们不是 Web 应用。</b><br>
+Jijm 桌面端是 Go + mygo 原生 UI，移动端也在向同一套 mygo 视图迁移。所以 <b>Base UI、shadcn、Kubai Icons 的 React/SwiftUI 包都不能直接装</b>；能搬过来的是它们的<em>规范层</em>：设计 token、组件 API 语义、交互细节（焦点环、键盘、菜单/弹窗行为）。照字面执行约六成不成立，必须翻译成 mygo 的等价物。下面逐项对照。</div>
+
+<div class="grid">
+<div class="stat"><b>82,060</b>行 Go UI（245 文件）<span class="mut">绝大多数页面在手写布局与样式</span></div>
+<div class="stat"><b>37–64%</b>间距/圆角字面量不是 4 的倍数<span class="mut">Padding 37% · Gap 52% · Radius 64% · Height 51%</span></div>
+<div class="stat"><b>2,110</b>行硬编码中文字符串<span class="mut">158 个文件绕过了已有 i18n 框架（564 处 <code>i18n.T</code>）</span></div>
+<div class="stat"><b>0</b>行连续圆角代码要改<span class="mut">mygo 渲染层已在 Darwin 全量使用连续圆角</span></div>
+</div>
+
+<h2>逐项对照：现状 → 要改什么 → 量级</h2>
+<table>
+<tr><th style="width:17%">brief 要求</th><th style="width:33%">现状（实测证据）</th><th>需要改什么</th><th style="width:11%">量级</th></tr>
+
+<tr><td>连续圆角</td><td><span class="tag t-ok">已实现</span> mygo <code>ui/paint.go:13</code> <code>continuousCorners = GOOS=="darwin"</code>，填充/裁剪/阴影/遮罩全走连续圆角；<code>s.Radius(12,12,0,0)</code> 还支持逐角。</td><td>应用层<b>零改动</b>，只需截图验收一轮。注意：非 Darwin 平台回退普通圆角——我们只发 macOS/iOS，可接受。</td><td>已完成</td></tr>
+
+<tr><td>4px 倍数间距体系</td><td><span class="tag t-big">差距大</span> Padding 1,571 个参数中 37% 非 4 倍数（<code>10</code>×150、<code>6</code>×130）；Gap 52% 非（<code>Gap(6)</code>×198 居首）；Height 51% 非（26/30/34）。仅 <code>style.go</code> 有零星常量，且 <code>BandHeight=42</code>、<code>ChatMessageGap=10</code> 本身就不是 4 倍数。</td><td>新建间距标尺（如 0/4/8/12/16/20/24/32/40/48）+ codemod 脚本批量映射（6→4 或 8、10→8 或 12），然后逐页截图比对。每个值都会动布局，这是全页视觉回归，不是一次替换。</td><td>大</td></tr>
+
+<tr><td>等距内缩圆角<br><span class="small mut">concentric radius</span></td><td><span class="tag t-big">无规则</span> Radius 491 处、64% 非 4 倍数，<code>Radius(6)</code>×118 居首；嵌套容器的内外圆角目前各写各的，没有 <code>内 = 外 − 内边距</code> 的推导。</td><td>提供 token 函数 <code>RadiusInset(outer, inset)</code>（= max(0, outer−inset)，取 4 倍数标尺），审计所有「父 Radius + Padding 中嵌子 Radius」的组合并收敛。改的是规则+一轮审计，不是渲染器。</td><td>中大</td></tr>
+
+<tr><td>Design Token / 全局变量、唯一可信源</td><td><span class="tag t-mid">半成品</span> <code>internal/ui/style.go</code>（360 行）已有调色板 + Light/Dark 两套 <code>AppAppearance</code>，<code>motion.go</code>（796 行）已有动效 token。但其外仍有 109 处硬编码 hex（<code>git_tree_view.go</code> 26 处、<code>files_ui.go</code> 16 处…），间距/圆角/高度几乎全是散写字面量。</td><td>建 <code>tokens.go</code> 单一可信源：颜色、间距、圆角、字阶、动效、阴影、层级；用已有的 <code>tools/archcheck</code> 加规则禁止在 token 层之外写 hex 与裸间距字面量，防回潮。</td><td>中</td></tr>
+
+<tr><td>Base UI + shadcn 组件库</td><td><span class="tag t-big">不能装</span> 它们是 React 组件，我们的栈是 Go/mygo。共享组件层现在很薄：<code>components.go</code> 仅 143 行（<code>IconButton</code>、对话框等），其余页面各自手写按钮/输入/菜单样式，<code>ButtonBase</code> 调用点 229 处但样式大量重复手写（如设置页十余处 <code>Height(36), Radius(8), Padding(0,12)</code>）。</td><td>在 mygo 里按 shadcn 的 API 语义与交互规范自建组件层：Button（variant/size）、Input、Dialog、Menu/Popover、Tooltip、ListRow、Tabs、Switch——重点抄它的焦点环、键盘导航、ARIA 语义与状态样式，而不是抄代码。之后逐页迁移调用方。</td><td>大（核心工程）</td></tr>
+
+<tr><td>Kubai Icons</td><td><span class="tag t-mid">可换</span> <code>icons.go</code> 现有 97 个手写内嵌 SVG（24 viewBox、1.5 描边、Lucide 风格），接口已收敛为单一文件。Kubai Icons（kubai087，5300+，本身是给 agent 用的图标 skill，素材来自开源集）有 React/SwiftUI/SVG 形态。</td><td>取它的 SVG 路径替换 <code>icons.go</code> 内部实现，保持 <code>IconXxx</code> 变量名不变，调用方零改动。其「动画图标」需要帧序列——现有 <code>HoverIcon</code> 已有逐帧切换机制（现在只覆盖 4 个图标），可按需扩展，但要控制每个图标的成本。需先核许可证。</td><td>中</td></tr>
+
+<tr><td>vibedesign.tips skills</td><td><span class="tag t-mid">参考站</span> 「999 个小技巧」每期一个细节效果 + 可复制 prompt，是文章站不是组件库。</td><td>挑与我们相关的条目（如触控目标、焦点可见性、嵌套圆角、阴影层级）翻译成 mygo 规则写进 token/lint，而不是「安装 skill」。逐条适用性要筛，Web 专属条目（hover -only 等）需改写。</td><td>小中</td></tr>
+
+<tr><td>移动端适配 + 移动组件库</td><td><span class="tag t-big">有短板</span> 移动端已是 mygo 的 <code>mobile_*.go</code> 视图（与桌面共用渲染），这是优势。但触控目标明显偏小：高度字面量以 30/34/36 为主（<code>Height(30)</code>×15、34×14），图标尺寸 12–15；桌面 <code>IconButton</code> = 内边距 5 + 图标 13 ≈ 23px 点击域，在触屏上远低于 44pt。</td><td>给 token 加移动密度变体：最小触控域 44、间距与图标尺寸上调一档；组件层（Button/ListRow）做 <code>Touch</code> 变体而不是页面手写。先等 iOS 源码迁移落定再动手其专属部分。</td><td>大</td></tr>
+
+<tr><td>深色模式</td><td><span class="tag t-ok">已实现</span> Light/Dark 双 Appearance、设置页外观项、终端双主题都已存在并在用。</td><td>只欠清尾巴：上面 109 处硬编码 hex 不跟主题走（集中在 git 树、文件页），token 化后自动跟随。</td><td>小</td></tr>
+
+<tr><td>i18n 英/中</td><td><span class="tag t-big">欠账最多</span> 框架已有且只支持 en / zh-CN（<code>internal/i18n</code>，564 处 <code>T()</code> 在用），但还有 <b>2,110 行硬编码中文字符串</b>散在 158 个文件里（设置页路径、仓库、连接等全是裸字符串），英文下会直接漏中文。</td><td>写提取脚本：扫裸字符串 → 登记为 key → 双语回填 → 替换调用。纯机械工作但量最大，可脚本化后分批验收。</td><td>大（可脚本化）</td></tr>
+</table>
+
+<h2>不合理的交互（扫雷清单，代码级证据）</h2>
+<ul>
+<li><b>点击域过小</b>：<code>IconButton</code> 实际点击域约 23×23px（100 处调用），桌面勉强、触屏不合格；移动端按钮高度 30–36 普遍低于 44。</li>
+<li><b>hover 才出现的操作</b>：<code>git_panel_view.go</code>、<code>workbench_view.go</code> 有 <code>Opacity(0) + GroupHover</code> 的行内操作（已带 <code>GroupFocusWithin</code> 兜底键盘），但触屏没有 hover，移动端这些操作不可达——需改为「聚焦/触摸时可见」或移动端常显。</li>
+<li><b>间距无标尺导致视觉不一致</b>：Gap 6（198 处）与 8（197 处）混用、Padding 10（150 处）与 12 并存，同层级元素呼吸感不一致，正是 4px 体系要治的。</li>
+<li><b>圆角无层级</b>：Radius 6 独占 118 处，小到芯片、大到卡片同值，嵌套时内外圆角不平行（内缩圆角规则缺失）。</li>
+<li><b>硬编码颜色绕过主题</b>：深色模式下 git 树/文件页的 42 处 hex 不变色，是可见的深色不一致。</li>
+<li><b>文案语言不一致</b>：2,110 行裸中文使英文界面混中文，属功能性缺陷不只是美观。</li>
+</ul>
+
+<div class="callout"><b>对「所有间距必须是 4 的倍数」的一点保留意见</b><br>
+全量强制 4 倍数会误伤三类合法例外，建议标尺之外明示豁免：① 0.5/1px 发丝线；② 字阶与行高（13px 基准、行高 26/30 是为文字居中，不是间距）；③ pill 的 <code>Radius(999)</code>。另外 Gap=2 是图标与文字的常见紧凑间隙——要么把它正式纳入标尺（4 的半档），要么接受它成为唯一例外。需要你拍板：<b>严格 4 倍数</b>，还是<b>4 基准 + 一个 2 的紧凑档</b>。我倾向后者，视觉代价小得多。</div>
+
+<h2>建议顺序（每步可独立验收）</h2>
+<table>
+<tr><th style="width:12%">阶段</th><th>内容</th><th style="width:26%">验收方式</th></tr>
+<tr><td>P0 基础</td><td><code>tokens.go</code> 单一可信源（色/间距/圆角/字阶/动效）+ <code>RadiusInset</code> 函数 + archcheck 禁裸字面量规则；连续圆角截图确认归档。</td><td>lint 生效；token 表可读评审。</td></tr>
+<tr><td>P1 批量收敛</td><td>codemod 把 Padding/Gap/Radius/Height 映射到标尺、109 处 hex 收进 token；逐页截图 diff。</td><td>每页前后截图对照，深/浅双模式。</td></tr>
+<tr><td>P2 图标</td><td>Kubai SVG 路径替换 <code>icons.go</code> 内部（变量名不变），动画图标只挑高频的扩 HoverIcon。</td><td>图标墙截图；调用方 diff 为零。</td></tr>
+<tr><td>P3 组件层</td><td>按 shadcn 语义在 mygo 建 Button/Input/Dialog/Menu/Popover/Tooltip/ListRow/Tabs，含焦点环与键盘规范；逐页迁移。</td><td>组件目录页 + 每页迁移前后截图。</td></tr>
+<tr><td>P4 交互修复</td><td>触控域 ≥44（移动）/ ≥28（桌面图标按钮）、hover 操作移动端常显、移动密度变体。</td><td>真机/模拟器触屏走查。</td></tr>
+<tr><td>P5 i18n 清尾</td><td>脚本提取 2,110 行裸字符串 → key + 英文回填 → 替换。</td><td>英文模式全页走查无中文残留。</td></tr>
+</table>
+
+<p class="small mut">计数方法：对其余参数做正则统计（Padding 1,571 / Gap 778 / Radius 491 / Height 366 个数字参数）；裸中文按「含中文的双引号字符串行」计、排除纯注释行。iOS Swift 侧数字基于迁移前 <code>ios/JijmMobile</code> 的历史扫描（SF Symbols 208 处、间距非 4 倍数约五成），迁移完成后应以 mygo 移动视图复测。</p>
+</main></body></html>

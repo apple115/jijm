@@ -58,19 +58,21 @@ func (a *App) chatAgentStatusSharedSurface(snap chatAgentStatusSnapshot) {
 	surfaceBg := jui.InspectorSurface(t)
 	borderColor := t.Border.Mix(t.TextMuted, 0.25)
 
-	radius := float32(8)
-	if snap.expanded {
-		radius = 12
-	}
-
+	// The bar spans the chat column and centers in whatever pane holds it:
+	// on a phone the pane is the full window, so centering is what puts its
+	// edges on the same 12pt guide as the transcript and the composer
+	// capsule. (The old left-flush margin only lined up inside the desktop
+	// column, which centers its children for the bar.)
 	ui.Row().Label("agent status bar container").Style(
 		s.Width(func() float32 { return a.chatColumnWidth() }),
+		s.AlignSelf(s.Center),
 		s.Justify(s.Start),
 		s.NoShrink(true),
-		s.Margin(func() s.Edges { return s.Pad(a.chatColumnMargin(6)...) }),
+		s.Margin(0, 0, 6, 0),
 	).Children(func() {
 		surface := ui.Column().Key("agent-status-shared-surface").Label("agent status surface").Style(
-			s.Radius(radius),
+			s.Width(func() float32 { return a.chatColumnWidth() }),
+			s.Radius(jui.RadiusMD),
 			s.Overflow(s.Clip),
 			s.NoShrink(true),
 			s.Background(surfaceBg),
@@ -84,10 +86,6 @@ func (a *App) chatAgentStatusSharedSurface(snap chatAgentStatusSnapshot) {
 				Colors:    true,
 			}),
 		)
-		if snap.expanded {
-			surface.Style(s.Width(func() float32 { return a.chatColumnWidth() }))
-		}
-
 		surface.Children(func() {
 			if snap.expanded {
 				a.chatAgentStatusCardInner(chat, snap)
@@ -119,10 +117,20 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 		}
 	}
 
+	// A full-width bar, not a chip hugging its words: the preview grows and
+	// truncates at the bar's real end, the chevron stays pinned to the
+	// right edge, and on a phone the bar is a finger-height 40ish row that
+	// pairs with the composer capsule under it instead of floating at the
+	// screen edge.
+	padY := jui.Space4
+	if a.mobileMode {
+		padY = jui.Space8
+	}
 	ui.Row().Label("agent status bar").Style(
+		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(jui.Space8),
-		s.Padding(jui.Space4, jui.Space12),
+		s.Padding(padY, jui.Space12),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Tooltip(i18n.T("See what this chat is running and what is pending", "查看这个对话正在跑和待办的事")).OnClick(func() {
@@ -142,7 +150,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 		}
 
 		if preview := agentStatusPreview(st); preview != "" {
-			ui.Text(preview).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(260))
+			ui.Text(preview).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 		}
 
 		ui.Text("›").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))

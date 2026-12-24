@@ -82,9 +82,42 @@ func (a *App) beginDeleteChat(id string) {
 }
 
 // liveChatNeighbour is the chat a person lands on when the active one is
-// deleting: the next chat that is not itself deleting, else the previous
-// one, matching deleteChat's choice among the rows that remain.
+// deleting: the next row in its sidebar group that is not itself
+// deleting, else the previous row in that group. The choice stays inside
+// the group on purpose: the flat chat list is storage order, not the
+// order on screen, so its next entry can be the first chat of an unrelated
+// project — deleting a general chat would then switch the whole workbench
+// to that project (its selectedProjectID follows the neighbour) for no
+// reason the person can see. When the group has no live chat left this
+// returns nil and the caller grows a fresh default chat in the deleted
+// chat's place instead, as an emptied list already did.
+//
+// A chat with no sidebar group row (a bot chat, an archived chat, or one
+// filtered out of the list) keeps the old flat-list choice.
 func (a *App) liveChatNeighbour(id string) *chatState {
+	for _, group := range a.sidebarProjectGroups() {
+		idx := -1
+		for i, c := range group.chats {
+			if c.meta.ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			continue
+		}
+		for i := idx + 1; i < len(group.chats); i++ {
+			if !a.chatDeleting(group.chats[i].meta.ID) {
+				return group.chats[i]
+			}
+		}
+		for i := idx - 1; i >= 0; i-- {
+			if !a.chatDeleting(group.chats[i].meta.ID) {
+				return group.chats[i]
+			}
+		}
+		return nil
+	}
 	idx := -1
 	for i, c := range a.chats {
 		if c.meta.ID == id {

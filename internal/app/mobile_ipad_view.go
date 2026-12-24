@@ -142,15 +142,6 @@ func (a *App) mobileIPadSidebar() {
 				s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
 			)
 			pill.Children(func() {
-				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color {
-					if connected.Get() > 0 {
-						return s.Hex("#16a34a")
-					}
-					if paired.Get() {
-						return s.Palette.Danger
-					}
-					return s.Palette.TextMuted
-				}))
 				ui.Text(func() string {
 					if connected.Get() > 0 {
 						return fmt.Sprintf(i18n.T("%d Mac online", "%d 台 Mac 在线"), connected.Get())
@@ -160,6 +151,15 @@ func (a *App) mobileIPadSidebar() {
 					}
 					return i18n.T("Pair a Mac", "配对 Mac")
 				}).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
+				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color {
+					if connected.Get() > 0 {
+						return s.Hex("#16a34a")
+					}
+					if paired.Get() {
+						return s.Palette.Danger
+					}
+					return s.Palette.TextMuted
+				}))
 			})
 			pill.OnClick(func() { a.mobileOpenModule(mobileModSettings) })
 			a.mobileNewChatButton("pad.newChat")
@@ -294,7 +294,7 @@ func (a *App) mobileIPadSidebar() {
 					projID := g.projectID
 					ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8), s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
 						ui.Text(g.name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-						plus := ui.ButtonBase().Label("pad.projectNewChat").Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+						plus := ui.ButtonBase().Label("pad.projectNewChat").Tooltip(i18n.T("New chat", "新建对话")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 						plus.Children(func() { ui.Icon(jui.IconPlus).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
 						plus.OnClick(func() { a.mobileNewChat(projID) })
 					})
@@ -369,7 +369,7 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 		})
 		m.Separator()
 		m.Item(i18n.T("Delete", "删除")).Danger().OnClick(func() {
-			a.requestDeleteChat(id)
+			a.requestDeleteChatFrom(id, confirmAnchorIPadChatRow)
 		})
 	})
 	row.Children(func() {
@@ -379,12 +379,13 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 		} else if group, clr, _ := a.workbenchActivityGroupFor(chat); group == activityNeedYou {
 			dotColor = clr
 		}
-		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(dotColor))
 		ui.Text(mobileChatTitle(chat)).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
+		mobileStatusDot(dotColor)
 	})
 	row.OnClick(func() {
 		a.mobileOpenChat(id)
 	})
+	a.confirmDeletePopover(row, confirmAnchorIPadChatRow, deleteChatKind, id, "", ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8})
 }
 
 func (a *App) mobileIPadStageBody() {

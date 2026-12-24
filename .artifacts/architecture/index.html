@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>jijm 架构图 v2 · 大更新后复测</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--tx:#e6edf3;--mut:#8b949e;--grn:#3fb950;--red:#f85149;--amb:#d29922;--blu:#58a6ff;--pur:#bc8cff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1560px;margin:0 auto;padding:28px 24px 60px}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:34px 0 10px}h3{font-size:15px;margin:0 0 6px}
+.sub{color:var(--mut)}.sub code{color:var(--blu)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:20px 0 8px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card b{font-size:22px;display:block}.ok{color:var(--grn)}.bad{color:var(--red)}.warn{color:var(--amb)}
+.card span{color:var(--mut);font-size:12.5px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;overflow-x:auto}
+svg{min-width:1180px;width:100%;height:auto;display:block}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#1c2330;color:var(--mut);font-weight:600}
+.badge{display:inline-block;min-width:26px;text-align:center;border-radius:999px;padding:1px 7px;font-weight:700;font-size:12px;background:#3a1512;color:#ff9a93;border:1px solid #6e2b23}
+.badge.a{background:#33270a;color:#e8b93e;border-color:#6e5518}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:#a5d6ff}
+small{color:var(--mut)}
+.legend{display:flex;gap:18px;flex-wrap:wrap;color:var(--mut);font-size:12.5px;margin:8px 2px 0}
+.sw{display:inline-block;width:26px;border-top:3px solid var(--grn);vertical-align:middle;margin-right:6px}
+.sw.r{border-top:3px dashed var(--red)}.sw.am{border-top:3px dashed var(--amb)}.sw.g{border-top:3px solid #484f58}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:900px){.two{grid-template-columns:1fr}}
+li{margin:4px 0}
+</style></head><body><main>
+<h1>jijm 架构图 · 飞线检查 <span class="badge a" style="font-size:13px;vertical-align:middle">v2 · 大更新后复测 2026-12-24</span></h1>
+<div class="panel" style="border-color:#6e5518;background:#1d1809;margin-top:14px">
+<h3 style="color:#e8b93e">v2 相对 v1（2026-12-23 17:55）变了什么：拓扑零变化，大更新全在包内部</h3>
+<table>
+<tr><th style="width:26%">指标</th><th>v1（12-23 17:55 前基线）</th><th>v2（大更新后实测）</th><th>判定</th></tr>
+<tr><td>提交基线</td><td><code>a7781c4^</code> 之前</td><td><code>e9d93fc</code>，其后 34 个提交（12-23 18:04 – 12-24 10:04）</td><td>—</td></tr>
+<tr><td>Go 包数 / 分层违规</td><td>43 包 · 0 违规</td><td><b>43 包 · 0 违规</b>（archcheck 新旧二进制均 exit 0）</td><td><span style="color:var(--grn)">拓扑未动</span></td></tr>
+<tr><td>内部依赖边</td><td>app 30 / jijm-host 18 / hostcore 17</td><td><b>完全相同</b>（逐包 diff 无新增边）</td><td><span style="color:var(--grn)">无新飞线</span></td></tr>
+<tr><td>LegacyAllowlist 飞线</td><td>12 条（全在 app）</td><td><b>仍 12 条，原封不动</b></td><td><span style="color:var(--amb)">债未消也未增</span></td></tr>
+<tr><td>非测试 Go 文件</td><td>587</td><td>595（+8：mobile_link_sheet / mobile_text_size / park_wake / tokens 等组）</td><td>增量集中在 L3</td></tr>
+<tr><td>app / jijm-host 文件</td><td>234 / 17</td><td>236 / 18</td><td>增量见下表</td></tr>
+<tr><td>i18n 贯穿度</td><td>i18n 包存在，app 引用</td><td><code>i18n.T(</code> 非测试调用 <b>1368 处</b>（app + ui/pages/settings + cmd）</td><td>文案层已收口到 L3 的 i18n</td></tr>
+</table>
+<p style="margin:10px 0 0;color:var(--mut)">注：当前工作区另有未提交改动（27 文件，含 confirm-delete popover 等在途工作），本次 <code>go list</code> 按工作区文件实测，计数含在途文件；已提交基线 <code>e9d93fc</code> 的拓扑结论不变（未提交改动未新增包级 import）。</p>
+</div>
+<p class="sub">数据源（实测，非文档宣称）：<code>go list ./...</code> 全部 import 关系 + <code>tools/archcheck/rules/rules.go</code> 分层登记 + 运行 <code>.cache/bin/archcheck ./...</code>。范围：43 个 Go 包（587 非测试文件 / 486 测试文件），不含 <code>spike/</code>、<code>.worktrees/</code>、<code>tools/archcheck</code>（独立 module）。</p>
+
+<div class="cards">
+<div class="card"><b class="ok">0</b><span>分层违规<br>archcheck 实测 exit 0，43 包全登记</span></div>
+<div class="card"><b class="ok">0</b><span>悬空包<br>仅 3 入口包 + iOS 的 iosterm 无入边，属正常</span></div>
+<div class="card"><b class="bad">12</b><span>登记在案的飞线<br>LegacyAllowlist 全部集中在 internal/app</span></div>
+<div class="card"><b class="warn">234 文件 · 30 依赖</b><span>最大单体 internal/app（L3）<br>fan-out 全仓第一</span></div>
+<div class="card"><b class="warn">40 文件 · 横向 10 条</b><span>枢纽 internal/hostcore（L2）<br>直接连 10 个 L2 同层包</span></div>
+<div class="card"><b class="warn">3 条上穿</b><span>L0 → fsutil(L2) 例外豁免<br>bot / doc / memory</span></div>
+</div>
+
+<h2>大更新内容速览（34 提交，12-23 18:04 – 12-24 10:04，按层归类）</h2>
+<div class="panel"><table>
+<tr><th style="width:16%">层</th><th>更新</th><th style="width:30%">代表提交</th></tr>
+<tr><td><code>internal/app</code>（L3）</td><td>i18n 全量迁移（composer/run/worker/settings/git/github/schedule/process/memory/projects 等文案改走 <code>i18n.T</code>）；mobile 重构：chat 链接应用内 sheet、行菜单改 popover、字号步进、长按 sheet、bot 输入保活、cast 双指缩放、键盘开关、触摸行操作常显；SearchField/Button/TextField/ListRowStyle 接入 palette/archive/settings；删除确认改 popover（在途）</td><td><code>b3a3824</code>…<code>71b10e7</code> i18n 系列 18 提交；<code>e9d93fc</code> link sheet；<code>ae59d2b</code> popover 菜单</td></tr>
+<tr><td><code>internal/ui</code>（L3）</td><td>新增 <code>tokens.go</code> 设计令牌 + 4px 间距 + Kubai 图标；<code>components.go</code> 共享 Button/TextField/SearchField/IconButton（28pt 触控）；<code>motion.go</code> 动效预设（含 reduced-motion）并接入 iOS 入场</td><td><code>a7781c4</code> tokens；<code>b48b7e8</code>/<code>aece717</code> 组件；<code>bc33c6e</code> motion</td></tr>
+<tr><td><code>internal/i18n</code>（L3）</td><td>从「有包」变为全仓文案收口点：非测试 <code>T()</code> 调用 1368 处</td><td>i18n 系列提交群</td></tr>
+<tr><td><code>cmd/jijm-host</code>（L3）</td><td>新增 <code>park_wake.go</code>：parked wait / worker 结束自动唤醒所属 chat 发 [event] 消息（+192 行，含 269 行测试）</td><td><code>3ea5c83</code></td></tr>
+<tr><td><code>internal/hostcore</code> / <code>core</code> / <code>claude</code>（L2/L1）</td><td>bot 状态修复：exec-running 标记并入看板与 work-chat；DSML 双管道工具调用恢复；transcript 跟随滚动修复</td><td><code>f67b6a7</code>、<code>0bb0a09</code>、<code>3f0835f</code></td></tr>
+<tr><td>工具链 / 清理</td><td>mygo pin 升级（touch selectable-text）；移除 legacy SwiftUI app 与审计脚本；新增 token-codemod / spacing-audit / kubai-icons 脚本；CI 改用 go.mod mygo CLI</td><td><code>5e2d1c0</code>、<code>1409378</code>、<code>8e82543</code></td></tr>
+</table></div>
+
+<h2>一、.package 分层图（L3 → L2 → L1 → L0，箭头向下为合法方向）</h2>
+<div class="panel">
+<svg viewBox="0 0 1520 1010" role="img" aria-label="jijm package layer diagram">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8b949e"/></marker>
+<marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f85149"/></marker>
+<marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/></marker></defs>
+<style>.band{fill:#11161d;stroke:#30363d}.bl{fill:#8b949e;font:700 13px sans-serif}.bt{fill:#e6edf3;font:600 13px sans-serif}.bs{fill:#8b949e;font:11px sans-serif}.node{fill:#1c2330;stroke:#484f58;rx:8}.hub{stroke:#d29922;stroke-width:1.6}.god{stroke:#f85149;stroke-width:1.8}.leaf{fill:#141a22}.e{fill:none;stroke:#484f58;stroke-width:1.6}.er{fill:none;stroke:#f85149;stroke-width:2;stroke-dasharray:7 5}.ea{fill:none;stroke:#d29922;stroke-width:2;stroke-dasharray:7 5}.eg{fill:none;stroke:#3fb950;stroke-width:1.6}.fn{fill:#f85149}.ft{fill:#fff;font:700 11px sans-serif;text-anchor:middle}.ft2{fill:#e8b93e;font:700 11px sans-serif;text-anchor:middle}.fn2{fill:#6e5518}</style>
+
+<!-- L3 band -->
+<rect class="band" x="10" y="14" width="1500" height="208" rx="12"/><text class="bl" x="26" y="38">L3 · DELIVERY 入口与 GUI 壳（11 包）— 可依赖一切</text>
+<rect class="node" x="26" y="52" width="196" height="66" rx="8"/><text class="bt" x="40" y="78">jijm（根包 main）</text><text class="bs" x="40" y="98">桌面入口 · 5 文件</text><text class="bs" x="40" y="113">拉起内嵌 host</text>
+<rect class="node god" x="244" y="52" width="330" height="110" rx="8"/><text class="bt" x="260" y="78" font-size="15">internal/app ★ 全仓最大单体</text><text class="bs" x="260" y="100">234 非测试文件（478 含测试）· 直连 30 个内部包</text><text class="bs" x="260" y="118">窗口 / 聊天页 / 检查器 / 终端 / 设置 / iOS 壳全在此</text><text class="bs" x="260" y="136" fill="#ff9a93">12 条 LegacyAllowlist 飞线全部在此（见 F1–F7）</text><text class="bs" x="260" y="154">红框 = 迁移债集中区，非违规（archcheck 豁免中）· NEW: mobile_link_sheet / mobile_text_size / i18n.T×1368</text>
+<rect class="node leaf" x="596" y="52" width="190" height="66" rx="8"/><text class="bt" x="610" y="78">internal/ui</text><text class="bs" x="610" y="98">5 文件 · mygo 组件壳</text><text class="bs" x="610" y="113">└ pages/settings · NEW tokens/components/motion</text>
+<rect class="node leaf" x="808" y="52" width="110" height="66" rx="8"/><text class="bt" x="822" y="78">i18n</text><text class="bs" x="822" y="98">1 文件 · T() 被调 1368 次</text>
+<rect class="node" x="940" y="52" width="230" height="66" rx="8"/><text class="bt" x="954" y="78">cmd/jijm-host</text><text class="bs" x="954" y="98">无窗口 host · 18 文件 · NEW park_wake.go</text><text class="bs" x="954" y="113">禁止 import internal/app（已守）</text>
+<rect class="node leaf" x="1192" y="52" width="210" height="66" rx="8"/><text class="bt" x="1206" y="78">cmd/jijm-remote-fixture</text><text class="bs" x="1206" y="98">远端测试替身 · 8 文件</text>
+<rect class="node leaf" x="1424" y="52" width="76" height="66" rx="8"/><text class="bt" x="1434" y="78">iosnative</text><text class="bs" x="1434" y="98">4 子包</text><text class="bs" x="1434" y="113">仅 iOS 编译</text>
+<text class="bs" x="26" y="145">外部框架（仅 L3 可碰）：github.com/egoist/mygo 全家桶 · MoeForge/moego · ekesti/limn · skip2/go-qrcode</text>
+<text class="bs" x="26" y="165">入口三件套无入边属正常：根包 jijm / cmd/jijm-host / cmd/jijm-remote-fixture</text>
+<text class="bs" x="26" y="185">iosnative/iosterm 看似悬空 → 实际由 internal/app 的 terminal_screen_ios.go（//go:build ios）在 iOS 构建下引用，桌面构建不可见</text>
+<text class="bs" x="26" y="205">灰线 = 正常 import；绿线 = L2/L1 → L0/L1 合法下行；红/黄虚线 = 飞线（编号见下表）</text>
+
+<!-- red flywires app -> L2, lanes in corridor y 240-330, targets aligned to node x -->
+<path class="er" d="M300,162 V240 H82 V338" marker-end="url(#ahr)"/><circle class="fn" cx="300" cy="240" r="10"/><text class="ft" x="300" y="244">F2</text>
+<path class="er" d="M340,162 V254 H170 V338" marker-end="url(#ahr)"/><circle class="fn" cx="340" cy="254" r="10"/><text class="ft" x="340" y="258">F4</text>
+<path class="er" d="M380,162 V268 H215 V338" marker-end="url(#ahr)"/><circle class="fn" cx="380" cy="268" r="10"/><text class="ft" x="380" y="272">F3</text>
+<path class="er" d="M420,162 V282 H509 V338" marker-end="url(#ahr)"/><circle class="fn" cx="420" cy="282" r="10"/><text class="ft" x="420" y="286">F3</text>
+<path class="er" d="M460,162 V296 H463 V338" marker-end="url(#ahr)"/><circle class="fn" cx="460" cy="296" r="10"/><text class="ft" x="460" y="300">F1</text>
+<path class="er" d="M500,162 V310 H725 V338" marker-end="url(#ahr)"/><circle class="fn" cx="500" cy="310" r="10"/><text class="ft" x="500" y="314">F5</text>
+<path class="er" d="M540,162 V324 H1189 V338" marker-end="url(#ahr)"/><circle class="fn" cx="540" cy="324" r="10"/><text class="ft" x="540" y="328">F6</text>
+<text class="bs" x="26" y="332" fill="#ff9a93">F7（无连线，记在 app 结点上）：app.go 等 3 个 UI 文件直接 import os 读本进程路径 — 应下移到 L2 worker · 红线落点为目标包在 L2 带内的 x 位置</text>
+
+<!-- L2 band -->
+<rect class="band" x="10" y="340" width="1500" height="268" rx="12"/><text class="bl" x="26" y="364">L2 · INFRA 适配器（19 包）— OS / 子进程 / 网络 / 外部 CLI，同层互连被允许（故最密）</text>
+<!-- row A hubs -->
+<rect class="node hub" x="26" y="378" width="290" height="84" rx="8"/><text class="bt" x="42" y="404" font-size="15">internal/hostcore ★ 枢纽</text><text class="bs" x="42" y="426">40 文件 · 17 依赖 · host 进程的运行时组装根</text><text class="bs" x="42" y="444">直连 10 个 L2 同层：claude engine git hc host</text><text class="bs" x="42" y="459">localstore platform remote sshlogs fsutil</text>
+<rect class="node" x="338" y="378" width="250" height="84" rx="8"/><text class="bt" x="354" y="404">internal/remote</text><text class="bs" x="354" y="426">36 文件 · 唯一手机监听器（QUIC+WS+Unix）</text><text class="bs" x="354" y="444">横连 host / screencast / sshlogs</text><text class="bs" x="354" y="459">桌面↔host 的 RPC 也走此包</text>
+<rect class="node" x="610" y="378" width="230" height="84" rx="8"/><text class="bt" x="626" y="404">internal/host</text><text class="bs" x="626" y="426">21 文件 · hc 终端/项目操作封装</text><text class="bs" x="626" y="444">横连 git github gitwatch hc schedule</text>
+<rect class="node leaf" x="862" y="378" width="230" height="84" rx="8"/><text class="bt" x="878" y="404">internal/localstore</text><text class="bs" x="878" y="426">18 文件 · SQLite 本地投影</text><text class="bs" x="878" y="444">连 hc / doc / transcript / migrate</text>
+<rect class="node leaf" x="1114" y="378" width="210" height="84" rx="8"/><text class="bt" x="1130" y="404">internal/screencast</text><text class="bs" x="1130" y="426">21 文件 · 投屏（purego→系统API）</text>
+<rect class="node leaf" x="1346" y="378" width="154" height="84" rx="8"/><text class="bt" x="1362" y="404">internal/platform</text><text class="bs" x="1362" y="426">11 文件 · 通知/系统</text><text class="bs" x="1362" y="444">被 gitwatch 反向引用</text>
+<!-- row B adapters -->
+<rect class="node leaf" x="26" y="482" width="112" height="52" rx="8"/><text class="bt" x="38" y="504">hc</text><text class="bs" x="38" y="522">12 · 入边 7</text>
+<rect class="node leaf" x="150" y="482" width="130" height="52" rx="8"/><text class="bt" x="162" y="504">claude</text><text class="bs" x="162" y="522">11 · sidecar</text>
+<rect class="node leaf" x="292" y="482" width="130" height="52" rx="8"/><text class="bt" x="304" y="504">engine</text><text class="bs" x="304" y="522">6 · 聊天引擎门面</text>
+<rect class="node leaf" x="434" y="482" width="150" height="52" rx="8"/><text class="bt" x="446" y="504">chatengine</text><text class="bs" x="446" y="522">7 · 引擎子进程</text>
+<rect class="node leaf" x="596" y="482" width="120" height="52" rx="8"/><text class="bt" x="608" y="504">sshlogs</text><text class="bs" x="608" y="522">6 · SSH-MCP 桥</text>
+<rect class="node leaf" x="728" y="482" width="110" height="52" rx="8"/><text class="bt" x="740" y="504">git</text><text class="bs" x="740" y="522">8</text>
+<rect class="node leaf" x="850" y="482" width="120" height="52" rx="8"/><text class="bt" x="862" y="504">github</text><text class="bs" x="862" y="522">3</text>
+<rect class="node leaf" x="982" y="482" width="130" height="52" rx="8"/><text class="bt" x="994" y="504">gitwatch</text><text class="bs" x="994" y="522">1 · →platform</text>
+<rect class="node leaf" x="1124" y="482" width="130" height="52" rx="8"/><text class="bt" x="1136" y="504">schedule</text><text class="bs" x="1136" y="522">2 · cron 包装</text>
+<rect class="node leaf" x="1266" y="482" width="110" height="52" rx="8"/><text class="bt" x="1278" y="504">workflow</text><text class="bs" x="1278" y="522">5</text>
+<rect class="node leaf" x="1388" y="482" width="112" height="52" rx="8"/><text class="bt" x="1400" y="504">bark / diag</text><text class="bs" x="1400" y="522">1 + 3</text>
+<!-- fsutil utility rail -->
+<rect x="26" y="556" width="1474" height="34" rx="8" fill="#141a22" stroke="#58a6ff" stroke-dasharray="5 4"/><text x="42" y="578" fill="#a5d6ff" font="600 12.5px sans-serif">internal/fsutil — 全仓入边第一（18 包引用）：原子写 / LookPath / exec 工具杂烩 · L0 唯一可上穿的 L2 包（豁免中，见 F8）</text>
+<!-- lateral amber edges inside L2 -->
+<path class="ea" d="M316,420 H338" marker-end="url(#ahr)"/><circle class="fn2" cx="327" cy="404" r="10"/><text class="ft2" x="327" y="408">F9</text>
+<path class="ea" d="M588,420 H610" marker-end="url(#ahr)"/><circle class="fn2" cx="599" cy="404" r="10"/><text class="ft2" x="599" y="408">F9</text>
+<path class="ea" d="M1047,482 V472 H1430 V462" marker-end="url(#ahr)"/><circle class="fn2" cx="1230" cy="472" r="10"/><text class="ft2" x="1230" y="476">F10</text>
+<text class="bs" x="26" y="602">F9 = hostcore 横向网（10 条同层边，规则允许但无隔离）· F10 = gitwatch → platform（文件监听借道通知包）</text>
+
+<!-- L1 band -->
+<rect class="band" x="10" y="640" width="1500" height="118" rx="12"/><text class="bl" x="26" y="664">L1 · USECASE 业务核心（2 包）— mygo-free，只能 ↓ L0</text>
+<rect class="node" x="26" y="678" width="330" height="62" rx="8"/><text class="bt" x="42" y="702">internal/core</text><text class="bs" x="42" y="722">38 文件 · 聊天/项目/会话用例 · 入边 11（全仓第二）</text>
+<rect class="node leaf" x="378" y="678" width="280" height="62" rx="8"/><text class="bt" x="394" y="702">internal/core/bottools</text><text class="bs" x="394" y="722">9 文件 · 给 bot 的工具集 → bot/core/memory</text>
+<text class="bs" x="690" y="702">绿线（左走廊）：L2 的 host / hostcore / localstore / remote / schedule 等经此下行到 core，是全仓最健康的收口点。</text>
+<text class="bs" x="690" y="722">app 直连 L1 的 core 本身合法；飞线在于同一批 UI 文件同时直连 host/remote/os（见 F1/F5/F7）。</text>
+<path class="eg" d="M60,608 V678" marker-end="url(#ahg)"/><path class="eg" d="M180,608 V678" marker-end="url(#ahg)"/><path class="eg" d="M300,608 V678" marker-end="url(#ahg)"/>
+<text class="bs" x="26" y="750">注：上图绿线为方向示意（L2→L1 合法），不逐条绘制 170+ 条正常边，免遮飞线。</text>
+
+<!-- L0 band -->
+<rect class="band" x="10" y="782" width="1500" height="170" rx="12"/><text class="bl" x="26" y="806">L0 · DOMAIN 纯模型/规则/存储格式（11 包）— 禁 mygo、禁网络监听（仅 remote/sshlogs/fixture 可 Listen）</text>
+<rect class="node leaf" x="26" y="820" width="120" height="52" rx="8"/><text class="bt" x="38" y="842">doc</text><text class="bs" x="38" y="860">6 · 入边 6</text>
+<rect class="node leaf" x="158" y="820" width="120" height="52" rx="8"/><text class="bt" x="170" y="842">model</text><text class="bs" x="170" y="860">3 · 纯 JSON 模型</text>
+<rect class="node leaf" x="290" y="820" width="120" height="52" rx="8"/><text class="bt" x="302" y="842">localsync</text><text class="bs" x="302" y="860">3 · 同步线格式</text>
+<rect class="node leaf" x="422" y="820" width="120" height="52" rx="8"/><text class="bt" x="434" y="842">bot ★</text><text class="bs" x="434" y="860">11 · 含 SQLite 直连</text>
+<rect class="node leaf" x="554" y="820" width="150" height="52" rx="8"/><text class="bt" x="566" y="842">memory</text><text class="bs" x="566" y="860">6</text>
+<rect class="node leaf" x="716" y="820" width="140" height="52" rx="8"/><text class="bt" x="728" y="842">review</text><text class="bs" x="728" y="860">7 · 纯解析</text>
+<rect class="node leaf" x="868" y="820" width="150" height="52" rx="8"/><text class="bt" x="880" y="842">transcript</text><text class="bs" x="880" y="860">2 · 回放解析</text>
+<rect class="node leaf" x="1030" y="820" width="120" height="52" rx="8"/><text class="bt" x="1042" y="842">blobstore</text><text class="bs" x="1042" y="860">1 → doc</text>
+<rect class="node leaf" x="1162" y="820" width="110" height="52" rx="8"/><text class="bt" x="1174" y="842">cron</text><text class="bs" x="1174" y="860">1 · 纯规则</text>
+<rect class="node leaf" x="1284" y="820" width="110" height="52" rx="8"/><text class="bt" x="1296" y="842">migrate</text><text class="bs" x="1296" y="860">1 → doc</text>
+<rect class="node leaf" x="1406" y="820" width="94" height="52" rx="8"/><text class="bt" x="1418" y="842">iui</text><text class="bs" x="1418" y="860">4 · 数据模型</text>
+<text class="bs" x="26" y="902">★ bot 是 L0 却直连 modernc.org/sqlite；doc 直连 zstd 压缩；transcript/doc 用 moego/json — 「纯领域」实际是「无 GUI / 无网络监听」，并非零基础设施。</text>
+<text class="bs" x="26" y="924">绿线方向：core → bot/doc/memory（L1→L0），hostcore/localstore → doc/localsync/transcript（L2→L0），均合法。</text>
+<text class="bs" x="26" y="944">F8 上穿线（bot/doc/memory → ↑fsutil）因要跨 L1 带，单独在下方清单说明，走廊在图左外侧。</text>
+<!-- F8 left corridor -->
+<path class="er" d="M14,820 H18"/> 
+</svg>
+<div class="legend"><span><span class="sw g"></span>合法下行</span><span><span class="sw r"></span>飞线（app 直连 / L0 上穿）</span><span><span class="sw am"></span>L2 同层横连</span><span><span class="sw"></span>正常 import（未逐条绘制）</span></div>
+</div>
+
+<h2>二、运行时进程图（谁在跟谁说话）</h2>
+<div class="panel"><svg viewBox="0 0 1520 430">
+<style>.rb{fill:#1c2330;stroke:#484f58}.rt{fill:#e6edf3;font:600 14px sans-serif}.rs{fill:#8b949e;font:11.5px sans-serif}.ra{fill:none;stroke:#58a6ff;stroke-width:2}.rl{fill:#a5d6ff;font:600 12px sans-serif;text-anchor:middle}</style>
+<rect class="rb" x="20" y="40" width="220" height="92" rx="10"/><text class="rt" x="36" y="68">桌面 GUI · jijm.app</text><text class="rs" x="36" y="90">根包 main + internal/app</text><text class="rs" x="36" y="108">mygo 窗口 · 通知 · 录屏授权在外层包</text>
+<rect class="rb" x="400" y="40" width="270" height="92" rx="10" stroke="#d29922" stroke-width="1.6"/><text class="rt" x="416" y="68">jijm-host（嵌套 .app）</text><text class="rs" x="416" y="90">cmd/jijm-host + hostcore 组装根</text><text class="rs" x="416" y="108">launchd 拉起 · 辅助功能授权绑定此标识</text>
+<rect class="rb" x="830" y="40" width="220" height="92" rx="10"/><text class="rt" x="846" y="68">hc（herdr-core）</text><text class="rs" x="846" y="90">子进程 connect 通道</text><text class="rs" x="846" y="108">终端 / machine.exec / doc CAS</text>
+<rect class="rb" x="1210" y="40" width="280" height="92" rx="10"/><text class="rt" x="1226" y="68">Worker 终端（本机/远端机器）</text><text class="rs" x="1226" y="90">Claude Code / Codex / pi · 标签归属 chat</text><text class="rs" x="1226" y="108">jijm.chat / jijm.project / jijm.run</text>
+<path class="ra" d="M240,86 H400" marker-end="url(#ah)"/><text class="rl" x="320" y="72">Unix socket · RPC</text><text class="rs" x="320" y="104" text-anchor="middle">无配对 · peercred 验 UID</text>
+<path class="ra" d="M670,86 H830" marker-end="url(#ah)"/><text class="rl" x="750" y="72">hc connect</text>
+<path class="ra" d="M1050,86 H1210" marker-end="url(#ah)"/><text class="rl" x="1130" y="72">run / attach / exec</text>
+<rect class="rb" x="20" y="230" width="220" height="92" rx="10"/><text class="rt" x="36" y="258">手机 App（iOS）</text><text class="rs" x="36" y="280">同一 internal/app（ios 构建）</text><text class="rs" x="36" y="298">iosnative: cast/speech/sketch/term</text>
+<rect class="rb" x="400" y="230" width="270" height="92" rx="10"/><text class="rt" x="416" y="258">Cloudflare Relay（relay/src）</text><text class="rs" x="416" y="280">Worker + Durable Object · 仅透传字节</text><text class="rs" x="416" y="298">≤8 设备 · 不存不看 payload</text>
+<path class="ra" d="M130,230 V180 H300 V132" marker-end="url(#ah)"/><text class="rl" x="150" y="200" text-anchor="start">QUIC·TLS-PSK 直连</text>
+<path class="ra" d="M240,276 H400" marker-end="url(#ah)"/><text class="rl" x="320" y="262">WSS 隧道</text>
+<path class="ra" d="M535,230 V132" marker-end="url(#ah)"/><text class="rl" x="548" y="185" text-anchor="start">/v1/host</text>
+<rect class="rb" x="830" y="230" width="300" height="92" rx="10"/><text class="rt" x="846" y="258">聊天引擎 Sidecar</text><text class="rs" x="846" y="280">chatengine / engine / claude → Node 子进程</text><text class="rs" x="846" y="298">编排器在 host 进程内按 chat 各一份</text>
+<rect class="rb" x="1210" y="230" width="280" height="92" rx="10"/><text class="rt" x="1226" y="258">状态存储</text><text class="rs" x="1226" y="280">localstore SQLite + hc doc</text><text class="rs" x="1226" y="298">jijm.chats / jijm.projects（CAS）</text>
+<path class="ra" d="M535,132 V180 H980 V230" marker-end="url(#ah)"/><text class="rl" x="760" y="200">hostcore/chatengine</text>
+<path class="ra" d="M670,110 H1350 V230" marker-end="url(#ah)"/><text class="rl" x="1010" y="200">localstore / localsync</text>
+<text class="rs" x="20" y="380">附带通道：sshlogs（SSH 日志 MCP，仅 remote/sshlogs/fixture 三包可 Listen）· bark 推送 · GitHub API · screencast 投屏（host 进程经 purego 调系统录屏 API）</text>
+<text class="rs" x="20" y="392" fill="#e8b93e">NEW park_wake（3ea5c83）：parked wait / worker 终端结束·丢失·回合结束 → host 经 ChatRuntime.Send 给所属 chat 发一条 [event] 唤醒消息 — 复用现有消息通道，无新 RPC、无新协议帧</text>
+<text class="rs" x="20" y="416">注意双组装根并存：桌面进程内嵌模式（JIJM_ROLE=embedded，仅开发）与独立 jijm-host 模式共用 hostcore/app 两套接线 — 图一中 app 的直连多半为此兜底，但也正是飞线来源。</text>
+</svg></div>
+
+<h2>三、飞线清单（按图上编号）</h2>
+<p class="sub">v2 复测：F1–F10 <b>全部原样成立</b>，大更新没有新增也没有偿还任何一条（allowlist 仍是同样的 12 条）。唯一变化是 F3/F5 所在文件被 i18n 大规模改写过（path_picker.go 等），但 import 结构未变。</p>
+<div class="panel"><table>
+<tr><th>编号</th><th>飞线</th><th>性质</th><th>应收口到</th></tr>
+<tr><td><span class="badge">F1</span></td><td><code>internal/app/app.go → internal/remote</code></td><td>GUI 壳文件直连传输层（LegacyAllowlist 登记）</td><td>非 UI 文件 / L2 worker，再由 app 调用</td></tr>
+<tr><td><span class="badge">F2</span></td><td><code>internal/app/app.go → internal/hc</code></td><td>同上，hc 直连本应经 hostcore 收口</td><td>hostcore 或专用 L2 客户端文件</td></tr>
+<tr><td><span class="badge">F3</span></td><td><code>composer_capabilities_view.go → chatengine + claude</code></td><td>视图文件直连引擎/sidecar（2 条登记）</td><td>非 UI 的 capabilities 服务文件</td></tr>
+<tr><td><span class="badge">F4</span></td><td><code>workbench_view.go → hostcore</code></td><td>移动端/工作台视图伸手进 host 运行时</td><td>hostcore 对外窄接口（视图只读投影）</td></tr>
+<tr><td><span class="badge">F5</span></td><td><code>path_picker.go → host + remote + os</code></td><td>路径选择视图兼做 I/O 与 RPC（3 条登记）</td><td>L2 路径服务（本机+远端同接口）</td></tr>
+<tr><td><span class="badge">F6</span></td><td><code>schedule_ui.go → host + schedule + os</code></td><td>定时页直连 RPC 与时区读取（3 条登记）</td><td>schedule 的 L2 服务层</td></tr>
+<tr><td><span class="badge">F7</span></td><td><code>app.go / path_picker.go / schedule_ui.go → os</code></td><td>UI 文件直接读进程路径（3 条登记）</td><td>platform / fsutil 注入路径</td></tr>
+<tr><td><span class="badge">F8</span></td><td><code>L0 bot·doc·memory → L2 fsutil</code></td><td>规则允许的唯一上穿豁免，注记为待拆分</td><td>拆出纯原子写工具后下沉到 L0 工具包</td></tr>
+<tr><td><span class="badge a">F9</span></td><td><code>hostcore → 10 个 L2 同层包</code>（含 remote→host/screencast/sshlogs、host→git/github/gitwatch/hc/schedule）</td><td>L2 横向互连规则放行，但 hostcore 成事实第二组装根，与 app 并列</td><td>保持则需承认双枢纽；或按域拆 hostcore 子包</td></tr>
+<tr><td><span class="badge a">F10</span></td><td><code>gitwatch → platform</code></td><td>单向借道，文件监听依赖通知包，语义不合</td><td>把所需回调下放接口或并入 fsutil/watch</td></tr>
+</table></div>
+
+<div class="two">
+<div class="panel"><h3>看起来像飞线、其实没问题</h3><ul>
+<li><b>iosterm 无入边</b>：仅 iOS 构建下被 <code>terminal_screen_ios.go</code> 引用，桌面图上缺席属构建标签假象。</li>
+<li><b>根包 / 两个 cmd 无入边</b>：入口包本就无人 import。</li>
+<li><b>fsutil 入边 18</b>：虽在 L2 被 L0 上穿，但它是全仓唯一被明确豁免的工具包，风险已登记。</li>
+<li><b>relay 不在 Go 图上</b>：<code>relay/src/index.js</code> 是独立 Cloudflare Worker，只透传字节。</li>
+</ul></div>
+<div class="panel"><h3>图外杂物（不在本次 import 图内）</h3><ul>
+<li><code>spike/{iroh-spike,tsnetbridge,wkpreview}</code>：实验代码，未进分层登记。</li>
+<li><code>.worktrees/</code> 下 5 份工作树副本 + <code>.claude/worktrees</code>：树外飞线，审图时别混进来。</li>
+<li><code>tools/archcheck</code>：独立 module，层规则的执法者本身不在被管辖范围。</li>
+<li><code>desktop_host_darwin.go / window.go</code>（根目录）：仍属根包交付层，未单独分包。</li>
+</ul></div>
+</div>
+
+<p class="sub" style="margin-top:22px">复跑方式：<code>export PATH=/opt/homebrew/bin:$PATH; go list -f '{{.ImportPath}}|{{join .Imports ","}}' ./...; ./.cache/bin/archcheck ./...</code>（当前 exit 0）。分层与豁免原文：<code>tools/archcheck/rules/rules.go</code> 的 <code>PackageLayers / DomainAllowedInfra / LegacyAllowlist</code>。</p>
+</main></body></html>

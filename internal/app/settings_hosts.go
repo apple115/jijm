@@ -99,8 +99,15 @@ func remoteHostErrorLine(msg string) string {
 // session finished, or that the host has never synced. Recent ages read as
 // data ("5 分钟前"); older ones keep the absolute time.
 func remoteHostSyncLine(lastSync, now time.Time) string {
+	return remoteHostSyncLineT(lastSync, now, func(en, _ string) string { return en })
+}
+
+// remoteHostSyncLineT is remoteHostSyncLine through a (english, chinese)
+// template pair, so the mobile row localizes the same thresholds the
+// desktop row shows.
+func remoteHostSyncLineT(lastSync, now time.Time, tr func(en, zh string) string) string {
 	if lastSync.IsZero() {
-		return "Never synced"
+		return tr("Never synced", "从未同步")
 	}
 	d := now.Sub(lastSync)
 	if d < 0 {
@@ -108,15 +115,15 @@ func remoteHostSyncLine(lastSync, now time.Time) string {
 	}
 	switch {
 	case d < time.Minute:
-		return "Synced just now"
+		return tr("Synced just now", "刚刚同步")
 	case d < time.Hour:
-		return fmt.Sprintf("Synced %d min ago", int(d/time.Minute))
+		return fmt.Sprintf(tr("Synced %d min ago", "%d 分钟前同步"), int(d/time.Minute))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("Synced %d hr ago", int(d/time.Hour))
+		return fmt.Sprintf(tr("Synced %d hr ago", "%d 小时前同步"), int(d/time.Hour))
 	case d < 7*24*time.Hour:
-		return fmt.Sprintf("Synced %d days ago", int(d/(24*time.Hour)))
+		return fmt.Sprintf(tr("Synced %d days ago", "%d 天前同步"), int(d/(24*time.Hour)))
 	default:
-		return "Synced " + lastSync.Format("2006-01-02 15:04")
+		return fmt.Sprintf(tr("Synced %s", "同步于 %s"), lastSync.Format("2006-01-02 15:04"))
 	}
 }
 
@@ -136,6 +143,20 @@ func (a *App) remoteHostStates() []RemoteHostState {
 		return nil
 	}
 	states := a.remoteHosts.states()
+	// Pairings minted before links carried a host name have no Name in the
+	// record; once sync has delivered the host's workspace row, backfill
+	// the record so every surface labels the host instead of its raw id.
+	if a.localDocs != nil && a.remoteHosts.PairedHostManager != nil {
+		for i := range states {
+			if strings.TrimSpace(states[i].Name) != "" {
+				continue
+			}
+			if name := strings.TrimSpace(a.localDocs.HostName(states[i].HostID)); name != "" {
+				a.remoteHosts.FillHostName(states[i].HostID, name)
+				states[i].Name = name
+			}
+		}
+	}
 	for i := range states {
 		link := a.remoteChats[states[i].HostID]
 		if link == nil {
@@ -251,7 +272,7 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		f.hosts.revealHostID = ""
 	}
-	syncLine := remoteHostSyncLine(state.LastSync, now)
+	syncLine := remoteHostSyncLineT(state.LastSync, now, func(en, zh string) string { return i18n.T(en, zh) })
 	row.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Group().Children(func() {
 			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(jui.RadiusXS), s.Background(color), s.NoShrink(true)).Tooltip(statusTip)

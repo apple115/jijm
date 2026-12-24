@@ -273,10 +273,17 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 		})
 		iconButton(iconRefresh, "restart orchestrator", "Restart orchestrator", false, func() { a.restartRemoteChatOrchestrator(chat) })
 		ui.Show(func() bool { return state.Get().canDelete }, func() {
-			iconButton(jui.IconTrash, "delete bot header", i18n.T("Delete Bot", "删除 Bot"), a.projectSaving, func() {
-				a.requestDeleteBot(projectID, botID)
+			del := iconButton(jui.IconTrash, "delete bot header", i18n.T("Delete Bot", "删除 Bot"), a.projectSaving, func() {
+				a.requestDeleteBotFrom(projectID, botID, confirmAnchorBotBoard)
 				a.publishUI()
 			})
+			gateID := botID
+			if project, ok := a.projectByID(projectID); ok {
+				if bot, found := botByKey(project, botID); found {
+					gateID = bot.Key()
+				}
+			}
+			a.confirmDeletePopover(del, confirmAnchorBotBoard, deleteBotKind, gateID, projectID, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 8})
 		})
 		iconButton(iconGear, "settings", "Settings", false, a.openSettings)
 		iconButton(iconPlus, "new bot", i18n.T("New Bot", "新建 Bot"), false, func() { a.openNewBotDialog(""); a.publishUI() })

@@ -266,6 +266,10 @@ func TestDeleteChatSelectsANeighbourThenGrowsADefault(t *testing.T) {
 	first := newChatState("chat 1", "")
 	second := newChatState("chat 2", "")
 	third := newChatState("chat 3", "")
+	// The sidebar reads newest first, so pin the row order the assertions
+	// below walk: first, second, third. Creation timestamps alone tie and
+	// fall back to id order.
+	first.meta.Updated, second.meta.Updated, third.meta.Updated = 3000, 2000, 1000
 	a.chats = []*chatState{first, second, third}
 	a.activeChatID = second.meta.ID
 	a.loadActiveMirror(second)

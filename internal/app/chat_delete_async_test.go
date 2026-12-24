@@ -138,6 +138,63 @@ func TestFinishingADeletedElsewhereChatOnlyClearsState(t *testing.T) {
 	}
 }
 
+// Deleting a general (project-less) chat lands on another general chat,
+// never on a project's first chat that happens to sit next to it in the
+// flat list; deleting the last general chat grows a fresh general chat
+// instead of switching projects.
+func TestDeletingGeneralChatStaysInGeneralGroup(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.deleteDwell = time.Hour // beginDeleteChat must not tick the row away
+	t.Cleanup(func() {
+		for _, st := range a.deleting {
+			stopChatDeleteTimer(st)
+		}
+	})
+	const projID = "jijm-proj"
+	a.projects = []Project{{ID: projID, Name: "jijm", Path: "/srv/jijm"}}
+
+	generalOld := newChatState("general old", "")
+	generalNew := newChatState("general new", "")
+	projNew := newChatState("jijm new", projID)
+	projOld := newChatState("jijm old", projID)
+	generalOld.meta.Updated = 1000
+	generalNew.meta.Updated = 2000
+	projOld.meta.Updated = 3000
+	projNew.meta.Updated = 4000
+	// Flat storage order puts jijm's first row (projNew, its newest chat)
+	// right after generalNew: the old flat neighbour choice landed there.
+	a.chats = []*chatState{generalOld, generalNew, projNew, projOld}
+	a.selectChat(generalNew.meta.ID)
+
+	a.beginDeleteChat(generalNew.meta.ID)
+	if active := a.active(); active != generalOld {
+		t.Fatalf("deleting a general chat landed on %q (project %q), want the other general chat", active.meta.Title, active.meta.ProjectID)
+	}
+	if a.selectedProjectID != "" {
+		t.Fatalf("selected project after general delete = %q, want general", a.selectedProjectID)
+	}
+
+	finishPendingChatDeletes(a)
+	if a.active() != generalOld || a.chatByID(generalNew.meta.ID) != nil {
+		t.Fatal("finishing the delete moved or kept the wrong chat")
+	}
+
+	// The direct delete path agrees: with no general chat left it grows a
+	// fresh general one rather than jumping to jijm's first row.
+	a.deleteChat(generalOld.meta.ID)
+	active := a.active()
+	if active == nil || active == projNew || active == projOld {
+		t.Fatalf("deleting the last general chat landed on %+v, want a fresh general chat", active.meta)
+	}
+	if active.meta.ProjectID != "" || !isDefaultChatTitle(active.meta.Title) {
+		t.Fatalf("fresh chat after last general delete = %+v", active.meta)
+	}
+	if a.chatByID(projNew.meta.ID) == nil || a.chatByID(projOld.meta.ID) == nil {
+		t.Fatal("the project chats were disturbed")
+	}
+}
+
 // A quit marked before the confirm refuses to start a delete, and a tick
 // after it does not touch the list.
 func TestDeletingChatsIsSafeWhileStopping(t *testing.T) {

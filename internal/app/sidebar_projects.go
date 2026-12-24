@@ -151,7 +151,9 @@ func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 	}
 	if len(ungrouped) > 0 || (len(projects) == 0 && cleanName(a.sidebarFilter) == "") {
 		sortChatsByRecency(ungrouped)
-		out = append(out, sidebarProjectGroup{chats: ungrouped})
+		// General chats are the everyday ones, so their group leads the
+		// list ahead of every project group.
+		return append([]sidebarProjectGroup{{chats: ungrouped}}, out...)
 	}
 	return out
 }
@@ -476,7 +478,7 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 	}
 	m.Separator()
 	m.Item("删除").Icon(jui.IconTrashMenu).Danger().OnClick(func() {
-		a.requestDeleteChat(chat.meta.ID)
+		a.requestDeleteChatFrom(chat.meta.ID, confirmAnchorChatRow)
 		a.publishUI()
 	})
 }

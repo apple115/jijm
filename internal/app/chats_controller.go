@@ -1117,25 +1117,27 @@ func (a *App) deleteChat(id string) {
 	a.stopChat(c)
 	a.forgetChatPanels(c)
 	delete(a.historyTried, id)
+	// The landing chat is picked while the deleted row still sits in its
+	// sidebar group, so the choice stays in that group; the flat list
+	// index is storage order, and its neighbour can belong to an unrelated
+	// project (see liveChatNeighbour).
+	neighbour := a.liveChatNeighbour(id)
 	a.chats = append(a.chats[:idx], a.chats[idx+1:]...)
 
 	wasActive := a.activeChatID == id
-	if len(a.chats) == 0 {
-		next := a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
-		a.bindNewChatHost(next, next.meta.ProjectID, "")
-		a.chats = []*chatState{next}
-		wasActive = true
-	}
-	if wasActive {
-		next := idx
-		if next >= len(a.chats) {
-			next = len(a.chats) - 1
-		}
-		if next < 0 {
-			next = 0
+	if wasActive || len(a.chats) == 0 {
+		nextChat := neighbour
+		if nextChat == nil {
+			// Its group (or the whole list) is gone: a fresh default in
+			// the deleted chat's project keeps the composer where the
+			// person was, instead of teleporting into another project's
+			// first chat. selectedProjectID still mirrors the deleted
+			// active chat here.
+			nextChat = a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
+			a.bindNewChatHost(nextChat, nextChat.meta.ProjectID, "")
+			a.chats = append(a.chats, nextChat)
 		}
 		a.activeChatID = ""
-		nextChat := a.chats[next]
 		nextID := nextChat.meta.ID
 		a.loadActiveMirror(nextChat)
 		queueSettings(func(s *settingsState) { s.ActiveChat = nextID })

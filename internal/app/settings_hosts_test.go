@@ -94,6 +94,24 @@ func TestSettingsHostLastSyncText(t *testing.T) {
 	}
 }
 
+func TestSettingsHostSyncLineLocalized(t *testing.T) {
+	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.Local)
+	zh := func(_, zh string) string { return zh }
+	for _, tt := range []struct {
+		lastSync time.Time
+		want     string
+	}{
+		{time.Time{}, "从未同步"},
+		{now.Add(-5 * time.Minute), "5 分钟前同步"},
+		{now.Add(-3 * time.Hour), "3 小时前同步"},
+		{now.Add(-2 * 24 * time.Hour), "2 天前同步"},
+	} {
+		if got := remoteHostSyncLineT(tt.lastSync, now, zh); got != tt.want {
+			t.Errorf("sync line for %v = %q, want %q", tt.lastSync, got, tt.want)
+		}
+	}
+}
+
 func TestSettingsHostErrorLineTruncates(t *testing.T) {
 	short := "Dial: connection refused"
 	if got := remoteHostErrorLine(short); got != short {

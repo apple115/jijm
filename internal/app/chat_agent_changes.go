@@ -396,6 +396,7 @@ func (a *App) openAgentChanges() {
 	}
 	a.git.open = true
 	a.inspector.tab = inspectorAgentChanges
+	a.syncIPadToolsDrawer()
 	for _, f := range a.agentChangeFiles() {
 		a.loadAgentChangeFile(f)
 	}

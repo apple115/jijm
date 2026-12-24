@@ -430,8 +430,9 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 	}
 	rowTip += "\n" + p.Path
 
-	ui.Row().Key("settings-project:"+p.ID).Style(tr).
-		Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center), s.Padding(jui.Space4)).Group().Children(func() {
+	rowEl := ui.Row().Key("settings-project:"+p.ID).Style(tr).
+		Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center), s.Padding(jui.Space4)).Group()
+	rowEl.Children(func() {
 		b := ui.ButtonBase().Style(s.MinWidth(0), s.Grow(1), s.Padding(jui.Space8, jui.Space4), s.Radius(jui.RadiusXS), s.Gap(jui.Space12), s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("project row " + p.Name).Tooltip(rowTip).Children(func() {
 			glyph := jui.IconFolder
@@ -465,7 +466,7 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 			})
 			m.Separator()
 			m.Item("删除").Icon(jui.IconTrashMenu).Danger().OnClick(func() {
-				a.requestDeleteProject(p.ID)
+				a.requestDeleteProjectFrom(p.ID, confirmAnchorProjectRow)
 				a.publishUI()
 			})
 		})
@@ -491,9 +492,10 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 				})
 			jui.IconButton(jui.IconTrash, "delete project "+p.Name, "删除项目",
 				a.projectSaving, func() {
-					a.requestDeleteProject(p.ID)
+					a.requestDeleteProjectFrom(p.ID, confirmAnchorProjectRow)
 					a.publishUI()
 				})
 		})
 	})
+	a.confirmDeletePopover(rowEl, confirmAnchorProjectRow, deleteProjectKind, p.ID, "", ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 8})
 }
