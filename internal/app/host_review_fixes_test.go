@@ -71,7 +71,7 @@ func TestGitLogTruncationReachesPanel(t *testing.T) {
 			return git.Result{Stderr: "unexpected " + line, Code: 1}
 		}
 	}}
-	local := host.NewLocalHost("local", runner, nil, host.Caps{})
+	local := host.NewLocalHost("local", runner, nil, host.Caps{}).WithGitRepoFactory(appGitRepoFactory)
 	data := fetchGitHost(ctx, local.Git(), host.ProjectRef{Machine: "box", Cwd: "/work"}, "", gitLogLimit)
 	if !data.Log.Truncated {
 		t.Fatal("the history lost the log command's truncation")

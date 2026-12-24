@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"jijm/internal/git"
 	"jijm/internal/model"
 )
 
@@ -19,7 +18,7 @@ type HCGitRunner struct {
 	Timeout time.Duration
 }
 
-func HCGitRunnerFor(exec ExecCaller, timeout time.Duration) git.Runner {
+func HCGitRunnerFor(exec ExecCaller, timeout time.Duration) GitRunner {
 	if exec == nil {
 		return nil
 	}
@@ -29,7 +28,7 @@ func HCGitRunnerFor(exec ExecCaller, timeout time.Duration) git.Runner {
 	return HCGitRunner{ExecCaller: exec, Timeout: timeout}
 }
 
-func (r HCGitRunner) Exec(ctx context.Context, on, cwd string, argv []string) (git.Result, error) {
+func (r HCGitRunner) Exec(ctx context.Context, on, cwd string, argv []string) (model.GitResult, error) {
 	res, err := r.ExecCaller.Exec(ctx, model.ExecSpec{
 		On:      on,
 		Cwd:     cwd,
@@ -37,13 +36,13 @@ func (r HCGitRunner) Exec(ctx context.Context, on, cwd string, argv []string) (g
 		Timeout: r.Timeout,
 	})
 	if err != nil {
-		return git.Result{}, err
+		return model.GitResult{}, err
 	}
 	code := -1
 	if res.Code != nil {
 		code = int(*res.Code)
 	}
-	return git.Result{
+	return model.GitResult{
 		Stdout:    res.Stdout,
 		Stderr:    res.Stderr,
 		Code:      code,

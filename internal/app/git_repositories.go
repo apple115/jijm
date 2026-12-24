@@ -64,7 +64,7 @@ func (a *App) ensureGitRepositories(force bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 	r.cancel, r.loading = cancel, true
 	seq := r.seq
-	hostGit := host.NewLocalHost("local", hcGitRunner{exec: client, timeout: gitExecTimeout}, nil, host.Caps{}).Git()
+	hostGit := host.NewLocalHost("local", hcGitRunner{exec: client, timeout: gitExecTimeout}, nil, host.Caps{}).WithGitRepoFactory(appGitRepoFactory).Git()
 	ref := host.ProjectRef{
 		ProjectID: gitProjectID(base.runID),
 		RunID:     base.runID,

@@ -110,7 +110,7 @@ func (l *parityGitLink) Call(ctx context.Context, method string, params, result 
 // transport differs; the loader, mapping and staleness rules are shared.
 func TestGitLocalAndRemotePanelStateMatch(t *testing.T) {
 	runner := fakeGitRunner{fn: parityGitRun}
-	local := host.NewLocalHost("local", runner, nil, host.Caps{})
+	local := host.NewLocalHost("local", runner, nil, host.Caps{}).WithGitRepoFactory(appGitRepoFactory)
 	remoteHost := host.NewRemoteHost("box", &parityGitLink{t: t, local: local}, host.Caps{
 		Version: host.HostAPIVersion, Domains: host.DomainsAll,
 	})

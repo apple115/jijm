@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"jijm/internal/git"
 )
 
 // The Git domain's one mutation entry point. Every write the panel offers is
@@ -206,7 +204,7 @@ func (g localGit) Write(ctx context.Context, project ProjectRef, repo string, op
 			return WriteResult{}, err
 		}
 	}
-	working := git.New(runner, target.On, target.Cwd)
+	working := g.host.gitRepo(runner, target.On, target.Cwd, 0)
 	var runErr error
 	switch op.Kind {
 	case WriteStage:

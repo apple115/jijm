@@ -29,11 +29,19 @@ func (r *writeRunner) Exec(_ context.Context, on, cwd string, argv []string) (gi
 	return git.Result{}, nil
 }
 
+// testGitRepoFactory builds a real Repo over a fake runner, as the
+// composition roots do with git.New.
+func testGitRepoFactory(runner GitRunner, on, cwd string, contextLines int) GitRepo {
+	repo := git.New(runner, on, cwd)
+	repo.ContextLines = contextLines
+	return repo
+}
+
 // TestLocalGitWriteStagesOnePath pins the write domain's one command shape:
 // a stage is git add -A with the path as its own argv element.
 func TestLocalGitWriteStagesOnePath(t *testing.T) {
 	runner := &writeRunner{}
-	local := NewLocalHost("local", runner, nil, Caps{})
+	local := NewLocalHost("local", runner, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	result, err := local.Git().Write(context.Background(), ProjectRef{Cwd: "/work"}, "", WriteOp{Kind: WriteStage, Path: "src/app.go"})
 	if err != nil || result.Error != "" {
 		t.Fatalf("stage err=%v result=%+v", err, result)
@@ -48,7 +56,7 @@ func TestLocalGitWriteStagesOnePath(t *testing.T) {
 // error, so its stderr rides in WriteResult.Error.
 func TestLocalGitWriteKeepsGitsRefusalInTheResult(t *testing.T) {
 	runner := &writeRunner{fail: " commit "}
-	local := NewLocalHost("local", runner, nil, Caps{})
+	local := NewLocalHost("local", runner, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	result, err := local.Git().Write(context.Background(), ProjectRef{Cwd: "/work"}, "", WriteOp{Kind: WriteCommit, Message: "try"})
 	if err != nil {
 		t.Fatalf("commit returned a host error: %v", err)
@@ -76,7 +84,7 @@ func TestLocalGitWriteRefusesEscapingRequests(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &writeRunner{}
-			local := NewLocalHost("local", runner, nil, Caps{})
+			local := NewLocalHost("local", runner, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 			if _, err := local.Git().Write(ctx, ProjectRef{Cwd: "/work"}, "", tc.op); !errors.Is(err, ErrGitPathInvalid) {
 				t.Fatalf("err = %v, want ErrGitPathInvalid", err)
 			}
@@ -91,7 +99,7 @@ func TestLocalGitWriteRefusesEscapingRequests(t *testing.T) {
 // confinement: a worktree path under the project is passed to git unchanged.
 func TestLocalGitWriteCreatesAWorktreeInsideTheProject(t *testing.T) {
 	runner := &writeRunner{}
-	local := NewLocalHost("local", runner, nil, Caps{})
+	local := NewLocalHost("local", runner, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	op := WriteOp{Kind: WriteAddWorktree, Worktree: "/work/topic", Branch: "topic", Create: true}
 	if _, err := local.Git().Write(context.Background(), ProjectRef{Cwd: "/work"}, "", op); err != nil {
 		t.Fatal(err)
@@ -106,7 +114,7 @@ func TestLocalGitWriteCreatesAWorktreeInsideTheProject(t *testing.T) {
 // carrying the operation, and the host's answer decoded back.
 func TestRemoteGitWriteSpeaksTheWire(t *testing.T) {
 	runner := &writeRunner{fail: " stash "}
-	local := NewLocalHost("local", runner, nil, Caps{})
+	local := NewLocalHost("local", runner, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	link := &directLink{host: local}
 	remote := NewRemoteHost("box", link, Caps{Version: HostWriteAPIVersion, Domains: DomainsAll})
 	result, err := remote.Git().Write(context.Background(), ProjectRef{ProjectID: "proj"}, "",

@@ -25,7 +25,7 @@ func (a *App) localGitHost() *host.LocalHost {
 	if exec == nil {
 		return nil
 	}
-	return host.NewLocalHost("local", hcGitRunner{exec: exec, timeout: gitExecTimeout}, nil, host.Caps{})
+	return host.NewLocalHost("local", hcGitRunner{exec: exec, timeout: gitExecTimeout}, nil, host.Caps{}).WithGitRepoFactory(appGitRepoFactory)
 }
 
 // Host is the same local implementation the host process registers on the
@@ -47,6 +47,7 @@ func (a *App) serverHost() *host.LocalHost {
 		ExecTimeout:   gitExecTimeout,
 		Caps:          host.Caps{},
 		GitHub:        a.hostGitHubDeps(),
+		GitRepoFactory: appGitRepoFactory,
 		Terminal:      hostTerminalConnector{app: a},
 		ChatTerminals: a.hostChatTerminals(),
 	})
@@ -919,4 +920,12 @@ func writeReviewHunks(b *strings.Builder, edits []reviewLineEdit) {
 		}
 		i = end
 	}
+}
+
+// appGitRepoFactory builds the host's working-tree reader for a target
+// on this machine (the desktop composition root).
+func appGitRepoFactory(runner host.GitRunner, on, cwd string, contextLines int) host.GitRepo {
+	repo := git.New(runner, on, cwd)
+	repo.ContextLines = contextLines
+	return repo
 }

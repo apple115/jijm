@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"jijm/internal/model"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,15 +24,8 @@ type Runner interface {
 	Exec(ctx context.Context, on, cwd string, argv []string) (Result, error)
 }
 
-// Result is one command's outcome. Truncated reports that the runner cut
-// the stream; the limits this package applies are reported separately.
-type Result struct {
-	Stdout    string
-	Stderr    string
-	Code      int
-	TimedOut  bool
-	Truncated bool
-}
+// Result is defined in internal/model; aliased here.
+type Result = model.GitResult
 
 // Repo is one working tree to read from.
 type Repo struct {
@@ -48,8 +42,8 @@ func New(r Runner, on, cwd string) *Repo {
 	return &Repo{Runner: r, On: on, Cwd: cwd}
 }
 
-// ErrNoRunner is returned when a Repo has no Runner.
-var ErrNoRunner = errors.New("git: no runner")
+// ErrNoRunner is defined in internal/model; aliased here.
+var ErrNoRunner = model.ErrGitNoRunner
 
 // ErrEmptyCommit is returned when CommitDiff is asked for no commit.
 var ErrEmptyCommit = errors.New("git: empty commit hash")

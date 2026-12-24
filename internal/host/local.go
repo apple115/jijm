@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"jijm/internal/git"
+	"jijm/internal/model"
 )
 
 // The host's own bounds, shared with every caller so a local read and a
@@ -33,7 +33,7 @@ const (
 type Target struct {
 	On     string
 	Cwd    string
-	Runner git.Runner
+	Runner GitRunner
 }
 
 // Resolver turns a ProjectRef into one machine and path. The app resolves a
@@ -45,22 +45,23 @@ type Resolver func(ctx context.Context, project ProjectRef) (Target, error)
 // the one the host process registers on the wire. It runs the same commands
 // the desktop panel always ran.
 type LocalHost struct {
-	id            string
-	runner        git.Runner
-	files         FilesRunner
-	github        GitHubDeps
-	gitWatch      GitWatchDeps
-	terminal      TerminalConnector
-	chatTerminals ChatTerminalsBackend
-	schedules     ScheduleHandler
-	resolve       Resolver
-	caps          Caps
+	id             string
+	runner         GitRunner
+	gitRepoFactory func(runner GitRunner, on, cwd string, contextLines int) GitRepo
+	files          FilesRunner
+	github         GitHubDeps
+	gitWatch       GitWatchDeps
+	terminal       TerminalConnector
+	chatTerminals  ChatTerminalsBackend
+	schedules      ScheduleHandler
+	resolve        Resolver
+	caps           Caps
 }
 
 // NewLocalHost builds a host. A nil runner means every resolver call must
 // return one; a nil resolver reads ProjectRef.Cwd directly. Zero caps mean
 // this build's version and every domain it implements.
-func NewLocalHost(id string, runner git.Runner, resolve Resolver, caps Caps) *LocalHost {
+func NewLocalHost(id string, runner GitRunner, resolve Resolver, caps Caps) *LocalHost {
 	if caps.Version == 0 {
 		caps.Version = HostAPIVersion
 	}
@@ -68,6 +69,16 @@ func NewLocalHost(id string, runner git.Runner, resolve Resolver, caps Caps) *Lo
 		caps.Domains = DomainsAll
 	}
 	return &LocalHost{id: id, runner: runner, resolve: resolve, caps: caps}
+}
+
+// WithGitRepoFactory gives the host its working-tree builder. Composition
+// roots inject the internal/git implementation; without one Git reads
+// report the no-runner error.
+func (h *LocalHost) WithGitRepoFactory(factory func(runner GitRunner, on, cwd string, contextLines int) GitRepo) *LocalHost {
+	if h != nil {
+		h.gitRepoFactory = factory
+	}
+	return h
 }
 
 // WithFiles gives the host a machine.exec runner for its Files domain. The
@@ -180,7 +191,7 @@ func (h *LocalHost) resolveProjectPath(ctx context.Context, project ProjectRef) 
 }
 
 // target resolves one read's machine and path, and picks the runner.
-func (h *LocalHost) target(ctx context.Context, project ProjectRef) (Target, git.Runner, error) {
+func (h *LocalHost) target(ctx context.Context, project ProjectRef) (Target, GitRunner, error) {
 	var target Target
 	var err error
 	if h.resolve != nil {
@@ -204,7 +215,7 @@ func (h *LocalHost) target(ctx context.Context, project ProjectRef) (Target, git
 // repoCwd resolves the repository a read targets. An empty repo keeps the
 // project path; a named repository must be an absolute path under the project
 // root that Git itself reports as the worktree toplevel.
-func (h *LocalHost) repoCwd(ctx context.Context, project ProjectRef, repo string) (Target, git.Runner, error) {
+func (h *LocalHost) repoCwd(ctx context.Context, project ProjectRef, repo string) (Target, GitRunner, error) {
 	target, runner, err := h.target(ctx, project)
 	if err != nil {
 		return Target{}, nil, err
@@ -261,7 +272,7 @@ func (g localGit) Status(ctx context.Context, project ProjectRef, repo string, l
 	if err != nil {
 		return StatusResult{}, err
 	}
-	return gitStatusAt(ctx, project.ProjectID, runner, target.On, target.Cwd, limit), nil
+	return gitStatusAt(ctx, g.host, project.ProjectID, runner, target.On, target.Cwd, limit), nil
 }
 
 // Worktrees lists every worktree of the repository, the main one first. It is
@@ -273,7 +284,7 @@ func (g localGit) Worktrees(ctx context.Context, project ProjectRef, repo string
 		return WorktreesResult{}, err
 	}
 	result := WorktreesResult{ProjectID: project.ProjectID, Worktrees: []Worktree{}}
-	worktrees, err := git.New(runner, target.On, target.Cwd).Worktrees(ctx)
+	worktrees, err := g.host.gitRepo(runner, target.On, target.Cwd, 0).Worktrees(ctx)
 	if err != nil {
 		result.Error = err.Error()
 		return result, nil
@@ -292,7 +303,7 @@ func (g localGit) Branches(ctx context.Context, project ProjectRef, repo string)
 		return BranchesResult{}, err
 	}
 	result := BranchesResult{ProjectID: project.ProjectID, Branches: []Branch{}}
-	branches, err := git.New(runner, target.On, target.Cwd).Branches(ctx)
+	branches, err := g.host.gitRepo(runner, target.On, target.Cwd, 0).Branches(ctx)
 	if err != nil {
 		result.Error = err.Error()
 		return result, nil
@@ -311,7 +322,7 @@ func (g localGit) Stashes(ctx context.Context, project ProjectRef, repo string) 
 	if err != nil {
 		return nil, err
 	}
-	stashes, err := git.New(runner, target.On, target.Cwd).Stashes(ctx)
+	stashes, err := g.host.gitRepo(runner, target.On, target.Cwd, 0).Stashes(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +339,7 @@ func (g localGit) LogSearch(ctx context.Context, project ProjectRef, repo string
 	if err != nil {
 		return nil, err
 	}
-	log, err := git.New(runner, target.On, target.Cwd).LogSearch(ctx, git.LogQuery{
+	log, err := g.host.gitRepo(runner, target.On, target.Cwd, 0).LogSearch(ctx, model.GitLogQuery{
 		Text: q.Text, Author: q.Author, Limit: q.Limit,
 	})
 	if err != nil {
@@ -361,8 +372,7 @@ func (g localGit) FileDiff(ctx context.Context, project ProjectRef, repo string,
 	if err != nil {
 		return FileDiffResult{}, err
 	}
-	working := git.New(runner, target.On, target.Cwd)
-	working.ContextLines = clampContext(contextLines)
+	working := g.host.gitRepo(runner, target.On, target.Cwd, clampContext(contextLines))
 	fd, diffErr := working.FileDiff(ctx, entry)
 	result := fileDiffResult(fd)
 	if diffErr != nil {
@@ -378,8 +388,7 @@ func (g localGit) CommitDiff(ctx context.Context, project ProjectRef, repo, hash
 	if err != nil {
 		return DiffResult{}, err
 	}
-	working := git.New(runner, target.On, target.Cwd)
-	working.ContextLines = clampContext(contextLines)
+	working := g.host.gitRepo(runner, target.On, target.Cwd, clampContext(contextLines))
 	d, diffErr := working.CommitDiff(ctx, hash)
 	result := DiffResult{Text: d.Text, Truncated: d.Truncated, Note: d.Note}
 	if diffErr != nil {
@@ -395,8 +404,7 @@ func (g localGit) WorktreeDiff(ctx context.Context, project ProjectRef, repo str
 	if err != nil {
 		return FileDiffResult{}, err
 	}
-	working := git.New(runner, target.On, target.Cwd)
-	working.ContextLines = clampContext(contextLines)
+	working := g.host.gitRepo(runner, target.On, target.Cwd, clampContext(contextLines))
 	fd, diffErr := working.WorktreeDiff(ctx)
 	result := fileDiffResult(fd)
 	if diffErr != nil {
@@ -406,7 +414,7 @@ func (g localGit) WorktreeDiff(ctx context.Context, project ProjectRef, repo str
 }
 
 // fileDiffResult maps one git.FileDiff onto the host shape.
-func fileDiffResult(fd git.FileDiff) FileDiffResult {
+func fileDiffResult(fd model.FileDiff) FileDiffResult {
 	return FileDiffResult{
 		Path:             fd.Path,
 		Untracked:        fd.Untracked,
@@ -419,8 +427,8 @@ func fileDiffResult(fd git.FileDiff) FileDiffResult {
 
 // gitStatusAt is the status read shared by the project root and one
 // repository target.
-func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, cwd string, limit int) StatusResult {
-	working := git.New(runner, on, cwd)
+func gitStatusAt(ctx context.Context, h *LocalHost, projectID string, runner GitRunner, on, cwd string, limit int) StatusResult {
+	working := h.gitRepo(runner, on, cwd, 0)
 	result := StatusResult{
 		ProjectID: projectID,
 		Entries:   []Entry{},
@@ -483,7 +491,7 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 // FoldStatusEntries marks each changed path whose .gitattributes keeps its
 // patch folded. It is display metadata, so a failed attribute read leaves the
 // rows unmarked instead of becoming the status error.
-func FoldStatusEntries(ctx context.Context, repo *git.Repo, entries []Entry) {
+func FoldStatusEntries(ctx context.Context, repo GitRepo, entries []Entry) {
 	paths := make([]string, 0, len(entries)*2)
 	for _, entry := range entries {
 		paths = append(paths, entry.Path)
@@ -584,7 +592,7 @@ func pathWithin(root, child string) bool {
 // ValidateGitRepo checks one requested repository against a project root and
 // returns its cleaned path. It is the app's exported adapter for callers that
 // still resolve a repository themselves (the GitHub read).
-func ValidateGitRepo(ctx context.Context, runner git.Runner, on, root, repo string) (string, error) {
+func ValidateGitRepo(ctx context.Context, runner GitRunner, on, root, repo string) (string, error) {
 	return validateRepo(ctx, runner, on, root, repo)
 }
 
@@ -592,7 +600,7 @@ func ValidateGitRepo(ctx context.Context, runner git.Runner, on, root, repo stri
 // serves. The path must be absolute and stay under the project root, and Git
 // itself must name it as the worktree toplevel; a subdirectory of a
 // repository is not a repository target.
-func validateRepo(ctx context.Context, runner git.Runner, on, root, repo string) (string, error) {
+func validateRepo(ctx context.Context, runner GitRunner, on, root, repo string) (string, error) {
 	if !filepath.IsAbs(repo) {
 		return "", fmt.Errorf("%w: repository path %q is not absolute", ErrGitRepoInvalid, repo)
 	}
@@ -616,9 +624,9 @@ func validateRepo(ctx context.Context, runner git.Runner, on, root, repo string)
 // DiscoverGitRepositories walks one project for Git repositories. Plain
 // ls -p does not follow directory symlinks. Queue, depth, entry count and
 // time are bounded; the caller reports a bound hit as Limited.
-func DiscoverGitRepositories(ctx context.Context, runner git.Runner, on, root string) ([]string, bool, string) {
+func DiscoverGitRepositories(ctx context.Context, runner GitRunner, on, root string) ([]string, bool, string) {
 	if runner == nil {
-		return nil, false, git.ErrNoRunner.Error()
+		return nil, false, model.ErrGitNoRunner.Error()
 	}
 	var paths []string
 	errText := ""
@@ -692,7 +700,7 @@ type listedEntry struct {
 
 // listEntries decodes one ls -1Ap listing. Its error texts are the ones the
 // panel has always shown for a failed directory read.
-func listEntries(result git.Result, err error) ([]listedEntry, error) {
+func listEntries(result model.GitResult, err error) ([]listedEntry, error) {
 	if err != nil {
 		return nil, err
 	}

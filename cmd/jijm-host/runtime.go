@@ -16,6 +16,7 @@ import (
 	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/diag"
+	"jijm/internal/git"
 	githubpkg "jijm/internal/github"
 	"jijm/internal/gitwatch"
 	"jijm/internal/hc"
@@ -208,6 +209,11 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		ID: "local", Lookup: r.hostProject, Exec: exec,
 		GitHub:   serverGitHubDeps(exec),
 		GitWatch: host.GitWatchDeps{Resolve: gitwatch.Resolve, WatchMany: gitwatch.WatchMany},
+		GitRepoFactory: func(runner host.GitRunner, on, cwd string, contextLines int) host.GitRepo {
+			repo := git.New(runner, on, cwd)
+			repo.ContextLines = contextLines
+			return repo
+		},
 		Terminal: r.Terminals, ChatTerminals: r.chatTerms,
 	})
 	if r.schedules != nil {

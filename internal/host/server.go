@@ -17,23 +17,26 @@ type ProjectTarget struct {
 type ProjectLookup func(projectID string) (ProjectTarget, bool)
 
 type ServerConfig struct {
-	ID            string
-	Lookup        ProjectLookup
-	Submit        func(func())
-	Exec          func() ExecCaller
-	ExecTimeout   time.Duration
-	Timeout       time.Duration
-	Caps          Caps
-	GitHub        GitHubDeps
-	GitWatch      GitWatchDeps
-	Terminal      TerminalConnector
-	ChatTerminals ChatTerminalsBackend
+	ID          string
+	Lookup      ProjectLookup
+	Submit      func(func())
+	Exec        func() ExecCaller
+	ExecTimeout time.Duration
+	Timeout     time.Duration
+	Caps        Caps
+	GitHub      GitHubDeps
+	GitWatch    GitWatchDeps
+	// GitRepoFactory builds working-tree readers; cmd wires internal/git.
+	GitRepoFactory func(runner GitRunner, on, cwd string, contextLines int) GitRepo
+	Terminal       TerminalConnector
+	ChatTerminals  ChatTerminalsBackend
 }
 
 func NewServerHost(cfg ServerConfig) *LocalHost {
 	h := NewLocalHost(cfg.ID, nil, nil, cfg.Caps)
 	h.github = cfg.GitHub
 	h.gitWatch = cfg.GitWatch
+	h.gitRepoFactory = cfg.GitRepoFactory
 	h.terminal = cfg.Terminal
 	h.chatTerminals = cfg.ChatTerminals
 	h.resolve = newServerResolver(cfg)

@@ -75,8 +75,16 @@ func newHostGitBackend() *hostGitTestBackend {
 		runner:      runner,
 		local: host.NewLocalHost("test", nil, func(context.Context, host.ProjectRef) (host.Target, error) {
 			return host.Target{Cwd: "/work", Runner: runner}, nil
-		}, host.Caps{}),
+		}, host.Caps{}).WithGitRepoFactory(testGitRepoFactory),
 	}
+}
+
+// testGitRepoFactory builds a real Repo over a fake runner, as the
+// composition roots do with git.New.
+func testGitRepoFactory(runner host.GitRunner, on, cwd string, contextLines int) host.GitRepo {
+	repo := git.New(runner, on, cwd)
+	repo.ContextLines = contextLines
+	return repo
 }
 
 // TestServerServesHostGitTable covers the one method table: every Git read

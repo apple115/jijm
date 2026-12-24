@@ -169,7 +169,7 @@ func equalJSON(t *testing.T, a, b any) bool {
 func TestLocalAndRemoteHostsAgree(t *testing.T) {
 	ctx := context.Background()
 	runner := &fixtureRunner{}
-	local := NewLocalHost("local", runner, nil, Caps{})
+	local := NewLocalHost("local", runner, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	remote := NewRemoteHost("box", &directLink{host: local}, Caps{Version: HostAPIVersion, Domains: DomainsAll})
 	ref := ProjectRef{ProjectID: "proj", Machine: "", Cwd: "/work"}
 
@@ -273,7 +273,7 @@ func TestLocalAndRemoteHostsAgree(t *testing.T) {
 // the write RPCs: it keeps every read but reports no write access, while the
 // local Git domain always writes.
 func TestRemoteHostCannotWrite(t *testing.T) {
-	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{})
+	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	old := NewRemoteHost("box", &directLink{host: local}, Caps{Version: HostWriteAPIVersion - 1, Domains: DomainsAll})
 	if old.Git().CanWrite() {
 		t.Fatal("a host below the write version reports Git CanWrite true")
@@ -310,7 +310,7 @@ func TestCapsMinimumVersion(t *testing.T) {
 // a remote read may not name a repository outside the project root.
 func TestReposRejectsRepositoryOutsideProject(t *testing.T) {
 	ctx := context.Background()
-	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{})
+	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	_, err := local.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "/elsewhere", 0)
 	if err == nil || !strings.Contains(err.Error(), "outside project") {
 		t.Fatalf("err = %v, want the outside-project refusal", err)
@@ -322,7 +322,7 @@ func TestReposRejectsRepositoryOutsideProject(t *testing.T) {
 // warning follows the working-tree read. One must not borrow the other's.
 func TestStatusKeepsLogTruncationSeparate(t *testing.T) {
 	ctx := context.Background()
-	logCut := NewLocalHost("local", &fixtureRunner{logTruncated: true}, nil, Caps{})
+	logCut := NewLocalHost("local", &fixtureRunner{logTruncated: true}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	res, err := logCut.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -334,7 +334,7 @@ func TestStatusKeepsLogTruncationSeparate(t *testing.T) {
 		t.Fatal("a truncated log made the status read claim truncation")
 	}
 
-	statusCut := NewLocalHost("local", &fixtureRunner{statusTruncated: true}, nil, Caps{})
+	statusCut := NewLocalHost("local", &fixtureRunner{statusTruncated: true}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	res, err = statusCut.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -352,7 +352,7 @@ func TestStatusKeepsLogTruncationSeparate(t *testing.T) {
 // reason, so every client can keep its patch folded without reading files.
 func TestStatusMarksFoldedEntries(t *testing.T) {
 	ctx := context.Background()
-	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{})
+	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	res, err := local.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -372,7 +372,7 @@ func TestStatusMarksFoldedEntries(t *testing.T) {
 // attribute command fails, the status still answers with no fold and no error.
 func TestStatusIgnoresFoldReadFailure(t *testing.T) {
 	ctx := context.Background()
-	local := NewLocalHost("local", &fixtureRunner{foldFail: true}, nil, Caps{})
+	local := NewLocalHost("local", &fixtureRunner{foldFail: true}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	res, err := local.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +393,7 @@ func TestStatusIgnoresFoldReadFailure(t *testing.T) {
 func TestFileDiffRejectsUnsafeEntryPaths(t *testing.T) {
 	ctx := context.Background()
 	runner := &fixtureRunner{}
-	local := NewLocalHost("local", runner, nil, Caps{})
+	local := NewLocalHost("local", runner, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	ref := ProjectRef{Cwd: "/work"}
 	for _, path := range []string{
 		"/etc/passwd", "../outside.txt", "src/../../escape.txt",

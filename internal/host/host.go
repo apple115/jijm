@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 
-	"jijm/internal/git"
 	"jijm/internal/model"
 )
 
@@ -227,12 +226,12 @@ type Git interface {
 
 // Entry is one porcelain v1 status row. Orig is the previous path of a
 // rename or copy and is omitted otherwise.
-type Entry = git.Entry
+type Entry = model.Entry
 
 // Text is one block of Git output. Truncated says the text was cut before it
 // could exceed one protocol frame; Note explains an empty text that still has
 // something to say, as an untracked directory.
-type Text = git.Diff
+type Text = model.Diff
 
 // CommitSummary is one row of the recent history. TimeMS is Unix
 // milliseconds, the wire's unit; the panel converts to seconds.
@@ -315,7 +314,7 @@ type FileDiffResult struct {
 
 // UntrackedEntry is one untracked path of a whole-working-tree read. A
 // directory has no patch: Dir is true and Diff.Note says why.
-type UntrackedEntry = git.UntrackedEntry
+type UntrackedEntry = model.UntrackedEntry
 
 // DiffResult is one commit's patch. Error carries the failed read's text, as
 // git.diff does for a file.
@@ -351,11 +350,11 @@ type ReposResult struct {
 
 // Worktree is one entry of git worktree list --porcelain. Main marks the
 // first one, which is the worktree a clone starts with.
-type Worktree = git.Worktree
+type Worktree = model.Worktree
 
 // Branch is one local branch. Current marks the branch HEAD is on; Upstream
 // is its short upstream name, empty when the branch tracks nothing.
-type Branch = git.Branch
+type Branch = model.Branch
 
 // WorktreesResult is every worktree of a repository, the main one first. A
 // failed command leaves the list empty and puts its text in Error; the panel

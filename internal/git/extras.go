@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"jijm/internal/model"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,20 +24,11 @@ const (
 // git's argv.
 var ErrInvalidRef = errors.New("git: invalid ref")
 
-// Stash is one row of git stash list. Time is the stash's Unix seconds.
-type Stash struct {
-	Ref     string
-	Message string
-	Time    int64
-}
+// Stash is defined in internal/model; aliased here.
+type Stash = model.GitStash
 
-// LogQuery narrows a full-history search. Text matches the commit message,
-// author or an exact hexadecimal SHA prefix; Author matches the author name.
-type LogQuery struct {
-	Text   string
-	Author string
-	Limit  int
-}
+// LogQuery is defined in internal/model; aliased here.
+type LogQuery = model.GitLogQuery
 
 // Stashes lists the stash entries newest first, bounded to a readable page.
 func (r *Repo) Stashes(ctx context.Context) ([]Stash, error) {
