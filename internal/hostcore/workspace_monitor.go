@@ -40,6 +40,13 @@ type workspaceChange struct {
 	afterRef  string
 }
 
+type filesFieldPersist struct {
+	running bool
+	chatID  string
+	itemID  string
+	refs    []core.ChatFileRef
+}
+
 type workspaceMonitor struct {
 	rt     *ChatRuntime
 	root   string
@@ -669,12 +676,66 @@ func workspaceStructuredPaths(name string, input json.RawMessage, root string) [
 	return out
 }
 
+func (r *ChatRuntime) queueFilesFieldPersist(chatID, itemID string, refs []core.ChatFileRef) {
+	if r == nil || chatID == "" || itemID == "" || r.cfg.Docs == nil {
+		return
+	}
+	key := chatID + "\x00" + itemID
+	r.filesPersistMu.Lock()
+	if r.filesPersist == nil {
+		r.filesPersist = make(map[string]*filesFieldPersist)
+	}
+	st := r.filesPersist[key]
+	if st == nil {
+		st = &filesFieldPersist{}
+		r.filesPersist[key] = st
+	}
+	st.chatID, st.itemID = chatID, itemID
+	st.refs = append([]core.ChatFileRef(nil), refs...)
+	if st.running {
+		r.filesPersistMu.Unlock()
+		return
+	}
+	st.running = true
+	r.filesPersistMu.Unlock()
+	go r.flushFilesFieldPersist(key, st)
+}
+
+func (r *ChatRuntime) flushFilesFieldPersist(key string, st *filesFieldPersist) {
+	for {
+		r.filesPersistMu.Lock()
+		refs, chatID, itemID := st.refs, st.chatID, st.itemID
+		st.refs = nil
+		r.filesPersistMu.Unlock()
+		if len(refs) > 0 {
+			if err := r.cfg.Docs.SetChatItemFields(chatID, itemID, map[string]any{"files": core.ChatFilesFieldValue(refs)}); err != nil {
+				r.notice("保存聊天记录失败："+err.Error(), true)
+			}
+		}
+		r.filesPersistMu.Lock()
+		if st.refs == nil {
+			st.running = false
+			delete(r.filesPersist, key)
+			r.filesPersistMu.Unlock()
+			return
+		}
+		r.filesPersistMu.Unlock()
+	}
+}
+
 func (r *ChatRuntime) applyMonitoredChanges(root string, changes []workspaceChange) {
 	if r == nil || len(changes) == 0 {
 		return
 	}
 	now := time.Now()
 	root = workspaceCanonicalPath(root)
+	type dirtyFiles struct {
+		chatID string
+		itemID string
+		chat   *runtimeSession
+		idx    int
+	}
+	dirty := map[string]dirtyFiles{}
 	type claimMatch struct {
 		claim    *workspaceToolClaim
 		inferred bool
@@ -760,11 +821,17 @@ func (r *ChatRuntime) applyMonitoredChanges(root string, changes []workspaceChan
 		}
 		c.items[idx].Files = append(c.items[idx].Files, ref)
 		if docID := c.items[idx].DocID; docID != "" && r.cfg.Docs != nil {
-			r.persistFields(c, docID, map[string]any{"files": core.ChatFilesFieldValue(c.items[idx].Files)})
+			dirty[chatID+"\x00"+docID] = dirtyFiles{chatID: chatID, itemID: docID, chat: c, idx: idx}
 		}
 		r.noteObservedPath(c, root, ch.abs)
 		c.rev++
 		r.changed()
+	}
+	for _, d := range dirty {
+		if d.idx < 0 || d.idx >= len(d.chat.items) {
+			continue
+		}
+		r.queueFilesFieldPersist(d.chatID, d.chat.items[d.idx].DocID, d.chat.items[d.idx].Files)
 	}
 	r.pruneWorkspaceClaims(now)
 }

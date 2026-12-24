@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -468,6 +469,87 @@ func TestWorkspaceMonitorAttributesAfterChatReload(t *testing.T) {
 	}
 	if len(persisted) != 1 || len(persisted[0].Files) != 1 || !persisted[0].ToolDone {
 		t.Fatalf("persisted item = %+v", persisted)
+	}
+}
+
+type countingSetFieldsStore struct {
+	*localstore.Service
+	mu sync.Mutex
+	n  int
+}
+
+func (c *countingSetFieldsStore) SetChatItemFields(chatID, itemID string, fields map[string]any) error {
+	c.mu.Lock()
+	c.n++
+	c.mu.Unlock()
+	return c.Service.SetChatItemFields(chatID, itemID, fields)
+}
+
+func (c *countingSetFieldsStore) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+func TestWorkspaceMonitorCoalescesFilesFieldPersistence(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := localstore.OpenService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	counting := &countingSetFieldsStore{Service: svc}
+	rt := NewChatRuntime(SessionConfig{Docs: counting, Post: func(fn func()) { fn() }})
+	t.Cleanup(func() {
+		rt.Stop()
+		_ = svc.Close()
+	})
+	docID, err := svc.AppendChatItem("c1", core.ChatItem{Kind: core.ChatTool, ToolName: "Bash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &runtimeSession{
+		meta:  core.Chat{ID: "c1"},
+		items: []core.ChatItem{{ID: "tool:t1", DocID: docID, Kind: core.ChatTool, ToolName: "Bash"}},
+		turn:  &runtimeTurn{},
+	}
+	rt.chats = map[string]*runtimeSession{"c1": c}
+
+	root := workspaceCanonicalPath(dir)
+	claim := &workspaceToolClaim{
+		root: root, chatID: "c1", itemID: docID, kind: "scoped",
+		start: time.Now(), open: true, exact: map[string]bool{},
+	}
+	var changes []workspaceChange
+	for _, name := range []string{"a.go", "b.go", "c.go", "d.go"} {
+		abs := filepath.Join(root, "pkg", name)
+		claim.exact[workspaceCanonicalPath(abs)] = true
+		changes = append(changes, workspaceChange{
+			abs:    abs,
+			rel:    "pkg/" + name,
+			before: workspaceFileVersion{ok: true, exists: true, data: []byte("old\n")},
+			after:  workspaceFileVersion{ok: true, exists: true, data: []byte("new\n")},
+		})
+	}
+	rt.workspaceClaims = []*workspaceToolClaim{claim}
+	rt.applyMonitoredChanges(dir, changes)
+
+	deadline := time.After(5 * time.Second)
+	for {
+		items, err := svc.LoadChatItems("c1")
+		if err == nil && len(items) == 1 && len(items[0].Files) == len(changes) {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("persisted files = %+v, err=%v", items, err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if got := counting.count(); got != 1 {
+		t.Fatalf("SetChatItemFields calls = %d, want 1 coalesced write", got)
 	}
 }
 
