@@ -395,14 +395,14 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 		output.region = &r
 		switch {
 		case r.IsFull():
-			pixelsWide, pixelsHigh = viewport.dimensions(width, height)
+			pixelsWide, pixelsHigh = viewport.Dimensions(width, height)
 		case config.WindowID == 0:
 			// ScreenCaptureKit's source rectangle is in display points.
 			streamConfig.Send(objc.RegisterName("setSourceRect:"), cgRect{
 				X: r.X * pointWidth, Y: r.Y * pointHeight,
 				Width: r.Width * pointWidth, Height: r.Height * pointHeight,
 			})
-			pixelsWide, pixelsHigh = viewport.dimensions(width*r.Width, height*r.Height)
+			pixelsWide, pixelsHigh = viewport.Dimensions(width*r.Width, height*r.Height)
 		default:
 			// The window filter always captures a whole isolated window.
 			// Cap the staging buffer and send only an NV12 crop to the encoder.

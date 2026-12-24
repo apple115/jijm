@@ -9,10 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jijm/internal/model"
 	"sync"
 	"time"
-
-	"jijm/internal/screencast"
 )
 
 // ScreenCastFrame is one decoded wire frame pushed by the host's screen cast
@@ -186,8 +185,8 @@ func (c *ScreenCastClient) Err() error {
 	return c.err
 }
 
-// SendInput sends one encrypted screencast.Input action to the host.
-func (c *ScreenCastClient) SendInput(input screencast.Input) error {
+// SendInput sends one encrypted model.Input action to the host.
+func (c *ScreenCastClient) SendInput(input model.Input) error {
 	data, err := json.Marshal(input)
 	if err != nil {
 		return err
@@ -212,12 +211,12 @@ func (c *ScreenCastClient) SendInput(input screencast.Input) error {
 
 // RequestKeyFrame asks the host encoder to emit a fresh keyframe.
 func (c *ScreenCastClient) RequestKeyFrame() error {
-	return c.SendInput(screencast.Input{Action: "keyframe"})
+	return c.SendInput(model.Input{Action: "keyframe"})
 }
 
 // SetViewport requests a server-side viewport crop.
-func (c *ScreenCastClient) SetViewport(vp screencast.Viewport) error {
-	return c.SendInput(screencast.Input{Action: "viewport", Viewport: &vp})
+func (c *ScreenCastClient) SetViewport(vp model.Viewport) error {
+	return c.SendInput(model.Input{Action: "viewport", Viewport: &vp})
 }
 
 // Close closes the screen cast stream and releases its goroutine.

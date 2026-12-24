@@ -6,20 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"net/netip"
 	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
-
-	"jijm/internal/screencast"
 )
 
 // ScreenCastBackend is provided by the Mac GUI process. Capability checks and
 // capture run outside the UI thread.
 type ScreenCastBackend interface {
 	ScreenCastAvailable() bool
-	CaptureScreen(context.Context, screencast.Config, func(context.Context, screencast.Frame) error) error
+	CaptureScreen(context.Context, model.Config, func(context.Context, model.Frame) error) error
 }
 
 // screenCastPermissionBackend asks the host to trigger the macOS Screen
@@ -29,16 +29,16 @@ type screenCastPermissionBackend interface {
 }
 
 type screenCastSourceBackend interface {
-	ScreenCastWindows(context.Context) ([]screencast.Window, error)
+	ScreenCastWindows(context.Context) ([]model.Window, error)
 }
 
 type screenCastAppsBackend interface {
-	ScreenCastApps(context.Context) ([]screencast.App, error)
+	ScreenCastApps(context.Context) ([]model.App, error)
 }
 
 type screenCastControlBackend interface {
 	CanControlScreen() bool
-	NewScreenController(uint32) screencast.Controller
+	NewScreenController(uint32) core.CastController
 }
 
 // screenCastControlPermissionBackend asks the host for Accessibility access
@@ -48,8 +48,8 @@ type screenCastControlPermissionBackend interface {
 }
 
 type screenCastVirtualBackend interface {
-	NewVirtualDisplay(screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error)
-	NewDisplayController(uint32) screencast.Controller
+	NewVirtualDisplay(model.VirtualDisplaySpec) (core.CastVirtualDisplay, error)
+	NewDisplayController(uint32) core.CastController
 }
 
 // screenCastStats counts one cast session's pacing outcomes for the log
@@ -66,8 +66,8 @@ type ScreenCastCapability = screenCastCapability
 type ScreenCastFrameHeader = screenCastFrameHeader
 
 type screenCastHello struct {
-	WindowID uint32                         `json:"window_id"`
-	Virtual  *screencast.VirtualDisplaySpec `json:"virtual,omitempty"`
+	WindowID uint32                    `json:"window_id"`
+	Virtual  *model.VirtualDisplaySpec `json:"virtual,omitempty"`
 	// Codec is the viewer's preferred video codec ("hevc"); empty means
 	// H.264. Unknown values fall back to H.264.
 	Codec string `json:"codec,omitempty"`
@@ -82,16 +82,16 @@ type screenCastCapability struct {
 }
 
 type screenCastFrameHeader struct {
-	Seq        uint64             `json:"seq"`
-	Width      int                `json:"width"`
-	Height     int                `json:"height"`
-	AtMS       int64              `json:"at_ms"`
-	MediaType  string             `json:"media_type"`
-	Keyframe   bool               `json:"keyframe"`
-	Region     *screencast.Region `json:"screen_region,omitempty"`
-	Aspect     float64            `json:"screen_aspect,omitempty"`
-	CanControl *bool              `json:"screen_can_control,omitempty"`
-	CanType    *bool              `json:"screen_can_type,omitempty"`
+	Seq        uint64        `json:"seq"`
+	Width      int           `json:"width"`
+	Height     int           `json:"height"`
+	AtMS       int64         `json:"at_ms"`
+	MediaType  string        `json:"media_type"`
+	Keyframe   bool          `json:"keyframe"`
+	Region     *model.Region `json:"screen_region,omitempty"`
+	Aspect     float64       `json:"screen_aspect,omitempty"`
+	CanControl *bool         `json:"screen_can_control,omitempty"`
+	CanType    *bool         `json:"screen_can_type,omitempty"`
 }
 
 // A real-time frame may wait this long for network backpressure to clear.
@@ -169,7 +169,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	frameControl := &screencast.FrameControl{}
+	frameControl := &model.FrameControl{}
 	stats := &screenCastStats{}
 	castBitrate := 12_000_000
 	if c.relayed {
@@ -180,7 +180,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 
 	var windowID uint32
 	var displayID uint32
-	var controller screencast.Controller
+	var controller core.CastController
 	if params.Virtual != nil {
 		vb, ok := backend.(screenCastVirtualBackend)
 		if !ok || !params.Virtual.Valid() {
@@ -204,7 +204,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 		}
 		controller = requestControlPermission(backend, controller)
 	}
-	viewports := make(chan screencast.Viewport, 1)
+	viewports := make(chan model.Viewport, 1)
 	inputDone := make(chan struct{})
 	go func() {
 		defer close(inputDone)
@@ -221,7 +221,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 			if err != nil {
 				return
 			}
-			var input screencast.Input
+			var input model.Input
 			if json.Unmarshal(data, &input) != nil || input.Action == "" {
 				return
 			}
@@ -276,7 +276,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	}()
 
 	var seq uint64
-	config := screencast.Config{WindowID: windowID, DisplayID: displayID, Control: frameControl}
+	config := model.Config{WindowID: windowID, DisplayID: displayID, Control: frameControl}
 	if c.relayed {
 		config.FPS = 30
 		config.MaxWidth = 1920
@@ -345,11 +345,11 @@ type screenCaptureResult struct {
 	writeFailed bool
 }
 
-func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend, controller screencast.Controller,
-	config screencast.Config, seq *uint64, pacer *framePacer, frameControl *screencast.FrameControl,
+func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend, controller core.CastController,
+	config model.Config, seq *uint64, pacer *framePacer, frameControl *model.FrameControl,
 	stats *screenCastStats, done chan<- screenCaptureResult) {
 	result := screenCaptureResult{}
-	result.err = backend.CaptureScreen(ctx, config, func(ctx context.Context, frame screencast.Frame) error {
+	result.err = backend.CaptureScreen(ctx, config, func(ctx context.Context, frame model.Frame) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -370,7 +370,7 @@ func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend,
 			// window; drop it whole and recover at the next keyframe.
 			stats.dropped.Add(1)
 			frameControl.RequestKeyFrame()
-			return screencast.ErrFrameDropped
+			return model.ErrFrameDropped
 		}
 		if wait > 0 {
 			timer := time.NewTimer(wait)
@@ -417,7 +417,7 @@ func (c *conn) screenCastEnded(ctx context.Context, result screenCaptureResult) 
 
 // requestControlPermission asks the host to guide the user to Accessibility
 // access when a controller could not be created for lack of it.
-func requestControlPermission(backend any, controller screencast.Controller) screencast.Controller {
+func requestControlPermission(backend any, controller core.CastController) core.CastController {
 	if controller != nil {
 		return controller
 	}

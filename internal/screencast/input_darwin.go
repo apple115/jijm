@@ -4,6 +4,7 @@ package screencast
 
 import (
 	"errors"
+	"jijm/internal/model"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -137,7 +138,7 @@ func (c *screenController) Close() {
 }
 
 func (c *screenController) Send(input Input) error {
-	if err := input.validate(); err != nil {
+	if err := input.Validate(); err != nil {
 		return err
 	}
 	if !CanControl() {
@@ -177,7 +178,7 @@ func (c *screenController) Send(input Input) error {
 	}
 	switch input.Action {
 	case "key":
-		key, _ := input.resolvedKey()
+		key, _ := input.ResolvedKey()
 		return c.key(key, nil)
 	case "text":
 		// Small Unicode batches preserve Chinese input while respecting
@@ -188,7 +189,7 @@ func (c *screenController) Send(input Input) error {
 			if count < len(units) && units[count-1] >= 0xD800 && units[count-1] <= 0xDBFF {
 				count--
 			}
-			if err := c.key(keyEvent{}, units[:count]); err != nil {
+			if err := c.key(model.KeyEvent{}, units[:count]); err != nil {
 				return err
 			}
 			units = units[count:]
@@ -363,17 +364,17 @@ func (c *screenController) keyboardTarget() *windowInput {
 	return c.targetWindow
 }
 
-func (c *screenController) key(key keyEvent, text []uint16) error {
+func (c *screenController) key(key model.KeyEvent, text []uint16) error {
 	target := c.keyboardTarget()
 	for _, down := range []bool{true, false} {
-		event := c.api.keyboard(c.source, key.code, down)
+		event := c.api.keyboard(c.source, key.Code, down)
 		if event == nil {
 			return errors.New("cannot create macOS keyboard event")
 		}
 		if len(text) != 0 {
 			c.api.setText(event, len(text), &text[0])
 		}
-		c.api.setFlags(event, key.flags)
+		c.api.setFlags(event, key.Flags)
 		if target != nil {
 			target.post(c.api, event, nil, cgRect{})
 			c.capture.release(event)

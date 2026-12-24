@@ -95,7 +95,7 @@ func applyDarwinVirtualDisplaySettings(display objc.ID, spec VirtualDisplaySpec)
 // Reconfigure changes the live display to spec when the viewer rotates or
 // picks another preset.
 func (d *darwinVirtualDisplay) Reconfigure(spec VirtualDisplaySpec) error {
-	spec = spec.normalized()
+	spec = spec.Normalized()
 	if !spec.Valid() {
 		return errors.New("invalid virtual display specification")
 	}
@@ -133,7 +133,7 @@ func absInt(v int) int {
 }
 
 func newDarwinVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
-	spec = spec.normalized()
+	spec = spec.Normalized()
 	if !spec.Valid() {
 		return nil, errors.New("invalid virtual display specification")
 	}
@@ -246,7 +246,7 @@ func VirtualDisplayHelper(args []string, stdin io.Reader, stdout, stderr io.Writ
 	width, errW := strconv.Atoi(args[0])
 	height, errH := strconv.Atoi(args[1])
 	scale, errS := strconv.Atoi(args[2])
-	spec := VirtualDisplaySpec{Width: width, Height: height, Scale: scale}.normalized()
+	spec := VirtualDisplaySpec{Width: width, Height: height, Scale: scale}.Normalized()
 	if errW != nil || errH != nil || errS != nil || !spec.Valid() {
 		fmt.Fprintln(stderr, "invalid virtual display specification")
 		return 2
@@ -287,7 +287,7 @@ func VirtualDisplayHelper(args []string, stdin io.Reader, stdout, stderr io.Writ
 			w, err1 := strconv.Atoi(fields[1])
 			h, err2 := strconv.Atoi(fields[2])
 			s, err3 := strconv.Atoi(fields[3])
-			next := VirtualDisplaySpec{Width: w, Height: h, Scale: s}.normalized()
+			next := VirtualDisplaySpec{Width: w, Height: h, Scale: s}.Normalized()
 			if err1 != nil || err2 != nil || err3 != nil || !next.Valid() {
 				fmt.Fprintln(stdout, "err invalid virtual display specification")
 				continue
@@ -320,7 +320,7 @@ type helperVirtualDisplay struct {
 // after a quick reconnect; kill that helper and retry so the cast never
 // attaches to a display whose bounds are unavailable.
 func newVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
-	spec = spec.normalized()
+	spec = spec.Normalized()
 	if !spec.Valid() {
 		return nil, errors.New("invalid virtual display specification")
 	}
@@ -474,7 +474,7 @@ func (h *helperVirtualDisplay) DisplayID() uint32 {
 }
 
 func (h *helperVirtualDisplay) Reconfigure(spec VirtualDisplaySpec) error {
-	spec = spec.normalized()
+	spec = spec.Normalized()
 	if !spec.Valid() {
 		return errors.New("invalid virtual display specification")
 	}
