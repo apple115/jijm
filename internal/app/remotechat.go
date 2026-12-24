@@ -983,6 +983,11 @@ func (l *remoteChatLink) postOpen(client core.PairedClient, gen int) {
 		// flushPendingHostWrites makes the flushOutboxHost trigger
 		// above (which funnels through the same point) harmless.
 		l.app.flushPendingHostWrites(l.record.HostID, l)
+		// If this app's document store is the local-host proxy, the
+		// lists read at startup failed while this link was offline;
+		// re-read them now that the local host answers (no-op for
+		// every other host and for non-proxy stores).
+		l.app.loadLocalHostDocsOnOpen(l.record.HostID)
 	})
 }
 
@@ -1102,6 +1107,33 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		l.app.ingestHostProjects(l.record.HostID, payload.Projects)
+	case "docs.changed":
+		// The local host broadcasts this when a document in its library
+		// changed (peer sync, bound-host execution, or a write from
+		// another surface). Route it through the same refresh the
+		// local document hook uses: a chat doc refreshes its open
+		// projection, the workspace doc refreshes both lists. The
+		// legacy chat/chat.delta snapshots keep flowing beside it.
+		var payload struct {
+			DocID      string `json:"doc_id"`
+			DocumentID string `json:"document_id"`
+			ID         string `json:"id"`
+			Doc        string `json:"doc"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		docID := payload.DocID
+		if docID == "" {
+			docID = payload.DocumentID
+		}
+		if docID == "" {
+			docID = payload.ID
+		}
+		if docID == "" {
+			docID = payload.Doc
+		}
+		l.app.onLocalDocumentChanged(docID)
 	case "chat.settings":
 		var payload struct {
 			ChatID   string              `json:"chat_id"`

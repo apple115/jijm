@@ -29,7 +29,10 @@ func writeLocalEndpointForTest(t *testing.T, workspaceID string) remote.LocalEnd
 	return ep
 }
 
-func TestGUIOpensReadProjection(t *testing.T) {
+// TestGUIOpensLocalHostDocProxyOverProjectionCache is the §7 step-1
+// desktop switch: with a local host endpoint known, a.localDocs is the
+// local-host doc proxy and a.projection is the separate staging cache.
+func TestGUIOpensLocalHostDocProxyOverProjectionCache(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
 	cacheDir := filepath.Join(t.TempDir(), "gui-cache")
 	t.Setenv("JIJM_GUI_CACHE", cacheDir)
@@ -38,32 +41,37 @@ func TestGUIOpensReadProjection(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.localDocs.Close() })
+	t.Cleanup(func() { _ = a.projection.Close() })
 
-	if a.projection == nil || a.projection != a.localDocs {
-		t.Fatal("GUI did not install its projection cache")
+	if a.projection == nil {
+		t.Fatal("GUI did not install its projection staging cache")
+	}
+	if _, ok := a.localDocs.(*localHostDocStore); !ok {
+		t.Fatalf("localDocs = %T, want *localHostDocStore", a.localDocs)
 	}
 	if got := a.localDocs.WorkspaceID(); got != ep.WorkspaceID {
-		t.Fatalf("projection workspace = %q, want %q", got, ep.WorkspaceID)
+		t.Fatalf("proxy workspace = %q, want %q", got, ep.WorkspaceID)
 	}
-	if got := a.localDocs.DeviceID(); got == ep.HostID || got == "" {
-		t.Fatalf("projection device id = %q, want a stable client id", got)
+	if got := a.localDocs.DeviceID(); got != ep.HostID {
+		t.Fatalf("proxy device id = %q, want the local host id %q", got, ep.HostID)
 	}
 	if got := a.localDocs.Dir(); got != cacheDir {
-		t.Fatalf("projection dir = %q, want %q", got, cacheDir)
+		t.Fatalf("proxy dir = %q, want GUI cache dir %q", got, cacheDir)
 	}
+	// The staging cache itself still works standalone and keeps its own
+	// generated client id across reopens.
 	project := Project{ID: "91dd6eaf", Name: "Project", Path: cacheDir}
-	if err := a.localDocs.UpsertProject(project); err != nil {
+	if err := a.projection.UpsertProject(project); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.localDocs.ProjectHostBinding(project.ID); got != ep.HostID {
+	if got := a.projection.ProjectHostBinding(project.ID); got != ep.HostID {
 		t.Fatalf("project belongs to %q, want host %q", got, ep.HostID)
 	}
 	if a.localHostEndpoint == nil || a.localHostEndpoint.HostID != ep.HostID {
 		t.Fatalf("local endpoint = %+v", a.localHostEndpoint)
 	}
-	deviceID := a.localDocs.DeviceID()
-	if err := a.localDocs.Close(); err != nil {
+	deviceID := a.projection.DeviceID()
+	if err := a.projection.Close(); err != nil {
 		t.Fatal(err)
 	}
 	reopened, err := openProjectionStore(cacheDir)
@@ -72,7 +80,7 @@ func TestGUIOpensReadProjection(t *testing.T) {
 	}
 	defer reopened.Close()
 	if reopened.DeviceID() != deviceID {
-		t.Fatalf("device id changed across reopen: %q -> %q", deviceID, reopened.DeviceID())
+		t.Fatalf("projection device id changed across reopen: %q -> %q", deviceID, reopened.DeviceID())
 	}
 	if got := reopened.ProjectHostBinding(project.ID); got != ep.HostID {
 		t.Fatalf("project binding after reopen = %q, want %q", got, ep.HostID)
@@ -88,7 +96,7 @@ func TestStartRemoteHostsAddsThisMachineAsALocalHost(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.localDocs.Close() })
+	t.Cleanup(func() { _ = a.projection.Close() })
 
 	a.startRemoteHosts()
 	t.Cleanup(a.stopRemoteHosts)
@@ -125,7 +133,7 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.localDocs.Close(); err != nil {
+	if err := a.projection.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(core.LocalEndpointPath()); err != nil {
@@ -136,11 +144,16 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	if err := b.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = b.localDocs.Close() })
+	t.Cleanup(func() { _ = b.projection.Close() })
+	// The cached endpoint still resolves this machine's host, so b's
+	// document service is the proxy and a new chat binds to the local
+	// host in memory even though no link answers doc RPCs yet.
+	if _, ok := b.localDocs.(*localHostDocStore); !ok {
+		t.Fatalf("localDocs = %T, want *localHostDocStore from the cached endpoint", b.localDocs)
+	}
 	b.newChat()
-	meta, ok := b.localDocs.ChatMeta(b.active().meta.ID)
-	if !ok || meta.HostID != ep.HostID {
-		t.Fatalf("offline chat binding = %q, found=%v, want %q", meta.HostID, ok, ep.HostID)
+	if got := b.active().meta.HostID; got != ep.HostID {
+		t.Fatalf("offline chat binding = %q, want %q", got, ep.HostID)
 	}
 }
 
@@ -156,7 +169,7 @@ func TestGUIDiscoversHostAfterOpeningProjection(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.localDocs.Close() })
+	t.Cleanup(func() { _ = a.projection.Close() })
 	a.startRemoteHosts()
 	t.Cleanup(a.stopRemoteHosts)
 	t.Cleanup(a.stopRemoteChatLinks)
@@ -191,13 +204,15 @@ func TestGUICreatesChatOnLocalHost(t *testing.T) {
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.localDocs.Close() })
+	t.Cleanup(func() { _ = a.projection.Close() })
 
 	a.newChat()
 	chat := a.active()
-	meta, ok := a.localDocs.ChatMeta(chat.meta.ID)
-	if !ok || meta.HostID != ep.HostID || !a.chatIsRemote(chat) {
-		t.Fatalf("new chat binding = %q, found=%v, want execution on %q", meta.HostID, ok, ep.HostID)
+	if _, ok := a.localDocs.(*localHostDocStore); !ok {
+		t.Fatalf("localDocs = %T, want *localHostDocStore", a.localDocs)
+	}
+	if chat.meta.HostID != ep.HostID || !a.chatIsRemote(chat) {
+		t.Fatalf("new chat binding = %q, want execution on %q", chat.meta.HostID, ep.HostID)
 	}
 }
 
@@ -211,7 +226,7 @@ func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) 
 	if err := a.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.localDocs.Close() })
+	t.Cleanup(func() { _ = a.projection.Close() })
 	chat := a.active()
 	a.applyLoadedChats(nil, 1)
 	if a.chatsSaving {
@@ -220,13 +235,14 @@ func TestGUIEmptyProjectionDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) 
 
 	a.draft = "hello"
 	a.send(a.draft)
-	meta, ok := a.localDocs.ChatMeta(chat.meta.ID)
-	if !ok || meta.HostID != ep.HostID {
-		t.Fatalf("first message binding = %q, found=%v, want %q", meta.HostID, ok, ep.HostID)
+	if chat.meta.HostID != ep.HostID {
+		t.Fatalf("first message binding = %q, want %q", chat.meta.HostID, ep.HostID)
 	}
-	entry, ok := a.projection.NextOutbox(ep.HostID)
-	if !ok || entry.ChatID != chat.meta.ID || entry.Text != "hello" {
-		t.Fatalf("outbox entry = %+v, found=%v", entry, ok)
+	// Step 1: the send rides chat.doc_append to the local host, not the
+	// projection outbox — with no link up nothing is queued in the
+	// staging cache either (kickChatOutbox finds no link/entry).
+	if entry, ok := a.projection.NextOutbox(ep.HostID); ok {
+		t.Fatalf("proxy send left a projection outbox entry: %+v", entry)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"path/filepath"
+	"time"
 
 	"jijm/internal/core"
 	"jijm/internal/remote"
@@ -20,6 +21,17 @@ type localDocumentsOpen struct {
 func (opened localDocumentsOpen) close() {
 	if opened.service != nil {
 		_ = opened.service.Close()
+	}
+	// Desktop split: the proxy's Close is a no-op, so the projection
+	// staging store it was opened beside must be closed here or the
+	// abandoned-open path leaks its database handle. When the service
+	// IS the projection (no-endpoint fallback) its Close above already
+	// ran, and projectionStore.Close is idempotent, so closing again
+	// would also be safe — but skip it to keep one owner.
+	if opened.projection != nil {
+		if p, ok := opened.service.(*projectionStore); !ok || p != opened.projection {
+			_ = opened.projection.Close()
+		}
 	}
 }
 
@@ -47,7 +59,24 @@ func (a *App) guiDocumentsOpener() func() localDocumentsOpen {
 			}
 		}
 		opened := localDocumentsOpen{service: cache, projection: cache}
+		// The bundled local host starts beside the GUI and writes its
+		// endpoint a moment later; on the very first launch there is
+		// no cached endpoint either, and falling back to the projection
+		// service for the whole session would never switch to the doc
+		// proxy. Wait briefly for the endpoint file to appear (only
+		// when neither the live file nor the cache has one yet).
 		ep, err := remote.ReadLocalEndpoint(core.LocalEndpointPath())
+		if err != nil {
+			if _, cacheErr := remote.ReadLocalEndpoint(guiEndpointCache(dir)); cacheErr != nil {
+				for range 15 {
+					time.Sleep(100 * time.Millisecond)
+					ep, err = remote.ReadLocalEndpoint(core.LocalEndpointPath())
+					if err == nil {
+						break
+					}
+				}
+			}
+		}
 		if err == nil {
 			opened.endpoint = &ep
 			if cacheErr := remote.WriteLocalEndpoint(guiEndpointCache(dir), ep); cacheErr != nil {
@@ -58,6 +87,16 @@ func (a *App) guiDocumentsOpener() func() localDocumentsOpen {
 		}
 		if opened.endpoint != nil {
 			cache.SetHostIdentity(opened.endpoint.WorkspaceID, opened.endpoint.HostID)
+			// Desktop step 1 (§7): with a local host endpoint known, the
+			// GUI's document service is the proxy to that host's document
+			// library, resolved lazily per Call because the link may not
+			// exist yet. opened.projection stays the projection cache:
+			// outbox, pending queues and landed mirror/live rows keep
+			// using it as a staging layer. No endpoint (local host never
+			// started) keeps the old behaviour above: service == cache.
+			ep := *opened.endpoint
+			opened.service = newLocalHostDocStore(
+				lazyLocalHostDocCaller{app: a, hostID: ep.HostID}, ep, dir)
 		}
 		return opened
 	}
