@@ -24,15 +24,19 @@ env:
   PREVIEW_REPO: ${{ vars.PREVIEW_REPO || 'apple115/jijm-releases' }}
 
 jobs:
-  # A preview must not ship when basic chat is broken; the same black-box
-  # suite also runs in ci.yml for pull requests.
-  chat-e2e:
-    name: Chat E2E
-    uses: ./.github/workflows/chat-e2e.yml
+  # A preview must not ship unless the whole CI suite is green: calling
+  # ci.yml runs lint, checks, formal and chat-e2e exactly as CI does, on
+  # the same commit. This duplicates the standalone CI run that a push to
+  # master/main also triggers; that is the accepted cost of gating the
+  # release on the same gate instead of a copy of it. Tags and manual runs
+  # get the same gate for the first time.
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
 
   preview:
     name: macOS arm64 preview
-    needs: chat-e2e
+    needs: ci
     runs-on: macos-latest
     timeout-minutes: 45
 
@@ -490,4 +494,3 @@ jobs:
             echo "### Rolling update feed"
             echo "${GITHUB_SERVER_URL}/${PREVIEW_REPO}/releases/download/${tag}/update-darwin-arm64.json"
           } >> "$GITHUB_STEP_SUMMARY"
-

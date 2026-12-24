@@ -5,6 +5,9 @@ on:
     branches: [master, main]
   pull_request:
   workflow_dispatch:
+  # preview.yml calls this workflow as its release gate, so a preview only
+  # ships when the whole CI suite (lint, checks, formal, chat-e2e) is green.
+  workflow_call:
 
 permissions:
   contents: read
@@ -34,14 +37,8 @@ jobs:
           cache: true
 
       - name: Check gofmt
-        run: |
-          set -euo pipefail
-          unformatted="$(git ls-files -z -- '*.go' | xargs -0 gofmt -l)"
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt reported unformatted files:"
-            echo "$unformatted"
-            exit 1
-          fi
+        # Same command as the Makefile's fmt-check target.
+        run: make fmt-check
 
       - name: Check whitespace (git diff --check)
         env:
