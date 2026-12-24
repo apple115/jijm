@@ -11,7 +11,7 @@ import (
 
 	"jijm/internal/bark"
 	"jijm/internal/core"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 )
 
 func barkCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -174,7 +174,7 @@ func saveHostBark(path string, cfg *bark.Config) error {
 		}
 		settings["bark"] = data
 	}
-	return fsutil.WriteJSONAtomicWithOptions(path, settings, fsutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700})
+	return fileutil.WriteJSONAtomicWithOptions(path, settings, fileutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700})
 }
 
 func maskBarkKey(key string) string {

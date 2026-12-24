@@ -47,12 +47,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jijm/internal/fileutil"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"jijm/internal/fsutil"
 )
 
 // CoreLimit is the hard byte cap for the rendered memory core. The prompt
@@ -364,7 +363,7 @@ func (s *Store) indexPath(scope Scope, projectID, botID string) (string, error) 
 // directory and renames it into place, so a reader never sees a half-written
 // entry. Files end up mode 0600.
 func writeFileAtomic(path string, data []byte) error {
-	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{
+	return fileutil.WriteFileAtomic(path, data, fileutil.AtomicWriteOptions{
 		Perm:    0o600,
 		DirPerm: 0o700,
 	})

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"jijm/internal/model"
 )
 
 // The hc methods this milestone calls (docs/architecture.md 7.1).
@@ -39,22 +40,10 @@ type wireResponse struct {
 	Error   *RPCError       `json:"error,omitempty"`
 }
 
-// RPCError is a JSON-RPC error returned by hc.
-type RPCError struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data,omitempty"`
-}
-
-func (e *RPCError) Error() string {
-	if e == nil {
-		return "hc: rpc error"
-	}
-	if e.Code == 0 {
-		return "hc: " + e.Message
-	}
-	return fmt.Sprintf("hc: %s (code %d)", e.Message, e.Code)
-}
+// RPCError is the JSON-RPC error returned by hc. The definition lives in
+// internal/model so non-hc packages can construct it without importing
+// this transport package; the alias keeps hc.RPCError working everywhere.
+type RPCError = model.RPCError
 
 // decodeTerminals accepts both shapes hc may use for a terminal list: an
 // object with terminals and seq (the events.subscribe snapshot) or a bare

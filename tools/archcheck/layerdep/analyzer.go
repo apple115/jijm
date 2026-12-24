@@ -96,10 +96,7 @@ func run(pass *analysis.Pass) (any, error) {
 func allowedDependency(src, dst rules.Layer, dstPkg string) bool {
 	switch src {
 	case rules.LayerDomain:
-		if dst == rules.LayerDomain {
-			return true
-		}
-		return dst == rules.LayerInfra && rules.DomainAllowedInfra[dstPkg]
+		return dst == rules.LayerDomain
 	case rules.LayerUseCase:
 		return dst == rules.LayerDomain || dst == rules.LayerUseCase
 	case rules.LayerInfra:

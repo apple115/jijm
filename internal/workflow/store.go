@@ -8,13 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jijm/internal/fileutil"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-
-	"jijm/internal/fsutil"
 )
 
 type Plan struct {
@@ -285,7 +284,7 @@ func Status(root, id string) (Submission, State, error) {
 }
 
 func save(root, id string, st State) error {
-	data, err := fsutil.EncodeJSON(st)
+	data, err := fileutil.EncodeJSON(st)
 	if err != nil {
 		return err
 	}
@@ -297,7 +296,7 @@ func save(root, id string, st State) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err = fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{}); err != nil {
+	if err = fileutil.WriteFileAtomic(path, data, fileutil.AtomicWriteOptions{}); err != nil {
 		return err
 	}
 	return syncDir(root)

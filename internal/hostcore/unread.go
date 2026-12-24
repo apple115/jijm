@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"jijm/internal/core"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/remote"
 )
 
@@ -67,7 +67,7 @@ func saveRuntimeUnreadChats(path string, unread map[string]bool) error {
 	}
 	runtimeUnreadMu.Lock()
 	defer runtimeUnreadMu.Unlock()
-	return fsutil.WriteFileAtomic(path, raw, fsutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700, NoSync: true})
+	return fileutil.WriteFileAtomic(path, raw, fileutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700, NoSync: true})
 }
 
 func (r *ChatRuntime) setChatUnread(chatID string, unread bool) {

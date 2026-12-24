@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/localstore"
 	"jijm/internal/remote"
 )
@@ -181,7 +181,7 @@ func (h *Host) SaveConfigAsync() {
 	if err != nil {
 		return
 	}
-	h.fileWriter().Write(path, data, fsutil.AtomicWriteOptions{
+	h.fileWriter().Write(path, data, fileutil.AtomicWriteOptions{
 		Perm:    0o600,
 		DirPerm: 0o755,
 		NoSync:  true,

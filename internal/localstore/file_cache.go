@@ -2,11 +2,10 @@ package localstore
 
 import (
 	"context"
+	"jijm/internal/fileutil"
 	"os"
 	"sync"
 	"time"
-
-	"jijm/internal/fsutil"
 )
 
 type AsyncFileWriter struct {
@@ -24,7 +23,7 @@ type AsyncFileWriter struct {
 
 type asyncFileWrite struct {
 	data []byte
-	opts fsutil.AtomicWriteOptions
+	opts fileutil.AtomicWriteOptions
 }
 
 func NewAsyncFileWriter(delay time.Duration) *AsyncFileWriter {
@@ -44,7 +43,7 @@ func (w *AsyncFileWriter) SetErrorHandler(fn func(path string, err error)) {
 	w.mu.Unlock()
 }
 
-func (w *AsyncFileWriter) Write(path string, data []byte, opts fsutil.AtomicWriteOptions, urgent bool) {
+func (w *AsyncFileWriter) Write(path string, data []byte, opts fileutil.AtomicWriteOptions, urgent bool) {
 	if path == "" {
 		return
 	}
@@ -145,7 +144,7 @@ func (w *AsyncFileWriter) loop() {
 
 			var batchErr error
 			for path, item := range batch {
-				if err := fsutil.WriteFileAtomic(path, item.data, item.opts); err != nil {
+				if err := fileutil.WriteFileAtomic(path, item.data, item.opts); err != nil {
 					if batchErr == nil {
 						batchErr = err
 					}

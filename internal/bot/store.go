@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"jijm/internal/fileutil"
 	"os"
 	"path/filepath"
-
-	"jijm/internal/fsutil"
 )
 
 const (
@@ -35,7 +34,7 @@ func timersPath(root string) string { return filepath.Join(root, "timers.json") 
 func outboxPath(root string) string { return filepath.Join(root, "outbox.json") }
 
 func writeJSONAtomic(path string, v any) error {
-	return fsutil.WriteJSONAtomic(path, filePerm, v)
+	return fileutil.WriteJSONAtomic(path, filePerm, v)
 }
 
 func readJSONFile(path string, v any) error {
@@ -59,11 +58,11 @@ func readJSONFile(path string, v any) error {
 }
 
 func readJSONLines[T any](path string) ([]T, error) {
-	return fsutil.ReadJSONLines[T](path, fsutil.TailIsolate)
+	return fileutil.ReadJSONLines[T](path, fileutil.TailIsolate)
 }
 
 func appendJSONLine(path string, v any) error {
-	return fsutil.AppendJSONLine(path, v, fsutil.TailIsolate)
+	return fileutil.AppendJSONLine(path, v, fileutil.TailIsolate)
 }
 
 // store is the durable backing for one Engine. The in-memory algorithms in

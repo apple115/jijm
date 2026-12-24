@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/hc"
 	"jijm/internal/remote"
 )
@@ -246,7 +246,7 @@ func writeDesktopHostPlist(spec desktopHostSpec) error {
 		writePlistString(&plist, shell)
 	}
 	plist.WriteString(`</dict></dict></plist>`)
-	return fsutil.WriteFileAtomic(spec.plist, plist.Bytes(), fsutil.AtomicWriteOptions{Perm: 0o600})
+	return fileutil.WriteFileAtomic(spec.plist, plist.Bytes(), fileutil.AtomicWriteOptions{Perm: 0o600})
 }
 
 func plistProgramPath(path string) (string, bool) {

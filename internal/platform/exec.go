@@ -6,24 +6,9 @@ package platform
 import (
 	"bytes"
 	"context"
-	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
-	"strings"
 )
-
-// ReadGit runs a local read without letting status write the watched index.
-func ReadGit(ctx context.Context, cwd string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks"}, args...)...)
-	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-	out, err := cmd.Output()
-	if exit, ok := err.(*exec.ExitError); ok && len(exit.Stderr) > 0 {
-		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exit.Stderr)))
-	}
-	return string(out), err
-}
 
 // OpenPath opens one local path with the operating system's default
 // application without waiting for the launched app to exit.

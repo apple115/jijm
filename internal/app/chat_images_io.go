@@ -7,11 +7,11 @@ import (
 	"os"
 	"time"
 
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/remote"
 )
 
-var resolveChatImagePath = fsutil.ResolveImagePath
+var resolveChatImagePath = fileutil.ResolveImagePath
 
 func readChatImageRaw(dest string, dirs []string) (path string, size int64, mod time.Time, data []byte, err error) {
 	resolved, ok := resolveChatImagePath(dest, dirs)

@@ -10,7 +10,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/doc"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 )
 
 func TestOpWriterBatchAndCompactOrder(t *testing.T) {
@@ -133,7 +133,7 @@ func TestWorkspaceViewAndAsyncFileWriter(t *testing.T) {
 
 	fw := NewAsyncFileWriter(15 * time.Millisecond)
 	path := filepath.Join(t.TempDir(), "sub", "cfg.json")
-	fw.Write(path, []byte(`{"ok":true}`), fsutil.AtomicWriteOptions{DirPerm: 0o700, Perm: 0o600, NoSync: true}, false)
+	fw.Write(path, []byte(`{"ok":true}`), fileutil.AtomicWriteOptions{DirPerm: 0o700, Perm: 0o600, NoSync: true}, false)
 	raw, err := fw.ReadPendingOrDisk(path)
 	if err != nil || string(raw) != `{"ok":true}` {
 		t.Fatalf("ReadPendingOrDisk = %q, %v", string(raw), err)

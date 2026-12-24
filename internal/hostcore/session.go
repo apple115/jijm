@@ -17,7 +17,7 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/engine"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/localstore"
 	"jijm/internal/remote"
 	"jijm/internal/sshlogs"
@@ -3114,7 +3114,7 @@ func saveRuntimeEngineStore(path string, store *runtimeEngineStore) error {
 	}
 	runtimeEngineStoreMu.Lock()
 	defer runtimeEngineStoreMu.Unlock()
-	return fsutil.WriteFileAtomic(path, raw, fsutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700, NoSync: true})
+	return fileutil.WriteFileAtomic(path, raw, fileutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700, NoSync: true})
 }
 
 func (s *runtimeEngineStore) record(chatID string) *runtimeEngineRecord {

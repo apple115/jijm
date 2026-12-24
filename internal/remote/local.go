@@ -6,13 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jijm/internal/fileutil"
 	"net"
 	"os"
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"jijm/internal/fsutil"
 )
 
 // LocalEndpointVersion is the discovery-file schema the GUI understands.
@@ -66,7 +65,7 @@ func WriteLocalEndpoint(path string, ep LocalEndpoint) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(path, append(raw, '\n'), fsutil.AtomicWriteOptions{
+	return fileutil.WriteFileAtomic(path, append(raw, '\n'), fileutil.AtomicWriteOptions{
 		Perm:    0o600,
 		DirPerm: 0o700,
 	})

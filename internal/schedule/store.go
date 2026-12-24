@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 )
 
 type Task struct {
@@ -155,7 +155,7 @@ func (s *Store) index(projectID, id string) int {
 }
 
 func (s *Store) write(tasks []Task) error {
-	if err := fsutil.WriteJSONAtomic(s.path, 0600, tasks); err != nil {
+	if err := fileutil.WriteJSONAtomic(s.path, 0600, tasks); err != nil {
 		return err
 	}
 	s.tasks = tasks

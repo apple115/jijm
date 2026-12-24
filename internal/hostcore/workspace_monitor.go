@@ -14,8 +14,8 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/engine"
+	"jijm/internal/gitwatch"
 	"jijm/internal/localstore"
-	"jijm/internal/platform"
 )
 
 // The Agent changes journal is a real-time file monitor, not a Git view.
@@ -121,7 +121,7 @@ func (r *ChatRuntime) ensureWorkspaceMonitor(root string) *workspaceMonitor {
 	}
 	// Watch before seeding: an edit that lands during the initial walk is
 	// queued and compared against the seeded content once the walk ends.
-	stop, err := platform.WatchPaths([]string{root}, m.onEvents)
+	stop, err := gitwatch.WatchPaths([]string{root}, m.onEvents)
 	if err != nil {
 		r.monitorMu.Unlock()
 		return nil

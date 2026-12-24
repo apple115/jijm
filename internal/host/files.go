@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/fileutil"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,8 +17,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"jijm/internal/fsutil"
 )
 
 // The Files domain's own bounds, shared with the wire so a local read and a
@@ -205,7 +204,7 @@ func filesRealPath(root, rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !fsutil.PathWithin(realRoot, real) {
+	if !fileutil.PathWithin(realRoot, real) {
 		return "", ErrFileInvalid
 	}
 	return real, nil

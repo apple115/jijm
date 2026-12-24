@@ -1,12 +1,11 @@
 package hostcore
 
 import (
+	"jijm/internal/fileutil"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"jijm/internal/fsutil"
 )
 
 // workspaceWriteScope is the set of files a shell command is actually
@@ -737,7 +736,7 @@ func (st *workspaceShellState) pathIsDir(raw, root string) bool {
 	if !ok {
 		return false
 	}
-	return fsutil.IsDir(abs)
+	return fileutil.IsDir(abs)
 }
 
 func hasInPlace(args []string) bool {

@@ -15,7 +15,6 @@ import (
 
 	"jijm/internal/gitwatch"
 	"jijm/internal/i18n"
-	"jijm/internal/platform"
 )
 
 // The UI owns this state. Only the selected local checkout has a stream,
@@ -239,7 +238,7 @@ func (desktopGitReader) Exec(ctx context.Context, on, cwd string, argv []string)
 	if on != "" || len(argv) < 2 || argv[0] != "git" {
 		return git.Result{}, errors.New("invalid local Git read")
 	}
-	out, err := platform.ReadGit(ctx, cwd, argv[1:]...)
+	out, err := gitwatch.ReadGit(ctx, cwd, argv[1:]...)
 	return git.Result{Stdout: out}, err
 }
 
@@ -250,7 +249,7 @@ func readLiveGit(ctx context.Context, cwd string) liveGitResult {
 	var result liveGitResult
 	var statErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { result.stat.Text, statErr = platform.ReadGit(ctx, cwd, "diff", "--shortstat", "--no-color") })
+	wg.Go(func() { result.stat.Text, statErr = gitwatch.ReadGit(ctx, cwd, "diff", "--shortstat", "--no-color") })
 	repo := git.New(desktopGitReader{}, "", cwd)
 	result.status, result.err = repo.Status(ctx)
 

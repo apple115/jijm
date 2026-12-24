@@ -7,14 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/fileutil"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 
 	moegojson "github.com/MoeForge/moego/json"
-
-	"jijm/internal/fsutil"
 )
 
 // ErrCorrupt reports that a snapshot exists but neither it nor its backup can
@@ -426,11 +425,11 @@ func writeSnapshot(path string, data []byte, backupNew bool) error {
 			return err
 		}
 	}
-	if err := fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true}); err != nil {
+	if err := fileutil.WriteFileAtomic(path, data, fileutil.AtomicWriteOptions{Perm: 0o600, Fixed: true}); err != nil {
 		return err
 	}
 	if backupNew {
-		return fsutil.WriteFileAtomic(path+".bak", data, fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
+		return fileutil.WriteFileAtomic(path+".bak", data, fileutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 	}
 	return nil
 }
@@ -443,19 +442,19 @@ func backupFile(path string) error {
 		}
 		return err
 	}
-	return fsutil.WriteFileAtomic(path+".bak", data, fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
+	return fileutil.WriteFileAtomic(path+".bak", data, fileutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 }
 
 func appendOp(path string, op Op) error {
-	return fsutil.AppendJSONLine(path, op, fsutil.TailTruncate)
+	return fileutil.AppendJSONLine(path, op, fileutil.TailTruncate)
 }
 
 func appendOps(path string, ops []Op) error {
-	return fsutil.AppendJSONLines(path, ops, fsutil.TailTruncate)
+	return fileutil.AppendJSONLines(path, ops, fileutil.TailTruncate)
 }
 
 func readOps(path string) ([]Op, error) {
-	ops, err := fsutil.ReadJSONLinesWithDecoder[Op](path, fsutil.TailTruncate, moegojson.Unmarshal)
+	ops, err := fileutil.ReadJSONLinesWithDecoder[Op](path, fileutil.TailTruncate, moegojson.Unmarshal)
 	if err != nil {
 		return nil, fmt.Errorf("doc: %w", err)
 	}
@@ -465,7 +464,7 @@ func readOps(path string) ([]Op, error) {
 // repairOpLog drops a partial final line before the next append. Without
 // this, the new op would be concatenated onto the partial JSON.
 func repairOpLog(path string) error {
-	return fsutil.RepairTail(path, fsutil.TailTruncate)
+	return fileutil.RepairTail(path, fileutil.TailTruncate)
 }
 
 // writeOps atomically replaces an op log with the given ops.
@@ -482,7 +481,7 @@ func writeOps(path string, ops []Op) error {
 		buf.Write(data)
 		buf.WriteByte('\n')
 	}
-	return fsutil.WriteFileAtomic(path, buf.Bytes(), fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
+	return fileutil.WriteFileAtomic(path, buf.Bytes(), fileutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 }
 
 func truncateFile(path string) error {

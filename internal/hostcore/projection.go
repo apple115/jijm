@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	"jijm/internal/core"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/remote"
 )
 
@@ -165,7 +165,7 @@ func projectQuestions(questions []core.ChatQuestion) []remote.ChatQuestion {
 func assistantImageRefs(text, root string) []remote.ChatImageRef {
 	var refs []remote.ChatImageRef
 	for index, dest := range core.MarkdownImageDestinations(text) {
-		path, ok := fsutil.ResolveImagePath(dest, []string{root})
+		path, ok := fileutil.ResolveImagePath(dest, []string{root})
 		if !ok {
 			continue
 		}

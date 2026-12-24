@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/core"
-	"jijm/internal/hostcore"
 	"jijm/internal/i18n"
 	"jijm/internal/model"
 	jui "jijm/internal/ui"
@@ -537,18 +536,6 @@ func (a *App) chatRowAction(t *ui.Theme, label string, ic *ui.SVG, tip string, h
 		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	})
 	b.OnClick(fn)
-}
-
-// workbenchChatPreview is the newest message shown by the hover card and
-// matched by history search. A chat with no text yet keeps the card's
-// preview area with a placeholder instead of collapsing it.
-func workbenchChatPreview(chat *chatState) string {
-	if chat != nil {
-		if text := strings.TrimSpace(hostcore.ChatPreview(chat.items)); text != "" {
-			return text
-		}
-	}
-	return "No messages yet"
 }
 
 // workbenchChatBotTag draws the source of a work chat the bot opened: the

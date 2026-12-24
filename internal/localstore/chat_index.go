@@ -17,7 +17,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/doc"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 )
 
 const (
@@ -695,7 +695,7 @@ func (idx *ChatIndex) saveJSON(snap map[string]ChatIndexEntry) error {
 		return err
 	}
 	path := filepath.Join(idx.dir, chatIndexFileName)
-	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{
+	return fileutil.WriteFileAtomic(path, data, fileutil.AtomicWriteOptions{
 		Perm:   0o600,
 		Fixed:  true,
 		NoSync: true,

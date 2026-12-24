@@ -21,7 +21,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/doc"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/localstore"
 	"jijm/internal/localsync"
 	"jijm/internal/remote"
@@ -350,7 +350,7 @@ func (r *HostRegistry) saveLocked() error {
 		return errors.New("app: no config directory for hosts.json")
 	}
 	file := hostsFile{Version: hostsVersion, Hosts: r.listLocked(false)}
-	if err := fsutil.WriteJSONAtomicWithOptions(r.path, file, fsutil.AtomicWriteOptions{
+	if err := fileutil.WriteJSONAtomicWithOptions(r.path, file, fileutil.AtomicWriteOptions{
 		Perm:    0o600,
 		DirPerm: 0o755,
 	}); err != nil {

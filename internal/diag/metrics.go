@@ -3,12 +3,11 @@ package diag
 import (
 	"encoding/json"
 	"errors"
+	"jijm/internal/fileutil"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"jijm/internal/fsutil"
 )
 
 const MetricsFileName = "host-metrics.json"
@@ -53,7 +52,7 @@ func WriteMetrics(path string, snapshot Snapshot) error {
 	if snapshot.Counters == nil {
 		snapshot.Counters = map[string]int64{}
 	}
-	return fsutil.WriteJSONAtomicWithOptions(path, snapshot, fsutil.AtomicWriteOptions{
+	return fileutil.WriteJSONAtomicWithOptions(path, snapshot, fileutil.AtomicWriteOptions{
 		Perm: 0o600, DirPerm: 0o700, NoSync: true,
 	})
 }

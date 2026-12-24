@@ -1,11 +1,10 @@
 package git
 
 import (
+	"jijm/internal/fileutil"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"jijm/internal/fsutil"
 )
 
 // LinkedWorktreeMain reads a linked worktree's .git pointer and returns the
@@ -56,7 +55,7 @@ func LocalCheckout(root, runCwd string) (checkout string, linked bool, ok bool) 
 			return "", false, false
 		}
 		parent := filepath.Dir(dir)
-		if parent == dir || !fsutil.PathWithin(root, parent) {
+		if parent == dir || !fileutil.PathWithin(root, parent) {
 			return "", false, false
 		}
 		dir = parent
@@ -92,13 +91,13 @@ func ObservedCheckout(projectRoot, engineCwd, raw string) (repo, worktree string
 		gitEntry := filepath.Join(dir, ".git")
 		if info, err := os.Stat(gitEntry); err == nil {
 			if info.IsDir() {
-				if fsutil.PathWithin(projectRoot, dir) {
+				if fileutil.PathWithin(projectRoot, dir) {
 					return dir, "", true
 				}
 				return "", "", false
 			}
 			if main, mainOK := LinkedWorktreeMain(dir); mainOK {
-				if fsutil.PathWithin(projectRoot, main) || observedPathSame(projectRoot, main) {
+				if fileutil.PathWithin(projectRoot, main) || observedPathSame(projectRoot, main) {
 					return filepath.Clean(main), dir, true
 				}
 			}

@@ -5,7 +5,7 @@ import (
 	"os"
 
 	"jijm/internal/core"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/host"
 	"jijm/internal/remote"
 )
@@ -66,7 +66,7 @@ func (r ImageRequest) loadAssistant() (remote.ChatImageResult, error) {
 	if r.index < 0 || r.index >= len(dests) {
 		return remote.ChatImageResult{}, remote.ErrUnknownImage
 	}
-	path, ok := fsutil.ResolveImagePath(dests[r.index], []string{origin.Target.Root})
+	path, ok := fileutil.ResolveImagePath(dests[r.index], []string{origin.Target.Root})
 	if !ok {
 		return remote.ChatImageResult{}, remote.ErrUnknownImage
 	}

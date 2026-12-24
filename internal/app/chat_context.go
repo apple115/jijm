@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"jijm/internal/claude"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/localstore"
 )
 
@@ -85,7 +85,7 @@ func (a *App) recordChatContext(chat *chatState, raw json.RawMessage) {
 	state.trim()
 	if path := chatContextPath(chat.meta.ID); path != "" {
 		if data, err := json.Marshal(state.snapshots); err == nil {
-			chatContextWriter.Write(path, data, fsutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700, NoSync: true}, false)
+			chatContextWriter.Write(path, data, fileutil.AtomicWriteOptions{Perm: 0o600, DirPerm: 0o700, NoSync: true}, false)
 		}
 	}
 }

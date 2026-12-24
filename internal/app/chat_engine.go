@@ -12,7 +12,7 @@ import (
 
 	"jijm/internal/chatengine"
 	"jijm/internal/claude"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/localstore"
 	"jijm/internal/remote"
 )
@@ -159,7 +159,7 @@ func saveChatEngineStore(store *chatEngineStore) error {
 	chatEngineCachePath = path
 	chatEngineCacheStore = cloneChatEngineStore(store)
 	chatEngineCacheMu.Unlock()
-	chatEngineWriter.Write(path, raw, fsutil.AtomicWriteOptions{
+	chatEngineWriter.Write(path, raw, fileutil.AtomicWriteOptions{
 		DirPerm: 0o700,
 		Perm:    0o600,
 		NoSync:  true,

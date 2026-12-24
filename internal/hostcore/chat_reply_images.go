@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/host"
 	"jijm/internal/remote"
 )
@@ -29,7 +29,7 @@ func (r *ChatRuntime) normalizeAssistantImages(c *runtimeSession, text string) s
 	}
 	roots := r.assistantImageRoots(c.meta)
 	resolve := func(dest string) (string, bool) {
-		path, ok := fsutil.ResolveImagePath(dest, roots)
+		path, ok := fileutil.ResolveImagePath(dest, roots)
 		if !ok {
 			return "", false
 		}
@@ -220,10 +220,10 @@ func saveChatImageCache(dir string, data []byte, mediaType string) (string, erro
 	}
 	sum := sha256.Sum256(data)
 	path := filepath.Join(dir, hex.EncodeToString(sum[:8])+ext)
-	if fsutil.FileExists(path) {
+	if fileutil.FileExists(path) {
 		return path, nil
 	}
-	if err := fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{DirPerm: 0o700}); err != nil {
+	if err := fileutil.WriteFileAtomic(path, data, fileutil.AtomicWriteOptions{DirPerm: 0o700}); err != nil {
 		return "", err
 	}
 	return path, nil

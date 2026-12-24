@@ -42,6 +42,8 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/model":      LayerDomain,
 	"jijm/internal/iui":        LayerDomain,
 
+	"jijm/internal/fileutil": LayerDomain,
+
 	// L1: UseCase / business core (mygo-free; UI shell asks it for data)
 	"jijm/internal/core":          LayerUseCase,
 	"jijm/internal/core/bottools": LayerUseCase,
@@ -81,13 +83,6 @@ var PackageLayers = map[string]Layer{
 	"jijm/cmd/jijm-remote-fixture":      LayerDelivery,
 }
 
-// DomainAllowedInfra lists the narrow set of shared utility packages that L0
-// domain packages may still import until atomic-file helpers are split from
-// exec.LookPath.
-var DomainAllowedInfra = map[string]bool{
-	"jijm/internal/fsutil": true,
-}
-
 // ListenAllowedPackages lists the ONLY packages permitted to open network
 // listeners (docs/architecture.md §0: "无新网络入口").
 var ListenAllowedPackages = map[string]bool{
@@ -100,20 +95,11 @@ var ListenAllowedPackages = map[string]bool{
 // Phase 2 removal. Key format: "<rule>|<pkgPath>|<baseFile>|<targetImport>".
 // When a registered violation is removed from code, the corresponding analyzer
 // reports a stale-entry diagnostic so the ratchet only tightens.
-var LegacyAllowlist = map[string]string{
-	"forbidimp|jijm/internal/app|app.go|os":                                              "app shell still reads its process paths",
-	"forbidimp|jijm/internal/app|app.go|jijm/internal/hc":                                "migration debt: move hc calls behind a non-UI file",
-	"forbidimp|jijm/internal/app|app.go|jijm/internal/remote":                            "migration debt: move remote calls behind a non-UI file",
-	"forbidimp|jijm/internal/app|composer_capabilities_view.go|jijm/internal/chatengine": "migration debt: move engine calls behind a non-UI file",
-	"forbidimp|jijm/internal/app|composer_capabilities_view.go|jijm/internal/claude":     "migration debt: move sidecar calls behind a non-UI file",
-	"forbidimp|jijm/internal/app|path_picker.go|os":                                      "migration debt: move path I/O behind an L2 worker",
-	"forbidimp|jijm/internal/app|path_picker.go|jijm/internal/host":                      "migration debt: move host RPC behind an L2 worker",
-	"forbidimp|jijm/internal/app|path_picker.go|jijm/internal/remote":                    "migration debt: move remote calls behind an L2 worker",
-	"forbidimp|jijm/internal/app|schedule_ui.go|os":                                      "migration debt: move host timezone reads behind an L2 worker",
-	"forbidimp|jijm/internal/app|schedule_ui.go|jijm/internal/host":                      "migration debt: move host RPC behind an L2 worker",
-	"forbidimp|jijm/internal/app|schedule_ui.go|jijm/internal/schedule":                  "migration debt: move schedule calls behind an L2 worker",
-	"forbidimp|jijm/internal/app|workbench_view.go|jijm/internal/hostcore":               "migration debt: move mobile state behind a non-UI file",
-}
+// LegacyAllowlist is empty as of the flywire cleanup: every former entry
+// was fixed by moving the offending code out of mygo/ui files into non-UI
+// files in the same package. The ratchet remains: re-adding a forbidden
+// import in a UI file fails archcheck until fixed, not exempted.
+var LegacyAllowlist = map[string]string{}
 
 // AllowKey builds the canonical key for LegacyAllowlist.
 func AllowKey(rule, pkgPath, baseFile, target string) string {

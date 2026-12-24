@@ -1,6 +1,6 @@
 //go:build (!darwin || ios) && !linux
 
-package platform
+package gitwatch
 
 import "errors"
 

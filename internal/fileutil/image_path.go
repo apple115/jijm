@@ -1,4 +1,4 @@
-package fsutil
+package fileutil
 
 import (
 	"os"

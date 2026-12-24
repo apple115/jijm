@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"jijm/internal/platform"
 )
 
 // Change is one coalesced filesystem batch. Refs is true when Git metadata
@@ -41,7 +39,7 @@ type Roots struct {
 func Resolve(ctx context.Context, cwd string) (Roots, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	out, err := platform.ReadGit(ctx, cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+	out, err := ReadGit(ctx, cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
 	if err != nil {
 		return Roots{}, err
 	}
@@ -194,7 +192,7 @@ func WatchMany(ctx context.Context, rootsList []Roots, publish func(Change)) (fu
 			}
 		}
 	}
-	stopWatch, err := platform.WatchPaths(watchPaths, func(names []string, rescan bool, err error) {
+	stopWatch, err := WatchPaths(watchPaths, func(names []string, rescan bool, err error) {
 		dirty, refs := rescan || err != nil, rescan
 		var single, cbTree string
 		cbMixed := false

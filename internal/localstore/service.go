@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"jijm/internal/core"
+	"jijm/internal/fileutil"
+	"jijm/internal/model"
 	"log"
 	"os"
 	"path/filepath"
@@ -18,8 +20,6 @@ import (
 
 	"jijm/internal/blobstore"
 	"jijm/internal/doc"
-	"jijm/internal/fsutil"
-	"jijm/internal/hc"
 	"jijm/internal/migrate"
 )
 
@@ -781,7 +781,7 @@ func (s *Service) DocSet(ctx context.Context, name string, value any, version ui
 	if s.revisions[name] != version {
 		cur := s.revisions[name]
 		s.mu.Unlock()
-		return 0, &hc.RPCError{
+		return 0, &model.RPCError{
 			Code: -32000,
 			Message: fmt.Sprintf("version conflict: %s is at %d, write carried %d",
 				name, cur, version),
@@ -2539,7 +2539,7 @@ func loadOrCreateDeviceID(dir string) (string, error) {
 }
 
 func writeLocalFileAtomic(path string, data []byte) error {
-	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
+	return fileutil.WriteFileAtomic(path, data, fileutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 }
 
 // NewLocalHexID returns 8 bytes of crypto randomness as 16 lowercase hex.
@@ -2551,7 +2551,7 @@ func IsLocalHexID(id string) bool { return core.IsHexID(id, 16) }
 // localNotFound is hc's missing-document error shape, which isNotFound
 // recognizes.
 func localNotFound(name string) error {
-	return &hc.RPCError{Code: -32000, Message: "not_found: " + name}
+	return &model.RPCError{Code: -32000, Message: "not_found: " + name}
 }
 
 func localOpBytes(op doc.Op) int64 {

@@ -227,3 +227,10 @@ func (a *App) chooseComposerEffort(chat *chatState, value string) {
 	chat.composer.restoreFocus = true
 	a.setChatEffort(chat, value)
 }
+
+// composerSlashCommand, composerModelInfo and composerEngineID alias the
+// sidecar/engine types so composer_capabilities_view.go (a mygo/ui file)
+// names only the aliases; the concrete imports live here.
+type composerSlashCommand = claude.SlashCommand
+type composerModelInfo = claude.ModelInfo
+type composerEngineID = chatengine.ID

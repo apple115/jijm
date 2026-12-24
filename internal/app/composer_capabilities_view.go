@@ -10,8 +10,6 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/chatengine"
-	"jijm/internal/claude"
 	jui "jijm/internal/ui"
 )
 
@@ -135,14 +133,14 @@ func (a *App) composerSlashView(chat *chatState, in *ui.TextAreaElement, box ui.
 		return
 	}
 	s := &chat.composer
-	list := selFunc(a, func() []claude.SlashCommand {
+	list := selFunc(a, func() []composerSlashCommand {
 		s := &chat.composer
 		cmds := a.composerCommands(chat)
 		if ChatRoleOf(chat.meta) != ChatRoleBot && strings.TrimSpace(s.slashQuery) != "" {
 			cmds = withBuiltinSlashCommands(cmds)
 		}
 		return slashMatches(cmds, s.slashQuery)
-	}, func(x, y []claude.SlashCommand) bool { return reflect.DeepEqual(x, y) })
+	}, func(x, y []composerSlashCommand) bool { return reflect.DeepEqual(x, y) })
 	status := selFunc(a, func() composerSlashStatus {
 		status, pending := a.composerCommandStatus(chat, len(list.Get()))
 		return composerSlashStatus{status: status, pending: pending, failure: a.chatCommands(chat).err}
@@ -249,7 +247,7 @@ func (a *App) commandsPending(chat *chatState) bool {
 type composerModelSnap struct {
 	loaded   bool
 	failure  string
-	choices  []claude.ModelInfo
+	choices  []composerModelInfo
 	cursor   int
 	selected int
 	reveal   bool
@@ -310,7 +308,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 					return composerModelSnap{
 						loaded:   chat.modelsLoaded,
 						failure:  a.composerModelsFailure(chat),
-						choices:  append([]claude.ModelInfo(nil), a.composerModels(chat)...),
+						choices:  append([]composerModelInfo(nil), a.composerModels(chat)...),
 						cursor:   chat.composer.modelCursor,
 						selected: a.composerSelectedModelIndex(chat),
 						reveal:   chat.composer.modelReveal,
@@ -380,7 +378,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 type composerEngineSnap struct {
 	pending bool
 	err     string
-	current chatengine.ID
+	current composerEngineID
 	carry   bool
 	remote  bool
 }

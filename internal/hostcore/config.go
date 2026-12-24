@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"jijm/internal/fsutil"
+	"jijm/internal/fileutil"
 	"jijm/internal/remote"
 )
 
@@ -91,7 +91,7 @@ func Encode(cfg Config) ([]byte, error) {
 }
 
 func Save(path string, cfg Config) error {
-	return fsutil.WriteJSONAtomicWithOptions(path, Normalize(cfg), fsutil.AtomicWriteOptions{
+	return fileutil.WriteJSONAtomicWithOptions(path, Normalize(cfg), fileutil.AtomicWriteOptions{
 		Perm:    0o600,
 		DirPerm: 0o755,
 		NoSync:  true,
