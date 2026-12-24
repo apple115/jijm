@@ -7,11 +7,10 @@ import (
 )
 
 // A reply streams as a row with no document id, then lands as a document
-// row. The stream row is written to the projection cache with everything
-// else, so after a restart it is only visible to a complete snapshot. A
-// snapshot that no longer names it must drop it: a fresh link has no memory
-// of installing it, and without this the reply shows twice.
-func TestRemoteChatCompleteSnapshotDropsCachedStreamRow(t *testing.T) {
+// row. Until it lands the stream row lives only in this thread, so a
+// complete snapshot that no longer names it must drop it: a fresh link
+// has no memory of installing it, and without this the reply shows twice.
+func TestRemoteChatCompleteSnapshotDropsStreamRow(t *testing.T) {
 	a := New("")
 	const chatID = "chat-stream-1"
 	c := &chatState{meta: Chat{ID: chatID, Title: "stream"}}

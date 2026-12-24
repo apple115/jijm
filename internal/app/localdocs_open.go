@@ -84,11 +84,8 @@ func (a *App) guiDocumentsOpener() func() localDocumentsOpen {
 }
 
 // mobileDocsDir is the phone sandbox document library: a "docs" subdirectory
-// of the gui-cache directory that holds the old projection.db. The local
-// document store gets its own directory so the legacy projection file is
-// never opened, migrated, or written by the new store (spec 2026-12-24 §7,
-// step 2: the phone holds its own document library and syncs it directly
-// with each paired host).
+// of the gui-cache directory (spec 2026-12-24 §7, step 2: the phone holds
+// its own document library and syncs it directly with each paired host).
 func (a *App) mobileDocsDir() string {
 	dir := a.docsDir()
 	if dir == "" {
@@ -98,9 +95,8 @@ func (a *App) mobileDocsDir() string {
 }
 
 // mobileDocumentsOpener opens the sandbox localstore.Service as the phone's
-// document library, replacing the projection store as a.localDocs. The
-// The projection cache is retired entirely: the phone holds only its
-// document library, and writes ride the document log.
+// document library: the phone holds only that library, and writes ride
+// the document log.
 func (a *App) mobileDocumentsOpener() func() localDocumentsOpen {
 	if a.localDocs != nil || a.docsOverride != nil {
 		return func() localDocumentsOpen { return localDocumentsOpen{} }

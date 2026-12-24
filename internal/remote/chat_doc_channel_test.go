@@ -529,7 +529,7 @@ func TestServerBroadcastDocsChangedReachesClient(t *testing.T) {
 }
 
 // TestServerDocsGetChatDocument covers the docs.get chat-document gate
-// the desktop proxy's LoadChatItems rides since chat.mirror retired:
+// the desktop proxy's LoadChatItems rides:
 // a well-formed "chat-"+id name reaches the backend, docs.set on a
 // chat document stays refused, and malformed names are bad_request.
 func TestServerDocsGetChatDocument(t *testing.T) {

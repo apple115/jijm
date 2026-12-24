@@ -113,9 +113,9 @@ stderr。
 
 ## macOS 桌面版
 
-安装包内的 `jijm-host` 在首次打开桌面时由当前 macOS 登录会话的 `launchd` 启动。退出 GUI 后，它继续运行。host 继续使用现有的 `docs/`、工作区 ID、会话和手机配对。GUI 不在本地写工作区文档：聊天列表、项目、聊天记录和待发消息保存在 `gui-cache/` 投影缓存里，断开时显示最后一次收到的内容，重连后通过 live 连接补齐；用户消息经 `chat.send` 送到绑定的 host，离线时排队在 outbox。
+安装包内的 `jijm-host` 在首次打开桌面时由当前 macOS 登录会话的 `launchd` 启动。退出 GUI 后，它继续运行。host 继续使用现有的 `docs/`、工作区 ID、会话和手机配对。GUI 经本机通道读写本机 host 持有的同一份文档库（spec 2026-12-24 §7）：聊天列表、项目、聊天记录都读本机副本；发送先落本机文档库并盖 `queued`，由绑定 host 在同步到达后执行；本机 host 进程不可达时写入进 `gui-cache/` 的 durable 本地队列，恢复后按序重放。Git / Files / Terminal 等实时面板仍走 live 连接，离线不排队。
 
-GUI 通过 Unix socket 同步和控制本机 host。两端用内核返回的用户 ID 验证对方身份。聊天、事件和列表更新与远端连接共用协议和处理逻辑，移动端连接的开关、配对、端口与中转设置通过本机 socket 交给 host 处理。调试可用 `JIJM_LOCAL_SOCKET`、`JIJM_LOCAL_ENDPOINT` 和 `JIJM_GUI_CACHE` 分别指定 socket、发现文件及投影缓存位置（旧的 `JIJM_GUI_DOCS` 仍作为缓存目录回退）。打包版 host 日志位于设置目录下的 `host-runtime/host.log`。
+GUI 通过 Unix socket 同步和控制本机 host。两端用内核返回的用户 ID 验证对方身份。聊天、事件和列表更新与远端连接共用协议和处理逻辑，移动端连接的开关、配对、端口与中转设置通过本机 socket 交给 host 处理。调试可用 `JIJM_LOCAL_SOCKET`、`JIJM_LOCAL_ENDPOINT` 和 `JIJM_GUI_CACHE` 分别指定 socket、发现文件及 GUI 缓存目录位置（旧的 `JIJM_GUI_DOCS` 仍作为缓存目录回退）。打包版 host 日志位于设置目录下的 `host-runtime/host.log`。
 
 ## 作为 VPS host
 

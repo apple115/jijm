@@ -13,8 +13,8 @@ import (
 // TestDesktopArchiveAndRenameSyncThroughDocuments pins the doc-first
 // presentation path: archive and rename are workspace field ops in
 // the local document library, and sync carries them to the bound
-// host. There is no chat.presentation RPC and no rollback — the
-// bound host merges fields by LWW like every other device.
+// host — no RPC and no rollback; the bound host merges fields by
+// LWW like every other device.
 func TestDesktopArchiveAndRenameSyncThroughDocuments(t *testing.T) {
 	settingsFile(t)
 

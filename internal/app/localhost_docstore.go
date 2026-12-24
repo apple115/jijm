@@ -42,10 +42,11 @@ type localDocCaller interface {
 type localHostDocStore struct {
 	caller   localDocCaller
 	endpoint remote.LocalEndpoint
-	// cacheDir is the GUI cache directory (where projection.db lives),
-	// NOT the host's document directory: Dir() reports where this
-	// process's staging cache lives, and the GUI never reads the host
-	// document files directly (§7: the host process keeps its lock).
+	// cacheDir is the GUI cache directory (endpoint cache and the
+	// durable local write queue live there), NOT the host's document
+	// directory: Dir() reports this GUI's cache directory, and the
+	// GUI never reads the host document files directly (§7: the host
+	// process keeps its lock).
 	cacheDir string
 
 	mu             sync.Mutex

@@ -172,7 +172,7 @@ var (
 	// worker run is live. It travels as chat_refused so the phone shows the
 	// host's own reason instead of retrying or reporting "internal".
 	ErrChatRefused = model.ErrChatRefused
-	// ErrChatTitleInvalid means a chat.presentation renamed a chat to an empty
+	// ErrChatTitleInvalid means a chat rename produced an empty
 	// or overlong title. It travels as bad_request.
 	ErrChatTitleInvalid = model.ErrChatTitleInvalid
 )

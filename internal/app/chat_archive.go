@@ -18,9 +18,8 @@ import (
 // stay where they were. An archived chat leaves the sidebar groups and the
 // ordinary lists, while the archive page and chatByID still find it.
 //
-// The stamp travels: the phone's snapshot carries archived_at, the same list
-// the archive page shows here, and chat.presentation lets a phone move it. One
-// host bit, so archiving on any device hides the chat on all of them.
+// The stamp travels: archived_at is a workspace-document field, so
+// archiving on any device hides the chat on all of them once sync lands.
 
 // ErrChatArchiveRefused is the policy refusal for a chat that cannot be
 // archived at all: only the project bot's own conversation.

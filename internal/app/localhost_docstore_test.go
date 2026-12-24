@@ -493,7 +493,7 @@ func TestLocalHostDocStoreLoadChatItemsViaDocsGet(t *testing.T) {
 		t.Fatalf("docs.get calls = %+v, want one for chat-91dd6eaf", calls)
 	}
 	if n := fake.count("chat.mirror"); n != 0 {
-		t.Fatalf("chat.mirror calls = %d, want 0 (retired)", n)
+		t.Fatalf("chat.mirror calls = %d, want 0", n)
 	}
 
 	items, err = store.LoadChatItems("missing")
@@ -567,7 +567,7 @@ func TestGUIOpenerProxyWithAndWithoutEndpoint(t *testing.T) {
 			t.Fatal(opened.err)
 		}
 		// No endpoint anywhere: the service is still the proxy (with an
-		// absent endpoint), never the projection cache.
+		// absent endpoint), never a locally opened store.
 		store, ok := opened.service.(*localHostDocStore)
 		if !ok {
 			t.Fatalf("service = %T, want *localHostDocStore proxy", opened.service)

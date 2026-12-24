@@ -1544,8 +1544,8 @@ var (
 	// worker run is live. It travels as chat_refused so the phone shows the
 	// host's own reason instead of retrying or reporting "internal".
 	ErrChatRefused = errors.New("chat_refused")
-	// ErrChatTitleInvalid means a chat.presentation renamed a chat to an empty
-	// or overlong title. It travels as bad_request.
+	// ErrChatTitleInvalid means a chat rename produced an empty or
+	// overlong title. It travels as bad_request.
 	ErrChatTitleInvalid = errors.New("invalid_chat_title")
 )
 

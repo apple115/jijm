@@ -1,7 +1,7 @@
 # iOS Local-first 离线能力与提示设计
 
 日期：2026-12-07
-状态：待批准
+状态：历史设计稿。离线机制已按 2026-12-24 §7 第 2 步落地（app 自持文档库直连同步、消息经文档队列由绑定 host 执行），文中 outbox/本地投影表述为旧实现，仅保留离线 UX 规则参考。
 关联：[Local-first 多端同步设计](2026-11-10-local-first-sync-design.md)、[iOS QUIC 传输](2026-11-07-ios-quic-transport-design.md)
 
 ## 1. 意图与原因
@@ -44,19 +44,19 @@ iOS 的产品方向是 local-first：host 离线时仍能读全部历史、新�
 
 ## 3. 当前实现的事实
 
-- iOS 有本地 workspace/chat 投影（`LocalDocs`），会话列表和历史离线可读；发送走 outbox，离线排队，连接恢复后 flush。
+- 旧实现（本设计写作时）：iOS 只有本地投影缓存，发送走 outbox。现已改为 app 自持文档库（`LocalDocs`）直连各 host 同步，发送经文档队列排队（`queued` exec），由绑定 host 执行。
 - iOS 没有实现 2026-11-10 设计的文档同步协议（没有 `sync.hello/push`）；host 仍是会话创建、配置、实时面板的权威。
 - 新建对话走 `chat.new`，id 由 host 生成；`ChatsView.createChatPressed` 在 `connection.isReady == false` 时直接 return，`+` 按钮也被禁用。
 - 消息 flush 调 `chat.send` 时把 `itemID` 传成 nil，host 无法按客户端 id 去重；超时重试有重复消息的风险。
 - 失败统一进 `AppModel.notice`，由根视图画一条浮动 `NoticeBar`；约 30 个调用点。设置页等已有内联状态的界面也仍然被弹窗覆盖。
-- 改名/归档/删除目前只写本地投影；host 的 chats 事件可能把本地改名覆盖回去。这是完整同步项目的范围，本设计只标注，不在本次实现。
+- 旧实现改名/归档/删除只写本地投影，可能被 host 的 chats 事件覆盖回去；现已改为 workspace 文档字段/墓碑同步（2026-12-24 §5），多端收敛。
 
 ## 4. 离线能力矩阵
 
 | 操作 | 现在离线 | 本次目标 | 界面状态（内联） |
 |---|---|---|---|
-| 读会话列表 / 历史 | 可用（本地投影） | 保持 | 列表顶部连接状态条（已有） |
-| 发送文字 / 图片 | 可用（outbox 排队） | 保持，并修掉重试重复 | 行状态“待同步 / 排队中”；composer 占位“离线 · 保存在本地”（已有） |
+| 读会话列表 / 历史 | 可用（本地文档库） | 保持 | 列表顶部连接状态条（已有） |
+| 发送文字 / 图片 | 可用（文档队列排队） | 保持，并修掉重试重复 | 行状态“待同步 / 排队中”；composer 占位“离线 · 保存在本地”（已有） |
 | 新建对话 | 不可用（要求 host 在线） | **可用**：本机创建，host 上线后采纳 | 会话头“等待 <host>”；消息行排队状态 |
 | 改名 | 本地可用 | 保持 | 不提示；失败原地说明 |
 | 归档 / 删除 | 本地可用 | 保持 | 不提示；失败原地说明 |
@@ -80,7 +80,7 @@ iOS 的产品方向是 local-first：host 离线时仍能读全部历史、新�
 2. **本机生成 id**：8 位小写 hex，与 `core.NewChatID` 同格式，冲突时重试。
 3. **本地写入**：在 `LocalDocs` 写 chat row（标题留空、`auto_title = true`，界面显示“新对话”；`project_id`、`host_id`、创建/更新时间），并持久化 `pendingHostCreate = true`。本地改名写入具体标题并把 `auto_title` 置 false。
 4. **立即打开**：会话页空状态内联“已保存在本机，连接 <host> 后开始执行”；composer 可输入。
-5. **消息排队**：与现有 outbox 相同；行状态“待同步 / 排队中”。
+5. **消息排队**：与桌面相同的文档队列——消息先落本机文档库并盖 `queued`，行状态“待同步 / 排队中”。
 6. **Host 采纳**：连接可用后，先对所有 `pendingHostCreate` 的会话执行 `chat.new(chat_id, title, auto_title)`（幂等；先于 openChat 的订阅重放和消息 flush），成功后清除标记；随后 flush 消息，携带本机 item id。幂等命中时，若请求带的是本机改过的标题（`auto_title = false`），host 更新标题；否则保持 host 现有标题，避免重试把已生成的标题覆盖回“新对话”。
 7. **Host 执行**：`chat.send` 收到 item id 时，若 item 不存在则以该 id 创建并执行；已存在则按其 exec 状态幂等处理。
 8. **失败**：自动退避重试；会话头和消息行内联显示“等待 <host> / 正在重试”，不弹窗。
