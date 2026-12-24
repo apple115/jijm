@@ -49,7 +49,7 @@ func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previ
 		if previewMirrorReady(caller, opener, a.remoteHosts != nil && a.remoteHosts.hostTunnelDirect(hostID)) {
 			if tun, err := a.acquirePreviewTunnel(ctx, opener, hostID, hostName, target); err == nil {
 				if local := previewURLWithOrigin(rawURL, tun.origin); local != "" {
-					_ = openLocalPath(local)
+					a.openPreviewTarget(local)
 					return
 				}
 			}
@@ -68,7 +68,7 @@ func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previ
 				a.submit(func() { a.notify("无法通过 "+hostName+" 打开预览：无效的预览地址", true) })
 				return
 			}
-			_ = openLocalPath(local)
+			a.openPreviewTarget(local)
 			return
 		}
 		tun, err := a.acquirePreviewTunnel(ctx, opener, hostID, hostName, target)
@@ -80,8 +80,23 @@ func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previ
 		if local == "" {
 			return
 		}
-		_ = openLocalPath(local)
+		a.openPreviewTarget(local)
 	}()
+}
+
+// openPreviewTarget shows a resolved preview URL: on mobile inside the
+// chat's link sheet (the composer stays below it), on desktop in the
+// system browser as before. Runs off the UI thread; mobile defers to it.
+func (a *App) openPreviewTarget(local string) {
+	if a.mobileMode {
+		a.submit(func() {
+			if !a.openMobileLink(local) {
+				_ = openLocalPath(local)
+			}
+		})
+		return
+	}
+	_ = openLocalPath(local)
 }
 
 // previewMirrorReady reports whether the app can be served from this client's

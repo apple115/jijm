@@ -105,6 +105,15 @@ type mobileUIState struct {
 	scrubber              mobileScrubState
 
 	// Overlays.
+	// linkOpen is the in-chat web sheet (mobile_link_sheet.go): the thread
+	// area shows the page while the composer keeps its place below it.
+	linkOpen         bool
+	linkURL          string
+	linkErr          string
+	linkLoading      bool
+	linkChatID       string
+	linkPeekText     string
+	linkPeekBase     string // ID of the latest assistant row when the peeked message was sent
 	qrOpen           bool
 	qrStatus         string
 	castOpen         bool
@@ -362,6 +371,7 @@ func (a *App) mobileReconnectAll() {
 
 // mobileOpenHostSelect picks a chat and opens it on the current layout.
 func (a *App) mobileOpenChat(chatID string) {
+	a.mobileUI.linkOpen = false
 	a.mobileUI.composerOptsOpen = false
 	a.mobileUI.phoneProjectSheet = false
 	a.closePhoneChatMenus()

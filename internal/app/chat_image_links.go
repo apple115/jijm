@@ -107,7 +107,7 @@ func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID str
 			for _, v := range views {
 				v.ScrollToAnchor(dest)
 			}
-		} else if !a.chatLinkTunnel(origin.ChatID, dest) && ui.SafeToOpen(dest) {
+		} else if !a.chatLinkTunnel(origin.ChatID, dest) && !a.openMobileLink(dest) && ui.SafeToOpen(dest) {
 			c.OpenURL(dest)
 		}
 	}

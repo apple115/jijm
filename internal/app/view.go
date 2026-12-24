@@ -265,108 +265,113 @@ func (a *App) conversationColumn() {
 	active := sel(a, func() bool { return a.active() != nil })
 	bot := sel(a, func() bool { return a.activeBotChat() != nil })
 	ui.Show(active, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Label("chat thread").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-				searchOpen := sel(a, func() bool { return a.chatSearch.open })
-				ui.Box().Style(
-					s.Width(s.Fill),
-					s.Height(func() float32 {
-						if searchOpen.Get() {
-							return jui.ChatSearchBarHeight
-						}
-						return 0
-					}),
-					s.Overflow(s.Clip),
-					ui.Animate(&ui.Transition{
-						Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
-						Height:    true,
-					}),
-				).Children(func() {
-					ui.Show(searchOpen, func() {
-						a.chatSearchBar(a.chatRows.Peek())
+		// Mobile link sheet: while a page is open it takes the thread's
+		// place; the composer below keeps its place either way.
+		linkOpen := sel(a, func() bool { return a.mobileMode && a.mobileUI.linkOpen })
+		ui.Show(linkOpen, func() { a.mobileLinkSheetView() }, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+				ui.Column().Label("chat thread").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+					searchOpen := sel(a, func() bool { return a.chatSearch.open })
+					ui.Box().Style(
+						s.Width(s.Fill),
+						s.Height(func() float32 {
+							if searchOpen.Get() {
+								return jui.ChatSearchBarHeight
+							}
+							return 0
+						}),
+						s.Overflow(s.Clip),
+						ui.Animate(&ui.Transition{
+							Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut},
+							Height:    true,
+						}),
+					).Children(func() {
+						ui.Show(searchOpen, func() {
+							a.chatSearchBar(a.chatRows.Peek())
+						})
 					})
-				})
-				ui.Show(sel(a, func() bool { return len(a.chatRows.Get()) == 0 }), func() {
-					a.chatEmptyGuide()
-				}, func() {
-					messages := ui.List(a.chatListRows, func(r chatListRow) string { return r.key }, func(row chatListRow, lr ui.ListRow) {
-						i := lr.Index()
+					ui.Show(sel(a, func() bool { return len(a.chatRows.Get()) == 0 }), func() {
+						a.chatEmptyGuide()
+					}, func() {
+						messages := ui.List(a.chatListRows, func(r chatListRow) string { return r.key }, func(row chatListRow, lr ui.ListRow) {
+							i := lr.Index()
+							if bot.Peek() {
+								rows := a.chatRows.Peek()
+								if i < len(rows) {
+									a.botTranscriptRow(rows, i)
+								}
+								return
+							}
+							ui.Column().Style(s.Width(s.Fill)).Children(func() {
+								if row.stableProcess {
+									a.turnProcessWindowLive(row.key)
+									return
+								}
+								r := row.row
+								if len(r.process) > 0 {
+									a.turnProcessWindow(r)
+									return
+								}
+								item := r.item
+								if r.shown != "" {
+									item.Text = r.shown
+								}
+								switch item.Kind {
+								case ChatUser:
+									a.userMessage(item)
+								case ChatAssistant:
+									a.assistantMessage(item)
+								case ChatTool:
+									a.toolMessage(item)
+								case ChatNotice:
+									a.noticeMessage(item)
+								case ChatPermission:
+									a.permissionMessage(item)
+								case ChatRun:
+									if r, ok := a.runByID(item.RunID); ok {
+										a.runCard(r)
+									}
+								}
+							})
+						})
+						messages.Key("chat-messages:" + a.activeChatID)
+						messages.Label("chat messages")
 						if bot.Peek() {
-							rows := a.chatRows.Peek()
-							if i < len(rows) {
-								a.botTranscriptRow(rows, i)
-							}
-							return
+							messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(jui.Space16, jui.Space32, jui.Space8, jui.Space32), s.Gap(0))
+						} else {
+							// Keep the scrollbar at the pane edge and the rows aligned with the composer.
+							pane := sel(a, a.chatPaneWidth)
+							messages.Style(s.Grow(1), s.Width(pane.Get), s.AlignSelf(s.Center),
+								s.Padding(jui.Space20, 0, jui.Space8, 0), s.PaddingX(func() float32 {
+									return (pane.Get() - a.chatColumnWidth()) / 2
+								}), s.Gap(jui.ChatMessageGap))
 						}
-						ui.Column().Style(s.Width(s.Fill)).Children(func() {
-							if row.stableProcess {
-								a.turnProcessWindowLive(row.key)
-								return
-							}
-							r := row.row
-							if len(r.process) > 0 {
-								a.turnProcessWindow(r)
-								return
-							}
-							item := r.item
-							if r.shown != "" {
-								item.Text = r.shown
-							}
-							switch item.Kind {
-							case ChatUser:
-								a.userMessage(item)
-							case ChatAssistant:
-								a.assistantMessage(item)
-							case ChatTool:
-								a.toolMessage(item)
-							case ChatNotice:
-								a.noticeMessage(item)
-							case ChatPermission:
-								a.permissionMessage(item)
-							case ChatRun:
-								if r, ok := a.runByID(item.RunID); ok {
-									a.runCard(r)
+						if a.chatFollowEnd {
+							messages.FollowEnd()
+						}
+						messages.FollowAnimation(ui.Smooth)
+						// FollowEnd() re-engages following on every call, so
+						// chatFollowEnd must tell the truth between rebuilds:
+						// track whether the list actually shows its end, or a
+						// rebuild after the person scrolled up (a resize, a
+						// remount) snaps the transcript back to the end.
+						followChatID := a.activeChatID
+						ui.Effect(func() {
+							atEnd := messages.AtEnd()
+							if a.activeChatID == followChatID {
+								a.chatFollowEnd = atEnd
+								if c := a.chatByID(followChatID); c != nil {
+									c.list.FollowEnd = atEnd
 								}
 							}
 						})
+						// Escape belongs to the transcript while the focus is in
+						// it. Scoping it here, rather than to the window, leaves a
+						// text field elsewhere its own Escape handling.
+						messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold() })
+						a.chatList = messages
+						a.bindChatTurnMarks(messages, a.activeChatID)
 					})
-					messages.Key("chat-messages:" + a.activeChatID)
-					messages.Label("chat messages")
-					if bot.Peek() {
-						messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(jui.Space16, jui.Space32, jui.Space8, jui.Space32), s.Gap(0))
-					} else {
-						// Keep the scrollbar at the pane edge and the rows aligned with the composer.
-						pane := sel(a, a.chatPaneWidth)
-						messages.Style(s.Grow(1), s.Width(pane.Get), s.AlignSelf(s.Center),
-							s.Padding(jui.Space20, 0, jui.Space8, 0), s.PaddingX(func() float32 {
-								return (pane.Get() - a.chatColumnWidth()) / 2
-							}), s.Gap(jui.ChatMessageGap))
-					}
-					if a.chatFollowEnd {
-						messages.FollowEnd()
-					}
-					messages.FollowAnimation(ui.Smooth)
-					// FollowEnd() re-engages following on every call, so
-					// chatFollowEnd must tell the truth between rebuilds:
-					// track whether the list actually shows its end, or a
-					// rebuild after the person scrolled up (a resize, a
-					// remount) snaps the transcript back to the end.
-					followChatID := a.activeChatID
-					ui.Effect(func() {
-						atEnd := messages.AtEnd()
-						if a.activeChatID == followChatID {
-							a.chatFollowEnd = atEnd
-							if c := a.chatByID(followChatID); c != nil {
-								c.list.FollowEnd = atEnd
-							}
-						}
-					})
-					// Escape belongs to the transcript while the focus is in
-					// it. Scoping it here, rather than to the window, leaves a
-					// text field elsewhere its own Escape handling.
-					messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold() })
-					a.chatList = messages
-					a.bindChatTurnMarks(messages, a.activeChatID)
 				})
 			})
 		})

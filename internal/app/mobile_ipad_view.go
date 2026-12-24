@@ -74,46 +74,49 @@ func (a *App) mobileIPadStageHeader() {
 			return "jijm"
 		}
 	})
-	ui.Row().Label("ipad stage header").Style(
-		s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-		s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
-	).Children(func() {
-		a.mobileIconButton(jui.IconPanelLeft, "pad.toggleSidebar", i18n.T("Sidebar", "侧栏"), sidebarOpen.Get, func() {
-			a.mobileUI.ipadSidebarOpen = !a.mobileUI.ipadSidebarOpen
-			a.publishUI()
-		})
-		ui.Text(title).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
-		ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
-			a.mobileIconButton(jui.IconSearch, "pad.searchChat", i18n.T("Search", "查找"), nil, a.openChatSearch)
-			a.mobileIconButton(jui.IconMonitor, "pad.cast", i18n.T("Screen Cast", "投屏"), nil, func() {
-				a.openScreenCast(a.mobilePrimaryHostID())
-			})
-			a.mobileIconButton(jui.IconPencil, "pad.sketch", i18n.T("Sketch", "画板"), nil, func() {
-				a.mobileUI.sketchOpen = true
+	// Hidden while the link sheet is open, so the page reaches the top.
+	ui.Show(sel(a, func() bool { return !a.mobileUI.linkOpen }), func() {
+		ui.Row().Label("ipad stage header").Style(
+			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
+			s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
+		).Children(func() {
+			a.mobileIconButton(jui.IconPanelLeft, "pad.toggleSidebar", i18n.T("Sidebar", "侧栏"), sidebarOpen.Get, func() {
+				a.mobileUI.ipadSidebarOpen = !a.mobileUI.ipadSidebarOpen
 				a.publishUI()
 			})
-			a.mobileIconButton(jui.IconPanelRight, "pad.toggleTools", i18n.T("Inspector", "工具栏"), showTools.Get, func() {
-				a.mobileUI.ipadShowTools = !a.mobileUI.ipadShowTools
-				if a.mobileUI.ipadShowTools {
-					a.git.open = true
-					if a.inspector.tab == inspectorFiles {
-						a.loadFiles()
-					} else {
-						a.inspector.tab = inspectorGit
-						a.loadGit()
+			ui.Text(title).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
+			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
+				a.mobileIconButton(jui.IconSearch, "pad.searchChat", i18n.T("Search", "查找"), nil, a.openChatSearch)
+				a.mobileIconButton(jui.IconMonitor, "pad.cast", i18n.T("Screen Cast", "投屏"), nil, func() {
+					a.openScreenCast(a.mobilePrimaryHostID())
+				})
+				a.mobileIconButton(jui.IconPencil, "pad.sketch", i18n.T("Sketch", "画板"), nil, func() {
+					a.mobileUI.sketchOpen = true
+					a.publishUI()
+				})
+				a.mobileIconButton(jui.IconPanelRight, "pad.toggleTools", i18n.T("Inspector", "工具栏"), showTools.Get, func() {
+					a.mobileUI.ipadShowTools = !a.mobileUI.ipadShowTools
+					if a.mobileUI.ipadShowTools {
+						a.git.open = true
+						if a.inspector.tab == inspectorFiles {
+							a.loadFiles()
+						} else {
+							a.inspector.tab = inspectorGit
+							a.loadGit()
+						}
 					}
-				}
-				a.publishUI()
+					a.publishUI()
+				})
 			})
-		})
-		ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModTerminal }), func() {
-			a.mobileIconButton(jui.IconPlus, "pad.newTerminal", i18n.T("New terminal", "新建终端"), nil, a.newChatTerminal)
-			a.mobileIconButton(jui.IconRefresh, "pad.refreshTerminal", i18n.T("Refresh", "刷新"), nil, func() {
-				if chat := a.active(); chat != nil {
-					a.refreshChatTerminals(chat, true)
-				}
+			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModTerminal }), func() {
+				a.mobileIconButton(jui.IconPlus, "pad.newTerminal", i18n.T("New terminal", "新建终端"), nil, a.newChatTerminal)
+				a.mobileIconButton(jui.IconRefresh, "pad.refreshTerminal", i18n.T("Refresh", "刷新"), nil, func() {
+					if chat := a.active(); chat != nil {
+						a.refreshChatTerminals(chat, true)
+					}
+				})
 			})
 		})
 	})

@@ -257,15 +257,19 @@ type App struct {
 	// terminals (the sidebar list and its page), and shell is what those
 	// terminals share (inspector.go, terminal_panel.go, files_panel.go,
 	// project_memory_panel.go, github_panel.go, terminals.go, shell.go).
-	inspector     inspectorState
-	agentChanges  agentChangesState
-	chatTerm      chatTerminalDockState
-	files         filesPanelState
-	diagrams      diagramState
-	diagramModal  diagramViewState
-	uiBlocks      uiBlockState
-	uiBlockViews  *uiBlockViewState
-	projectMemory projectMemoryPanelState
+	inspector    inspectorState
+	agentChanges agentChangesState
+	chatTerm     chatTerminalDockState
+	files        filesPanelState
+	diagrams     diagramState
+	diagramModal diagramViewState
+	// linkWeb is the mobile link sheet's one WebView (mobile_link_sheet.go),
+	// made lazily by linkWebFactory at AttachWindow like the diagram pages.
+	linkWeb        *mygo.WebView
+	linkWebFactory func() (*mygo.WebView, error)
+	uiBlocks       uiBlockState
+	uiBlockViews   *uiBlockViewState
+	projectMemory  projectMemoryPanelState
 	// github is the account-level GitHub tab (github_panel.go). It reads
 	// local checkouts and gh, so it stays available for remote chats.
 	github githubPanelState
@@ -529,6 +533,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 	a.frames = newFrameLoop(w.Update)
 	w.OnResize(a.noteWindowSize)
 	a.attachDiagrams(w)
+	a.attachLinkWeb(w)
 	// A notification click on a cold start arrives before the window; apply
 	// the one it remembered now that the UI thread can take it.
 	a.applyPendingReveal()
@@ -1328,6 +1333,7 @@ func (a *App) send(text string) {
 	c.busyNotified = false
 	a.clearDraft(c)
 	a.chatSessionFor(c).Send(text, images, attachments)
+	a.noteSentWhileLinkOpen(c, text)
 }
 
 // composerSendReady is the single readiness predicate behind the send

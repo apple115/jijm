@@ -125,7 +125,7 @@ func (a *App) assistantLinkRows(item ChatItem) {
 				ui.Text(ref.label).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 			})
 			chip.OnClick(func() {
-				if !a.chatLinkTunnel(chatID, ref.url) && ui.SafeToOpen(ref.url) {
+				if !a.chatLinkTunnel(chatID, ref.url) && !a.openMobileLink(ref.url) && ui.SafeToOpen(ref.url) {
 					c.OpenURL(ref.url)
 				}
 			})

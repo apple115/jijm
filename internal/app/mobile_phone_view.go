@@ -940,62 +940,67 @@ func (a *App) mobilePhoneChatView() {
 	})
 	ui.Column().Label("phone.chatView").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
 		termSummary := sel(a, a.chatTerminalToggleSummary)
-		ui.Row().Style(
-			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
-			s.Padding(0, jui.Space8, 0, jui.Space16), s.Gap(jui.Space8), s.Align(s.Center),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
-				ui.Text(title).Style(mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
-				ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
-					ui.Show(sel(a, func() bool { return termSummary.Get().count > 0 }), func() {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(s.Palette.Success), s.NoShrink(true))
+		// The link sheet runs to the top: its page replaces this header
+		// (and carries no chat title), the floating ✕ returns here.
+		linkOpen := sel(a, func() bool { return a.mobileUI.linkOpen })
+		ui.Show(sel(a, func() bool { return !linkOpen.Get() }), func() {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(46), s.NoShrink(true),
+				s.Padding(0, jui.Space8, 0, jui.Space16), s.Gap(jui.Space8), s.Align(s.Center),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
+					ui.Text(title).Style(mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
+						ui.Show(sel(a, func() bool { return termSummary.Get().count > 0 }), func() {
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(s.Palette.Success), s.NoShrink(true))
+						})
+						ui.Show(sel(a, func() bool { return subtitle.Get() != "" }), func() {
+							ui.Text(subtitle).Style(mobileFontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						})
 					})
-					ui.Show(sel(a, func() bool { return subtitle.Get() != "" }), func() {
-						ui.Text(subtitle).Style(mobileFontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				})
+				more := ui.ButtonBase().Label("chat.more").Style(
+					s.Width(34), s.Height(34), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
+				).Menu(func(m *ui.Menu) {
+					m.Style(jui.MenuStyleAt(1, 0))
+					m.Item(i18n.T("Workbench (Changes / Files)", "工作区（变更 / 文件）")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() {
+						a.mobileUI.phoneWBTab = wbTabGit
+						a.inspector.tab = inspectorGit
+						a.git.open = true
+						a.loadGit()
+						a.phonePush(phoneRoute{kind: phoneRouteWorkbench, chatID: a.activeChatID})
+						a.publishUI()
 					})
-				})
-			})
-			more := ui.ButtonBase().Label("chat.more").Style(
-				s.Width(34), s.Height(34), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
-			).Menu(func(m *ui.Menu) {
-				m.Style(jui.MenuStyleAt(1, 0))
-				m.Item(i18n.T("Workbench (Changes / Files)", "工作区（变更 / 文件）")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() {
-					a.mobileUI.phoneWBTab = wbTabGit
-					a.inspector.tab = inspectorGit
-					a.git.open = true
-					a.loadGit()
-					a.phonePush(phoneRoute{kind: phoneRouteWorkbench, chatID: a.activeChatID})
-					a.publishUI()
-				})
-				m.Item(i18n.T("Terminal", "终端")).Icon(jui.MenuIcon(jui.IconTerminal)).OnClick(func() {
-					a.mobileTerminalEnsureOpen()
-					a.phonePush(phoneRoute{kind: phoneRouteTerminal, chatID: a.activeChatID})
-					a.publishUI()
-				})
-				m.Item(i18n.T("Remote Control", "远程控制")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
-					a.openScreenCast(a.mobilePrimaryHostID())
-				})
-				m.Item(i18n.T("Sketch", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() { a.mobileUI.sketchOpen = true; a.publishUI() })
-				m.Item(i18n.T("Search in chat", "查找")).OnClick(a.openChatSearch)
-				if chat := a.active(); chat != nil {
-					projID := chat.meta.ProjectID
-					label := i18n.T("New chat", "新建对话")
-					if projID != "" {
-						if p, ok := a.projectByID(projID); ok {
-							label = i18n.Tf("New chat in %s", "在「%s」新建对话", p.Name)
+					m.Item(i18n.T("Terminal", "终端")).Icon(jui.MenuIcon(jui.IconTerminal)).OnClick(func() {
+						a.mobileTerminalEnsureOpen()
+						a.phonePush(phoneRoute{kind: phoneRouteTerminal, chatID: a.activeChatID})
+						a.publishUI()
+					})
+					m.Item(i18n.T("Remote Control", "远程控制")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
+						a.openScreenCast(a.mobilePrimaryHostID())
+					})
+					m.Item(i18n.T("Sketch", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() { a.mobileUI.sketchOpen = true; a.publishUI() })
+					m.Item(i18n.T("Search in chat", "查找")).OnClick(a.openChatSearch)
+					if chat := a.active(); chat != nil {
+						projID := chat.meta.ProjectID
+						label := i18n.T("New chat", "新建对话")
+						if projID != "" {
+							if p, ok := a.projectByID(projID); ok {
+								label = i18n.Tf("New chat in %s", "在「%s」新建对话", p.Name)
+							}
 						}
+						m.Separator()
+						m.Item(label).OnClick(func() { a.mobileNewChat(projID) })
+						m.Separator()
+						m.Item(i18n.T("Rename", "重命名")).OnClick(func() { a.openRename("chat", chat.meta.ID, chat.meta.Title) })
+						m.Item(i18n.T("Archive", "归档")).OnClick(func() { a.archiveChatFromSidebar(chat); a.phonePop() })
+						m.Item(i18n.T("Delete", "删除")).Danger().OnClick(func() { a.requestDeleteChat(chat.meta.ID) })
 					}
-					m.Separator()
-					m.Item(label).OnClick(func() { a.mobileNewChat(projID) })
-					m.Separator()
-					m.Item(i18n.T("Rename", "重命名")).OnClick(func() { a.openRename("chat", chat.meta.ID, chat.meta.Title) })
-					m.Item(i18n.T("Archive", "归档")).OnClick(func() { a.archiveChatFromSidebar(chat); a.phonePop() })
-					m.Item(i18n.T("Delete", "删除")).Danger().OnClick(func() { a.requestDeleteChat(chat.meta.ID) })
-				}
+				})
+				more.Children(func() { ui.Icon(jui.IconMore).Style(s.FontSize(16), s.TextColor(s.Palette.Text)) })
 			})
-			more.Children(func() { ui.Icon(jui.IconMore).Style(s.FontSize(16), s.TextColor(s.Palette.Text)) })
 		})
 		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).Children(a.chatColumnContent)
 	})
