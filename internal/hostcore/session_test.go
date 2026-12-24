@@ -722,6 +722,181 @@ func TestChatRuntimeCommandDiscoveryStartsSidecarForEmptyChat(t *testing.T) {
 	}
 }
 
+type idleCommandRefresherChat struct {
+	*fakeRuntimeChat
+	refreshCalls int
+}
+
+func newIdleCommandRefresherChat() *idleCommandRefresherChat {
+	return &idleCommandRefresherChat{fakeRuntimeChat: &fakeRuntimeChat{events: make(chan engine.Event, 8)}}
+}
+
+func (f *idleCommandRefresherChat) RefreshCommands() error {
+	f.mu.Lock()
+	f.refreshCalls++
+	f.mu.Unlock()
+	f.events <- engine.Event{
+		Kind:     engine.Commands,
+		Commands: []engine.Command{{Name: "review", Description: "review changes"}},
+	}
+	return nil
+}
+
+func TestChatRuntimeCommandDiscoveryRefreshesIdleSidecar(t *testing.T) {
+	svc := openRuntimeService(t)
+	loop := newSessionLoop()
+	defer loop.stop()
+
+	started := make(chan *idleCommandRefresherChat, 4)
+	oldStart := startRuntimeSession
+	startRuntimeSession = func(context.Context, runtimeStart) (chatSession, error) {
+		fake := newIdleCommandRefresherChat()
+		started <- fake
+		return fake, nil
+	}
+	t.Cleanup(func() { startRuntimeSession = oldStart })
+
+	r := NewChatRuntime(SessionConfig{
+		Docs:     svc,
+		Context:  context.Background(),
+		Post:     loop.post,
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:   func(string, bool) {},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	var chatID string
+	loop.do(t, func() {
+		id, err := r.NewChat("")
+		if err != nil {
+			t.Fatalf("NewChat: %v", err)
+		}
+		chatID = id
+	})
+	loop.do(t, func() {
+		if err := r.RefreshChatCommands(chatID); err != nil {
+			t.Fatalf("RefreshChatCommands: %v", err)
+		}
+	})
+
+	var fake *idleCommandRefresherChat
+	select {
+	case fake = <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("RefreshChatCommands did not start the sidecar for an idle chat")
+	}
+	waitRuntime(t, loop, "idle sidecar commands", func() bool {
+		snap, err := r.ChatCommandsSnapshot(chatID)
+		return err == nil && snap.Loaded
+	})
+	var names []string
+	loop.do(t, func() {
+		snap, err := r.ChatCommandsSnapshot(chatID)
+		if err != nil {
+			t.Fatalf("ChatCommandsSnapshot: %v", err)
+		}
+		for _, command := range snap.Commands {
+			names = append(names, command.Name)
+		}
+	})
+	if len(names) != 2 || names[0] != "btw" || names[1] != "review" {
+		t.Fatalf("commands after idle discovery = %v", names)
+	}
+	fake.mu.Lock()
+	calls := fake.refreshCalls
+	fake.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("RefreshCommands calls = %d, want 1", calls)
+	}
+}
+
+type unsupportedCommandRefresherChat struct {
+	*fakeRuntimeChat
+}
+
+func (f *unsupportedCommandRefresherChat) RefreshCommands() error { return model.ErrEngineUnsupported }
+
+func TestChatRuntimeCommandsUnsupportedEngineLoadsBuiltins(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "eeeeeeee")
+	loop := newSessionLoop()
+	defer loop.stop()
+	r := NewChatRuntime(SessionConfig{
+		Docs:     svc,
+		Context:  context.Background(),
+		Post:     loop.post,
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:   func(string, bool) {},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	fake := &unsupportedCommandRefresherChat{fakeRuntimeChat: &fakeRuntimeChat{events: make(chan engine.Event, 8)}}
+	loop.do(t, func() {
+		c := r.chat(meta.ID)
+		c.orch = fake
+		c.ready = true
+		r.readEvents(c, fake, c.gen)
+		if err := r.RefreshChatCommands(meta.ID); err != nil {
+			t.Fatalf("RefreshChatCommands: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "unsupported engine commands loaded", func() bool {
+		snap, err := r.ChatCommandsSnapshot(meta.ID)
+		return err == nil && snap.Loaded && snap.Error == ""
+	})
+	loop.do(t, func() {
+		snap, err := r.ChatCommandsSnapshot(meta.ID)
+		if err != nil {
+			t.Fatalf("ChatCommandsSnapshot: %v", err)
+		}
+		if len(snap.Commands) != 1 || snap.Commands[0].Name != "btw" {
+			t.Fatalf("commands = %+v", snap.Commands)
+		}
+	})
+}
+
+func TestChatRuntimeRefreshChatCommandsOnLiveIdleSession(t *testing.T) {
+	svc := openRuntimeService(t)
+	meta := createRuntimeChat(t, svc, "cccccccc")
+	loop := newSessionLoop()
+	defer loop.stop()
+	r := NewChatRuntime(SessionConfig{
+		Docs:     svc,
+		Context:  context.Background(),
+		Post:     loop.post,
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+		Notice:   func(string, bool) {},
+	})
+	loop.do(t, r.Start)
+	defer loop.do(t, r.Stop)
+
+	fake := newIdleCommandRefresherChat()
+	loop.do(t, func() {
+		c := r.chat(meta.ID)
+		c.orch = fake
+		c.ready = false
+		r.readEvents(c, fake, c.gen)
+		if err := r.RefreshChatCommands(meta.ID); err != nil {
+			t.Fatalf("RefreshChatCommands: %v", err)
+		}
+	})
+	waitRuntime(t, loop, "idle live session commands", func() bool {
+		snap, err := r.ChatCommandsSnapshot(meta.ID)
+		return err == nil && snap.Loaded
+	})
+	fake.mu.Lock()
+	calls := fake.refreshCalls
+	fake.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("RefreshCommands calls = %d, want 1", calls)
+	}
+}
+
 func TestChatRuntimePhoneItemSendMarksDurableExec(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "22222222")

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"jijm/internal/model"
 )
 
 type PiEngine struct {
@@ -40,6 +42,11 @@ type piMessage struct {
 	Content      json.RawMessage `json:"content"`
 	StopReason   string          `json:"stopReason"`
 	ErrorMessage string          `json:"errorMessage"`
+}
+
+type piCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 type piPendingUI struct {
@@ -270,6 +277,27 @@ func (s *piSession) loadModels() {
 		models = append(models, entry)
 	}
 	s.emit(Event{Kind: ModelList, Models: models})
+}
+
+func (s *piSession) RefreshCommands() error {
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	var out struct {
+		Commands []piCommand `json:"commands"`
+	}
+	if err := s.call(ctx, "get_commands", nil, &out); err != nil {
+		return err
+	}
+	commands := make([]model.EngineCommand, 0, len(out.Commands))
+	for _, command := range out.Commands {
+		name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(command.Name), "/"))
+		if name == "" {
+			continue
+		}
+		commands = append(commands, model.EngineCommand{Name: name, Description: strings.TrimSpace(command.Description)})
+	}
+	s.emit(Event{Kind: CommandList, Commands: commands})
+	return nil
 }
 
 func (s *piSession) request(command string, params map[string]any, receive func(piRPC)) (string, error) {

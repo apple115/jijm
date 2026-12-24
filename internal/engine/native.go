@@ -62,5 +62,8 @@ func (e nativeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
 	turn.decide = session.DecidePermission
 	turn.answer = session.AnswerQuestion
 	turn.refresh = session.RefreshModels
+	if refresher, ok := session.(interface{ RefreshCommands() error }); ok {
+		turn.refreshCommands = refresher.RefreshCommands
+	}
 	return turn, nil
 }

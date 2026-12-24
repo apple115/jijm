@@ -199,6 +199,13 @@ func (o *MessageSession) RefreshModels() {
 	}
 }
 
+func (o *MessageSession) RefreshCommands() error {
+	if refresher, ok := o.session.(interface{ RefreshCommands() error }); ok {
+		return refresher.RefreshCommands()
+	}
+	return model.ErrEngineUnsupported
+}
+
 func (o *MessageSession) Close() error {
 	o.mu.Lock()
 	o.closed = true
@@ -388,6 +395,18 @@ func (o *MessageSession) translate(event Event) []model.ClaudeMessage {
 			return nil
 		}
 		return []model.ClaudeMessage{{Type: "model", Model: event.Model}}
+	case CommandList:
+		commands := make([]model.ClaudeSlashCommand, 0, len(event.Commands))
+		for _, command := range event.Commands {
+			commands = append(commands, model.ClaudeSlashCommand{
+				Name:         command.Name,
+				Description:  command.Description,
+				ArgumentHint: command.ArgumentHint,
+				Aliases:      append([]string(nil), command.Aliases...),
+				Builtin:      command.Builtin,
+			})
+		}
+		return []model.ClaudeMessage{{Type: "commands", Commands: commands}}
 	case PermissionRequest:
 		payload, err := json.Marshal(map[string]any{
 			"tool_name": event.ToolName,

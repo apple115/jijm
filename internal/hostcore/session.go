@@ -213,6 +213,9 @@ type ChatRuntime struct {
 
 	docChangeMu          sync.Mutex
 	docChangeBroadcaster func(docID string)
+
+	filesPersistMu sync.Mutex
+	filesPersist   map[string]*filesFieldPersist
 }
 
 type runtimeStart struct {
@@ -1382,16 +1385,22 @@ func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	c.modelsErr = ""
 	c.cmdRev++
 	c.cmdStart = time.Now()
+	r.requestChatCommands(c)
+	return nil
+}
+
+func (r *ChatRuntime) requestChatCommands(c *runtimeSession) {
 	if c.orch == nil {
 		r.flush(c)
-	} else if refresher, ok := c.orch.(core.CommandRefresher); ok {
-		if c.ready {
-			r.refreshSessionCommands(c, refresher)
-		}
-	} else if refresher, ok := c.orch.(core.ModelRefresher); ok && r.runtimeCatalogEngine(c.meta) {
+		return
+	}
+	if refresher, ok := c.orch.(core.CommandRefresher); ok {
+		r.refreshSessionCommands(c, refresher)
+		return
+	}
+	if refresher, ok := c.orch.(core.ModelRefresher); ok && r.runtimeCatalogEngine(c.meta) {
 		go refresher.RefreshModels()
 	}
-	return nil
 }
 
 func (r *ChatRuntime) refreshSessionCommands(c *runtimeSession, refresher core.CommandRefresher) {
@@ -1401,19 +1410,30 @@ func (r *ChatRuntime) refreshSessionCommands(c *runtimeSession, refresher core.C
 	c.cmdRefreshing = true
 	gen := c.gen
 	go func() {
-		if err := refresher.RefreshCommands(); err != nil {
-			r.post(func() {
-				if r == nil || r.stopped || c.gen != gen {
-					return
-				}
-				c.cmdBusy = false
-				c.cmdRefreshing = false
-				c.cmdErr = err.Error()
-				c.cmdRev++
-				r.recordScopeCommandError(c.meta.ProjectID, runtimeEngine(c.meta), c.cmdErr)
-				r.changed()
-			})
+		err := refresher.RefreshCommands()
+		if err == nil {
+			return
 		}
+		r.post(func() {
+			if r == nil || r.stopped || c.gen != gen {
+				return
+			}
+			c.cmdBusy = false
+			c.cmdRefreshing = false
+			if errors.Is(err, model.ErrEngineUnsupported) {
+				c.commands = nil
+				c.cmdLoaded = true
+				c.cmdErr = ""
+				c.cmdRev++
+				r.recordScopeCommands(c.meta.ProjectID, runtimeEngine(c.meta), nil)
+				r.changed()
+				return
+			}
+			c.cmdErr = err.Error()
+			c.cmdRev++
+			r.recordScopeCommandError(c.meta.ProjectID, runtimeEngine(c.meta), c.cmdErr)
+			r.changed()
+		})
 	}()
 }
 
@@ -1863,6 +1883,9 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 			c.sshClose = sshClose
 			c.sshLogs = sshConfig != ""
 			r.readEvents(c, session, gen)
+			if c.cmdBusy && !c.cmdLoaded {
+				r.requestChatCommands(c)
+			}
 			r.changed()
 		})
 	}()

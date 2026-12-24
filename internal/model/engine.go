@@ -45,6 +45,7 @@ const (
 	TurnEnd
 	ModelList
 	ModelCurrent
+	CommandList
 	Failure
 	PermissionRequest
 	PermissionExpired
@@ -81,6 +82,7 @@ type ChatEvent struct {
 	Status     ChatEventStatus
 	Error      string
 	Models     []ChatModel
+	Commands   []EngineCommand
 	RequestID  int
 	Note       string
 }

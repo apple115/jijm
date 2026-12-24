@@ -79,6 +79,7 @@ const (
 	TurnEnd           = model.TurnEnd
 	ModelList         = model.ModelList
 	ModelCurrent      = model.ModelCurrent
+	CommandList       = model.CommandList
 	Failure           = model.Failure
 	PermissionRequest = model.PermissionRequest
 	PermissionExpired = model.PermissionExpired

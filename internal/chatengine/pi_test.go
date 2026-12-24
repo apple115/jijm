@@ -216,6 +216,58 @@ done
 	}
 }
 
+func TestPiRefreshCommandsFromGetCommands(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bin := fixtureCLI(t, `
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"get_state"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"id":"%s","type":"response","command":"get_state","success":true,"data":{"sessionId":"cmd"}}\n' "$req_id"
+      ;;
+    *'"type":"get_available_models"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"id":"%s","type":"response","command":"get_available_models","success":true,"data":{"models":[]}}\n' "$req_id"
+      ;;
+    *'"type":"get_commands"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"id":"%s","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"lead","description":"Lead agents","source":"skill"},{"name":"/mcp","description":"Manage MCP servers","source":"extension"},{"name":"   ","source":"prompt"}]}}\n' "$req_id"
+      ;;
+    *) exit 12;;
+  esac
+done
+`)
+	session, err := (PiEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	refresher, ok := session.(interface{ RefreshCommands() error })
+	if !ok {
+		t.Fatal("Pi session does not refresh commands")
+	}
+	if err := refresher.RefreshCommands(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case event := <-session.Events():
+			if event.Kind != CommandList {
+				continue
+			}
+			if len(event.Commands) != 2 || event.Commands[0].Name != "lead" ||
+				event.Commands[0].Description != "Lead agents" ||
+				event.Commands[1].Name != "mcp" || event.Commands[1].Description != "Manage MCP servers" {
+				t.Fatalf("commands = %+v", event.Commands)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
 func TestPiFlushesTextAroundToolsAndMapsNames(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
