@@ -3821,7 +3821,7 @@ func (r *ChatRuntime) setPhoneExec(c *runtimeSession, itemID, state string, atte
 	if c == nil || itemID == "" || r.cfg.Docs == nil {
 		return
 	}
-	if err := r.cfg.Docs.SetChatItemExec(c.meta.ID, itemID, state, r.cfg.Docs.DeviceID(), attempt, errText); err != nil {
+	if err := r.cfg.Docs.SetChatItemExec(c.meta.ID, itemID, state, attempt, errText); err != nil {
 		r.notice("保存执行状态失败："+err.Error(), true)
 		return
 	}

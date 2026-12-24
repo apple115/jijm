@@ -739,7 +739,7 @@ func (p *projectionStore) SetChatItemFields(chatID, docID string, fields map[str
 	})
 }
 
-func (p *projectionStore) SetChatItemExec(chatID, docID, state, _ string, attempt int, errText string) error {
+func (p *projectionStore) SetChatItemExec(chatID, docID, state string, attempt int, errText string) error {
 	return p.mutateItem(chatID, docID, func(item *core.ChatItem) {
 		item.ExecState = state
 		item.ExecAttempt = attempt

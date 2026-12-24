@@ -24,7 +24,7 @@ func newRetryDocChat(t *testing.T, state string, attempt int) (*localDocsService
 	if err != nil {
 		t.Fatalf("AppendChatItem: %v", err)
 	}
-	if err := svc.SetChatItemExec(chatID, itemID, state, svc.DeviceID(), attempt, "sidecar exited"); err != nil {
+	if err := svc.SetChatItemExec(chatID, itemID, state, attempt, "sidecar exited"); err != nil {
 		t.Fatalf("SetChatItemExec(%s): %v", state, err)
 	}
 	return svc, chatID, itemID
@@ -153,7 +153,7 @@ func newRetryUIFixture(t *testing.T, hostID, state string) (*App, *localDocsServ
 	if err != nil {
 		t.Fatalf("AppendChatItem: %v", err)
 	}
-	if err := svc.SetChatItemExec(c.meta.ID, itemID, state, hostID, 1, "sidecar exited"); err != nil {
+	if err := svc.SetChatItemExec(c.meta.ID, itemID, state, 1, "sidecar exited"); err != nil {
 		t.Fatalf("SetChatItemExec(%s): %v", state, err)
 	}
 	c.items = []ChatItem{{
@@ -268,7 +268,7 @@ func TestRemoteChatRetryWritesOpForAnOnlineHost(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendChatItem: %v", err)
 	}
-	if err := f.clientSvc.SetChatItemExec(f.chatID, itemID, "error", f.hostID, 1, "sidecar exited"); err != nil {
+	if err := f.clientSvc.SetChatItemExec(f.chatID, itemID, "error", 1, "sidecar exited"); err != nil {
 		t.Fatalf("SetChatItemExec: %v", err)
 	}
 

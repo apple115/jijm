@@ -36,7 +36,7 @@ type localDocsAPI interface {
 	RetryChatItem(string, string) (int, error)
 	SetChatItemText(string, string, string) error
 	SetChatItemFields(string, string, map[string]any) error
-	SetChatItemExec(string, string, string, string, int, string) error
+	SetChatItemExec(string, string, string, int, string) error
 	LoadChatItems(string) ([]core.ChatItem, error)
 	TerminalPresets() []core.TerminalPreset
 	UpsertTerminalPreset(core.TerminalPreset) error

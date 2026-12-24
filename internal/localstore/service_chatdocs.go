@@ -402,7 +402,7 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 		// an own-authored row without a queued state is history to the
 		// executor and would never run.
 		execOp, err := s.applyChatOpLocked(chatID, "item.exec", chatExecPayload{
-			ItemID: docID, State: item.ExecState, HostID: s.deviceID, Attempt: item.ExecAttempt,
+			ItemID: docID, State: item.ExecState, Attempt: item.ExecAttempt,
 		})
 		if err != nil {
 			return docID, storedBytes, err
@@ -542,7 +542,6 @@ func (s *Service) SetChatItemFields(chatID, itemID string, fields map[string]any
 type chatExecPayload struct {
 	ItemID  string `json:"item_id"`
 	State   string `json:"state"`
-	HostID  string `json:"host_id,omitempty"`
 	Attempt int    `json:"attempt,omitempty"`
 	Error   string `json:"error,omitempty"`
 }
@@ -556,7 +555,7 @@ type chatRetryPayload struct {
 // SetChatItemExec writes the host-owned execution state of one item. This
 // desktop is the bound host for its chats, so it is the only writer of
 // item.exec; the phone projects the state onto the row.
-func (s *Service) SetChatItemExec(chatID, itemID, state, hostID string, attempt int, errText string) error {
+func (s *Service) SetChatItemExec(chatID, itemID, state string, attempt int, errText string) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -572,7 +571,7 @@ func (s *Service) SetChatItemExec(chatID, itemID, state, hostID string, attempt 
 		return fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
 	}
 	err = s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
-		ItemID: itemID, State: state, HostID: hostID, Attempt: attempt, Error: errText,
+		ItemID: itemID, State: state, Attempt: attempt, Error: errText,
 	})
 	s.mu.Unlock()
 	if err == nil {

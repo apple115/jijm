@@ -249,7 +249,7 @@ func TestChatSummaryColdReadsSkipItemCacheAndFTS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SetChatItemExec("c1", userID, "error", "host", 1, "boom"); err != nil {
+	if err := svc.SetChatItemExec("c1", userID, "error", 1, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.AppendChatItem("c1", core.ChatItem{Kind: core.ChatAssistant, Text: "assistant reply", ReplyTo: userID}); err != nil {

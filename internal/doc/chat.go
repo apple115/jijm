@@ -61,7 +61,6 @@ type BlobRef struct {
 // Exec is the host-owned execution state of one item.
 type Exec struct {
 	State   string `json:"state"`
-	HostID  string `json:"host_id,omitempty"`
 	Attempt int    `json:"attempt,omitempty"`
 	Error   string `json:"error,omitempty"`
 	Stamp   Stamp  `json:"stamp"`
@@ -339,7 +338,6 @@ type itemPayload struct {
 	W         *int            `json:"w"`
 	H         *int            `json:"h"`
 	State     *string         `json:"state"`
-	HostID    *string         `json:"host_id"`
 	Attempt   *int            `json:"attempt"`
 	Error     *string         `json:"error"`
 }
@@ -516,9 +514,6 @@ func (c *ChatDoc) applyItemExec(id string, op Op, p itemPayload) {
 		return
 	}
 	exec := &Exec{State: *p.State, Stamp: stamp}
-	if p.HostID != nil {
-		exec.HostID = *p.HostID
-	}
 	if p.Attempt != nil {
 		exec.Attempt = *p.Attempt
 	}
@@ -552,7 +547,6 @@ func (c *ChatDoc) applyItemRetry(id string, op Op, p itemPayload) {
 	}
 	exec := &Exec{State: "queued", Attempt: *p.Attempt, Stamp: stamp}
 	if item.Exec != nil {
-		exec.HostID = item.Exec.HostID
 		exec.Error = item.Exec.Error
 	}
 	item.Exec = exec

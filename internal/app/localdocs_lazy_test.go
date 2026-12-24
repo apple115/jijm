@@ -205,13 +205,13 @@ func TestStartupChatExecScanCoversEveryDocument(t *testing.T) {
 	appendLazyPhoneItem(t, svc, remoteChat, "3333333333333333", "other host")
 	appendLazyPhoneItem(t, svc, plainChat, "4444444444444444", "never queued")
 
-	if err := svc.SetChatItemExec(localChat, "1111111111111111", "running", svc.DeviceID(), 1, ""); err != nil {
+	if err := svc.SetChatItemExec(localChat, "1111111111111111", "running", 1, ""); err != nil {
 		t.Fatalf("set running: %v", err)
 	}
-	if err := svc.SetChatItemExec(localChat, "2222222222222222", "queued", svc.DeviceID(), 1, ""); err != nil {
+	if err := svc.SetChatItemExec(localChat, "2222222222222222", "queued", 1, ""); err != nil {
 		t.Fatalf("set queued: %v", err)
 	}
-	if err := svc.SetChatItemExec(remoteChat, "3333333333333333", "running", "9999999999999999", 1, ""); err != nil {
+	if err := svc.SetChatItemExec(remoteChat, "3333333333333333", "running", 1, ""); err != nil {
 		t.Fatalf("set remote running: %v", err)
 	}
 	if err := svc.Close(); err != nil {
@@ -241,7 +241,7 @@ func TestStartupChatExecScanCoversEveryDocument(t *testing.T) {
 
 	// MarkRunningItemsInterrupted keeps its old contract: it recovers and
 	// reports write errors.
-	if err := reopened.SetChatItemExec(localChat, "1111111111111111", "running", reopened.DeviceID(), 2, ""); err != nil {
+	if err := reopened.SetChatItemExec(localChat, "1111111111111111", "running", 2, ""); err != nil {
 		t.Fatalf("set running again: %v", err)
 	}
 	if err := reopened.MarkRunningItemsInterrupted(); err != nil {
@@ -275,7 +275,7 @@ func TestStartupChatExecScanReportsCorruptChat(t *testing.T) {
 	const healthyChat = "aaaaaaaa"
 	writeLocalChats(t, svc, []Chat{lazyChatRow(healthyChat)})
 	appendLazyPhoneItem(t, svc, healthyChat, "1111111111111111", "crashed")
-	if err := svc.SetChatItemExec(healthyChat, "1111111111111111", "running", svc.DeviceID(), 1, ""); err != nil {
+	if err := svc.SetChatItemExec(healthyChat, "1111111111111111", "running", 1, ""); err != nil {
 		t.Fatalf("set running: %v", err)
 	}
 	if err := svc.Close(); err != nil {
@@ -317,7 +317,7 @@ func TestBlobWaitersSurviveEviction(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendChatItem: %v", err)
 	}
-	if err := svc.SetChatItemExec(chatID, itemID, "waiting_blob", svc.DeviceID(), 1, ""); err != nil {
+	if err := svc.SetChatItemExec(chatID, itemID, "waiting_blob", 1, ""); err != nil {
 		t.Fatalf("set waiting_blob: %v", err)
 	}
 	blobID := blobstore.ID(picture)
@@ -341,7 +341,7 @@ func TestBlobWaitersSurviveEviction(t *testing.T) {
 		t.Fatalf("ChatsReferencingBlob after eviction = %v, want %v", got, []string{chatID})
 	}
 
-	if err := svc.SetChatItemExec(chatID, itemID, "done", svc.DeviceID(), 1, ""); err != nil {
+	if err := svc.SetChatItemExec(chatID, itemID, "done", 1, ""); err != nil {
 		t.Fatalf("set done: %v", err)
 	}
 	if got := svc.ChatsReferencingBlob(blobID); len(got) != 0 {

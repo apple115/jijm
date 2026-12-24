@@ -116,10 +116,10 @@ func TestPruneOrphanBlobsKeepsRunningAndWaitingBlobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppendChatItem waiting: %v", err)
 	}
-	if err := svc.SetChatItemExec(chatID, runningID, "running", svc.DeviceID(), 1, ""); err != nil {
+	if err := svc.SetChatItemExec(chatID, runningID, "running", 1, ""); err != nil {
 		t.Fatalf("SetChatItemExec running: %v", err)
 	}
-	if err := svc.SetChatItemExec(chatID, waitingID, "waiting_blob", svc.DeviceID(), 1, ""); err != nil {
+	if err := svc.SetChatItemExec(chatID, waitingID, "waiting_blob", 1, ""); err != nil {
 		t.Fatalf("SetChatItemExec waiting_blob: %v", err)
 	}
 	result, err := svc.PruneOrphanBlobs(0)

@@ -68,7 +68,7 @@ type ChatExecStore interface {
 	ChatExecCandidates(chatID string) ([]ChatExecItem, bool, error)
 	ClaimChatExec(chatID, itemID string, wantAttempt int) (ChatExecItem, int, bool, error)
 	ChatExecItem(chatID, itemID string) (ChatExecItem, bool, error)
-	SetChatItemExec(chatID, itemID, state, hostID string, attempt int, errText string) error
+	SetChatItemExec(chatID, itemID, state string, attempt int, errText string) error
 	DeviceID() string
 	HasBlob(blobID string) bool
 }
@@ -245,7 +245,7 @@ func (x *ChatExecState) Write(chatID, itemID, state string, attempt int, errText
 	if x.store == nil {
 		return false
 	}
-	if err := x.store.SetChatItemExec(chatID, itemID, state, x.store.DeviceID(), attempt, errText); err != nil {
+	if err := x.store.SetChatItemExec(chatID, itemID, state, attempt, errText); err != nil {
 		x.storeFailed(err)
 		return false
 	}
@@ -266,7 +266,7 @@ func (x *ChatExecState) Settle(chatID string, turn *ChatExecTurn, state, errText
 	key := ChatExecKey{ChatID: chatID, ItemID: turn.ItemID}
 	x.Last[key] = ChatExecRecord{State: state, Attempt: turn.Attempt, ErrText: errText}
 	if x.store != nil {
-		if err := x.store.SetChatItemExec(chatID, turn.ItemID, state, x.store.DeviceID(), turn.Attempt, errText); err != nil {
+		if err := x.store.SetChatItemExec(chatID, turn.ItemID, state, turn.Attempt, errText); err != nil {
 			x.storeFailed(err)
 		}
 	}

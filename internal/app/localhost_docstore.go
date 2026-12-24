@@ -584,7 +584,7 @@ func (s *localHostDocStore) RetryChatItem(chatID, docID string) (int, error) {
 
 // SetChatItemExec has no doc RPC in the contract: exec state is written
 // by the bound host that executes the item, never by this GUI proxy.
-func (s *localHostDocStore) SetChatItemExec(string, string, string, string, int, string) error {
+func (s *localHostDocStore) SetChatItemExec(string, string, string, int, string) error {
 	return errLocalHostDocUnsupported
 }
 

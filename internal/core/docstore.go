@@ -81,7 +81,7 @@ type DocService interface {
 	RemoveProject(id string) error
 	RetryChatItem(chatID, itemID string) (int, error)
 	SearchHistoryChatIDs(projectID, botID, terms string) ([]string, bool, error)
-	SetChatItemExec(chatID, itemID, state, hostID string, attempt int, errText string) error
+	SetChatItemExec(chatID, itemID, state string, attempt int, errText string) error
 	SetChatItemFields(chatID, itemID string, fields map[string]any) error
 	SetChatItemText(chatID, itemID, text string) error
 	SetDocumentChangeHook(fn func(docID string))

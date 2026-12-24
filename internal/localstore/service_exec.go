@@ -151,7 +151,7 @@ func (s *Service) ClaimChatExec(chatID, itemID string, wantAttempt int) (ChatExe
 		attempt = wantAttempt
 	}
 	if err := s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
-		ItemID: itemID, State: "running", HostID: s.deviceID, Attempt: attempt,
+		ItemID: itemID, State: "running", Attempt: attempt,
 	}); err != nil {
 		return ChatExecItem{}, 0, false, err
 	}
@@ -275,7 +275,7 @@ func (s *Service) StartupChatExecScan() ([]string, error) {
 				continue
 			}
 			err := s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
-				ItemID: itemID, State: "interrupted", HostID: s.deviceID,
+				ItemID: itemID, State: "interrupted",
 				Attempt: item.Exec.Attempt,
 			})
 			if err != nil && firstErr == nil {

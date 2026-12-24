@@ -57,7 +57,6 @@
         "created_ms": 1000,
         "exec": {
           "state": "queued",
-          "host_id": "h1",
           "attempt": 2,
           "stamp": {"hlc": {"ms": 102, "counter": 0}, "device": "a"}
         }

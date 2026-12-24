@@ -111,7 +111,7 @@ func TestChatItemCacheMatchesDocumentPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SetChatItemExec(chatID, userID, "error", "host1", 2, "sidecar exited"); err != nil {
+	if err := svc.SetChatItemExec(chatID, userID, "error", 2, "sidecar exited"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.AppendChatItem(chatID, core.ChatItem{
