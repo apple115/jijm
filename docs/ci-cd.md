@@ -2,10 +2,10 @@
 
 三条主 GitHub Actions 工作流，外加一个可复用的 Chat E2E 工作流：
 
-- `.github/workflows/ci.yml`：push / PR 的静态检查、Go 测试与 Chat E2E。
-- `.github/workflows/preview.yml`：每次 push 到 `master` / `main` 自动构建（版本为 `<base>-preview.<commit count>`，与本地构建一致），也支持 `v*-preview*` tag 与手动触发；构建 updater-enabled、Apple Development 签名的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。
-- `.github/workflows/host.yml`：push 到 `master` / `main` 且修改 `deploy/host-version`，或手动触发，构建 Linux 与 macOS 的 amd64 / arm64 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`。
-- `.github/workflows/chat-e2e.yml`：`workflow_call` 可复用的 Chat E2E 检查，被 `ci.yml` 调用，也被 `preview.yml` 作为 `preview` job 的前置门槛。
+- `.github/workflows/ci.yml`：push / PR 的静态检查、Go 测试、形式化模型（`formal` job）与 Chat E2E；同时以 `workflow_call` 开放给发布工作流作整套门禁（见下）。
+- `.github/workflows/preview.yml`：每次 push 到 `master` / `main` 自动构建（版本为 `<base>-preview.<commit count>`，与本地构建一致），也支持 `v*-preview*` tag 与手动触发；构建 updater-enabled、Apple Development 签名的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。发布 job `needs` 整套 CI 门禁（见 [Preview](#previewpreviewyml)）。
+- `.github/workflows/host.yml`：push 到 `master` / `main` 且修改 `deploy/host-version`，或手动触发，构建 Linux 与 macOS 的 amd64 / arm64 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`；与 preview 相同，发布 job `needs` 整套 CI 门禁。
+- `.github/workflows/chat-e2e.yml`：`workflow_call` 可复用的 Chat E2E 检查，被 `ci.yml` 调用；`preview.yml` 与 `host.yml` 以整套 `ci.yml` 为发布门禁，其中包含本 E2E。
 
 推荐布局：
 
@@ -39,7 +39,7 @@ go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
 - push 到 `master` 或 `main`；
 - 任意 `pull_request`。
 
-同一 ref 的新 run 会取消旧 run。工作流分两个 job 并行：`lint` 在 `ubuntu-latest` 上跑快速检查（超时 10 分钟），`checks` 在 `macos-latest` 上跑 Go 检查与测试（超时 30 分钟），因为 jijm 是 macOS 原生 MyGo 应用，darwin 相关包在非 macOS runner 上无法完整编译和测试。
+同一 ref 的新 run 会取消旧 run。工作流分四个 job：`lint` 在 `ubuntu-latest` 上跑快速检查（超时 10 分钟），`checks`（`needs: lint`）在 `macos-latest` 上跑 Go 检查与测试（超时 30 分钟），因为 jijm 是 macOS 原生 MyGo 应用，darwin 相关包在非 macOS runner 上无法完整编译和测试；`formal` 仅在受影响路径变更时跑形式化模型（超时 20 分钟，见下表）；`chat-e2e` 以 `uses` 调用可复用的 [Chat E2E](#chat-e2echat-eyml--make-chat-e2e) 工作流。
 
 | Job | 步骤 | 命令 | 说明 |
 |---|---|---|---|
@@ -49,10 +49,15 @@ go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
 | checks | 静态检查 | `make vet`、`make archcheck` | `go vet ./...` 加 Clean Architecture 检查 |
 | checks | Go 测试 | `go test -count=1 -timeout=10m ./...` | `-count=1` 禁用测试缓存 |
 | checks | Go 构建 | `go build ./...` | 编译全部包 |
+| formal | 判定受影响路径 | 对 base commit `git diff --name-only <base>...HEAD` | 命中 `docs/formal/**`、`internal/doc/**`、`internal/localsync/**`、`internal/localstore/**`、`internal/remote/**`、`internal/hostcore/**`、`internal/app/remotechat.go`、`internal/app/chat_mirror.go` 任一才置 `affected=true`；拿不到 base（手动触发或分支首次 push）时对空树 diff，必跑；未命中则跳过后续步骤（job 仍成功） |
+| formal | 形式化模型 | `make formal`（Java 21 + node / jq） | 仅 `affected=true` 时运行（后续步骤以该输出为条件） |
+| chat-e2e | Chat E2E | `uses: ./.github/workflows/chat-e2e.yml` | 真实 `jijm-host` 二进制端到端，见下节 |
 
 Go 版本来自 `go.mod`（`go 1.27.3`），module 缓存由 `setup-go` 的 `cache: true` 提供。
 
-`ci.yml` 只做检查：不打包、不签名、不发布，也不需要 secret。push 到 `master` / `main` 时的打包发布会由 `preview.yml` 与 `host.yml` 各自独立完成。
+`ci.yml` 只做检查：不打包、不签名、不发布，也不需要 secret。它同时声明了 `workflow_call`：`preview.yml` 与 `host.yml` 的发布 job 都通过 `uses: ./.github/workflows/ci.yml` 把整套 CI（lint、checks、formal、chat-e2e）作为门禁在同一 commit 上运行，CI 失败则不构建、不发布（门禁与 preview 的独立 CI run 重复一遍全套，是已接受的成本，见两工作流中的注释）。
+
+第四轮起文档同步新增 `chat.mirror`（只读全量历史镜像读取）、`chat.doc_delete`（删除墓碑投递）与 `chat.doc_*` 文档通道（`chat.doc_append`、`chat.doc_set_text`、`chat.doc_set_fields`、`chat.doc_retry`、`chat.doc_create_row`、`chat.doc_upsert_project`、`chat.doc_rebind_chat`、`chat.doc_rebind_project`、`chat.doc_meta`、`chat.doc_list`、`chat.doc_host_binding`、`chat.doc_title` 及对应的 `project.doc_*` / `host.doc_name`），均已在树：服务端分发在 `internal/remote/server.go`，实现见 `internal/hostcore/chat_mirror.go`、`internal/hostcore/chat_doc_delete.go` 与 `internal/hostcore` 后端；本文只登记其存在，线协议细节以代码为准。
 
 ### 本地复现
 
@@ -90,7 +95,7 @@ make chat-e2e
 6. turn 运行中可 `chat.interrupt` 停止，期间排队的下一条消息随后正常执行；
 7. host 收到 SIGINT 干净退出并重启后，聊天列表与历史仍在，下一轮启动假 CLI 时带 `--resume <原 session>` 且上下文计数连续。
 
-`ci.yml` 每次 push / PR 都跑该 job；`preview.yml` 的 `preview` job `needs: chat-e2e`，E2E 失败时不构建、不发布 preview。`host.yml` 不依赖它。
+`ci.yml` 每次 push / PR 都跑该 job；`preview.yml` 与 `host.yml` 的发布 job 都 `needs` 整套 CI（经 `workflow_call` 调用 `ci.yml`，含本 E2E），CI 任一步失败时不构建、不发布。
 
 ## Preview（`preview.yml`）
 
@@ -237,6 +242,8 @@ git push origin v0.1.2-preview.1
    被共享出口用完时更新检查会以 403 失败。manifest 里的归档 URL 仍指向版本 tag，签名校验不变。
 10. 不再上传 workflow artifact：release 资产就是交付物，Actions 制品受存储配额限制，重复一份没有意义。
 
+发布门禁：`preview` job `needs: ci`，`ci` job 以 `uses: ./.github/workflows/ci.yml` 在同一 commit 上整套运行 CI（lint、checks、formal、chat-e2e）；门禁失败时不 checkout、不构建、不发布，tag 与手动触发同样适用。
+
 job 超时 45 分钟；并发组 `preview-${{ github.ref }}`，不取消进行中的 run，避免上传中途被终止。
 
 ### 产物
@@ -309,6 +316,8 @@ preview-manifest.json                       本渠道的索引（zip 与 update 
 - push 到 `master` 或 `main`，且路径命中 `deploy/host-version`（普通 feature commit 不会触发 host 发布）；
 - `workflow_dispatch`；
 - 不在 `pull_request` 上运行。
+
+发布同样受整套 CI 门禁：`ci` job 以 `uses: ./.github/workflows/ci.yml` 在同一 commit 上整套运行 CI（lint、checks、formal、chat-e2e），`host` job `needs: ci`；门禁失败时不构建、不发布。
 
 runner 是 `ubuntu-latest`，job 超时 20 分钟。并发组固定为 `host-latest`，`cancel-in-progress: false`：同一时间只有一个 run 能发布滚动 release，后到的 run 排队等待；已经开始的上传不会被取消。
 
@@ -495,7 +504,7 @@ jijm-host version                # 打印构建版本
 
 - **公开产物需确认内容。** zip 和 tar.gz 含 `.app`，不含源码。
 
-- **CI 与发布工作流相互独立。** `ci.yml` 只做格式、测试和 `go build`；preview / host 发布不等待 CI。push 后先确认目标 commit 的 CI 通过，再看发布结果。
+- **发布由整套 CI 门禁。** `ci.yml` 做格式、测试、`go build`、形式化模型（`formal` job 命中受影响路径时）与 Chat E2E；preview 与 host 的发布 job 都 `needs` 经 `workflow_call` 调用的整套 `ci.yml`，同一 commit 上 CI 全绿才构建、发布。门禁使 CI 全套重复运行一遍（与 push 自带的独立 CI run 并存），是已接受的成本。
 
 - **GitHub 侧行为无法在本地完全验证。** actionlint 能校验 YAML、表达式类型和 shell 片段，但以下只能在 GitHub 上首次运行验证：`vars.PREVIEW_REPO` 求值、PAT 对 release 仓库的写权限、`macos-latest` 镜像与 Go 版本、临时钥匙串导入与 `codesign --verify`、`gh release create/edit/upload` 的真实行为、上传大小/配额。
 
