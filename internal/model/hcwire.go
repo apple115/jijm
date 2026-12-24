@@ -3,6 +3,9 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
 )
 
 // ErrNotConnected is reported by List while the RPC connection is down.
@@ -164,4 +167,53 @@ type AttachOptions struct {
 	// notifications so the viewer can follow another viewer's size.
 	Observe             bool
 	ResizeNotifications bool
+}
+
+// ExecSpec is one machine.exec call. Argv runs the program as given; Line
+// runs a shell line on that machine instead. Leave both empty to let hc
+// reject the request. A zero Timeout keeps hc's default (60s).
+type ExecSpec struct {
+	On      string // machine name; empty is the core's machine
+	Cwd     string
+	Line    string
+	Argv    []string
+	Env     map[string]string
+	Input   []byte
+	Timeout time.Duration
+}
+
+// ExecResult is machine.exec's outcome. A nonzero Code or TimedOut is a
+// result, not an error. Code is nil when a signal ended the program.
+type ExecResult struct {
+	Stdout    string
+	Stderr    string
+	Code      *int32
+	Signal    *int32
+	TimedOut  bool
+	Truncated bool
+	MS        uint64
+}
+
+// AttachCloseError is the reason the core gave when it closed an attach
+// stream, such as a program that exited.
+type AttachCloseError struct {
+	Reason   string
+	ExitCode *int32
+	Signal   *int32
+}
+
+func (e *AttachCloseError) Error() string {
+	var b strings.Builder
+	b.WriteString("hc: attach closed")
+	if e.Reason != "" {
+		b.WriteString(": ")
+		b.WriteString(e.Reason)
+	}
+	if e.ExitCode != nil {
+		fmt.Fprintf(&b, " (exit code %d)", *e.ExitCode)
+	}
+	if e.Signal != nil {
+		fmt.Fprintf(&b, " (signal %d)", *e.Signal)
+	}
+	return b.String()
 }

@@ -5,10 +5,10 @@ import (
 	"strings"
 
 	"jijm/internal/core"
-	"jijm/internal/hc"
+	"jijm/internal/model"
 )
 
-func RunsFrom(s hc.State) []core.Run {
+func RunsFrom(s model.State) []core.Run {
 	byID := make(map[string]core.Run)
 	for _, addr := range s.Addresses() {
 		t := s.Terminals[addr]
@@ -30,10 +30,10 @@ func RunsFrom(s hc.State) []core.Run {
 			Cwd:         t.Cwd,
 			State:       t.State,
 			Status:      TerminalStatus(t),
-			StatusKind:  statusField(t, func(s *hc.Status) string { return s.Kind }),
-			StatusMsg:   statusField(t, func(s *hc.Status) string { return s.Msg }),
-			StatusApp:   statusField(t, func(s *hc.Status) string { return s.App }),
-			StatusTitle: statusField(t, func(s *hc.Status) string { return s.Title }),
+			StatusKind:  statusField(t, func(s *model.TerminalStatus) string { return s.Kind }),
+			StatusMsg:   statusField(t, func(s *model.TerminalStatus) string { return s.Msg }),
+			StatusApp:   statusField(t, func(s *model.TerminalStatus) string { return s.App }),
+			StatusTitle: statusField(t, func(s *model.TerminalStatus) string { return s.Title }),
 			Turn:        t.Turn,
 			CreatedMS:   t.CreatedMS,
 		}
@@ -81,7 +81,7 @@ func hostOf(address string) string {
 	return host
 }
 
-func displayName(t hc.Terminal) string {
+func displayName(t model.Terminal) string {
 	if t.Name != nil && strings.TrimSpace(*t.Name) != "" {
 		return strings.TrimSpace(*t.Name)
 	}
@@ -91,7 +91,7 @@ func displayName(t hc.Terminal) string {
 	return ""
 }
 
-func TerminalStatus(t hc.Terminal) string {
+func TerminalStatus(t model.Terminal) string {
 	switch t.State {
 	case "finished", "lost", "removed":
 		return t.State
@@ -105,7 +105,7 @@ func TerminalStatus(t hc.Terminal) string {
 	return "unknown"
 }
 
-func statusField(t hc.Terminal, fn func(*hc.Status) string) string {
+func statusField(t model.Terminal, fn func(*model.TerminalStatus) string) string {
 	if t.Status == nil || !t.Reported {
 		return ""
 	}

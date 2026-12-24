@@ -5,24 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jijm/internal/model"
 	"strconv"
 	"strings"
-	"time"
 )
 
-// PullRequestQuery names one repo-level PR list. Scope is
-// review_requested or authored; State is open (default) or all.
-type PullRequestQuery struct {
-	Scope string
-	State string
-	Limit int
-}
+// PullRequestQuery is defined in internal/model; aliased here.
+type PullRequestQuery = model.PullRequestQuery
 
 const (
-	PullRequestReviewRequested = "review_requested"
-	PullRequestAuthored        = "authored"
-	PullRequestStateOpen       = "open"
-	PullRequestStateAll        = "all"
+	PullRequestReviewRequested = model.PullRequestReviewRequested
+	PullRequestAuthored        = model.PullRequestAuthored
+	PullRequestStateOpen       = model.PullRequestStateOpen
+	PullRequestStateAll        = model.PullRequestStateAll
 )
 
 const (
@@ -30,28 +25,14 @@ const (
 	pullRequestSearchMaxLimit = 50
 )
 
-// Review is one submitted review on a PR.
-type Review struct {
-	Author string
-	State  string
-	Body   string
-	At     time.Time
-}
+// Review is defined in internal/model; aliased here.
+type Review = model.GitHubReview
 
-// Comment is one conversation comment on a PR.
-type Comment struct {
-	Author string
-	Body   string
-	At     time.Time
-}
+// Comment is defined in internal/model; aliased here.
+type Comment = model.GitHubComment
 
-// Activity is one PR with its checks, reviews and comments.
-type Activity struct {
-	PR       PullRequest
-	Checks   []Check
-	Reviews  []Review
-	Comments []Comment
-}
+// Activity is defined in internal/model; aliased here.
+type Activity = model.GitHubActivity
 
 // SearchPullRequests lists one repository's PRs for a review queue,
 // independent of the checked-out branch.

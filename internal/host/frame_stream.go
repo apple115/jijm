@@ -4,9 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"jijm/internal/model"
 	"sync"
-
-	"jijm/internal/hc"
 )
 
 const (
@@ -255,7 +254,7 @@ func (s *FrameStream) finishLocked(err error) {
 	}
 	s.closed = true
 	if err != nil && !errors.Is(err, io.EOF) {
-		var closeErr *hc.AttachCloseError
+		var closeErr *model.AttachCloseError
 		if errors.As(err, &closeErr) {
 			if closeErr.ExitCode != nil {
 				code := int(*closeErr.ExitCode)

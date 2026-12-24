@@ -2,18 +2,17 @@ package host
 
 import (
 	"context"
+	"jijm/internal/model"
 	"strings"
 	"time"
-
-	"jijm/internal/hc"
 )
 
 // ChatWorkersHC is the narrow hc subset needed to tear down the workers
 // belonging to one chat. *hc.Client implements it; tests use a fake.
 type ChatWorkersHC interface {
-	ListByLabels(ctx context.Context, labels map[string]string) (hc.ListResult, error)
-	Kill(ctx context.Context, address string) (hc.Terminal, error)
-	Rm(ctx context.Context, address string) (hc.RemoveResult, error)
+	ListByLabels(ctx context.Context, labels map[string]string) (model.ListResult, error)
+	Kill(ctx context.Context, address string) (model.Terminal, error)
+	Rm(ctx context.Context, address string) (model.RemoveResult, error)
 }
 
 // CloseChatWorkers ends and removes every hc worker terminal labelled for
@@ -56,7 +55,7 @@ func CloseChatWorkers(ctx context.Context, client ChatWorkersHC, chatID string) 
 	return firstErr
 }
 
-func isChatWorkerTerminal(term hc.Terminal, chatID string) bool {
+func isChatWorkerTerminal(term model.Terminal, chatID string) bool {
 	if strings.TrimSpace(term.Labels[chatTerminalChatLabel]) != chatID {
 		return false
 	}

@@ -4,36 +4,16 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"time"
+	"jijm/internal/model"
 )
 
 // MethodMachineExec runs one program without a terminal.
 const MethodMachineExec = "machine.exec"
 
-// ExecSpec is one machine.exec call. Argv runs the program as given; Line
-// runs a shell line on that machine instead. Leave both empty to let hc
-// reject the request. A zero Timeout keeps hc's default (60s).
-type ExecSpec struct {
-	On      string // machine name; empty is the core's machine
-	Cwd     string
-	Line    string
-	Argv    []string
-	Env     map[string]string
-	Input   []byte
-	Timeout time.Duration
-}
+// ExecSpec and ExecResult are defined in internal/model; aliased here.
+type ExecSpec = model.ExecSpec
 
-// ExecResult is machine.exec's outcome. A nonzero Code or TimedOut is a
-// result, not an error. Code is nil when a signal ended the program.
-type ExecResult struct {
-	Stdout    string
-	Stderr    string
-	Code      *int32
-	Signal    *int32
-	TimedOut  bool
-	Truncated bool
-	MS        uint64
-}
+type ExecResult = model.ExecResult
 
 // execParams is the by-name params object of machine.exec (hc schema).
 type execParams struct {

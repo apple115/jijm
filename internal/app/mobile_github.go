@@ -3,6 +3,7 @@ package app
 import (
 	githubpkg "jijm/internal/github"
 	"jijm/internal/host"
+	"time"
 )
 
 // The host's GitHub read (spec: remote GitHub inspector). The read itself
@@ -22,7 +23,17 @@ var (
 // project's own machine through machine.exec, with this host's executables
 // resolved only for its own projects.
 func (a *App) hostGitHubDeps() host.GitHubDeps {
-	return host.HCGitHubDeps(a.hostExec, hostFindGH, hostFindGit, githubCommandTimeout)
+	deps := host.HCGitHubDeps(a.hostExec, hostFindGH, hostFindGit, githubCommandTimeout)
+	deps.NewClient = newPanelGitHubClient
+	return deps
+}
+
+// newPanelGitHubClient builds the concrete gh/git client for host.GitHubClient.
+func newPanelGitHubClient(gitPath string, runner host.GitHubRunner, timeout time.Duration) host.GitHubClient {
+	if runner == nil {
+		runner = githubpkg.ExecRunner{}
+	}
+	return &githubpkg.Client{GitPath: gitPath, Runner: runner, Timeout: timeout}
 }
 
 // panelGitHubDeps is the desktop panel's read: this process runs gh and git
@@ -30,6 +41,7 @@ func (a *App) hostGitHubDeps() host.GitHubDeps {
 // person configured.
 func (a *App) panelGitHubDeps() host.GitHubDeps {
 	return host.GitHubDeps{
+		NewClient: newPanelGitHubClient,
 		FindGH: func(string) (string, error) {
 			return hostFindGH(a.githubPath())
 		},

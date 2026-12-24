@@ -26,17 +26,11 @@ const DefaultTimeout = 15 * time.Second
 
 // ErrNotLoggedIn says gh is installed but has no authenticated account.
 // Callers show the exact `gh auth login` command.
-var ErrNotLoggedIn = errors.New("gh 未登录")
+// ErrNotLoggedIn is defined in internal/model; aliased here.
+var ErrNotLoggedIn = model.ErrNotLoggedIn
 
-// Result is one command's answer. Code is the process exit code, or -1
-// when a signal or timeout ended it. TimedOut says the command was cut at
-// its deadline.
-type Result struct {
-	Stdout   string
-	Stderr   string
-	Code     int
-	TimedOut bool
-}
+// Result is defined in internal/model; aliased here.
+type Result = model.GitHubCmdResult
 
 // Runner runs argv[0] with argv[1:] in dir. No shell is involved.
 type Runner interface {
@@ -258,6 +252,9 @@ type Client struct {
 	Timeout time.Duration
 }
 
+// SetGHPath records the resolved gh executable.
+func (c *Client) SetGHPath(path string) { c.GHPath = path }
+
 func (c *Client) runner() Runner {
 	if c != nil && c.Runner != nil {
 		return c.Runner
@@ -278,24 +275,8 @@ func (c *Client) run(ctx context.Context, dir string, argv []string) (Result, er
 	return c.runner().Run(ctx, dir, argv)
 }
 
-// Snapshot is one read of a repository's GitHub state. Login is the
-// authenticated account. Section errors are independent: a failed Actions
-// read still leaves the pull request and issues in place.
-type Snapshot struct {
-	Login        string
-	PR           *PullRequest
-	Checks       []Check
-	Runs         []WorkflowRun
-	Issues       []Issue
-	BranchPushed bool
-	PushChecked  bool
-
-	PRErr     string
-	ChecksErr string
-	RunsErr   string
-	IssuesErr string
-	PushErr   string
-}
+// Snapshot is defined in internal/model; aliased here.
+type Snapshot = model.GitHubSnapshot
 
 // Login returns the account gh authenticated as. A failed command is
 // classified: authentication text becomes ErrNotLoggedIn, anything else

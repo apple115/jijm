@@ -60,7 +60,13 @@ func TestServerServesHostDomains(t *testing.T) {
 	local := host.NewLocalHost("test", nil, func(context.Context, host.ProjectRef) (host.Target, error) {
 		return host.Target{Cwd: root}, nil
 	}, host.Caps{}).WithGitHub(host.GitHubDeps{
-		Runner:  func(string) githubpkg.Runner { return domainsHostRunner{} },
+		Runner: func(string) host.GitHubRunner { return domainsHostRunner{} },
+		NewClient: func(gitPath string, runner host.GitHubRunner, timeout time.Duration) host.GitHubClient {
+			if runner == nil {
+				runner = githubpkg.ExecRunner{}
+			}
+			return &githubpkg.Client{GitPath: gitPath, Runner: runner, Timeout: timeout}
+		},
 		FindGH:  func(string) (string, error) { return "/opt/gh", nil },
 		FindGit: func() (string, error) { return "/usr/bin/git", nil },
 		Timeout: time.Second,

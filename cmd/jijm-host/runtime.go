@@ -203,7 +203,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	exec := func() host.ExecCaller { return r.client }
 	r.localHost = host.NewServerHost(host.ServerConfig{
 		ID: "local", Lookup: r.hostProject, Exec: exec,
-		GitHub:   host.HCGitHubDeps(exec, githubpkg.FindGH, githubpkg.FindGit, 20*time.Second),
+		GitHub:   serverGitHubDeps(exec),
 		Terminal: r.Terminals, ChatTerminals: r.chatTerms,
 	})
 	if r.schedules != nil {
@@ -899,4 +899,15 @@ func (r *hostRuntime) botMemoryStore() (*memory.Store, error) {
 		return nil, err
 	}
 	return hostcore.OpenSyncedMemory(r.docs, root)
+}
+
+func serverGitHubDeps(exec func() host.ExecCaller) host.GitHubDeps {
+	deps := host.HCGitHubDeps(exec, githubpkg.FindGH, githubpkg.FindGit, 20*time.Second)
+	deps.NewClient = func(gitPath string, runner host.GitHubRunner, timeout time.Duration) host.GitHubClient {
+		if runner == nil {
+			runner = githubpkg.ExecRunner{}
+		}
+		return &githubpkg.Client{GitPath: gitPath, Runner: runner, Timeout: timeout}
+	}
+	return deps
 }

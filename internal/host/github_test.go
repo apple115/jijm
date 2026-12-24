@@ -12,6 +12,15 @@ import (
 
 // fixtureGitHub answers the gh and git commands one snapshot runs, so a
 // local and a remote read are fed identical GitHub state.
+
+// testGitHubClientFactory builds the concrete client for host tests.
+func testGitHubClientFactory(gitPath string, runner GitHubRunner, timeout time.Duration) GitHubClient {
+	if runner == nil {
+		runner = githubpkg.ExecRunner{}
+	}
+	return &githubpkg.Client{GitPath: gitPath, Runner: runner, Timeout: timeout}
+}
+
 type fixtureGitHub struct{}
 
 func (fixtureGitHub) Run(_ context.Context, dir string, argv []string) (githubpkg.Result, error) {
@@ -69,10 +78,11 @@ func (fixtureGitHub) Run(_ context.Context, dir string, argv []string) (githubpk
 func TestLocalAndRemoteGitHubAgree(t *testing.T) {
 	ctx := context.Background()
 	deps := GitHubDeps{
-		Runner:  func(string) githubpkg.Runner { return fixtureGitHub{} },
-		FindGH:  func(string) (string, error) { return "/opt/homebrew/bin/gh", nil },
-		FindGit: func() (string, error) { return "/usr/bin/git", nil },
-		Timeout: time.Second,
+		Runner:    func(string) GitHubRunner { return fixtureGitHub{} },
+		NewClient: testGitHubClientFactory,
+		FindGH:    func(string) (string, error) { return "/opt/homebrew/bin/gh", nil },
+		FindGit:   func() (string, error) { return "/usr/bin/git", nil },
+		Timeout:   time.Second,
 	}
 	local := NewLocalHost("local", nil, nil, Caps{}).WithGitHub(deps)
 	link := &wireLink{local: local, root: "/work/repoA"}
@@ -113,9 +123,10 @@ func TestLocalAndRemoteGitHubAgree(t *testing.T) {
 func TestRemoteGitHubKeepsHostFatalStates(t *testing.T) {
 	ctx := context.Background()
 	deps := GitHubDeps{
-		Runner:  func(string) githubpkg.Runner { return fixtureGitHub{} },
-		FindGH:  func(string) (string, error) { return "", errMissingGH },
-		FindGit: func() (string, error) { return "/usr/bin/git", nil },
+		Runner:    func(string) GitHubRunner { return fixtureGitHub{} },
+		NewClient: testGitHubClientFactory,
+		FindGH:    func(string) (string, error) { return "", errMissingGH },
+		FindGit:   func() (string, error) { return "/usr/bin/git", nil },
 	}
 	local := NewLocalHost("local", nil, nil, Caps{}).WithGitHub(deps)
 	remote := NewRemoteHost("box", &wireLink{local: local, root: "/work/repoA"}, Caps{Version: HostAPIVersion, Domains: DomainsAll})

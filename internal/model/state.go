@@ -157,7 +157,7 @@ func applyStatus(t *Terminal, data json.RawMessage) {
 	}
 	var wrapper struct {
 		Status   *TerminalStatus `json:"status"`
-		Reported *bool   `json:"reported"`
+		Reported *bool           `json:"reported"`
 	}
 	_ = json.Unmarshal(data, &wrapper)
 	if wrapper.Status != nil {

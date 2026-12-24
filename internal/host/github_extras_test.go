@@ -6,16 +6,15 @@ import (
 	"reflect"
 	"testing"
 	"time"
-
-	githubpkg "jijm/internal/github"
 )
 
 func githubExtrasDeps() GitHubDeps {
 	return GitHubDeps{
-		Runner:  func(string) githubpkg.Runner { return fixtureGitHub{} },
-		FindGH:  func(string) (string, error) { return "/opt/homebrew/bin/gh", nil },
-		FindGit: func() (string, error) { return "/usr/bin/git", nil },
-		Timeout: time.Second,
+		Runner:    func(string) GitHubRunner { return fixtureGitHub{} },
+		NewClient: testGitHubClientFactory,
+		FindGH:    func(string) (string, error) { return "/opt/homebrew/bin/gh", nil },
+		FindGit:   func() (string, error) { return "/usr/bin/git", nil },
+		Timeout:   time.Second,
 	}
 }
 
@@ -113,10 +112,11 @@ func TestRemoteGitHubExtrasRefusesOldHost(t *testing.T) {
 
 func TestLocalGitHubExtrasReportsHostStates(t *testing.T) {
 	deps := GitHubDeps{
-		Runner:  func(string) githubpkg.Runner { return fixtureGitHub{} },
-		FindGH:  func(string) (string, error) { return "", errMissingGH },
-		FindGit: func() (string, error) { return "/usr/bin/git", nil },
-		Timeout: time.Second,
+		Runner:    func(string) GitHubRunner { return fixtureGitHub{} },
+		NewClient: testGitHubClientFactory,
+		FindGH:    func(string) (string, error) { return "", errMissingGH },
+		FindGit:   func() (string, error) { return "/usr/bin/git", nil },
+		Timeout:   time.Second,
 	}
 	local := NewLocalHost("local", nil, nil, Caps{}).WithGitHub(deps)
 	_, err := local.GitHub().SearchPullRequests(context.Background(),
@@ -129,10 +129,11 @@ func TestLocalGitHubExtrasReportsHostStates(t *testing.T) {
 
 func TestLocalGitHubSharedResolutionStates(t *testing.T) {
 	deps := GitHubDeps{
-		Runner:  func(string) githubpkg.Runner { return fixtureGitHub{} },
-		FindGH:  func(string) (string, error) { return "", errMissingGH },
-		FindGit: func() (string, error) { return "/usr/bin/git", nil },
-		Timeout: time.Second,
+		Runner:    func(string) GitHubRunner { return fixtureGitHub{} },
+		NewClient: testGitHubClientFactory,
+		FindGH:    func(string) (string, error) { return "", errMissingGH },
+		FindGit:   func() (string, error) { return "/usr/bin/git", nil },
+		Timeout:   time.Second,
 	}
 	local := NewLocalHost("local", nil, nil, Caps{}).WithGitHub(deps)
 	ctx := context.Background()

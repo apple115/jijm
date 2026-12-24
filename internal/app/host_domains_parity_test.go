@@ -227,10 +227,11 @@ func (l *parityGitHubLink) Call(ctx context.Context, method string, params, resu
 func TestGitHubPanelLocalAndRemoteStateMatch(t *testing.T) {
 	ctx := context.Background()
 	deps := host.GitHubDeps{
-		Runner:  func(string) githubpkg.Runner { return parityGitHubRunner{} },
-		FindGH:  func(string) (string, error) { return "/opt/gh", nil },
-		FindGit: func() (string, error) { return "/usr/bin/git", nil },
-		Timeout: time.Second,
+		Runner:    func(string) host.GitHubRunner { return parityGitHubRunner{} },
+		NewClient: newPanelGitHubClient,
+		FindGH:    func(string) (string, error) { return "/opt/gh", nil },
+		FindGit:   func() (string, error) { return "/usr/bin/git", nil },
+		Timeout:   time.Second,
 	}
 	localHost := host.NewLocalHost("local", nil, nil, host.Caps{}).WithGitHub(deps)
 	remoteHost := host.NewRemoteHost("box", &parityGitHubLink{local: localHost},

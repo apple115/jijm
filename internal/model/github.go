@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -119,4 +120,73 @@ type Issue struct {
 	Labels    []string
 	Comments  int
 	UpdatedAt time.Time
+}
+
+// GitHubCmdResult is one gh/git command outcome from the GitHub client.
+type GitHubCmdResult struct {
+	Stdout   string
+	Stderr   string
+	Code     int
+	TimedOut bool
+}
+
+// ErrNotLoggedIn says gh is installed but has no authenticated account.
+var ErrNotLoggedIn = errors.New("gh 未登录")
+
+// PullRequestQuery names one repo-level PR list. Scope is
+// review_requested or authored; State is open (default) or all.
+type PullRequestQuery struct {
+	Scope string
+	State string
+	Limit int
+}
+
+const (
+	PullRequestReviewRequested = "review_requested"
+	PullRequestAuthored        = "authored"
+	PullRequestStateOpen       = "open"
+	PullRequestStateAll        = "all"
+)
+
+// GitHubReview is one submitted review on a PR.
+type GitHubReview struct {
+	Author string
+	State  string
+	Body   string
+	At     time.Time
+}
+
+// GitHubComment is one conversation comment on a PR.
+type GitHubComment struct {
+	Author string
+	Body   string
+	At     time.Time
+}
+
+// GitHubActivity is one PR with its checks, reviews and comments.
+type GitHubActivity struct {
+	PR       PullRequest
+	Checks   []Check
+	Reviews  []GitHubReview
+	Comments []GitHubComment
+}
+
+// Snapshot is one read of a repository's GitHub state. Login is the
+// authenticated account. Section errors are independent: a failed Actions
+// GitHubSnapshot is one read of a repository's GitHub state; the
+// read still leaves the pull request and issues in place.
+type GitHubSnapshot struct {
+	Login        string
+	PR           *PullRequest
+	Checks       []Check
+	Runs         []WorkflowRun
+	Issues       []Issue
+	BranchPushed bool
+	PushChecked  bool
+
+	PRErr     string
+	ChecksErr string
+	RunsErr   string
+	IssuesErr string
+	PushErr   string
 }

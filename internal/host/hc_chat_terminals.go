@@ -6,13 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"jijm/internal/core"
+	"jijm/internal/model"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"jijm/internal/hc"
 )
 
 const (
@@ -32,10 +33,10 @@ var (
 
 // ChatTerminalsHC is the narrow hc subset needed to manage chat-scoped PTYs.
 type ChatTerminalsHC interface {
-	List(ctx context.Context) (hc.ListResult, error)
-	Run(ctx context.Context, spec hc.RunSpec) (hc.RunResult, error)
-	Kill(ctx context.Context, address string) (hc.Terminal, error)
-	Rm(ctx context.Context, address string) (hc.RemoveResult, error)
+	List(ctx context.Context) (model.ListResult, error)
+	Run(ctx context.Context, spec model.RunSpec) (model.RunResult, error)
+	Kill(ctx context.Context, address string) (model.Terminal, error)
+	Rm(ctx context.Context, address string) (model.RemoveResult, error)
 }
 
 // ChatTerminalTarget describes where a chat's terminals should start.
@@ -85,17 +86,28 @@ func (b *HCChatTerminals) stopped() bool {
 	return b == nil || (b.cfg.Stopping != nil && b.cfg.Stopping())
 }
 
+// localShellArgvFallback is the default local login argv when no
+// LoginArgv was injected; production wiring (cmd/jijm-host, desktop)
+// injects hc.LocalShellArgv, which also consults the OS account shell.
+func localShellArgvFallback() []string {
+	shell := strings.TrimSpace(os.Getenv("SHELL"))
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	return []string{shell, "-l"}
+}
+
 func (b *HCChatTerminals) loginArgv(on string) []string {
 	if b.cfg.LoginArgv != nil {
 		return b.cfg.LoginArgv(on)
 	}
 	if strings.TrimSpace(on) != "" {
-		return hc.RemoteShellArgv()
+		return core.RemoteShellArgv()
 	}
-	return hc.LocalShellArgv("")
+	return localShellArgvFallback()
 }
 
-func isChatTerminal(term hc.Terminal) bool {
+func isChatTerminal(term model.Terminal) bool {
 	return strings.TrimSpace(term.Labels[chatTerminalOwnedLabel]) == "1" &&
 		strings.TrimSpace(term.Labels[chatTerminalChatLabel]) != ""
 }
@@ -108,7 +120,7 @@ func chatTerminalStatus(state string) string {
 	return s
 }
 
-func chatTerminalInfoFromHC(term hc.Terminal) ChatTerminalInfo {
+func chatTerminalInfoFromHC(term model.Terminal) ChatTerminalInfo {
 	name := strings.TrimSpace(term.Labels[chatTerminalNameLabel])
 	if name == "" {
 		name = term.Address
@@ -283,8 +295,8 @@ func (b *HCChatTerminals) CreateChatTerminal(ctx context.Context, chatID string,
 	if strings.TrimSpace(target.On) == "" && len(argv) > 0 {
 		localShell = argv[0]
 	}
-	runRes, err := client.Run(ctx, hc.RunSpec{
-		Env:  hc.ShellEnv(localShell),
+	runRes, err := client.Run(ctx, model.RunSpec{
+		Env:  core.ShellEnv(localShell),
 		Argv: argv,
 		Cwd:  target.Cwd,
 		On:   target.On,

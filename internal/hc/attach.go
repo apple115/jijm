@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"jijm/internal/model"
-	"strings"
 	"sync"
 )
 
@@ -49,29 +48,8 @@ var (
 	ErrStreamClosed = errors.New("hc: attach stream closed")
 )
 
-// AttachCloseError is the reason the core gave when it closed an attach
-// stream, such as a program that exited.
-type AttachCloseError struct {
-	Reason   string
-	ExitCode *int32
-	Signal   *int32
-}
-
-func (e *AttachCloseError) Error() string {
-	var b strings.Builder
-	b.WriteString("hc: attach closed")
-	if e.Reason != "" {
-		b.WriteString(": ")
-		b.WriteString(e.Reason)
-	}
-	if e.ExitCode != nil {
-		fmt.Fprintf(&b, " (exit code %d)", *e.ExitCode)
-	}
-	if e.Signal != nil {
-		fmt.Fprintf(&b, " (signal %d)", *e.Signal)
-	}
-	return b.String()
-}
+// AttachCloseError is defined in internal/model; aliased here.
+type AttachCloseError = model.AttachCloseError
 
 // AttachStream is one terminal.attach stream: terminal output in Read,
 // keys in Write, and its size in Resize. It is safe for concurrent use.

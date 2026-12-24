@@ -5,12 +5,11 @@ import (
 	"time"
 
 	"jijm/internal/git"
-	githubpkg "jijm/internal/github"
-	"jijm/internal/hc"
+	"jijm/internal/model"
 )
 
 type ExecCaller interface {
-	Exec(ctx context.Context, spec hc.ExecSpec) (hc.ExecResult, error)
+	Exec(ctx context.Context, spec model.ExecSpec) (model.ExecResult, error)
 }
 
 const HCGitTimeout = 20 * time.Second
@@ -31,7 +30,7 @@ func HCGitRunnerFor(exec ExecCaller, timeout time.Duration) git.Runner {
 }
 
 func (r HCGitRunner) Exec(ctx context.Context, on, cwd string, argv []string) (git.Result, error) {
-	res, err := r.ExecCaller.Exec(ctx, hc.ExecSpec{
+	res, err := r.ExecCaller.Exec(ctx, model.ExecSpec{
 		On:      on,
 		Cwd:     cwd,
 		Argv:    argv,
@@ -55,7 +54,7 @@ func (r HCGitRunner) Exec(ctx context.Context, on, cwd string, argv []string) (g
 
 func HCGitHubDeps(exec func() ExecCaller, findGH func(string) (string, error), findGit func() (string, error), timeout time.Duration) GitHubDeps {
 	return GitHubDeps{
-		Runner: func(on string) githubpkg.Runner {
+		Runner: func(on string) GitHubRunner {
 			var caller ExecCaller
 			if exec != nil {
 				caller = exec()
@@ -77,21 +76,21 @@ type hcGitHubRunner struct {
 	timeout time.Duration
 }
 
-func (r hcGitHubRunner) Run(ctx context.Context, dir string, argv []string) (githubpkg.Result, error) {
-	res, err := r.exec.Exec(ctx, hc.ExecSpec{
+func (r hcGitHubRunner) Run(ctx context.Context, dir string, argv []string) (model.GitHubCmdResult, error) {
+	res, err := r.exec.Exec(ctx, model.ExecSpec{
 		On:      r.on,
 		Cwd:     dir,
 		Argv:    argv,
 		Timeout: r.timeout,
 	})
 	if err != nil {
-		return githubpkg.Result{}, err
+		return model.GitHubCmdResult{}, err
 	}
 	code := -1
 	if res.Code != nil {
 		code = int(*res.Code)
 	}
-	return githubpkg.Result{
+	return model.GitHubCmdResult{
 		Stdout: res.Stdout, Stderr: res.Stderr, Code: code, TimedOut: res.TimedOut,
 	}, nil
 }
