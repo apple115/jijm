@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/fileutil"
-	"jijm/internal/localstore"
 	"jijm/internal/remote"
 )
 
@@ -66,7 +66,7 @@ type Host struct {
 	HostAddrs       []string
 
 	deps   Deps
-	writer *localstore.AsyncFileWriter
+	writer core.AsyncFileWriter
 	pump   atomic.Pointer[publishPump]
 }
 
@@ -120,9 +120,9 @@ func NewHost(deps Deps) *Host {
 	return &Host{Config: Default(), deps: deps}
 }
 
-func (h *Host) fileWriter() *localstore.AsyncFileWriter {
+func (h *Host) fileWriter() core.AsyncFileWriter {
 	if h.writer == nil {
-		h.writer = localstore.NewAsyncFileWriter(200 * time.Millisecond)
+		h.writer = makeAsyncFileWriter(200 * time.Millisecond)
 	}
 	return h.writer
 }

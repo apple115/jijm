@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"jijm/internal/chatengine"
 	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/engine"
+	"jijm/internal/hostcore"
+	"jijm/internal/localstore"
 	"jijm/internal/model"
 )
 
@@ -80,4 +83,21 @@ func (nativeFactoryAdapter) OpenNativeSession(ctx context.Context, id model.Engi
 func init() {
 	engine.SetClaudeStarter(claudeStarterAdapter{})
 	engine.SetNativeFactory(nativeFactoryAdapter{})
+	hostcore.SetSyncStoreFactory(syncStoreFactoryAdapter{})
+	hostcore.SetFileWriterFactory(func(delay time.Duration) core.AsyncFileWriter {
+		return localstore.NewAsyncFileWriter(delay)
+	})
+}
+
+// syncStoreFactoryAdapter is the production core.SyncStoreFactory
+// over the internal/localstore constructors. The assertion is safe:
+// the only DocService this binary wires is the concrete Service.
+type syncStoreFactoryAdapter struct{}
+
+func (syncStoreFactoryAdapter) NewSyncStore(docs core.DocService, boundOnly bool) core.SyncStore {
+	return localstore.NewSyncStore(docs.(*localstore.Service), boundOnly)
+}
+
+func (syncStoreFactoryAdapter) NewClientSyncStore(docs core.DocService, hostID string, beginApply, endApply func()) core.SyncStore {
+	return localstore.NewClientSyncStore(docs.(*localstore.Service), hostID, beginApply, endApply)
 }

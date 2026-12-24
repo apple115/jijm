@@ -20,7 +20,6 @@ import (
 	"jijm/internal/bot"
 	"jijm/internal/core"
 	"jijm/internal/core/bottools"
-	"jijm/internal/localstore"
 	"jijm/internal/memory"
 )
 
@@ -56,11 +55,11 @@ type BotToolConfig struct {
 }
 
 type BotTools struct {
-	docs *localstore.Service
+	docs core.DocService
 	cfg  BotToolConfig
 }
 
-func NewBotTools(docs *localstore.Service, cfg BotToolConfig) *BotTools {
+func NewBotTools(docs core.DocService, cfg BotToolConfig) *BotTools {
 	return &BotTools{docs: docs, cfg: cfg}
 }
 

@@ -5,11 +5,10 @@ import (
 	"fmt"
 
 	"jijm/internal/core"
-	"jijm/internal/localstore"
 	"jijm/internal/memory"
 )
 
-func OpenSyncedMemory(docs *localstore.Service, root string) (*memory.Store, error) {
+func OpenSyncedMemory(docs core.DocService, root string) (*memory.Store, error) {
 	rows := docs.BotMemoryRows()
 	store, err := memory.OpenWorkspace(root, func(id string, data []byte, deleted bool) error {
 		written, err := docs.CompareAndSetBotMemory(id, data, deleted, rows[id].Stamp)
@@ -29,7 +28,7 @@ func OpenSyncedMemory(docs *localstore.Service, root string) (*memory.Store, err
 	return store, nil
 }
 
-func SeedBotMemory(docs *localstore.Service, root string) (int, error) {
+func SeedBotMemory(docs core.DocService, root string) (int, error) {
 	store, err := memory.Open(root)
 	if err != nil {
 		return 0, err

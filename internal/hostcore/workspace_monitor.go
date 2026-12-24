@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/localstore"
 	"jijm/internal/model"
 )
 
@@ -785,7 +784,7 @@ func (r *ChatRuntime) applyMonitoredChanges(root string, changes []workspaceChan
 		}
 		c.items[idx].Files = append(c.items[idx].Files, ref)
 		if docID := c.items[idx].DocID; docID != "" && r.cfg.Docs != nil {
-			r.persistFields(c, docID, map[string]any{"files": localstore.ChatFilesFieldValue(c.items[idx].Files)})
+			r.persistFields(c, docID, map[string]any{"files": core.ChatFilesFieldValue(c.items[idx].Files)})
 		}
 		r.noteObservedPath(c, root, ch.abs)
 		c.rev++

@@ -186,6 +186,67 @@ func TestRemoteHostRegistryCorruptFile(t *testing.T) {
 	}
 }
 
+// TestHostRecordFromURIName: a link carrying a host name labels the record;
+// a link without one leaves the name empty for only the id fallback shows.
+func TestHostRecordFromURIName(t *testing.T) {
+	uri, err := remote.PairingURI(remote.Pairing{
+		Version:         remote.ProtocolVersion,
+		DeviceID:        "0d1e2f3a-4455-4678-9abc-def012345678",
+		DeviceName:      "iPhone",
+		HostName:        "Studio Mac",
+		CertFingerprint: strings.Repeat("ab", 32),
+		PSK:             testRemoteHostPSK(1),
+		Port:            47800,
+		Hosts:           []string{"192.0.2.10"},
+		WorkspaceID:     "8f3a1c2d4e5f6071",
+		HostID:          "0123456789abcdef",
+		HostKind:        "macos",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := HostRecordFromURI(uri, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Name != "Studio Mac" || rec.HostID != "0123456789abcdef" {
+		t.Fatalf("record = %+v, want name Studio Mac for host 0123456789abcdef", rec)
+	}
+}
+
+// TestHostRegistryFillName: sync backfills a nameless record once, persists
+// it, and a later nameless re-pairing never erases it.
+func TestHostRegistryFillName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.json")
+	reg := NewHostRegistry(path)
+	if err := reg.load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := reg.upsert(testRemoteHostRecord("0123456789abcdef", "")); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if !reg.fillName("0123456789abcdef", "Synced Name") {
+		t.Fatal("fillName = false, want the nameless record filled")
+	}
+	if reg.fillName("0123456789abcdef", "Other") {
+		t.Fatal("fillName replaced an existing name")
+	}
+	reloaded := NewHostRegistry(path)
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got := reloaded.list()
+	if len(got) != 1 || got[0].Name != "Synced Name" {
+		t.Fatalf("reloaded hosts = %+v, want the filled name persisted", got)
+	}
+	if err := reg.upsert(testRemoteHostRecord("0123456789abcdef", "")); err != nil {
+		t.Fatalf("nameless re-pair upsert: %v", err)
+	}
+	if got := reg.list(); len(got) != 1 || got[0].Name != "Synced Name" {
+		t.Fatalf("after nameless re-pair = %+v, want the name kept", got)
+	}
+}
+
 func TestRemoteHostRegistryUpsertAndRemove(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts.json")
 	reg := NewHostRegistry(path)

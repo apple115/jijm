@@ -22,8 +22,8 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/fileutil"
-	"jijm/internal/localstore"
 	"jijm/internal/localsync"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -90,7 +90,7 @@ func (r HostRecord) pairingPSK() ([]byte, error) {
 // or dialed. A host with neither a direct address nor relay details can never
 // be reached and is refused.
 func (r HostRecord) validate() error {
-	if !localstore.IsLocalHexID(r.HostID) {
+	if !core.IsHexID(r.HostID, 16) {
 		return fmt.Errorf("app: remote host id %q is not 16 lowercase hex", r.HostID)
 	}
 	switch r.Kind {
@@ -160,6 +160,7 @@ func HostRecordFromURI(uri string, now time.Time) (HostRecord, error) {
 	}
 	rec := HostRecord{
 		HostID:          p.HostID,
+		Name:            strings.TrimSpace(p.HostName),
 		Kind:            p.HostKind,
 		Addrs:           remoteHostEndpoints(p.Hosts, p.Port),
 		CertFingerprint: p.CertFingerprint,
@@ -312,8 +313,38 @@ func (r *HostRegistry) upsert(rec HostRecord) error {
 	if r.hosts == nil {
 		r.hosts = make(map[string]HostRecord)
 	}
+	// A re-pairing from an older link carries no host name; it must not
+	// erase the name this record already learned.
+	if strings.TrimSpace(rec.Name) == "" {
+		if current, ok := r.hosts[rec.HostID]; ok && strings.TrimSpace(current.Name) != "" {
+			rec.Name = current.Name
+		}
+	}
 	r.hosts[rec.HostID] = rec.clone()
 	return r.saveLocked()
+}
+
+// fillName backfills a display name for a record that has none (paired
+// before links carried one) once sync has taught us the host's name. It
+// reports whether the name was filled; an existing name is never replaced.
+func (r *HostRegistry) fillName(hostID, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.local != nil && r.local.HostID == hostID {
+		return false
+	}
+	rec, ok := r.hosts[hostID]
+	if !ok || strings.TrimSpace(rec.Name) != "" {
+		return false
+	}
+	rec.Name = name
+	r.hosts[hostID] = rec
+	_ = r.saveLocked()
+	return true
 }
 
 // remove forgets one host. An unknown id is an error so the UI can say the
@@ -518,7 +549,7 @@ var errRemoteWorkspaceMismatch = errors.New("app: remote host belongs to another
 type PairedHostManager struct {
 	cfg      PairedHostManagerConfig
 	registry *HostRegistry
-	svc      *localstore.Service
+	svc      core.DocService
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -540,7 +571,7 @@ type PairedHostManager struct {
 	loadErr        error
 }
 
-func NewPairedHostManager(reg *HostRegistry, svc *localstore.Service, cfg PairedHostManagerConfig) *PairedHostManager {
+func NewPairedHostManager(reg *HostRegistry, svc core.DocService, cfg PairedHostManagerConfig) *PairedHostManager {
 	if reg == nil {
 		reg = NewHostRegistry("")
 	}
@@ -1213,7 +1244,7 @@ func (w *PairedHostWorker) workspaceReady() error {
 	// rolls back) and is retried with backoff rather than reported as a
 	// permanent mismatch.
 	if err := w.mgr.svc.AdoptWorkspace(hostWorkspace); err != nil {
-		if errors.Is(err, localstore.ErrWorkspaceNotEmpty) || errors.Is(err, localstore.ErrWorkspaceJoined) {
+		if errors.Is(err, model.ErrWorkspaceNotEmpty) || errors.Is(err, model.ErrWorkspaceJoined) {
 			return fmt.Errorf("%w: host %s workspace %s, local %s",
 				errRemoteWorkspaceMismatch, w.displayName(), hostWorkspace, local)
 		}
@@ -1485,7 +1516,10 @@ func (w *PairedHostWorker) runFullSession(ctx context.Context, client *remote.Cl
 	if w.mgr.svc == nil {
 		return 0, ErrLocalDocumentsUnavailable
 	}
-	store := localstore.NewClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
+	store := newClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
+	if store == nil {
+		return 0, ErrLocalDocumentsUnavailable
+	}
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	session := NewSyncSession(client, engine, store)
 	// The pairing link named the host's document device; a snapshot or hello
@@ -1505,7 +1539,10 @@ func (w *PairedHostWorker) runDirtySession(ctx context.Context, client *remote.C
 	if w.mgr.svc == nil {
 		return 0, ErrLocalDocumentsUnavailable
 	}
-	store := localstore.NewClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
+	store := newClientSyncStore(w.mgr.svc, w.record.HostID, w.mgr.beginApply, w.mgr.endApply)
+	if store == nil {
+		return 0, ErrLocalDocumentsUnavailable
+	}
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	session := NewSyncSession(client, engine, store)
 	session.BindPeerDevice(w.record.HostID)
@@ -1548,7 +1585,7 @@ func HostsPath() string {
 // one is reported once through notice and leaves the manager usable so a new
 // pairing can replace it. The returned manager owns background workers until
 // Stop is called.
-func StartPairedHosts(ctx context.Context, svc *localstore.Service, notice func(text string, isErr bool)) *PairedHostManager {
+func StartPairedHosts(ctx context.Context, svc core.DocService, notice func(text string, isErr bool)) *PairedHostManager {
 	mgr := NewPairedHostManager(NewHostRegistry(HostsPath()), svc, ManagerConfig{Notice: notice})
 	_ = mgr.Start(ctx)
 	return mgr
@@ -1605,6 +1642,13 @@ func (m *PairedHostManager) RemoveHost(hostID string) error { return m.removeHos
 
 // SyncNow schedules an immediate session for one host.
 func (m *PairedHostManager) SyncNow(hostID string) error { return m.syncNow(hostID) }
+
+// FillHostName backfills a pairing record's display name from the synced
+// workspace (see HostRegistry.fillName). False when the record already has
+// a name, is the local host, or is unknown.
+func (m *PairedHostManager) FillHostName(hostID, name string) bool {
+	return m.registry.fillName(hostID, name)
+}
 
 // States lists every persisted host with its live state, sorted by name.
 func (m *PairedHostManager) States() []PairedHostState { return m.states() }
@@ -1667,7 +1711,7 @@ func (r *HostRegistry) Touch(hostID string, atMS int64) error { return r.touch(h
 // optionally after another consumer's callback. A headless host that also
 // runs a chat executor passes its own callback as chain; the manager debounce
 // still runs after it.
-func (m *PairedHostManager) InstallDocumentHook(svc *localstore.Service, chain func(docID string)) {
+func (m *PairedHostManager) InstallDocumentHook(svc core.DocService, chain func(docID string)) {
 	if svc == nil {
 		return
 	}

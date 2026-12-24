@@ -8,10 +8,30 @@ import (
 	"sync"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/hostcore"
 	"jijm/internal/localstore"
 	"jijm/internal/remote"
 )
+
+// init wires the concrete sync-store factory into hostcore, whose
+// paired-host sync needs localstore-backed stores. The desktop app
+// is a composition root for that package.
+func init() {
+	hostcore.SetSyncStoreFactory(syncStoreFactoryAdapter{})
+}
+
+// syncStoreFactoryAdapter is the production core.SyncStoreFactory
+// over the internal/localstore constructors.
+type syncStoreFactoryAdapter struct{}
+
+func (syncStoreFactoryAdapter) NewSyncStore(docs core.DocService, boundOnly bool) core.SyncStore {
+	return localstore.NewSyncStore(docs.(*localstore.Service), boundOnly)
+}
+
+func (syncStoreFactoryAdapter) NewClientSyncStore(docs core.DocService, hostID string, beginApply, endApply func()) core.SyncStore {
+	return localstore.NewClientSyncStore(docs.(*localstore.Service), hostID, beginApply, endApply)
+}
 
 type remoteHostRecord = hostcore.HostRecord
 type RemoteHostState = hostcore.PairedHostState

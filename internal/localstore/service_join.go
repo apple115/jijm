@@ -3,6 +3,7 @@ package localstore
 import (
 	"errors"
 	"fmt"
+	"jijm/internal/model"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,10 +19,10 @@ const localDocsJoinFile = "workspace.join"
 var (
 	// ErrWorkspaceNotEmpty refuses a join into a workspace that already has
 	// project or chat rows. A tombstone is history too: v1 does not merge.
-	ErrWorkspaceNotEmpty = errors.New("app: workspace already has projects or chats; v1 does not merge workspaces")
+	ErrWorkspaceNotEmpty = model.ErrWorkspaceNotEmpty
 	// ErrWorkspaceJoined refuses a second join after this host adopted a
 	// workspace id. The adopted id is the host's identity, not a pairing hint.
-	ErrWorkspaceJoined = errors.New("app: host already joined a workspace; v1 does not merge workspaces")
+	ErrWorkspaceJoined = model.ErrWorkspaceJoined
 )
 
 // CanAdoptWorkspace reports whether this service may replace its workspace id

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"jijm/internal/blobstore"
+	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/hostcore"
 	"jijm/internal/remote"
@@ -44,7 +45,7 @@ type blobHostBackend struct {
 
 func newBlobHostBackend(svc *localDocsService) *blobHostBackend {
 	b := &blobHostBackend{remoteHostTestBackend: newRemoteHostTestBackend(svc)}
-	b.store.Configure(func() *localDocsService { return svc }, nil)
+	b.store.Configure(func() core.DocService { return svc }, nil)
 	return b
 }
 

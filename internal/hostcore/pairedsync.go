@@ -11,8 +11,8 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/doc"
-	"jijm/internal/localstore"
 	"jijm/internal/localsync"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -30,7 +30,7 @@ import (
 type SyncSession struct {
 	client      *remote.Client
 	engine      *localsync.Engine
-	store       *localstore.LocalSyncStore
+	store       core.SyncStore
 	reassembler localsync.Reassembler
 	knownHostVV map[string]doc.VV
 	// epoch is the host's document sync epoch, learned from its hello event or
@@ -39,7 +39,7 @@ type SyncSession struct {
 	epoch string
 }
 
-func NewSyncSession(client *remote.Client, engine *localsync.Engine, store *localstore.LocalSyncStore) *SyncSession {
+func NewSyncSession(client *remote.Client, engine *localsync.Engine, store core.SyncStore) *SyncSession {
 	return &SyncSession{client: client, engine: engine, store: store}
 }
 
@@ -149,7 +149,7 @@ func (s *SyncSession) Run(ctx context.Context) (int, error) {
 		}
 		// Workspace must always settle first so its chat metadata rows exist
 		// before any chat document is imported.
-		if docID == localstore.SyncWorkspaceDoc || len(planDoc.VV) == 0 {
+		if docID == model.SyncWorkspaceDoc || len(planDoc.VV) == 0 {
 			if flushPullBatch() {
 				return docs, firstErr
 			}
@@ -388,8 +388,8 @@ func orderedDocIDs(ids []string) []string {
 	}
 	sort.Slice(out, func(i, j int) bool {
 		left, right := out[i], out[j]
-		if (left == localstore.SyncWorkspaceDoc) != (right == localstore.SyncWorkspaceDoc) {
-			return left == localstore.SyncWorkspaceDoc
+		if (left == model.SyncWorkspaceDoc) != (right == model.SyncWorkspaceDoc) {
+			return left == model.SyncWorkspaceDoc
 		}
 		return left < right
 	})
@@ -570,8 +570,8 @@ func orderedSyncPlan(plan localsync.Plan) []localsync.PlanDoc {
 	docs := append([]localsync.PlanDoc(nil), plan.Docs...)
 	sort.Slice(docs, func(i, j int) bool {
 		left, right := docs[i].Doc, docs[j].Doc
-		if (left == localstore.SyncWorkspaceDoc) != (right == localstore.SyncWorkspaceDoc) {
-			return left == localstore.SyncWorkspaceDoc
+		if (left == model.SyncWorkspaceDoc) != (right == model.SyncWorkspaceDoc) {
+			return left == model.SyncWorkspaceDoc
 		}
 		return left < right
 	})

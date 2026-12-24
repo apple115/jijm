@@ -7,7 +7,7 @@ import (
 	"unicode"
 
 	"jijm/internal/core"
-	"jijm/internal/localstore"
+	"jijm/internal/fileutil"
 )
 
 // promptWithAttachments materializes each original attachment under the
@@ -31,7 +31,7 @@ func (r *ChatRuntime) promptWithAttachments(c *runtimeSession, text string, atta
 	if err != nil {
 		return "", fmt.Errorf("无法确定附件保存目录：%w", err)
 	}
-	dir, err := localstore.PrepareAttachmentDirectory(root, safeAttachmentSegment(c.meta.ID))
+	dir, err := fileutil.PrepareAttachmentDirectory(root, safeAttachmentSegment(c.meta.ID))
 	if err != nil {
 		return "", fmt.Errorf("无法创建附件目录：%w", err)
 	}

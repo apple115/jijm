@@ -6,12 +6,13 @@ import (
 	"slices"
 	"strings"
 
-	"jijm/internal/localstore"
+	"jijm/internal/core"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
 func PairingDocumentError(err error) error {
-	if errors.Is(err, localstore.ErrLocked) {
+	if errors.Is(err, model.ErrLocked) {
 		return errors.New("另一个 jijm 进程正在使用这个配置目录；先退出它再配对")
 	}
 	return fmt.Errorf("无法打开本地文档，配对链接无法携带工作区身份：%w", err)
@@ -74,6 +75,7 @@ func (h *Host) offlinePairingURI(cfg *Config, device remote.Device, hosts []stri
 		Version:         remote.ProtocolVersion,
 		DeviceID:        device.ID,
 		DeviceName:      device.Name,
+		HostName:        core.LocalHostname(),
 		CertFingerprint: fingerprint,
 		PSK:             device.PSK,
 		Port:            cfg.Port,

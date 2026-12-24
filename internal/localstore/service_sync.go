@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"jijm/internal/core"
+	"jijm/internal/model"
 	"sort"
 	"strings"
 	"time"
@@ -35,7 +36,8 @@ var ErrSyncDeletedDocument = fmt.Errorf("app: sync document is deleted: %w", loc
 
 // SyncWorkspaceDoc is the workspace document's sync id. Chat documents are
 // addressed as "chat-" + chat id.
-const SyncWorkspaceDoc = "workspace"
+// SyncWorkspaceDoc is defined in internal/model; aliased here.
+const SyncWorkspaceDoc = model.SyncWorkspaceDoc
 
 // syncChatMetaLocked requires a live workspace row before a sync operation may
 // touch a chat document. A chat id without a row is unknown; a tombstoned row
@@ -67,14 +69,8 @@ func SyncChatID(docID string) (string, bool) {
 	return id, true
 }
 
-// SyncBlobRef is one attachment reference inside a chat document along with
-// the row metadata the blob sync pass filters on.
-type SyncBlobRef struct {
-	ID     string
-	Kind   string
-	Author string
-	State  string
-}
+// SyncBlobRef is defined in internal/model; aliased here.
+type SyncBlobRef = model.SyncBlobRef
 
 // SyncChatBlobRefs returns every attachment reference in one chat document
 // directly from the in-memory ChatDoc without marshaling or unmarshaling JSON.

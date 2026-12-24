@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"jijm/internal/core"
-	"jijm/internal/localstore"
 )
 
 // botHomeIDFor is the deterministic home id of one migrated bot. A rerun
@@ -21,7 +20,7 @@ func botHomeIDFor(projectID, botID string) string {
 // their ids: a bot chat moves to its home, and the bot's work chats name it as
 // their parent. It is idempotent: a complete project has no bot list and is
 // skipped, and every home id is derived from the bot it came from.
-func MigrateProjectBots(docs *localstore.Service) (int, error) {
+func MigrateProjectBots(docs core.DocService) (int, error) {
 	if docs == nil {
 		return 0, nil
 	}

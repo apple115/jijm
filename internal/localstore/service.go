@@ -67,7 +67,8 @@ var ErrClosed = errors.New("app: local docs service is closed")
 // ErrLocked means another jijm process already owns this docs
 // directory. Sharing one device id and op log would drop both processes'
 // writes, so the second opener is refused.
-var ErrLocked = errors.New("app: local documents are open in another jijm instance")
+// ErrLocked is defined in internal/model; aliased here.
+var ErrLocked = model.ErrLocked
 
 // Service owns the desktop's workspace document and every loaded
 // chat document. It is the single writer: UI code submits through DocGet and

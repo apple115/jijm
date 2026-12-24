@@ -248,6 +248,20 @@ func (testEngineAdapter) DiscoverModels(ctx context.Context, id model.EngineID, 
 func init() {
 	engine.SetClaudeStarter(testClaudeStarter{})
 	engine.SetNativeFactory(testNativeFactory{})
+	SetSyncStoreFactory(testSyncStoreFactory{})
+	SetFileWriterFactory(func(delay time.Duration) core.AsyncFileWriter {
+		return localstore.NewAsyncFileWriter(delay)
+	})
+}
+
+type testSyncStoreFactory struct{}
+
+func (testSyncStoreFactory) NewSyncStore(docs core.DocService, boundOnly bool) core.SyncStore {
+	return localstore.NewSyncStore(docs.(*localstore.Service), boundOnly)
+}
+
+func (testSyncStoreFactory) NewClientSyncStore(docs core.DocService, hostID string, beginApply, endApply func()) core.SyncStore {
+	return localstore.NewClientSyncStore(docs.(*localstore.Service), hostID, beginApply, endApply)
 }
 
 type testClaudeStarter struct{}

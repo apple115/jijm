@@ -130,7 +130,7 @@ func TestStartPairedHostsSyncsWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &StoreBackend{}
-	store.Configure(func() *localstore.Service { return hostSvc }, nil)
+	store.Configure(func() core.DocService { return hostSvc }, nil)
 	backend := &pairedSyncBackend{store: store}
 	srv := remote.New(remote.Config{
 		Addr:        "127.0.0.1:0",

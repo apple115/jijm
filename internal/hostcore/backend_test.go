@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/localstore"
 	"jijm/internal/localsync"
@@ -38,7 +39,7 @@ func TestStoreBackendInvalidatesCachedEnginesOnExternalWorkspaceAdoption(t *test
 	peer := openStoreBackendService(t)
 	oldID, newID := host.WorkspaceID(), peer.WorkspaceID()
 	backend := &StoreBackend{}
-	backend.Configure(func() *localstore.Service { return host }, nil)
+	backend.Configure(func() core.DocService { return host }, nil)
 
 	oldHello := storeBackendHello(t, oldID, "phone")
 	if _, err := backend.Sync("phone", []localsync.Message{oldHello}); err != nil {
@@ -72,7 +73,7 @@ func TestStoreBackendInvalidatesCachedEnginesOnWorkspaceAdoption(t *testing.T) {
 	}
 
 	backend := &StoreBackend{}
-	backend.Configure(func() *localstore.Service { return host }, nil)
+	backend.Configure(func() core.DocService { return host }, nil)
 
 	out, err := backend.Sync("phone-a", []localsync.Message{
 		storeBackendHello(t, oldWorkspaceID, "phone-a"),

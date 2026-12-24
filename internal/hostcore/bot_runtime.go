@@ -12,13 +12,12 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/localstore"
 	"jijm/internal/memory"
 	"jijm/internal/remote"
 )
 
 type BotRuntimeConfig struct {
-	Docs    *localstore.Service
+	Docs    core.DocService
 	Context context.Context
 	Post    func(func())
 	Turn    core.BotChatTurnFunc

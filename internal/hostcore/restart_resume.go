@@ -10,7 +10,6 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/doc"
-	"jijm/internal/localstore"
 )
 
 const (
@@ -171,7 +170,7 @@ func restartBlobRefs(images []core.ChatImage, attachments []core.ChatAttachment)
 	refs := make([]doc.BlobRef, 0, len(images)+len(attachments))
 	for i, image := range images {
 		refs = append(refs, doc.BlobRef{
-			BlobID: localstore.ChatBlobID(image, i), Name: image.Name, MediaType: image.MediaType,
+			BlobID: core.ChatBlobID(image, i), Name: image.Name, MediaType: image.MediaType,
 		})
 	}
 	for _, attachment := range attachments {

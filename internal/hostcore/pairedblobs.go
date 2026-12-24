@@ -14,7 +14,6 @@ import (
 	"jijm/internal/blobstore"
 	"jijm/internal/core"
 	"jijm/internal/doc"
-	"jijm/internal/localstore"
 	"jijm/internal/remote"
 )
 
@@ -31,7 +30,7 @@ import (
 // attachments must never fail a sync or trigger a reconnect. The next wanted
 // event or the next session's pass retries whatever failed.
 type BlobTransfer struct {
-	svc    *localstore.Service
+	svc    core.DocService
 	hostID string
 
 	mu       sync.Mutex
@@ -49,7 +48,7 @@ type BlobTransfer struct {
 	lastErr   error
 }
 
-func NewBlobTransfer(svc *localstore.Service, hostID string) *BlobTransfer {
+func NewBlobTransfer(svc core.DocService, hostID string) *BlobTransfer {
 	return &BlobTransfer{
 		svc:       svc,
 		hostID:    hostID,
@@ -135,7 +134,10 @@ func (b *BlobTransfer) RunPass(ctx context.Context, client *remote.Client) {
 	if client == nil || b.svc == nil {
 		return
 	}
-	store := localstore.NewClientSyncStore(b.svc, b.hostID, nil, nil)
+	store := newClientSyncStore(b.svc, b.hostID, nil, nil)
+	if store == nil {
+		return
+	}
 	docs, err := store.Docs()
 	if err != nil {
 		b.noteError(err)

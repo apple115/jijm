@@ -1261,28 +1261,8 @@ func chatImagesJSONValue(images []core.ChatImage) []chatImageJSON {
 	return out
 }
 
-func chatFileRefsJSONValue(refs []core.ChatFileRef) []chatFileRefJSON {
-	out := make([]chatFileRefJSON, 0, len(refs))
-	for _, ref := range refs {
-		out = append(out, chatFileRefJSON{
-			Path:           ref.Path,
-			Dir:            ref.Dir,
-			Line:           ref.Line,
-			Tool:           ref.Tool,
-			Counted:        ref.Counted,
-			Added:          ref.Added,
-			Deleted:        ref.Deleted,
-			Patch:          ref.Patch,
-			BeforeSnapshot: ref.BeforeSnapshot,
-			AfterSnapshot:  ref.AfterSnapshot,
-			BeforeText:     ref.BeforeText,
-			AfterText:      ref.AfterText,
-			Confidence:     ref.Confidence,
-			Truncated:      ref.Truncated,
-		})
-	}
-	return out
-}
+// chatFileRefsJSONValue is defined in internal/model; aliased here.
+var chatFileRefsJSONValue = core.ChatFileRefsJSONValue
 
 func chatQuestionsJSONValue(questions []core.ChatQuestion) []chatQuestionJSON {
 	out := make([]chatQuestionJSON, 0, len(questions))

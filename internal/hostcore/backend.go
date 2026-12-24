@@ -7,7 +7,6 @@ import (
 
 	"jijm/internal/blobstore"
 	"jijm/internal/core"
-	"jijm/internal/localstore"
 	"jijm/internal/localsync"
 	"jijm/internal/remote"
 )
@@ -23,16 +22,16 @@ var (
 // service; engines are one per authenticated device.
 type StoreBackend struct {
 	configMu          sync.Mutex
-	getService        func() *localstore.Service
+	getService        func() core.DocService
 	onDocumentChanged func(docID string)
 	mu                sync.Mutex
-	syncService       *localstore.Service
+	syncService       core.DocService
 	syncWorkspaceID   string
 	engines           map[string]*localsync.Engine
 	policies          map[string]localsync.Policy
 }
 
-func (b *StoreBackend) Configure(getService func() *localstore.Service, onDocumentChanged func(string)) {
+func (b *StoreBackend) Configure(getService func() core.DocService, onDocumentChanged func(string)) {
 	b.configMu.Lock()
 	defer b.configMu.Unlock()
 	b.getService = getService
@@ -46,7 +45,7 @@ func (b *StoreBackend) ResetSync() {
 	b.policies = nil
 }
 
-func (b *StoreBackend) service() *localstore.Service {
+func (b *StoreBackend) service() core.DocService {
 	b.configMu.Lock()
 	defer b.configMu.Unlock()
 	if b.getService == nil {
@@ -55,17 +54,17 @@ func (b *StoreBackend) service() *localstore.Service {
 	return b.getService()
 }
 
-func (b *StoreBackend) serviceAndCallback() (*localstore.Service, func(string)) {
+func (b *StoreBackend) serviceAndCallback() (core.DocService, func(string)) {
 	b.configMu.Lock()
 	defer b.configMu.Unlock()
-	var svc *localstore.Service
+	var svc core.DocService
 	if b.getService != nil {
 		svc = b.getService()
 	}
 	return svc, b.onDocumentChanged
 }
 
-func (b *StoreBackend) engineLocked(svc *localstore.Service, deviceID string) *localsync.Engine {
+func (b *StoreBackend) engineLocked(svc core.DocService, deviceID string) *localsync.Engine {
 	workspaceID := svc.WorkspaceID()
 	if b.engines == nil || svc != b.syncService || workspaceID != b.syncWorkspaceID {
 		b.syncService = svc
@@ -74,7 +73,11 @@ func (b *StoreBackend) engineLocked(svc *localstore.Service, deviceID string) *l
 	}
 	engine := b.engines[deviceID]
 	if engine == nil {
-		engine = localsync.New(localstore.NewSyncStore(svc, true), workspaceID, svc.DeviceID())
+		store := newSyncStore(svc, true)
+		if store == nil {
+			return nil
+		}
+		engine = localsync.New(store, workspaceID, svc.DeviceID())
 		engine.SetPolicy(b.policies[deviceID])
 		b.engines[deviceID] = engine
 	}
@@ -126,8 +129,11 @@ func (b *StoreBackend) SyncWithPolicy(deviceID string, policy localsync.Policy, 
 	return b.syncLocked(svc, deviceID, messages)
 }
 
-func (b *StoreBackend) syncLocked(svc *localstore.Service, deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
+func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
 	engine := b.engineLocked(svc, deviceID)
+	if engine == nil {
+		return nil, ErrLocalDocumentsUnavailable
+	}
 	engine.SetPolicy(b.policies[deviceID])
 
 	out := make([]localsync.Message, 0, len(messages))

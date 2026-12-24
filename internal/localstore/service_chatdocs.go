@@ -1,11 +1,10 @@
 package localstore
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"jijm/internal/core"
+	"jijm/internal/model"
 	"sort"
 	"strings"
 	"time"
@@ -17,17 +16,8 @@ import (
 // newDocItemID is the 16-hex id of one item in a chat document.
 func newDocItemID() string { return NewLocalHexID() }
 
-// ChatSummary holds the compact conversation metadata derived for chat lists
-// and snapshots without keeping full item slices resident.
-type ChatSummary struct {
-	Preview        string
-	AssistantTurns int
-	LastExecError  string
-	// ExecRunning is the durable running marker on a user item (the
-	// executing host wrote it; it survives restarts and syncs with the
-	// chat document to whichever host is looking).
-	ExecRunning bool
-}
+// ChatSummary is defined in internal/model; aliased here.
+type ChatSummary = model.ChatSummary
 
 // ChatSummary returns the compact preview, non-subagent assistant turn count,
 // and latest exec error for one chat without populating chat_items or FTS.
@@ -866,22 +856,8 @@ func nextChatTextSeq(item *doc.Item, device string) uint64 {
 	return max + 1
 }
 
-// chatBlobID is the content address of one attachment. M2 stores no bytes,
-// so a placeholder with no data gets an id derived from its identity in the
-// message instead of an empty hash that would collapse every picture into
-// one ref.
-func ChatBlobID(image core.ChatImage, index int) string {
-	if image.BlobID != "" {
-		return image.BlobID
-	}
-	if len(image.Data) > 0 {
-		sum := sha256.Sum256(image.Data)
-		return hex.EncodeToString(sum[:])
-	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("placeholder\x00%s\x00%s\x00%d",
-		image.Name, image.MediaType, index)))
-	return hex.EncodeToString(sum[:])
-}
+// ChatBlobID is defined in internal/model; aliased here.
+var ChatBlobID = core.ChatBlobID
 
 func docIntField(item *doc.Item, name string) (int, bool) {
 	field, ok := item.Fields[name]
@@ -1029,14 +1005,8 @@ func SameChatFileRefs(a, b []core.ChatFileRef) bool {
 	return true
 }
 
-// ChatFilesFieldValue is the persisted value of a files field. An empty list
-// is written explicitly so it clears chips a previous value left behind.
-func ChatFilesFieldValue(files []core.ChatFileRef) []chatFileRefJSON {
-	if stored := chatFileRefsJSONValue(files); len(stored) > 0 {
-		return stored
-	}
-	return []chatFileRefJSON{}
-}
+// ChatFilesFieldValue is defined in internal/model; aliased here.
+var ChatFilesFieldValue = core.ChatFilesFieldValue
 
 // The persisted payloads below are the doc package's chat op shapes.
 type chatItemAdd struct {
@@ -1067,24 +1037,7 @@ type chatBlobPayload struct {
 	Size      int64  `json:"size,omitempty"`
 }
 
-// chatFileRefJSON is the persisted form of a file chip. chatFileRef has
-// unexported fields, so JSON would otherwise write an empty object.
-type chatFileRefJSON struct {
-	Path           string `json:"path"`
-	Dir            bool   `json:"dir,omitempty"`
-	Line           int    `json:"line,omitempty"`
-	Tool           bool   `json:"tool,omitempty"`
-	Counted        bool   `json:"counted,omitempty"`
-	Added          int    `json:"added,omitempty"`
-	Deleted        int    `json:"deleted,omitempty"`
-	Patch          string `json:"patch,omitempty"`
-	BeforeSnapshot string `json:"before_snapshot,omitempty"`
-	AfterSnapshot  string `json:"after_snapshot,omitempty"`
-	BeforeText     string `json:"before_text,omitempty"`
-	AfterText      string `json:"after_text,omitempty"`
-	Confidence     string `json:"confidence,omitempty"`
-	Truncated      bool   `json:"truncated,omitempty"`
-}
+type chatFileRefJSON = model.ChatFileRefJSON
 
 // chatQuestionJSON is the persisted form of one AskUserQuestion question.
 type chatQuestionJSON struct {

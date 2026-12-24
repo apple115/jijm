@@ -16,13 +16,12 @@ import (
 	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/fileutil"
-	"jijm/internal/localstore"
 	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
 type SessionConfig struct {
-	Docs          *localstore.Service
+	Docs          core.DocService
 	Context       context.Context
 	Post          func(func())
 	Notice        func(string, bool)
@@ -2888,7 +2887,7 @@ func (r *ChatRuntime) finishTool(c *runtimeSession, toolUseID string, content, s
 		if !isErr && len(c.items[i].Files) == 0 {
 			if refs, staged, matched := core.ParseStructuredToolResult(c.items[i].ToolName, content, structured); matched && !staged && len(refs) > 0 {
 				c.items[i].Files = refs
-				fields["files"] = localstore.ChatFilesFieldValue(refs)
+				fields["files"] = core.ChatFilesFieldValue(refs)
 			}
 		}
 		if c.items[i].DocID != "" {
@@ -3085,7 +3084,17 @@ type runtimeEngineRef struct {
 const runtimeEngineStoreVersion = 2
 
 var runtimeEngineStoreMu sync.Mutex
-var runtimeEngineStoreIO = localstore.NewAsyncFileWriter(time.Millisecond)
+var (
+	runtimeEngineStoreIOOnce sync.Once
+	runtimeEngineStoreIO     core.AsyncFileWriter
+)
+
+func engineStoreIO() core.AsyncFileWriter {
+	runtimeEngineStoreIOOnce.Do(func() {
+		runtimeEngineStoreIO = makeAsyncFileWriter(time.Millisecond)
+	})
+	return runtimeEngineStoreIO
+}
 
 func loadRuntimeEngineStore(path string) *runtimeEngineStore {
 	store := &runtimeEngineStore{Version: runtimeEngineStoreVersion, Chats: map[string]*runtimeEngineRecord{}}
@@ -3094,7 +3103,7 @@ func loadRuntimeEngineStore(path string) *runtimeEngineStore {
 	}
 	runtimeEngineStoreMu.Lock()
 	defer runtimeEngineStoreMu.Unlock()
-	raw, err := runtimeEngineStoreIO.ReadPendingOrDisk(path)
+	raw, err := engineStoreIO().ReadPendingOrDisk(path)
 	if err != nil {
 		return store
 	}

@@ -203,7 +203,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	})
 	r.peers = hostcore.NewPairedHostManager(hostcore.NewHostRegistry(hostcore.HostsPath()), docs,
 		hostcore.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})
-	r.StoreBackend.Configure(func() *localstore.Service { return docs }, r.documentChanged)
+	r.StoreBackend.Configure(func() core.DocService { return docs }, r.documentChanged)
 	exec := func() host.ExecCaller { return r.client }
 	r.localHost = host.NewServerHost(host.ServerConfig{
 		ID: "local", Lookup: r.hostProject, Exec: exec,
