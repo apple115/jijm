@@ -24,9 +24,6 @@ func cacheSnapshot(t *testing.T, owner review.Owner, content string) *review.Rev
 	return s
 }
 
-// TestReviewSnapshotIDHashesZeroedContents pins the hash input: identity and
-// capture time are cleared, so a cache hit and a fresh capture of the same
-// bytes name the same snapshot.
 func TestReviewSnapshotIDHashesZeroedContents(t *testing.T) {
 	s := review.ReviewSnapshot{
 		Request:   review.Request{Owner: review.Owner{Machine: "box", Worktree: "/work"}, Mode: review.Workspace},

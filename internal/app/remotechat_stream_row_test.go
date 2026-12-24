@@ -6,10 +6,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// A reply streams as a row with no document id, then lands as a document
-// row. Until it lands the stream row lives only in this thread, so a
-// complete snapshot that no longer names it must drop it: a fresh link
-// has no memory of installing it, and without this the reply shows twice.
 func TestRemoteChatCompleteSnapshotDropsStreamRow(t *testing.T) {
 	a := New("")
 	const chatID = "chat-stream-1"
@@ -44,10 +40,6 @@ func TestRemoteChatCompleteSnapshotDropsStreamRow(t *testing.T) {
 	}
 }
 
-// An ephemeral stream row (as:…, no document id) lives only in the host's live
-// turn tail and never in persisted history. Even a truncated snapshot that
-// stops naming it means it has retired, while older persisted document rows,
-// still-streaming rows, notices and outbox rows stay.
 func TestRemoteChatTruncatedSnapshotDropsCachedStreamRowAndKeepsOlderDocRows(t *testing.T) {
 	a := New("")
 	const chatID = "chat-stream-2"

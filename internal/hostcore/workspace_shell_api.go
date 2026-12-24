@@ -8,9 +8,6 @@ import (
 	"jijm/internal/core"
 )
 
-// ShellWriteClaimInfo summarizes the attribution evidence for one shell tool
-// call. It exists for offline dataset/analysis tools; live attribution keeps
-// using workspaceClaimForTool directly.
 type ShellWriteClaimInfo struct {
 	Kind    string   `json:"kind,omitempty"`
 	Exact   []string `json:"exact,omitempty"`
@@ -19,8 +16,6 @@ type ShellWriteClaimInfo struct {
 	Unknown bool     `json:"unknown,omitempty"`
 }
 
-// InspectShellWrite returns the parsed write claim for a shell tool input,
-// relative to root. Names outside the shell family return an empty Kind.
 func InspectShellWrite(name string, input json.RawMessage, root string) ShellWriteClaimInfo {
 	if !core.IsShellTool(name) {
 		return ShellWriteClaimInfo{}

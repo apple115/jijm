@@ -8,8 +8,6 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
-// decodeTerminalQR parses the ANSI half-block rendering back into modules so
-// a test can prove the printed code encodes the intended payload.
 func decodeTerminalQR(t *testing.T, text string) [][]bool {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
@@ -80,8 +78,6 @@ func TestTerminalQREncodesPayloadExactly(t *testing.T) {
 		t.Fatalf("terminalQR: %v", err)
 	}
 
-	// Both module colors are forced so the code scans on light and dark
-	// terminal themes instead of inheriting the theme's foreground.
 	for _, want := range []string{"\x1b[40m", "\x1b[47m", "\x1b[30;47m"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("QR output does not force color %q", want)
@@ -95,8 +91,7 @@ func TestTerminalQREncodesPayloadExactly(t *testing.T) {
 	}
 	modules := want.Bitmap()
 	if len(modules)%2 != 0 {
-		// The renderer packs two module rows per character; pad the odd last
-		// row with the quiet zone's white.
+
 		modules = append(modules, make([]bool, len(modules[0])))
 	}
 	if len(got) != len(modules) {
@@ -113,8 +108,6 @@ func TestTerminalQREncodesPayloadExactly(t *testing.T) {
 		}
 	}
 
-	// The library bitmap carries the 4-module quiet zone; assert it survives
-	// the rendering so a phone camera can lock onto the code.
 	const quiet = 4
 	width, height := len(got[0]), len(got)
 	for y := 0; y < height; y++ {
@@ -126,7 +119,6 @@ func TestTerminalQREncodesPayloadExactly(t *testing.T) {
 		}
 	}
 
-	// One character per module keeps a long pairing URI inside a terminal.
 	if width > 160 {
 		t.Fatalf("QR is %d columns wide, want at most 160", width)
 	}

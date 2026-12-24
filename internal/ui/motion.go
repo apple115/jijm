@@ -11,9 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// MotionKind names one family of entrances the app uses. The tuning panel
-// shows one tab per kind and components read the same values through the
-// helpers below.
 type MotionKind uint8
 
 const (
@@ -30,9 +27,6 @@ const (
 	MotionKindCount
 )
 
-// MotionValues are the live motion tokens. The defaults follow the product's
-// measured presets; a tuning panel edits this struct and every helper reads
-// it on the next build.
 type MotionValues struct {
 	Speed float64
 
@@ -74,7 +68,6 @@ type MotionValues struct {
 	TabStagger  float64
 }
 
-// MotionDefaults returns the built-in values every reset returns to.
 func MotionDefaults() MotionValues {
 	return MotionValues{
 		Speed:             1,
@@ -113,14 +106,12 @@ var motionStore = struct {
 	v  MotionValues
 }{v: MotionDefaults()}
 
-// Motion returns a copy of the live motion tokens, safe across goroutines.
 func Motion() MotionValues {
 	motionStore.mu.RLock()
 	defer motionStore.mu.RUnlock()
 	return motionStore.v
 }
 
-// UpdateMotion edits the live tokens under the store lock.
 func UpdateMotion(fn func(*MotionValues)) {
 	motionStore.mu.Lock()
 	defer motionStore.mu.Unlock()
@@ -128,8 +119,6 @@ func UpdateMotion(fn func(*MotionValues)) {
 	clampMotion(&motionStore.v)
 }
 
-// ResetMotion restores a kind's sliders to their defaults, keeping Speed
-// untouched so a slowed-down review does not jump back to 1x.
 func ResetMotion(kind MotionKind) {
 	d := MotionDefaults()
 	UpdateMotion(func(v *MotionValues) {
@@ -160,8 +149,6 @@ func ResetMotion(kind MotionKind) {
 	})
 }
 
-// KindDirty reports whether a kind's own values differ from their defaults.
-// The panel shows Reset only while this is true.
 func KindDirty(kind MotionKind) bool {
 	v, d := Motion(), MotionDefaults()
 	switch kind {
@@ -189,8 +176,6 @@ func KindDirty(kind MotionKind) bool {
 	return false
 }
 
-// motionReduced reports whether the active window asks for less motion.
-// It is safe outside a render (package-level style vars), where it is false.
 func motionReduced() (reduced bool) {
 	defer func() {
 		if recover() != nil {
@@ -201,9 +186,6 @@ func motionReduced() (reduced bool) {
 	return c != nil && c.Preferences().ReduceMotion
 }
 
-// reducedMotion is the reduced-motion variant every entrance falls back
-// to: opacity only, no squash, offset, stagger, bounce or height play;
-// layout changes happen at once.
 func reducedMotion() s.Attr {
 	v := Motion()
 	return s.Of(
@@ -266,8 +248,6 @@ func clampMotion(v *MotionValues) {
 	v.TabStagger = clamp(v.TabStagger, 0, 80)
 }
 
-// scaled turns a duration in ms into a speed-adjusted duration. Speed is a
-// multiplier on velocity, so 2 is twice as fast and 0.25 four times slower.
 func scaled(ms float64, speed float64) time.Duration {
 	if speed <= 0 {
 		speed = 1
@@ -275,8 +255,6 @@ func scaled(ms float64, speed float64) time.Duration {
 	return time.Duration(ms / speed * float64(time.Millisecond))
 }
 
-// SpeedScale divides a duration by the live Speed factor, for call sites
-// outside this package that already hold a duration.
 func SpeedScale(d time.Duration) time.Duration {
 	speed := Motion().Speed
 	if speed <= 0 {
@@ -285,22 +263,16 @@ func SpeedScale(d time.Duration) time.Duration {
 	return time.Duration(float64(d) / speed)
 }
 
-// FastOut is the shared fast-in, slow-out curve.
 func FastOut() ui.Easing { return ui.CubicBezier(0.22, 1, 0.36, 1) }
 
-// EaseInLeave is the curve an element leaves on: no bounce.
 func EaseInLeave() ui.Easing { return ui.CubicBezier(0.4, 0, 1, 1) }
 
-// MenuCurve is the small-overlay curve with a tunable overshoot.
 func MenuCurve(y1 float64) ui.Easing {
 	return ui.CubicBezier(0.2, float32(y1), 0.35, 1)
 }
 
-// RecedeCurve backs content away behind a dialog or preview.
 func RecedeCurve() ui.Easing { return ui.CubicBezier(0.2, 0.9, 0.1, 1) }
 
-// OvershootPercent is the peak overshoot of the menu cubic-bezier at y1,
-// as the tuning panel shows it.
 func OvershootPercent(y1 float64) float64 {
 	cy := 3 * y1
 	by := 3*(1-y1) - cy
@@ -316,40 +288,26 @@ func OvershootPercent(y1 float64) float64 {
 	return (peak - 1) * 100
 }
 
-// PanelSpring returns the physical spring for a damping ratio that settles
-// in around 180 ms, mass 1. The ratio 0.68 overshoots by about 5%.
 func PanelSpring(ratio float64) ui.SpringOptions {
 	z := clamp(ratio, 0.35, 1)
 	wn := 4 / (z * 0.18)
 	return ui.SpringOptions{Mass: 1, Stiffness: wn * wn, Damping: 2 * z * wn}
 }
 
-// PreviewSpring is the spring of a click-opened preview, stiffness 600 and
-// tunable damping (26 by default, about 3% overshoot in size).
 func PreviewSpring(damping float64) ui.SpringOptions {
 	return ui.SpringOptions{Mass: 1, Stiffness: 600, Damping: clamp(damping, 16, 50)}
 }
 
-// ToastSpring is the spring toasts and their stack move on.
 func ToastSpring() ui.SpringOptions {
 	return ui.SpringOptions{Mass: 1, Stiffness: 600, Damping: 30}
 }
 
-// PreviewButtonSpring is the softer spring of a preview's own buttons.
 func PreviewButtonSpring() ui.SpringOptions {
 	return ui.SpringOptions{Mass: 1, Stiffness: 640, Damping: 38}
 }
 
-// MenuStyle is the drawn panel's complete motion: a squash along the opening
-// axis, a short offset back toward the trigger, a trigger-side origin and the
-// measured bounce curve, with a faster ease-in exit.
 func MenuStyle() s.Attr { return MenuStyleAt(0, 0) }
 
-// MenuStyleAt is MenuStyle for a panel whose trigger-side corner is known:
-// originY 0 grows downward from its top edge (the offset starts up toward
-// the trigger above), originY 1 grows upward from its bottom edge (the
-// offset starts down toward the trigger below). The squash and offset turn
-// with the direction, so a flipped panel squashes from its other edge.
 func MenuStyleAt(originX, originY float32) s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -375,9 +333,6 @@ func MenuStyleAt(originX, originY float32) s.Attr {
 	)
 }
 
-// MenuStyleForPlacement picks the menu origin and offset direction from a
-// popover placement: the panel starts a few pixels back toward its anchor
-// and squashes away from the anchor's edge, flipping with the side.
 func MenuStyleForPlacement(p ui.Placement) s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -402,7 +357,7 @@ func MenuStyleForPlacement(p ui.Placement) s.Attr {
 		ox, oy, enterX = 0, alignF(), -off
 	case ui.SideLeft:
 		ox, oy, enterX = 1, alignF(), off
-	default: // SideBottom and unspecified open downward
+	default:
 		ox, oy, enterY = alignF(), 0, -off
 	}
 	exitX, exitY := enterX*0.5, enterY*0.5
@@ -421,14 +376,8 @@ func MenuStyleForPlacement(p ui.Placement) s.Attr {
 	)
 }
 
-// SubmenuStyle is the side-opening sibling of MenuStyle. mygo submenus
-// inherit the root menu's style, so MenuStyle is what menu call sites apply;
-// this helper is available for a side-opened popover.
 func SubmenuStyle() s.Attr { return SubmenuStyleAt(0) }
 
-// SubmenuStyleAt flips the squash and offset with the side the submenu
-// opens to: originX 0 opens right from its left edge, 1 opens left from
-// its right edge after a flip.
 func SubmenuStyleAt(originX float32) s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -454,12 +403,8 @@ func SubmenuStyleAt(originX float32) s.Attr {
 	)
 }
 
-// PopoverMotion is the shared menu/popover look: app popovers anchored to a
-// button use the menu preset.
 func PopoverMotion() s.Attr { return MenuStyle() }
 
-// DialogMotion is the centred panel preset: origin centre, 8px rise and
-// scale from the tunable start, a damping-ratio spring landing in 180ms.
 func DialogMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -479,9 +424,6 @@ func DialogMotion() s.Attr {
 	)
 }
 
-// PreviewMotion is the click-opened preview: the caller sets Origin from
-// the clicked point; scale comes from the tunable start size and the spring
-// from stiffness 600 with tunable damping.
 func PreviewMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -500,7 +442,6 @@ func PreviewMotion() s.Attr {
 	)
 }
 
-// PreviewButtonMotion is the softer spring of a preview's own controls.
 func PreviewButtonMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -515,8 +456,6 @@ func PreviewButtonMotion() s.Attr {
 	)
 }
 
-// TooltipMotion is the tooltip and hover-card preset: 4px toward the trigger
-// with a 0.97 scale, 140ms fast-out, no bounce.
 func TooltipMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -539,8 +478,6 @@ func TooltipMotion() s.Attr {
 	)
 }
 
-// HoverCardMotion is the side-anchored hover card, entering from its trigger
-// edge with the tooltip's curve and scale.
 func HoverCardMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -562,8 +499,6 @@ func HoverCardMotion() s.Attr {
 	)
 }
 
-// AccordionPanelMotion is the expanding section's room: height from 0 at the
-// tunable duration on FastOut, leaving faster on ease-in.
 func AccordionPanelMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -581,8 +516,6 @@ func AccordionPanelMotion() s.Attr {
 	)
 }
 
-// AccordionContentMotion is the content inside an expanding section: it
-// follows the panel by the stagger delay, sliding from Offset px to rest.
 func AccordionContentMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -606,8 +539,6 @@ func AccordionContentMotion() s.Attr {
 	)
 }
 
-// MenuItemMotion is one row of a menu or list following its container:
-// it rises a few pixels and fades in 20-40ms apart, capped at eight slots.
 func MenuItemMotion(index int) s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -633,8 +564,6 @@ func MenuItemMotion(index int) s.Attr {
 	)
 }
 
-// ListItemMotion is the entrance of one list/grid/card item: rise Offset px
-// and fade, staggered by ListStagger up to eight slots, the rest together.
 func ListItemMotion(index int) s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -664,8 +593,6 @@ func ListItemMotion(index int) s.Attr {
 	)
 }
 
-// ListRowMotion is a list row's entrance with the eight-slot stagger, paired
-// with a collapsing exit that keeps siblings moving on the same transition.
 func ListRowMotion(index int) s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -692,7 +619,6 @@ func ListRowMotion(index int) s.Attr {
 	)
 }
 
-// StaggerIndex is the cap for list and menu stagger slots.
 func StaggerIndex(i int) int {
 	if i < 0 {
 		return 0
@@ -703,9 +629,6 @@ func StaggerIndex(i int) int {
 	return i
 }
 
-// ListRowExitMotion collapses and fades removed list rows while keeping
-// remaining siblings sliding smoothly in step with the collapsing row:
-// the exit half of ListRowMotion for lists that drive their own exits.
 func ListRowExitMotion() s.Attr {
 	v := Motion()
 	if motionReduced() {
@@ -724,9 +647,6 @@ func ListRowExitMotion() s.Attr {
 	)
 }
 
-// ChipMotion is an attachment chip's whole motion: it rises and fades in
-// beside its siblings, and on removal collapses its height and shrinks
-// away while the row behind it closes up on the same transition.
 func ChipMotion() s.Attr {
 	v := Motion()
 	if motionReduced() {
@@ -747,8 +667,6 @@ func ChipMotion() s.Attr {
 	)
 }
 
-// ToastMotion is one toast coming from its edge and the same spring moving
-// the stack of toasts that are already shown.
 func ToastMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -769,8 +687,6 @@ func ToastMotion() s.Attr {
 	)
 }
 
-// DrawerMotion slides a sheet, dock or drawer in from its edge with no
-// overshoot: room and opacity move on FastOut, and the exit is shorter.
 func DrawerMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -789,9 +705,6 @@ func DrawerMotion() s.Attr {
 	)
 }
 
-// ToolbarMotion is the floating action bar over content: no bounce, the
-// surface settles from 3px and 0.96 over 160ms while content trails by the
-// tunable lag and slides in from the tunable distance.
 func ToolbarMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -811,7 +724,6 @@ func ToolbarMotion() s.Attr {
 	)
 }
 
-// ToolbarContentMotion is the row of toolbar buttons trailing the surface.
 func ToolbarContentMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -835,8 +747,6 @@ func ToolbarContentMotion() s.Attr {
 	)
 }
 
-// BannerMotion is an inline notice or banner: its row opens its own height
-// while the content fades in a few pixels late, on the shared list curve.
 func BannerMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -854,12 +764,8 @@ func BannerMotion() s.Attr {
 	)
 }
 
-// ScaledMs is a token duration in milliseconds, scaled by the live Speed
-// factor, for call sites that hold a token value rather than a Duration.
 func ScaledMs(ms float64) time.Duration { return scaled(ms, Motion().Speed) }
 
-// ScrimMotion fades a modal scrim in on the panel's curve and out faster
-// on ease-in, so the dim arrives with the thing it dims.
 func ScrimMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -876,8 +782,6 @@ func ScrimMotion() s.Attr {
 	)
 }
 
-// PageInMotion is an incoming page or tab panel: a short slide from the
-// direction of travel and a fade. Pair with PageOutMotion on the leaving view.
 func PageInMotion() s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -897,11 +801,8 @@ func PageInMotion() s.Attr {
 	)
 }
 
-// PageOutMotion is the outgoing panel: 120ms fade and a short move away.
 func PageOutMotion() s.Attr { return PageInMotion() }
 
-// RecedeMotion backs the page behind a dialog or preview to scale(0.95) and
-// blurs it a little, on the recede curve, with no bounce.
 func RecedeMotion(active func() bool) s.Attr {
 	if motionReduced() {
 		return s.Of()
@@ -926,8 +827,6 @@ func RecedeMotion(active func() bool) s.Attr {
 	)
 }
 
-// ContentLagMotion gives content its own delayed offset inside a leading
-// container: 4% of width (6-10px) and opacity 0.72 or 0.
 func ContentLagMotion(delayMs, topToBottomPx float64) s.Attr {
 	if motionReduced() {
 		return reducedMotion()
@@ -947,8 +846,6 @@ func ContentLagMotion(delayMs, topToBottomPx float64) s.Attr {
 	)
 }
 
-// TokenSnippet renders the current values in the project's Go token format,
-// for the tuning panel's Copy button.
 func TokenSnippet() string {
 	v := Motion()
 	var b strings.Builder

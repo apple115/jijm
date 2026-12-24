@@ -8,7 +8,6 @@ import (
 	"jijm/internal/claude"
 )
 
-// composerState belongs to a chat; popups never take the textarea's keys.
 type composerState struct {
 	commands         chatCommandState
 	files            composerFileState
@@ -32,9 +31,7 @@ type composerState struct {
 	engineOpen       bool
 	restoreFocus     bool
 	caretEnd         bool
-	// questionComposing is set for the frame in which a question card's
-	// free-text field holds the keyboard while an input method composes.
-	// The window shortcuts refuse to answer under an in-flight composition.
+
 	questionComposing bool
 }
 
@@ -98,9 +95,6 @@ func commandDraft(command claude.SlashCommand) string {
 	return "/" + strings.TrimPrefix(command.Name, "/") + " "
 }
 
-// modelStatus returns the model label and a tooltip that separates the
-// selection from what the SDK actually reported. An unacknowledged or failed
-// switch never reads as applied.
 func (a *App) modelStatus(chat *chatState) (string, string) {
 	label := a.composerModelName(chat)
 	selected := a.chatModel(chat)
@@ -122,8 +116,7 @@ func (a *App) modelStatus(chat *chatState) (string, string) {
 }
 
 func (a *App) composerModelName(chat *chatState) string {
-	// currentModel is the host's own report. The selection is only the last
-	// fallback, so a failed switch never reads as the model in force.
+
 	value := chat.currentModel
 	if value == "" {
 		value = a.chatModel(chat)
@@ -157,11 +150,6 @@ func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
 	return append(models, base...)
 }
 
-// composerSelectedModelIndex is the row of composerModels(chat) the model
-// palette preselects and ticks. The chat's own choice wins; a chat that
-// never picked one still runs the model the host reported, and that row is
-// preselected instead of the Default row the chip no longer names. Aliases
-// match their resolved id, as in composerModelName.
 func (a *App) composerSelectedModelIndex(chat *chatState) int {
 	choices := a.composerModels(chat)
 	for _, value := range []string{a.chatModel(chat), chat.currentModel} {
@@ -200,7 +188,6 @@ func (a *App) chooseComposerModel(chat *chatState, value string) {
 	a.setChatModel(chat, value)
 }
 
-// chatEngineDisplayName is the short label the composer chip shows.
 func chatEngineDisplayName(id chatengine.ID) string {
 	switch id {
 	case chatengine.Agy:
@@ -228,9 +215,6 @@ func (a *App) chooseComposerEffort(chat *chatState, value string) {
 	a.setChatEffort(chat, value)
 }
 
-// composerSlashCommand, composerModelInfo and composerEngineID alias the
-// sidecar/engine types so composer_capabilities_view.go (a mygo/ui file)
-// names only the aliases; the concrete imports live here.
 type composerSlashCommand = claude.SlashCommand
 type composerModelInfo = claude.ModelInfo
 type composerEngineID = chatengine.ID

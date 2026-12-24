@@ -7,20 +7,12 @@ import (
 	"time"
 )
 
-// hostGitReadTimeout bounds one Git read over the host interface. The desktop
-// panel uses the same budget: discovery walks the disk and a status read runs
-// several git commands.
 const hostGitReadTimeout = 45 * time.Second
 
 type HostBackend = core.HostBackend
 
-// hostMethod is one RPC served by the host's own implementation.
 type hostMethod func(c *conn, h core.HostPort, req request)
 
-// hostMethods is the one method table for every domain the host serves.
-// Adding a read to core.GitPort, core.FilesPort or core.GitHubPort means adding its entry
-// here; a missing entry fails the host table test instead of silently
-// degrading a remote panel.
 var hostMethods = map[string]hostMethod{
 	"git.repos":               hostGitRepos,
 	"git.status":              hostGitStatus,
@@ -54,9 +46,6 @@ var hostMethods = map[string]hostMethod{
 	"schedule.run":            hostSchedule,
 }
 
-// handleHostMethod dispatches one request through the host method table. When
-// the method is in hostMethods, it either runs on h or answers unsupported if
-// the backend does not provide a core.HostPort.
 func (c *conn) handleHostMethod(req request, backend Backend) bool {
 	method := hostMethods[req.Method]
 	if method == nil {
@@ -72,19 +61,15 @@ func (c *conn) handleHostMethod(req request, backend Backend) bool {
 	return true
 }
 
-// gitProjectParams is the project every Git read names.
 type gitProjectParams struct {
 	ProjectID string `json:"project_id"`
 }
 
-// gitRepoParams names a project and one repository of it; repo is empty for
-// the project root.
 type gitRepoParams struct {
 	ProjectID string `json:"project_id"`
 	Repo      string `json:"repo"`
 }
 
-// readProject decodes the project id, answering bad_request itself.
 func readProject(c *conn, req request, params *gitProjectParams) bool {
 	if err := decodeParams(req.Params, params); err != nil || params.ProjectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
@@ -93,14 +78,12 @@ func readProject(c *conn, req request, params *gitProjectParams) bool {
 	return true
 }
 
-// hostGitRepos serves git.repos: repository discovery for one project.
 func hostGitRepos(c *conn, h core.HostPort, req request) {
 	var params gitProjectParams
 	if !readProject(c, req, &params) {
 		return
 	}
-	// Discovery walks the host's disk; the goroutine keeps the read loop free
-	// to answer chat requests on this connection.
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
 		defer cancel()
@@ -113,8 +96,6 @@ func hostGitRepos(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitStatus serves git.status, including the repository and history page
-// parameters the panel already sends.
 func hostGitStatus(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -137,7 +118,6 @@ func hostGitStatus(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitDiff serves git.diff: one status entry's patch.
 func hostGitDiff(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string   `json:"project_id"`
@@ -161,8 +141,6 @@ func hostGitDiff(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitCommit serves git.commit: one commit's patch, in the response shape
-// the phone already decodes.
 func hostGitCommit(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -195,7 +173,6 @@ func hostGitCommit(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitWorktree serves git.worktree: the whole working tree's patch.
 func hostGitWorktree(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -218,7 +195,6 @@ func hostGitWorktree(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitWorktrees serves git.worktrees: the repository's worktrees.
 func hostGitWorktrees(c *conn, h core.HostPort, req request) {
 	var params gitRepoParams
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
@@ -240,10 +216,6 @@ func hostGitWorktrees(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitWrite serves git.write: one repository mutation. The host's own
-// implementation confines the repository and every path to the project before
-// any command runs, exactly as its reads do; a refused path answers
-// bad_request through the shared error codes.
 func hostGitWrite(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string        `json:"project_id"`
@@ -266,7 +238,6 @@ func hostGitWrite(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitStashes serves git.stashes: the repository's stash entries.
 func hostGitStashes(c *conn, h core.HostPort, req request) {
 	var params gitRepoParams
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
@@ -288,7 +259,6 @@ func hostGitStashes(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitLog serves git.log: a whole-history search.
 func hostGitLog(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -317,7 +287,6 @@ func hostGitLog(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitBranches serves git.branches: the repository's local branches.
 func hostGitBranches(c *conn, h core.HostPort, req request) {
 	var params gitRepoParams
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {

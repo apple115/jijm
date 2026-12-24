@@ -12,9 +12,6 @@ import (
 	"jijm/internal/model"
 )
 
-// newMirrorRuntime builds a runtime that was never started and never
-// opened the chat, backed only by the given document service. (The name
-// is historical: it first served the retired mirror tests.)
 func newMirrorRuntime(t *testing.T, docs core.DocService) *ChatRuntime {
 	t.Helper()
 	return NewChatRuntime(SessionConfig{
@@ -68,7 +65,6 @@ func TestChatDocChannelDocGetSetRoundtrip(t *testing.T) {
 		t.Fatalf("DocGet chats = %+v, want chat %s present", decoded.Chats, chat.ID)
 	}
 
-	// A stale CAS version is refused, and an unknown document name too.
 	if _, err := r.DocSetRaw(core.ChatsDoc, raw, baseVersion); err == nil {
 		t.Fatalf("DocSetRaw with stale version succeeded, want conflict")
 	}
@@ -234,8 +230,7 @@ func TestChatDocChannelDocumentsChangedBroadcasts(t *testing.T) {
 
 	r.DocumentsChanged("workspace")
 	r.DocumentsChanged("chat-a1b2c3d4")
-	// The chats-document reload signal is not a document id clients
-	// fetch, so it is not broadcast.
+
 	r.DocumentsChanged(core.ChatsDoc)
 
 	want := []string{"workspace", "chat-a1b2c3d4"}

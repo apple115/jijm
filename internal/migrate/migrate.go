@@ -1,9 +1,3 @@
-// Package migrate turns the legacy hc project/chat documents and Claude Code
-// transcript files into deterministic workspace and chat document ops.
-//
-// It is pure: it reads transcript files and returns ops. It never touches the
-// app, hc, the UI or a document store, so the same input always produces the
-// same ops and applying one build twice is a no-op at the document layer.
 package migrate
 
 import (
@@ -23,18 +17,12 @@ import (
 	"jijm/internal/transcript"
 )
 
-// DefaultCapBytes is how much of one transcript is imported by default. A
-// longer file keeps its newest 256 MiB; the rest is replaced by a notice row.
 const DefaultCapBytes int64 = 256 << 20
 
-// TruncatedNotice is the leading row a capped transcript gets.
 const TruncatedNotice = "历史过长，已截断"
 
-// imagePlaceholder is the name of a migrated image. The bytes are never read,
-// so the row only records that a picture existed.
 const imagePlaceholder = "image"
 
-// Project is one row of the legacy jijm.projects document.
 type Project struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
@@ -43,8 +31,6 @@ type Project struct {
 	Created int64  `json:"created"`
 }
 
-// Chat is one row of the legacy jijm.chats document. Created is in seconds
-// and Updated is in milliseconds, matching the app model.
 type Chat struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
@@ -57,8 +43,6 @@ type Chat struct {
 	Updated   int64  `json:"updated"`
 }
 
-// Input is one migration pass: the legacy lists, the local transcript paths
-// resolved by the caller, and the ids the new documents use.
 type Input struct {
 	WorkspaceID    string
 	DeviceID       string
@@ -66,35 +50,27 @@ type Input struct {
 	NowMS          int64
 	Projects       []Project
 	Chats          []Chat
-	// TranscriptPath maps a chat id to its session JSONL file. A chat with no
-	// entry, or a path that does not exist, produces no chat ops.
+
 	TranscriptPath map[string]string
-	// CapBytes is how much of the newest transcript to import. Zero means
-	// DefaultCapBytes.
+
 	CapBytes int64
 }
 
-// Result holds the ops to import, one workspace list and one list per chat.
 type Result struct {
 	WorkspaceOps []doc.Op
 	ChatOps      map[string][]doc.Op
 	Stats        Stats
 }
 
-// Stats counts what one build imported.
 type Stats struct {
 	Projects  int
 	Chats     int
 	Items     int
 	Truncated int
-	// Skipped counts chats whose transcript existed but could not be read.
-	// One bad file must not block every other chat's history.
+
 	Skipped int
 }
 
-// Build converts the legacy documents into ops. Ops are authored by
-// LegacyDeviceID with per-document sequences starting at 1, so a second build
-// of the same input has no effect once the first one applied.
 func Build(in Input) (Result, error) {
 	if in.LegacyDeviceID == "" {
 		return Result{}, errors.New("migrate: empty legacy device id")
@@ -118,10 +94,6 @@ func Build(in Input) (Result, error) {
 		return nil
 	}
 
-	// Every migrated project and chat is bound to this machine (spec 10.2).
-	// The legacy machine name stays on the project row: the sidecar, Files
-	// and Git read it to pick the hc machine the path lives on. It is not a
-	// host binding, because no paired host id can ever match it.
 	for _, p := range in.Projects {
 		created := secondsToMS(p.Created, in.NowMS)
 		if err := add("project.upsert", doc.HLC{MS: created}, projectPayload{
@@ -165,9 +137,7 @@ func Build(in Input) (Result, error) {
 		}
 		ops, items, truncated, found, err := buildChat(c, path, capBytes, in.LegacyDeviceID, in.DeviceID)
 		if err != nil {
-			// A single unreadable transcript (permission, I/O error, a path
-			// that is a directory) must not block every other chat's history.
-			// Record it and let the caller report the partial import.
+
 			res.Stats.Skipped++
 			continue
 		}
@@ -242,12 +212,11 @@ func secondsToMS(sec, nowMS int64) int64 {
 	return nowMS
 }
 
-// chatBuilder accumulates one chat document's ops.
 type chatBuilder struct {
 	chatID    string
 	sessionID string
-	device    string // migration author: op envelopes and the stable text chunk key
-	host      string // the chat's bound host, used for every item author
+	device    string
+	host      string
 	ops       []doc.Op
 	seq       uint64
 	items     int
@@ -274,19 +243,12 @@ func (b *chatBuilder) addItem(id, kind, author string, createdMS int64, hlc doc.
 	return nil
 }
 
-// addText appends one item's text. The chunk carries an explicit, stable
-// (device, seq) key: a retried migration may renumber its op envelopes when
-// the transcript tail window moved, but the same item's text must stay one
-// chunk instead of being appended again.
 func (b *chatBuilder) addText(id, text string, hlc doc.HLC) error {
 	return b.add("item.text", hlc, itemTextPayload{
 		ID: id, Device: b.device, Seq: 1, Text: text,
 	})
 }
 
-// buildChat streams one transcript and returns its ops. A missing file is
-// reported as not found rather than an error. found is true once the file was
-// opened, even when it held no replayable lines.
 func buildChat(c Chat, path string, capBytes int64, device, host string) (ops []doc.Op, items int, truncated, found bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -326,8 +288,7 @@ func buildChat(c Chat, path string, capBytes int64, device, host string) (ops []
 	br := bufio.NewReaderSize(f, 64*1024)
 	offset := start
 	if truncated && !onBoundary {
-		// The cap cut through a line; discard its fragment so the import
-		// starts on a record boundary.
+
 		frag, rerr := br.ReadBytes('\n')
 		offset += int64(len(frag))
 		if rerr != nil && !errors.Is(rerr, io.EOF) {
@@ -370,8 +331,7 @@ func buildChat(c Chat, path string, capBytes int64, device, host string) (ops []
 }
 
 // line converts one transcript line into item ops. The line's absolute byte
-// offset and trimmed hash are part of the fallback id for lines without a
-// UUID, so ids stay stable across runs.
+
 func (b *chatBuilder) line(line []byte, offset int64, openTools *transcript.ToolPairer[string]) error {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
@@ -406,8 +366,7 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools *transcript.Tool
 			openTools.Open(it.ToolID, id)
 
 		case it.IsToolResult():
-			// A tool result completes the call named by its tool_use id.
-			// Results with no matching call are not rows of their own.
+
 			callID, ok := openTools.Resolve(it.ToolID)
 			if !ok {
 				continue
@@ -451,10 +410,7 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools *transcript.Tool
 
 		case it.Text != "":
 			kind := "assistant"
-			// Imported history is authored by the chat's host, never by the
-			// migration's op author. A local chat's user rows therefore carry
-			// this device's id and stay inert: the executor only queues user
-			// rows another device authored (spec 8.4/9).
+
 			author := b.host
 			if it.Role == "user" && !it.CompactSummary {
 				kind = "user"
@@ -470,9 +426,6 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools *transcript.Tool
 	return nil
 }
 
-// itemClock gives each item a monotonically increasing HLC derived from its
-// transcript timestamp. Items sharing a millisecond, and items without a
-// timestamp, advance the counter instead.
 type itemClock struct {
 	last doc.HLC
 	set  bool
@@ -502,7 +455,6 @@ func unixMS(t time.Time) int64 {
 	return t.UnixMilli()
 }
 
-// stableID is sha256 over NUL-separated parts, cut to 16 lowercase hex.
 func stableID(parts ...string) string {
 	return sha256Hex(parts...)[:16]
 }
@@ -517,8 +469,6 @@ func lineHash(line []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// summarize mirrors the replay path's tool summary: terminal escapes removed,
-// trimmed, and cut at 2000 runes.
 func summarize(s string) string {
 	s = strings.TrimSpace(transcript.StripANSI(s))
 	r := []rune(s)

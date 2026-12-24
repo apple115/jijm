@@ -8,15 +8,11 @@ import (
 	"jijm/internal/claude"
 )
 
-// finishPendingChatDeletes runs the removal tick with no dwell left. Tests
-// that assert the middle of a delete call it instead of waiting.
 func finishPendingChatDeletes(a *App) {
 	a.deleteDwell = 0
 	a.tickDeletingChats(time.Now())
 }
 
-// deleteGateSession is a sidecar whose Close blocks until release, so a
-// test can prove the row waits for the real close rather than a timer.
 type deleteGateSession struct {
 	closed  chan struct{}
 	release chan struct{}
@@ -36,7 +32,7 @@ func deleteAsyncFixture(t *testing.T, names ...string) (*App, []*chatState) {
 	t.Helper()
 	settingsFile(t)
 	a := New("")
-	a.deleteDwell = time.Hour // observe the row; tests shorten it to finish
+	a.deleteDwell = time.Hour
 	chats := loadedChats(a, names...)
 	t.Cleanup(func() {
 		for _, st := range a.deleting {
@@ -46,9 +42,6 @@ func deleteAsyncFixture(t *testing.T, names ...string) (*App, []*chatState) {
 	return a, chats
 }
 
-// The row stays for at least the dwell after the sidecar has closed; the
-// removal happens at the later of the two, and only the removal applies
-// the delete.
 func TestDeletingChatWaitsForTheDwell(t *testing.T) {
 	a, chats := deleteAsyncFixture(t, "alpha", "beta")
 	beta := chats[1]
@@ -72,8 +65,6 @@ func TestDeletingChatWaitsForTheDwell(t *testing.T) {
 	}
 }
 
-// Deleting the active last chat falls back to the previous live chat,
-// skipping any chat that is already deleting.
 func TestDeletingActiveChatPicksThePreviousLiveNeighbour(t *testing.T) {
 	a, chats := deleteAsyncFixture(t, "alpha", "beta", "gamma")
 	a.selectChat(chats[2].meta.ID)
@@ -90,8 +81,6 @@ func TestDeletingActiveChatPicksThePreviousLiveNeighbour(t *testing.T) {
 	}
 }
 
-// Two conversations can close at once; each keeps its own state, and the
-// second confirm of one already deleting changes nothing.
 func TestDeletingSeveralChatsAtOnce(t *testing.T) {
 	a, chats := deleteAsyncFixture(t, "alpha", "beta", "gamma")
 	alpha := chats[0]
@@ -115,8 +104,6 @@ func TestDeletingSeveralChatsAtOnce(t *testing.T) {
 	}
 }
 
-// A chat already removed from the list (a remote merge or a project delete
-// can do it) leaves only stale state behind; finishing must not panic.
 func TestFinishingADeletedElsewhereChatOnlyClearsState(t *testing.T) {
 	a, chats := deleteAsyncFixture(t, "alpha", "beta")
 	beta := chats[1]
@@ -127,7 +114,6 @@ func TestFinishingADeletedElsewhereChatOnlyClearsState(t *testing.T) {
 		t.Fatal("no delete state")
 	}
 
-	// The chat's metadata disappears under the pending delete.
 	a.chats = a.chats[:1]
 	a.tickDeletingChats(st.started.Add(2 * time.Hour))
 	if len(a.deleting) != 0 {
@@ -138,14 +124,10 @@ func TestFinishingADeletedElsewhereChatOnlyClearsState(t *testing.T) {
 	}
 }
 
-// Deleting a general (project-less) chat lands on another general chat,
-// never on a project's first chat that happens to sit next to it in the
-// flat list; deleting the last general chat grows a fresh general chat
-// instead of switching projects.
 func TestDeletingGeneralChatStaysInGeneralGroup(t *testing.T) {
 	settingsFile(t)
 	a := New("")
-	a.deleteDwell = time.Hour // beginDeleteChat must not tick the row away
+	a.deleteDwell = time.Hour
 	t.Cleanup(func() {
 		for _, st := range a.deleting {
 			stopChatDeleteTimer(st)
@@ -162,8 +144,7 @@ func TestDeletingGeneralChatStaysInGeneralGroup(t *testing.T) {
 	generalNew.meta.Updated = 2000
 	projOld.meta.Updated = 3000
 	projNew.meta.Updated = 4000
-	// Flat storage order puts jijm's first row (projNew, its newest chat)
-	// right after generalNew: the old flat neighbour choice landed there.
+
 	a.chats = []*chatState{generalOld, generalNew, projNew, projOld}
 	a.selectChat(generalNew.meta.ID)
 
@@ -180,8 +161,6 @@ func TestDeletingGeneralChatStaysInGeneralGroup(t *testing.T) {
 		t.Fatal("finishing the delete moved or kept the wrong chat")
 	}
 
-	// The direct delete path agrees: with no general chat left it grows a
-	// fresh general one rather than jumping to jijm's first row.
 	a.deleteChat(generalOld.meta.ID)
 	active := a.active()
 	if active == nil || active == projNew || active == projOld {
@@ -195,8 +174,6 @@ func TestDeletingGeneralChatStaysInGeneralGroup(t *testing.T) {
 	}
 }
 
-// A quit marked before the confirm refuses to start a delete, and a tick
-// after it does not touch the list.
 func TestDeletingChatsIsSafeWhileStopping(t *testing.T) {
 	a, chats := deleteAsyncFixture(t, "alpha", "beta")
 	a.stopping = true

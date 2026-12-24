@@ -1,14 +1,3 @@
-// Package claude drives the local Claude Code CLI binary directly over its
-// line-delimited stream-json protocol, with no Node sidecar or Agent SDK.
-//
-// Two runtime modes share one long-lived ClaudeModel process abstraction:
-//   - Chat mode: inherits the user's native Claude Code configuration (global
-//     MCP servers, OAuth auth, plugins, skills, CLAUDE.md and settings.json)
-//     with session persistence (--resume) and auto / bypassPermissions modes.
-//   - Bot mode: isolated empty cwd with --tools "", --strict-mcp-config,
-//     --setting-sources "", --disable-slash-commands, --no-session-persistence,
-//     and a pure-JSON tool call loop ({"calls":[...],"reply":"..."}) bridged
-//     to the host's project-scoped bot tools via bot_request / BotResult.
 package claude
 
 import (
@@ -36,35 +25,24 @@ import (
 	"jijm/internal/model"
 )
 
-// ErrUnavailable says the local claude CLI binary cannot be found or started.
 var ErrUnavailable = errors.New("claude cli unavailable")
 
-// ErrClosed is returned by commands sent after Close.
 var ErrClosed = errors.New("claude session closed")
 
-// SlashCommand is defined in internal/model; aliased here.
 type SlashCommand = model.ClaudeSlashCommand
 
-// ModelInfo is defined in internal/model; aliased here.
 type ModelInfo = model.ClaudeModelInfo
 
-// ModelReasoning is defined in internal/model; aliased here.
 type ModelReasoning = model.ClaudeModelReasoning
 
-// Message is defined in internal/model; aliased here.
 type Message = model.ClaudeMessage
 
-// Image is defined in internal/model; aliased here.
 type Image = model.ClaudeImage
 
-// Options is defined in internal/core; aliased here.
 type Options = core.ClaudeOptions
 
-// Session aliases ClaudeModel so existing callers keep a clean package name.
 type Session = ClaudeModel
 
-// ClaudeModel owns one long-lived local `claude -p --input-format stream-json
-// --output-format stream-json` process for chat mode.
 type ClaudeModel struct {
 	opts      Options
 	claudeBin string
@@ -84,7 +62,6 @@ type ClaudeModel struct {
 	initSeq      atomic.Uint64
 }
 
-// Lookup seams replaced by tests.
 var (
 	fileExists = func(p string) bool {
 		info, err := os.Stat(p)
@@ -94,14 +71,10 @@ var (
 	userHomeDir = os.UserHomeDir
 )
 
-// Find locates the local claude CLI binary with no configured path.
 func Find() (string, error) {
 	return FindClaude("")
 }
 
-// FindClaude locates the local claude CLI binary. JIJM_CLAUDE wins, then the
-// configured settings path, then PATH, then standard install directories that
-// a Finder-launched app does not inherit on PATH.
 func FindClaude(configured string) (string, error) {
 	return fileutil.FindExecutable(fileutil.ExecutableSpec{
 		Name:        "claude",
@@ -150,11 +123,8 @@ func claudeCandidates() []string {
 	})
 }
 
-// NormalizePermissionMode clamps stored chat permission modes; defined in
-// internal/core and aliased here for existing callers.
 var NormalizePermissionMode = core.NormalizePermissionMode
 
-// Start spawns one long-lived local claude CLI process (ClaudeModel) for chat mode.
 func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 	bin, err := FindClaude(opts.ClaudePath)
 	if err != nil {
@@ -163,8 +133,7 @@ func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 
 	workDir := opts.Cwd
 	args := buildChatArgs(opts)
-	// Chat inherits native ~/.claude/settings.json directly. Only strip
-	// CLAUDE_CODE_EFFORT_LEVEL when an explicit per-chat effort overrides it.
+
 	baseEnv := cleanEnv(os.Environ())
 	if strings.TrimSpace(opts.Effort) != "" {
 		baseEnv = stripEffortEnv(baseEnv)
@@ -208,7 +177,6 @@ func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 		doneCh:    make(chan struct{}),
 	}
 
-	// Emit initial ready + local model palette immediately so the UI unlocks.
 	s.emit(Message{Type: "ready", PID: cmd.Process.Pid})
 	s.emit(Message{Type: "models", Models: LocalModels()})
 	go s.readChatStdout(stdout)
@@ -262,8 +230,6 @@ func cleanupDir(dir string) {
 	}
 }
 
-// cleanEnv drops hc's terminal variables and nested Claude Code markers so a
-// GUI launched from a Claude/hc terminal does not confuse the child CLI.
 func cleanEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
@@ -290,8 +256,6 @@ func stripEffortEnv(env []string) []string {
 	return out
 }
 
-// withHCPath puts the resolved hc executable's directory first on PATH so the
-// chat agent's `hc ...` works even when jijm was launched by Finder.
 func withHCPath(env []string, hcPath string) []string {
 	hcPath = strings.TrimSpace(hcPath)
 	dir := filepath.Dir(hcPath)
@@ -343,7 +307,6 @@ func validEffort(level string) bool {
 	return false
 }
 
-// settingsEnv reads the env block of Claude Code's ~/.claude/settings.json.
 func settingsEnv() map[string]string {
 	dir, err := claudeConfigDir()
 	if err != nil {
@@ -420,8 +383,6 @@ func withSettingsEnv(env []string, overrides map[string]string) []string {
 	return out
 }
 
-// LocalModels builds the composer's model choices from ~/.claude/settings.json
-// plus standard Claude Code aliases, with no SDK control-plane lookup needed.
 func LocalModels() []ModelInfo {
 	env := settingsEnv()
 	return modelsFromSettingsEnv(env)
@@ -473,8 +434,6 @@ func modelsFromSettingsEnv(env map[string]string) []ModelInfo {
 	return out
 }
 
-// readChatStdout reads Claude CLI's stream-json output in chat mode and maps
-// it onto jijm's Message frames.
 func (s *ClaudeModel) readChatStdout(r io.Reader) {
 	defer close(s.events)
 	defer close(s.doneCh)
@@ -552,8 +511,7 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 			}
 
 		case "result":
-			// The control request reads the live session without adding a
-			// slash-command exchange to its transcript.
+
 			if !s.opts.NoSessionPersistence && !env.IsError && env.Subtype == "success" && env.NumTurns > 0 && env.UUID != "" {
 				if len(pendingContext) >= 32 {
 					clear(pendingContext)
@@ -606,8 +564,6 @@ var unsupportedStreamSlashCommands = map[string]bool{
 	"vim":            true,
 }
 
-// IsUnsupportedStreamSlashCommand reports whether a built-in Claude CLI slash
-// command has no output or is terminal-TUI-only in stream-json mode.
 func IsUnsupportedStreamSlashCommand(name string) bool {
 	key := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "/"))
 	return unsupportedStreamSlashCommands[key]
@@ -719,7 +675,6 @@ func (s *ClaudeModel) emit(m Message) {
 	s.events <- m
 }
 
-// Turn queues one user message for the ClaudeModel CLI process.
 func (s *ClaudeModel) Turn(ctx context.Context, text string, images ...Image) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -738,8 +693,6 @@ func (s *ClaudeModel) Turn(ctx context.Context, text string, images ...Image) er
 	return s.writeStreamFrame(raw)
 }
 
-// encodeStreamUserMessage encodes one user turn in Claude CLI's stream-json
-// input format as a single JSON line.
 func encodeStreamUserMessage(text string, images []Image) ([]byte, error) {
 	var content any
 	if len(images) == 0 {
@@ -787,14 +740,10 @@ func (s *ClaudeModel) writeStreamFrame(raw []byte) error {
 	return err
 }
 
-// SetModel is a no-op stub kept only for engineSession compatibility; live
-// model switches restart the idle ClaudeModel with --resume instead.
 func (s *ClaudeModel) SetModel(_ string, _ int) error {
 	return nil
 }
 
-// RefreshCapabilities queries the running Claude CLI process for its slash
-// commands via the stream-json initialize control request.
 func (s *ClaudeModel) RefreshCapabilities() error {
 	id := fmt.Sprintf("%s%d", initControlRequestPrefix, s.initSeq.Add(1))
 	frame, err := json.Marshal(map[string]any{
@@ -808,8 +757,6 @@ func (s *ClaudeModel) RefreshCapabilities() error {
 	return s.writeStreamFrame(frame)
 }
 
-// Interrupt sends a stream-json control_request with subtype "interrupt" to
-// cancel the current turn without terminating the Claude CLI process.
 func (s *ClaudeModel) Interrupt(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -845,17 +792,14 @@ func (s *ClaudeModel) RespondControl(requestID string, response any) error {
 	return s.writeStreamFrame(frame)
 }
 
-// SessionID returns the Claude CLI session id reported by system/init.
 func (s *ClaudeModel) SessionID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sessionID
 }
 
-// Events returns the Message stream. It closes when the session ends.
 func (s *ClaudeModel) Events() <-chan Message { return s.events }
 
-// Close terminates the ClaudeModel process and releases its resources.
 func (s *ClaudeModel) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()

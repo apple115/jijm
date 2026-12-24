@@ -34,7 +34,7 @@ func TestReadRemoteProjectInstructionsReadsOneExec(t *testing.T) {
 	if exec.spec.Timeout != projectInstructionsTimeout {
 		t.Fatalf("timeout = %v, want %v", exec.spec.Timeout, projectInstructionsTimeout)
 	}
-	// The project path travels as cwd, never inside the shell line.
+
 	if strings.Contains(exec.spec.Line, p.Path) {
 		t.Fatalf("the project path leaked into the shell line:\n%s", exec.spec.Line)
 	}
@@ -171,9 +171,6 @@ func TestReadRemoteProjectInstructionsSkipsLocalProjects(t *testing.T) {
 	}
 }
 
-// runProjectInstructionsScript runs the read script in dir with the local sh.
-// The script is what a remote machine would execute; running it here keeps
-// the file candidates, ordering and cut markers under test without hc.
 func runProjectInstructionsScript(t *testing.T, dir string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {

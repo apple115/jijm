@@ -32,7 +32,7 @@ func TestNewMobilePureRemoteGuards(t *testing.T) {
 	if a.isLocalHostID("local") || a.isLocalHostID("") {
 		t.Fatal("mobileMode must never treat a host ID as local")
 	}
-	// startHousekeeping must be a no-op in mobileMode even without a UI context.
+
 	a.startHousekeeping()
 }
 
@@ -42,20 +42,18 @@ func TestHandleMobileURLAndNavigation(t *testing.T) {
 	t.Cleanup(func() { core.SetAppDataDir("") })
 
 	a := NewMobile()
-	// Invalid pairing URL must set an error message without panicking.
+
 	a.HandleMobileURL("jijm://pair?bad=1")
 	if a.mobileUI.pairErr == "" {
 		t.Fatal("expected pairErr for invalid pairing URL")
 	}
 
-	// Empty or unrelated URLs are ignored cleanly.
 	prevErr := a.mobileUI.pairErr
 	a.HandleMobileURL("https://example.com/chat/abc")
 	if a.mobileUI.pairErr != prevErr {
 		t.Fatal("unrelated URL should not change pairErr")
 	}
 
-	// Deep linking to a chat pushes onto phoneStack and switches activeMod.
 	a.HandleMobileURL("jijm://chat/chat-123")
 	top := a.phoneTopRoute()
 	if top.kind != phoneRouteChat || top.chatID != "chat-123" {
@@ -259,10 +257,6 @@ func TestMobileComposerExpandedDecision(t *testing.T) {
 	}
 }
 
-// A long draft must not wrap inside the left-hand column the trailing
-// controls leave behind: the capsule stacks, the field takes the full
-// width, and the controls move below it. Clearing the draft returns to the
-// single row.
 func TestMobileComposerLongDraftStacksFullWidth(t *testing.T) {
 	a := NewMobile()
 	sonnet := newChatState("Sonnet", "")
@@ -377,7 +371,6 @@ func TestMobilePhoneBottomDockAndCollapsibleFlatList(t *testing.T) {
 		t.Fatalf("expected first chat row pushed into reachable zone (Y >= 200), got %+v", c1Rect)
 	}
 
-	// Breathing header collapses automatically while searching or viewing Archive.
 	a.mobileUI.phoneSearchOn = true
 	a.publishUI()
 	tt.Frame()
@@ -403,7 +396,6 @@ func TestMobilePhoneBottomDockAndCollapsibleFlatList(t *testing.T) {
 		t.Fatal("expected phone.oneuiHeader restored after exiting archive")
 	}
 
-	// Tapping a group header collapses/expands that group instead of opening the sheet.
 	a.projects = append(a.projects, Project{ID: "p2", Name: "Beta"})
 	c3 := newChatState("Beta chat", "p2")
 	a.chats = append(a.chats, c3)
@@ -436,7 +428,6 @@ func TestMobilePhoneBottomDockAndCollapsibleFlatList(t *testing.T) {
 		t.Fatal("expected p1 chat visible again after expanding p1 group")
 	}
 
-	// Opening the bottom project sheet programmatically still filters projects cleanly.
 	a.mobileUI.phoneProjectSheet = true
 	a.publishUI()
 	tt.Frame()
@@ -491,8 +482,6 @@ func TestMobilePhoneInteractiveSwipeBack(t *testing.T) {
 		t.Fatalf("router path after open = %q, want /chat/%s", got, c1.meta.ID)
 	}
 
-	// Interactive back gesture peeks the previous list route underneath, and
-	// cancelling snaps back to the chat page.
 	back := r.BeginBack()
 	if back == nil {
 		t.Fatal("expected BeginBack() to return a live gesture on /chat")
@@ -508,8 +497,6 @@ func TestMobilePhoneInteractiveSwipeBack(t *testing.T) {
 		t.Fatalf("cancelled interactive back popped route unexpectedly: %v (path=%q)", got, r.Path())
 	}
 
-	// Edge swipe and programmatic router navigation must be disabled while
-	// Sketch overlay is open.
 	a.mobileUI.sketchOpen = true
 	a.publishUI()
 	tt.Frame()
@@ -529,7 +516,6 @@ func TestMobilePhoneInteractiveSwipeBack(t *testing.T) {
 		t.Fatal("expected DisableEdgeSwipe=false after closing sketch overlay")
 	}
 
-	// Completing the interactive back gesture pops back to the list route.
 	back = r.BeginBack()
 	if back == nil {
 		t.Fatal("expected BeginBack() to return a live gesture after closing overlay")
@@ -545,7 +531,6 @@ func TestMobilePhoneInteractiveSwipeBack(t *testing.T) {
 		t.Fatalf("finished interactive back route = %v, want phoneRouteList", got)
 	}
 
-	// System/hardware back key also pops pushed routes back to root.
 	a.mobileOpenChat(c2.meta.ID)
 	tt.Advance(time.Second)
 	tt.Key(0, ui.KeyBack)
@@ -583,7 +568,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	})
 	a.remoteHosts = newRemoteHostManager(reg, nil, remoteHostManagerConfig{})
 
-	// 1. Standalone headerless Terminal route (tabs live in right-edge scrubber, Keyboard pinned right).
 	bucket := a.chatTerminalBucketFor(c1.meta.ID)
 	bucket.open = true
 	bucket.active = "term-1"
@@ -610,7 +594,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 		t.Fatal("expected right-edge scrubber on Terminal view")
 	}
 
-	// 1a. Chat header keeps only low-frequency chat.more (switching lives in right-edge scrubber).
 	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: c1.meta.ID})
 	tt.Advance(time.Second)
 	if _, ok := tt.Find("chat.more"); !ok {
@@ -625,7 +608,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 		t.Fatal("expected right-edge scrubber on Chat view")
 	}
 
-	// 1b. Workbench holds Changes / Files / Cron only (no Terminal tab).
 	a.mobileUI.phoneWBTab = wbTabGit
 	a.phonePush(phoneRoute{kind: phoneRouteWorkbench, chatID: c1.meta.ID})
 	tt.Advance(time.Second)
@@ -645,7 +627,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 		}
 	}
 
-	// 1c. Redesigned portrait Remote Control (detached trackpad + camera math).
 	a.mobileUI.castOpen = true
 	a.castClient.phase = castPlaying
 	a.castClient.sourceAspect = 1000.0 / 1320.0
@@ -673,8 +654,7 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 			t.Fatalf("expected keyboard control %q when cast keyboard is open", want)
 		}
 	}
-	// A two-finger pinch on the cast stage zooms in. iOS/Android and
-	// macOS deliver pinch only as OnPinch, never as raw Touch events.
+
 	stageRect, ok := tt.Find("cast.stageOverlay")
 	if !ok {
 		t.Fatal("expected cast stage overlay")
@@ -693,7 +673,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	a.castClient.camera = newCastCamera()
 	a.publishUI()
 
-	// Verify castCamera zoom/viewport & pointer acceleration helpers.
 	cam := newCastCamera()
 	fit := cam.image(1.6, 378, 500)
 	if fit.W <= 0 || fit.H <= 0 || fit.X < 0 || fit.Y < 0 {
@@ -710,7 +689,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 		t.Fatalf("expected pointer acceleration fastDX (%v) > slowDX (%v)", fastDX, slowDX)
 	}
 
-	// 2. Sketch top-right close/actions and bottom thumb bar + clear confirmation.
 	a.mobileUI.sketchOpen = true
 	a.publishUI()
 	tt.Frame()
@@ -742,7 +720,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	}
 	a.mobileUI.sketchOpen = false
 
-	// 3. Mobile Settings reachability.
 	a.phonePush(phoneRoute{kind: phoneRouteSettings})
 	tt.Advance(time.Second)
 	for _, want := range []string{
@@ -762,7 +739,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 		t.Fatal("right-edge scrubber must stay hidden on Settings")
 	}
 
-	// 4. iPad 4 primary module tabs + More menu + inline Bot Goals tab.
 	a.botSurface = botSurfaceState{
 		goalsProjectID: "p1",
 		goalsBotID:     "b1",
@@ -801,11 +777,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	}
 }
 
-// TestMobileSettingsHostMoreTapSurvivesPublish: a finger held on the
-// paired-host ⋯ past the scroll press delay still opens its menu when
-// publishUI ticks (housekeeping every 350ms while a chat works) land
-// between the press and the lift. The host rows rebuild only when the
-// host signature changes, so the tick recreates nothing under the finger.
 func TestMobileSettingsHostMoreTapSurvivesPublish(t *testing.T) {
 	dir := t.TempDir()
 	core.SetAppDataDir(dir)
@@ -834,7 +805,7 @@ func TestMobileSettingsHostMoreTapSurvivesPublish(t *testing.T) {
 		t.Fatalf("expected the host ⋯ button, texts=%q", tt.Texts())
 	}
 	tt.FingerDown(rect.Center())
-	tt.Advance(150 * time.Millisecond) // past the 100ms scroll press delay
+	tt.Advance(150 * time.Millisecond)
 	for range 3 {
 		a.publishUI()
 		tt.Frame()
@@ -960,7 +931,6 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 		t.Fatalf("expected f1.go row after expanding list, texts=%q", tt.Texts())
 	}
 
-	// Expand snapshot-backed f1.go inline without leaving the chat route.
 	if err := tt.Click("chat file f1.go"); err != nil {
 		t.Fatalf("expand f1.go inline: %v", err)
 	}
@@ -972,7 +942,6 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 		t.Fatalf("expected inline diff for f1.go, texts=%q", tt.Texts())
 	}
 
-	// Expand non-snapshot f2.go while offline: should fall back to edit snippets instead of hiding ops.
 	if err := tt.Click("chat file f2.go"); err != nil {
 		t.Fatalf("expand f2.go inline: %v", err)
 	}
@@ -984,7 +953,6 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 		t.Fatalf("expected snippet fallback for offline f2.go, texts=%q", tt.Texts())
 	}
 
-	// Collapse f1.go again with a second tap.
 	if err := tt.Click("chat file f1.go"); err != nil {
 		t.Fatalf("collapse f1.go inline: %v", err)
 	}
@@ -993,7 +961,6 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 		t.Fatalf("expected f1.go inline diff to collapse on second tap")
 	}
 
-	// Re-expand f1.go and tap "open file" to navigate to Workbench Files.
 	if err := tt.Click("chat file f1.go"); err != nil {
 		t.Fatalf("re-expand f1.go inline: %v", err)
 	}
@@ -1008,7 +975,7 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 }
 
 func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
-	// Pure vertical column geometry: Level 1 puts items above bottom × cancel.
+
 	m1 := mobileVMenuLayout(620, 390, 844, 4, false)
 	if m1.Right != 380 || m1.Left != 204 || m1.Top < 66 || m1.Top+m1.Height > 758 {
 		t.Fatalf("unexpected L1 menu rect: %+v", m1)
@@ -1028,7 +995,6 @@ func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
 		t.Fatalf("L1 far-left cancel = %d, want -1", got)
 	}
 
-	// Level 2 puts neutral × cancel header at top when short, sub-items below.
 	m2 := mobileVMenuLayout(460, 390, 844, 4, true)
 	cancelY2 := m2.Top + scrubMenuPad + scrubRowHeight/2
 	if got := mobileVMenuResolve(midX, cancelY2, m2); got != -1 {
@@ -1041,8 +1007,6 @@ func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
 		}
 	}
 
-	// Tall Level-2 menu (11 items) grows across the screen and anchors neutral
-	// × cancel in the middle right under the finger.
 	mTall := mobileVMenuLayout(450, 390, 844, 11, true)
 	if mTall.Top < 58 || mTall.Top+mTall.Height > 786 {
 		t.Fatalf("tall L2 menu out of screen bounds: %+v", mTall)
@@ -1066,7 +1030,6 @@ func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
 		}
 	}
 
-	// Home proj submenu lists more than 3 projects (All + default General + 8 projects = 10 items).
 	aMany := NewMobile()
 	aMany.mobileUI.scrubber.viewH = 844
 	for i := 1; i <= 8; i++ {
@@ -1092,12 +1055,11 @@ func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
 		{id: "back", label: "返回列表", run: func() { fired = "back" }},
 	}
 
-	// Instant press-to-open: begins expanded at bottom × cancel.
 	a.mobileScrubBegin(380, 620, 390, 844, items)
 	if !a.mobileUI.scrubber.expanded || a.mobileUI.scrubber.level != 1 || a.mobileUI.scrubber.activeIdx != -1 {
 		t.Fatalf("expected instant expanded L1 at bottom cancel, got %+v", a.mobileUI.scrubber)
 	}
-	// Sliding up onto row 1 and releasing executes "term" and resets state.
+
 	m := a.mobileUI.scrubber.menu
 	row1Y := m.Top + scrubMenuPad + scrubRowHeight + scrubRowHeight/2
 	a.mobileScrubMove(m.Left+40, row1Y)
@@ -1112,7 +1074,6 @@ func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
 		t.Fatalf("expected scrubber reset after release: %+v", a.mobileUI.scrubber)
 	}
 
-	// Sliding up then back down to bottom × cancel aborts cleanly.
 	fired = ""
 	a.mobileScrubBegin(380, 620, 390, 844, items)
 	m = a.mobileUI.scrubber.menu
@@ -1126,7 +1087,6 @@ func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
 		t.Fatalf("cancelled scrub must not fire any action, fired %q", fired)
 	}
 
-	// End-to-end dwell Level-2 project switching on Home (one continuous gesture).
 	dir := t.TempDir()
 	core.SetAppDataDir(dir)
 	t.Cleanup(func() { core.SetAppDataDir("") })
@@ -1188,11 +1148,6 @@ func TestMobileRightEdgeHairlineScrubber(t *testing.T) {
 	}
 }
 
-// TestMobileScrubberEdgeReleaseDoesNotStick guards the stuck-expanded bug:
-// the edge capture element used to live inside the overlay Dynamic, so the
-// republish on expand rebuilt it mid-touch, the finger's release never
-// reached the handler, and the expanded scrubber (PassThrough off, scrim
-// over the page) stayed up eating taps on the Chat page.
 func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 	dir := t.TempDir()
 	core.SetAppDataDir(dir)
@@ -1220,10 +1175,7 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 	tapStarter := func(step string) {
 		t.Helper()
 		a.draft = ""
-		// Clearing the draft settles the composer height (a long draft stacks
-		// its controls below the text), which recentres the empty-chat
-		// column; frame once so the tap below aims at settled rects, as a
-		// real tap after a send would.
+
 		tt.Frame()
 		r, ok := tt.Find("starter Explore codebase")
 		if !ok {
@@ -1238,8 +1190,6 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 		}
 	}
 
-	// Expand instantly on press, drag up into the menu, return to bottom
-	// cancel row, release: the scrubber must reset and the page must take taps again.
 	tt.FingerDown(ec)
 	tt.Frame()
 	if !a.mobileUI.scrubber.expanded {
@@ -1259,10 +1209,6 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 	}
 	tapStarter("after scrubber release")
 
-	// Expand again, then the system takes the finger away (cancel): same
-	// reset, same live page afterwards. The starter tap focused the
-	// composer, which hides the edge by design, so move focus off text
-	// first by tapping the header menu button.
 	if err := tt.Click("chat.more"); err != nil {
 		t.Fatalf("blur composer via chat.more: %v", err)
 	}
@@ -1284,7 +1230,7 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 }
 
 func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
-	// Near the bottom of the viewport, popover flips above the pressed row.
+
 	if top := mobileChatActionPopoverTop(740, 800, 844, 180); top >= 740 {
 		t.Fatalf("expected bottom-row popover to flip above rowTop=740, got top=%v", top)
 	}
@@ -1304,7 +1250,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	tt := ui.NewTester(a.MobileView, 390, 844)
 	tt.Frame()
 
-	// Short tap opens Chat.
 	row1, ok := tt.Find("phone.chat." + c1.meta.ID)
 	if !ok {
 		t.Fatal("expected row for c1")
@@ -1321,7 +1266,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 
-	// Long press opens action sheet without navigating into Chat.
 	longPressRow := func(chatID string) {
 		t.Helper()
 		r, ok := tt.Find("phone.chat." + chatID)
@@ -1329,9 +1273,7 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 			t.Fatalf("row for %s not found", chatID)
 		}
 		tt.FingerDown(r.Center())
-		// The row answers at two thirds of the system long-press delay on a
-		// real clock, before the finger lifts (the click guard then keeps
-		// the release from opening the chat).
+
 		waitFor(t, "chat action sheet", 2*time.Second, func() bool {
 			tt.Frame()
 			return a.mobileUI.phoneChatActionID == chatID
@@ -1356,7 +1298,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		}
 	}
 
-	// Archive active chat.
 	longPressRow(c1.meta.ID)
 	if err := tt.Click("phone.chatAction.archive"); err != nil {
 		t.Fatalf("click archive: %v", err)
@@ -1369,7 +1310,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		t.Fatalf("expected action sheet closed after archive, got %q", a.mobileUI.phoneChatActionID)
 	}
 
-	// Switch to archive view and restore c1.
 	a.mobileUI.phoneArchive = true
 	a.publishUI()
 	tt.Frame()
@@ -1382,7 +1322,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		t.Fatal("expected c1 to be restored")
 	}
 
-	// Switch back to active list and verify 2-step delete on c2.
 	a.mobileUI.phoneArchive = false
 	a.publishUI()
 	tt.Frame()
@@ -1405,7 +1344,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		t.Fatalf("expected action sheet reset after delete: id=%q confirm=%v", a.mobileUI.phoneChatActionID, a.mobileUI.phoneChatConfirmDelete)
 	}
 
-	// Long press c1 and open Rename dialog.
 	longPressRow(c1.meta.ID)
 	if err := tt.Click("phone.chatAction.rename"); err != nil {
 		t.Fatalf("click rename: %v", err)
@@ -1418,7 +1356,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		t.Fatalf("expected action sheet closed after rename, got %q", a.mobileUI.phoneChatActionID)
 	}
 
-	// The pink Cancel pill below the panel dismisses the sheet.
 	a.renameDialog.open = false
 	a.publishUI()
 	tt.Frame()
@@ -1431,8 +1368,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		t.Fatalf("expected action sheet closed after cancel, got %q", a.mobileUI.phoneChatActionID)
 	}
 
-	// Moving the held finger past the slop cancels the pending sheet: the
-	// press is a scroll, not a hold.
 	r, ok := tt.Find("phone.chat." + c1.meta.ID)
 	if !ok {
 		t.Fatal("expected row for c1 after move-cancel setup")
@@ -1448,10 +1383,6 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	tt.Frame()
 }
 
-// TestMobileEmptyChatGuideFitsPhoneWidth guards the empty-chat guide on a
-// phone: the starter chips used to sit in one unwrapped row (the last one
-// cut off-screen at 390pt) and carried desktop shortcut text a phone has
-// no keyboard for.
 func TestMobileEmptyChatGuideFitsPhoneWidth(t *testing.T) {
 	dir := t.TempDir()
 	core.SetAppDataDir(dir)
@@ -1492,12 +1423,6 @@ func TestMobileEmptyChatGuideFitsPhoneWidth(t *testing.T) {
 	}
 }
 
-// TestMobileListTapSurvivesRepublishMidTap guards the eaten-tap bug: the
-// phone lists used to render inside Dynamic(rev), which rebuilds every
-// row on any publishUI. A finger-down followed by a publish (host sync,
-// streaming updates — constant for a running chat) destroyed the pressed
-// row node, so the release clicked nothing and the chat could not be
-// tapped into. Rows are now ui.For-keyed with sel-bound content.
 func TestMobileListTapSurvivesRepublishMidTap(t *testing.T) {
 	dir := t.TempDir()
 	core.SetAppDataDir(dir)
@@ -1529,7 +1454,6 @@ func TestMobileListTapSurvivesRepublishMidTap(t *testing.T) {
 		tt.Frame()
 	}
 
-	// Chat row: press, republish (as a sync/stream update would), release.
 	fingerTapWithRepublish("phone.chat." + c2.meta.ID)
 	tt.Advance(time.Second)
 	if a.activeChatID != c2.meta.ID {
@@ -1542,7 +1466,6 @@ func TestMobileListTapSurvivesRepublishMidTap(t *testing.T) {
 	tt.Advance(time.Second)
 	tt.Frame()
 
-	// Project sheet item: same press/republish/release shape.
 	a.mobileUI.phoneProjectSheet = true
 	a.publishUI()
 	tt.Frame()
@@ -1556,10 +1479,6 @@ func TestMobileListTapSurvivesRepublishMidTap(t *testing.T) {
 	}
 }
 
-// On a wide iPad stage the settings column stops at 640 and must sit in the
-// middle of the stage, not hug the sidebar with a dead band on the right.
-// Voice dictation is a near-every-message action, so its button lives in
-// the composer capsule itself; photos/files stay behind the "+" menu.
 func TestIPadSettingsColumnCenteredAndVoiceButtonOutside(t *testing.T) {
 	a := NewMobile()
 	a.mobileUI.activeMod = mobileModSettings
@@ -1571,7 +1490,7 @@ func TestIPadSettingsColumnCenteredAndVoiceButtonOutside(t *testing.T) {
 	if !ok {
 		t.Fatal("expected settings column to render")
 	}
-	// Sidebar is 300 wide; the 880 stage centers the 640 column at x=420.
+
 	if col.W < 600 || col.W > 680 {
 		t.Fatalf("expected ~640-wide settings column, got %+v", col)
 	}
@@ -1579,7 +1498,6 @@ func TestIPadSettingsColumnCenteredAndVoiceButtonOutside(t *testing.T) {
 		t.Fatalf("expected settings column centered in the stage (X ~420), got %+v", col)
 	}
 
-	// Voice dictation is a direct composer control, left of Send.
 	sonnet := newChatState("Sonnet", "")
 	sonnet.modelsLoaded = true
 	a.chats = []*chatState{sonnet}
@@ -1615,15 +1533,11 @@ func TestIPadSettingsColumnCenteredAndVoiceButtonOutside(t *testing.T) {
 	}
 }
 
-// The iPad chat carries the desktop composer's status line above its
-// (rectangular) composer: workspace chip left, Changes/Git/Terminal right.
-// Git and Changes drive the iPad tools drawer; Terminal switches to the
-// Terminal module. Phones have no status line.
 func TestIPadChatStatusLineAboveComposer(t *testing.T) {
 	a := NewMobile()
 	sonnet := newChatState("Sonnet", "")
 	sonnet.modelsLoaded = true
-	// A second chat keeps the iPad stage off the onboarding page.
+
 	a.chats = []*chatState{sonnet, newChatState("Other", "")}
 	a.activeChatID = sonnet.meta.ID
 	a.loadActiveMirror(sonnet)
@@ -1659,7 +1573,6 @@ func TestIPadChatStatusLineAboveComposer(t *testing.T) {
 		t.Fatalf("expected Terminal toggle to open the Terminal module, activeMod=%v", a.mobileUI.activeMod)
 	}
 
-	// Phones keep the stadium capsule and no status line.
 	a.mobileUI.activeMod = mobileModChat
 	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: sonnet.meta.ID})
 	a.publishUI()

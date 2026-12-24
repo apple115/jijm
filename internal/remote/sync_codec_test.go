@@ -9,7 +9,7 @@ import (
 )
 
 func TestSyncMessagesZstdRoundTripAndThresholds(t *testing.T) {
-	// Tiny payload should not be compressed.
+
 	tiny, err := localsync.NewMessage(localsync.TypeAck, localsync.Ack{
 		Doc: "chat-1",
 		VV:  doc.VV{"host": 1},
@@ -21,7 +21,6 @@ func TestSyncMessagesZstdRoundTripAndThresholds(t *testing.T) {
 		t.Fatalf("EncodeSyncMessagesZstd(tiny) = ok:%v err:%v, want false, nil", ok, err)
 	}
 
-	// Realistic multi-KB chat ops should compress significantly and round-trip cleanly.
 	var msgs []localsync.Message
 	for i := 0; i < 20; i++ {
 		op, err := doc.NewOp("chat-1", "mac", uint64(i+1), doc.HLC{MS: int64(1000 + i)}, "item.text", map[string]any{
@@ -57,7 +56,6 @@ func TestSyncMessagesZstdRoundTripAndThresholds(t *testing.T) {
 		}
 	}
 
-	// Corrupt zstd bytes must be rejected.
 	if _, err := DecodeSyncMessagesZstd([]byte("not-valid-zstd-data")); err == nil {
 		t.Fatal("DecodeSyncMessagesZstd accepted corrupt bytes")
 	}

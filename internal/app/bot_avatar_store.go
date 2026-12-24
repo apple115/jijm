@@ -1,15 +1,5 @@
 package app
 
-// Per-bot avatar storage. The custom avatar is a 256×256 PNG in the bot's
-// own runtime directory, beside its other files, so a bot carries its
-// picture wherever JIJM_SETTINGS moves it and two bots never share one.
-//
-// This file is the pure file layer: decode, crop, encode, atomic write and
-// remove, with no mygo/ui import, so a UI frame file never owns the I/O. The
-// cache in bot_avatar_cache.go reads through readBotAvatarFile in the
-// background and remembers every outcome, including "missing" and "corrupt".
-// A caller that writes or removes an avatar invalidates the path afterwards.
-
 import (
 	"bytes"
 	"errors"
@@ -25,14 +15,10 @@ import (
 )
 
 const (
-	// botAvatarFileName is the custom avatar inside BotRoot.
 	botAvatarFileName = "avatar.png"
-	// botAvatarPixels is the stored avatar's side. The UI draws it in a
-	// small circle, so a larger file would only cost memory.
+
 	botAvatarPixels = 256
-	// botAvatarMaxBytes bounds the source picture read from disk. A
-	// compressed picture below this can still decode to a huge bitmap,
-	// which is why decodeBotAvatarPicture checks the header too.
+
 	botAvatarMaxBytes = 10 << 20
 )
 
@@ -41,8 +27,6 @@ var (
 	errBotAvatarLarge  = errors.New("头像图片不能超过 10 MB")
 )
 
-// botAvatarPath is <BotRoot>/avatar.png. It rejects unusable ids exactly as
-// BotSettingsPaths does, rather than returning a path in the wrong place.
 func botAvatarPath(projectID, botID string) (string, error) {
 	paths, err := BotSettingsPaths(projectID, botID)
 	if err != nil {
@@ -51,9 +35,6 @@ func botAvatarPath(projectID, botID string) (string, error) {
 	return filepath.Join(paths.BotRoot, botAvatarFileName), nil
 }
 
-// decodeBotAvatarPicture reads the header first, so a picture that would
-// expand to an enormous bitmap is refused before allocation. Only PNG and
-// JPEG are accepted; the save path re-encodes to PNG.
 func decodeBotAvatarPicture(data []byte) (image.Image, error) {
 	if len(data) > botAvatarMaxBytes {
 		return nil, errBotAvatarLarge
@@ -73,8 +54,6 @@ func decodeBotAvatarPicture(data []byte) (image.Image, error) {
 	return img, nil
 }
 
-// cropBotAvatarSquare takes the centered square of the short side without
-// resizing. It returns a sub-image when the source supports one.
 func cropBotAvatarSquare(src image.Image) image.Image {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -99,9 +78,6 @@ func cropBotAvatarSquare(src image.Image) image.Image {
 	return dst
 }
 
-// scaleBotAvatarSquare resamples a square picture to size×size with
-// CatmullRom, which keeps a photographic avatar crisp at the small drawn
-// size.
 func scaleBotAvatarSquare(src image.Image, size int) *image.NRGBA {
 	if size <= 0 {
 		size = botAvatarPixels
@@ -111,7 +87,6 @@ func scaleBotAvatarSquare(src image.Image, size int) *image.NRGBA {
 	return dst
 }
 
-// encodeBotAvatarPNG encodes the stored form.
 func encodeBotAvatarPNG(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
@@ -120,10 +95,6 @@ func encodeBotAvatarPNG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// writeBotAvatar replaces the bot's avatar.png atomically. The whole
-// pipeline runs before the disk is touched, and the temp file lives beside
-// the target so the rename is atomic: a failed save leaves the previous
-// avatar byte-identical and a partial picture never becomes visible.
 func writeBotAvatar(projectID, botID string, data []byte) error {
 	path, err := botAvatarPath(projectID, botID)
 	if err != nil {
@@ -170,8 +141,6 @@ func writeBotAvatar(projectID, botID string, data []byte) error {
 	return nil
 }
 
-// saveBotAvatarFile reads a chosen file with the byte cap, then installs it
-// as the bot's avatar.
 func saveBotAvatarFile(projectID, botID, srcPath string) error {
 	f, err := os.Open(srcPath)
 	if err != nil {
@@ -188,8 +157,6 @@ func saveBotAvatarFile(projectID, botID, srcPath string) error {
 	return writeBotAvatar(projectID, botID, data)
 }
 
-// removeBotAvatar deletes the bot's avatar. It is idempotent: a missing
-// file is (false, nil), so resetting twice is harmless.
 func removeBotAvatar(projectID, botID string) (bool, error) {
 	path, err := botAvatarPath(projectID, botID)
 	if err != nil {
@@ -204,9 +171,6 @@ func removeBotAvatar(projectID, botID string) (bool, error) {
 	return true, nil
 }
 
-// readBotAvatarFile reads the raw avatar bytes and reports whether the file
-// exists. An unreadable file that is present counts as existing, so the UI
-// can still offer a reset.
 func readBotAvatarFile(path string) ([]byte, bool) {
 	data, err := os.ReadFile(path)
 	switch {

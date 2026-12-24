@@ -16,8 +16,6 @@ const (
 	chatHoverCardWidth      = float32(304)
 )
 
-// chatHoverCardStatus is the hover card's status line. Idle and finished
-// chats stay quiet; a sleeping engine says why the next message wakes it.
 func chatHoverCardStatus(activity chatRowActivity, run Run, hibernated bool) (string, s.Color) {
 	switch activity {
 	case chatRowWorking:
@@ -40,8 +38,6 @@ func chatHoverCardStatus(activity chatRowActivity, run Run, hibernated bool) (st
 	return "", s.Color{}
 }
 
-// chatHoverCardSurface is a paper step off the page in light, and a lifted
-// graphite in dark, so the card never shares the page's own fill.
 func chatHoverCardSurface(t *ui.Theme) s.Color {
 	if t.Dark {
 		return s.Hex("#242422")
@@ -49,8 +45,6 @@ func chatHoverCardSurface(t *ui.Theme) s.Color {
 	return s.Hex("#F7F4ED")
 }
 
-// chatHoverCardStyle is the off-white paper detail card: rounded, entering
-// with a short fade and leftward settle, then leaving faster.
 func chatHoverCardStyle(t *ui.Theme) s.Attr {
 	high := s.RGBA(27, 27, 24, 0.24)
 	low := s.RGBA(27, 27, 24, 0.07)
@@ -76,8 +70,6 @@ func chatHoverCardStyle(t *ui.Theme) s.Attr {
 	)
 }
 
-// chatHoverCard fills the preview card beside a chat row with the row's
-// details: full title, workspace, newest message, and any active state.
 func (a *App) chatHoverCard(panel ui.Element, row *ui.Memo[workbenchChatRowKey]) {
 	t := ui.Current().Theme()
 	panel.Style(chatHoverCardStyle(t))
@@ -108,8 +100,7 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 				s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.LineHeight(1.3),
 				s.TextColor(jui.InkTertiaryColor(t)))
 		}
-		// Trailing the age, mirroring the row: only a state worth a glance
-		// draws a mark; the status line below names the rest in words.
+
 		if row.dot != (s.Color{}) {
 			if row.ring {
 				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),

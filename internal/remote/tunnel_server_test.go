@@ -302,7 +302,7 @@ func TestInvalidTunnelProofStillCountsStrictBudget(t *testing.T) {
 	defer cancel()
 	next, err := quic.DialAddr(ctx, srv.srv.Addr().String(), pinningTLSConfig(t, srv.certPEM), &quic.Config{})
 	if err != nil {
-		return // refused at the transport, which is also a rejection
+		return
 	}
 	defer next.CloseWithError(0, "")
 	stream, err := next.OpenStreamSync(ctx)

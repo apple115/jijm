@@ -17,15 +17,12 @@ import (
 	"jijm/internal/i18n"
 )
 
-// findHCPath, findClaudePath and findGitHubPath are the autodetect probes
-// with test seams: detect and reset use them and never read a configured path.
 var (
 	findHCPath     = hc.FindPath
 	findClaudePath = func() string { p, _ := claude.Find(); return p }
 	findGitHubPath = func() string { p, _ := githubpkg.FindGH(""); return p }
 )
 
-// The read-only path fields and their picker's target.
 const (
 	pathTargetHC          = "hc"
 	pathTargetClaude      = "claude"
@@ -38,20 +35,13 @@ var (
 	settingsThemeOptions = []string{"system", "light", "dark"}
 )
 
-// settingsFormState is the modal's editing state, owned by the UI thread.
-// cfg holds the values that are actually applied and saved; the form only
-// holds what the person is choosing.
 type settingsFormState struct {
 	modelChoice string
-	// modelCustom is the draft model id the field is editing. It becomes
-	// the applied model only when the field is submitted or loses the
-	// focus: a half-typed id must never restart the idle sidecars.
+
 	modelCustom string
-	// modelFocused is whether the custom field held the focus on the last
-	// frame; the first frame without it is the blur that commits.
+
 	modelFocused bool
-	// modelErr is why the last custom id was refused. The modal stays open
-	// and the applied model is untouched while it shows.
+
 	modelErr        string
 	theme           string
 	language        string
@@ -66,11 +56,7 @@ type settingsFormState struct {
 	barkTesting     bool
 	barkCompletion  bool
 	picker          filePickerState
-	// mobilePort is the port field's draft; mobileErr is the last listen or
-	// validation failure shown under the mobile section. mobilePortFocused
-	// tells the frame the field lost the focus, which commits the draft
-	// like every other field; openLastFrame lets the frame after a close
-	// commit a draft the close button did not see.
+
 	mobilePort         string
 	mobileErr          string
 	mobilePortFocused  bool
@@ -78,47 +64,35 @@ type settingsFormState struct {
 	mobileRelayErr     string
 	mobileRelayFocused bool
 	relayResetOpen     bool
-	// mobileOffConfirm is the 移动端 switch's pending off confirmation. The
-	// listener keeps running until the person accepts the warning.
+
 	mobileOffConfirm bool
-	// hosts is the 远端 host section's add/remove state.
+
 	hosts settingsHostsForm
-	// section is the page shown in the content frame.
+
 	section       settingsSection
 	openLastFrame bool
 }
 
-// filePickerState is the local executable chooser. Every path is chosen
-// with the pointer; the field it writes is read-only.
 type filePickerState struct {
-	// target is the settings field the chosen file writes: hc, node or
-	// sidecar.
 	target string
 	open   bool
-	// linked means the shared path picker is drawing this choice; the
-	// fields below mirror its state for callers that still read the old
-	// local chooser's state. An unlinked picker is the local fallback the
-	// tests drive directly.
+
 	linked   bool
 	dir      string
 	entries  []pathEntry
 	selected string
 	err      string
-	// loading is a listing on its way; seq drops one that finishes after
-	// the person moved elsewhere or closed the chooser.
+
 	loading bool
 	seq     uint64
-	// filePickerViewState holds list, the entries' place and choice, so a huge
-	// directory builds only the rows in view.
+
 	filePickerViewState
 	selectedRow int
 	scrollTop   bool
-	// builtRows counts the rows the List built in the last frame, so a
-	// test can prove a huge directory is not built whole.
+
 	builtRows int
 }
 
-// openSettings shows the modal with the form filled from the live config.
 func (a *App) openSettings() {
 	a.retractWorkbenchPeek()
 	if a.settingsOpen {
@@ -159,8 +133,6 @@ func (a *App) openSettings() {
 	a.refreshLocalMobile()
 }
 
-// modelSelection turns a stored model id into the Select's choice and
-// the custom field. An unknown id is "custom".
 func modelSelection(model string) (choice, custom string) {
 	switch model {
 	case "":
@@ -172,7 +144,6 @@ func modelSelection(model string) (choice, custom string) {
 	}
 }
 
-// modelFromForm is the id to save: empty means the CLI's own default.
 func modelFromForm(choice, custom string) string {
 	switch choice {
 	case "default":
@@ -185,8 +156,6 @@ func modelFromForm(choice, custom string) string {
 	return ""
 }
 
-// validateModelID rejects a custom id the CLI cannot use: none at all, one
-// with whitespace in it, or one carrying a control character.
 func validateModelID(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New(i18n.T("Model ID cannot be empty", "模型 id 不能为空"))
@@ -202,11 +171,6 @@ func validateModelID(id string) error {
 	return nil
 }
 
-// applySettingsModel saves a model choice and replaces idle sidecars so
-// the next turn uses it. A running turn keeps its model until turn_end. A
-// custom id is validated first: an unusable one is refused with the reason
-// left for the view to show, and neither the applied model nor any sidecar
-// changes.
 func (a *App) applySettingsModel() bool {
 	f := &a.settingsForm
 	if f.modelChoice == "custom" {
@@ -227,11 +191,6 @@ func (a *App) applySettingsModel() bool {
 	return true
 }
 
-// onModelChoiceChanged handles the model Select. A concrete option is an
-// explicit commit. "custom" only reveals the id field: a custom id is
-// committed by that field (Enter, blur or the check glyph), never by the
-// mere choice, whose draft is empty and would otherwise clear the model
-// and restart every idle sidecar with the CLI default.
 func (a *App) onModelChoiceChanged() {
 	f := &a.settingsForm
 	f.modelFocused = false
@@ -241,9 +200,6 @@ func (a *App) onModelChoiceChanged() {
 	}
 }
 
-// modelChoiceApplied reports whether the form holds the model that is in
-// force, so the apply glyph can say so. An invalid custom draft is never
-// "applied", even when it trims to the current id.
 func (a *App) modelChoiceApplied() bool {
 	f := &a.settingsForm
 	if f.modelChoice == "custom" && validateModelID(f.modelCustom) != nil {
@@ -252,7 +208,6 @@ func (a *App) modelChoiceApplied() bool {
 	return modelFromForm(f.modelChoice, f.modelCustom) == a.cfg.Model
 }
 
-// applySettingsTheme saves the theme choice; the next frame paints it.
 func (a *App) applySettingsTheme() {
 	theme := a.settingsForm.theme
 	if theme == "system" {
@@ -265,7 +220,6 @@ func (a *App) applySettingsTheme() {
 	queueSettings(func(s *settingsState) { s.Theme = theme })
 }
 
-// applySettingsLanguage saves the language choice and updates the active locale.
 func (a *App) applySettingsLanguage() {
 	lang := a.settingsForm.language
 	if lang == "system" {
@@ -279,8 +233,6 @@ func (a *App) applySettingsLanguage() {
 	queueSettings(func(s *settingsState) { s.Language = lang })
 }
 
-// applySettingsNotifications saves the switch. The value is a pointer so
-// that off is written and a missing field keeps meaning on.
 func (a *App) applySettingsNotifications() {
 	on := a.settingsForm.notifications
 	if on == a.cfg.notificationsEnabled() {
@@ -291,9 +243,6 @@ func (a *App) applySettingsNotifications() {
 	a.notificationPreferenceChanged()
 }
 
-// closeSettings closes the modal after committing the port draft. An
-// invalid draft keeps the form open with its reason instead of losing the
-// change.
 func (a *App) closeSettings() {
 	if !a.settingsOpen {
 		return
@@ -310,8 +259,6 @@ func (a *App) closeSettings() {
 	a.leaveProjectSettings()
 }
 
-// commitMobilePortDraft applies the port field when it differs from the
-// live port. It reports whether nothing is left to apply.
 func (a *App) commitMobilePortDraft() bool {
 	f := &a.settingsForm
 	if strings.TrimSpace(f.mobilePort) == strconv.Itoa(a.mobile.Port) {
@@ -321,7 +268,6 @@ func (a *App) commitMobilePortDraft() bool {
 	return f.mobileErr == ""
 }
 
-// commitMobileRelayURLDraft applies the relay URL field on close or blur.
 func (a *App) commitMobileRelayURLDraft() bool {
 	f := &a.settingsForm
 	if strings.TrimSpace(f.mobileRelayURL) == a.mobile.Relay.URL {
@@ -331,8 +277,6 @@ func (a *App) commitMobileRelayURLDraft() bool {
 	return f.mobileRelayErr == ""
 }
 
-// settingsOverlayOpen reports whether a modal or picker owns Escape above
-// the settings frame. Escape must close that overlay first.
 func (a *App) settingsOverlayOpen() bool {
 	return a.pathPicker.open || a.settingsForm.picker.open ||
 		a.mobilePairing.open || a.renameDialog.open || a.confirmDialog.open ||
@@ -347,14 +291,10 @@ func (a *App) closeSettingsFromEscape() {
 	a.closeSettings()
 }
 
-// mobileRelayError is the tooltip behind a failed relay row.
 func (a *App) mobileRelayError() string {
 	return a.localMobile.state.RelayError
 }
 
-// applyMobilePort parses the port field and applies it. The error stays in
-// the form so the settings row can explain a refusal. A draft equal to the
-// live port is already applied and does not restart the listener.
 func (a *App) applyMobilePort() {
 	f := &a.settingsForm
 	if strings.TrimSpace(f.mobilePort) == strconv.Itoa(a.mobile.Port) {
@@ -373,8 +313,6 @@ func (a *App) applyMobilePort() {
 	f.mobileErr = ""
 }
 
-// applyMobileRelayURL parses the relay URL field and saves it. An invalid
-// draft stays in the form so the row can explain the refusal.
 func (a *App) applyMobileRelayURL() {
 	f := &a.settingsForm
 	if strings.TrimSpace(f.mobileRelayURL) == a.mobile.Relay.URL {
@@ -388,9 +326,6 @@ func (a *App) applyMobileRelayURL() {
 	f.mobileRelayErr = ""
 }
 
-// validatePathTarget checks one settings file before it is written. The
-// path picker uses it to keep a refused choice in place with a reason
-// instead of a toast that outlives the row.
 func validatePathTarget(target, path string) error {
 	switch target {
 	case pathTargetClaude:
@@ -404,8 +339,6 @@ func validatePathTarget(target, path string) error {
 	}
 }
 
-// validateGitHubReposPath requires a directory: the panel scans its
-// immediate children for .git.
 func validateGitHubReposPath(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -417,8 +350,6 @@ func validateGitHubReposPath(path string) error {
 	return nil
 }
 
-// syncSettingsPickerMirror keeps the linked local chooser state in step
-// with the shared picker, including a close from Escape or the backdrop.
 func (a *App) syncSettingsPickerMirror() {
 	m := &a.settingsForm.picker
 	if !m.linked {
@@ -437,8 +368,6 @@ func (a *App) syncSettingsPickerMirror() {
 	m.err = a.pathPicker.fieldErr
 }
 
-// clearSettingsPickerMirror closes the old chooser state after the shared
-// picker applied a settings file.
 func (a *App) clearSettingsPickerMirror() {
 	m := &a.settingsForm.picker
 	if !m.linked {
@@ -450,13 +379,10 @@ func (a *App) clearSettingsPickerMirror() {
 	m.err = ""
 }
 
-// openHCFilePicker opens the local chooser for the hc executable.
 func (a *App) openHCFilePicker() {
 	a.openFilePicker(pathTargetHC)
 }
 
-// openFilePicker starts in the current value's directory, or the home
-// directory when there is no usable value.
 func (a *App) openFilePicker(target string) {
 	start := ""
 	if path := strings.TrimSpace(a.pathValue(target)); path != "" && filepath.IsAbs(path) {
@@ -484,9 +410,6 @@ func (a *App) openFilePicker(target string) {
 	a.requestFilePickerListing()
 }
 
-// requestFilePickerListing lists the current directory off the UI thread:
-// a large or slow directory must not freeze the frame. The result lands on
-// the UI thread, unless the person moved elsewhere first.
 func (a *App) requestFilePickerListing() {
 	p := &a.settingsForm.picker
 	p.seq++
@@ -499,8 +422,6 @@ func (a *App) requestFilePickerListing() {
 	}()
 }
 
-// applyFilePickerListing installs one listing unless the chooser closed or
-// moved on since it was asked for.
 func (a *App) applyFilePickerListing(seq uint64, entries []pathEntry, err error) {
 	p := &a.settingsForm.picker
 	if !p.open || p.seq != seq {
@@ -516,10 +437,6 @@ func (a *App) applyFilePickerListing(seq uint64, entries []pathEntry, err error)
 	p.entries = entries
 }
 
-// loadFilePicker lists the current directory on this thread and installs
-// it at once. The views never call it: they go through
-// requestFilePickerListing. It stays the seam tests use to fill the
-// chooser without a frame.
 func (a *App) loadFilePicker() {
 	p := &a.settingsForm.picker
 	p.seq++
@@ -527,11 +444,8 @@ func (a *App) loadFilePicker() {
 	a.applyFilePickerListing(p.seq, entries, err)
 }
 
-// loadHCFilePicker is the hc-named alias older tests use.
 func (a *App) loadHCFilePicker() { a.loadFilePicker() }
 
-// readLocalDir reads one directory: directories can be entered, files are
-// offered for selection. Directories sort first, then by name.
 func readLocalDir(dir string) ([]pathEntry, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -584,9 +498,6 @@ func (a *App) filePickerSelect(name string) {
 	p.selected = filepath.Join(p.dir, name)
 }
 
-// confirmFilePicker applies the chosen file to the picker's target and
-// closes only on success; an unusable choice keeps the chooser open for
-// another try.
 func (a *App) confirmFilePicker() {
 	p := &a.settingsForm.picker
 	if !p.open || p.selected == "" {
@@ -598,10 +509,8 @@ func (a *App) confirmFilePicker() {
 	p.open = false
 }
 
-// confirmHCFilePicker is the hc-named alias older tests use.
 func (a *App) confirmHCFilePicker() { a.confirmFilePicker() }
 
-// pathValue is the configured value of one target, or "" for autodetect.
 func (a *App) pathValue(target string) string {
 	switch target {
 	case pathTargetClaude:
@@ -615,7 +524,6 @@ func (a *App) pathValue(target string) string {
 	}
 }
 
-// setPathValue writes one target's configured value.
 func (a *App) setPathValue(target, path string) {
 	switch target {
 	case pathTargetClaude:
@@ -629,7 +537,6 @@ func (a *App) setPathValue(target, path string) {
 	}
 }
 
-// pathName is the target's name in messages.
 func pathName(target string) string {
 	switch target {
 	case pathTargetClaude:
@@ -647,7 +554,6 @@ func pathName(target string) string {
 	}
 }
 
-// autodetectPath probes for one target without reading a configured path.
 func autodetectPath(target string) string {
 	switch target {
 	case pathTargetClaude:
@@ -661,8 +567,6 @@ func autodetectPath(target string) string {
 	}
 }
 
-// defaultGitHubReposDir is the folder the panel scans when nothing is
-// configured: ~/Develop.
 func defaultGitHubReposDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -671,8 +575,6 @@ func defaultGitHubReposDir() string {
 	return filepath.Join(home, "Develop")
 }
 
-// validateExecutablePath requires a regular executable file. A directory or
-// a non-executable file cannot be run.
 func validateExecutablePath(name, path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -687,20 +589,14 @@ func validateExecutablePath(name, path string) error {
 	return nil
 }
 
-// validateHCPath requires a regular executable file. A directory or a
-// non-executable file cannot be run as hc.
 func validateHCPath(path string) error {
 	return validateExecutablePath("hc", path)
 }
 
-// applyHCPath saves a chosen hc executable and reconnects at once. It
-// reports whether the path was accepted.
 func (a *App) applyHCPath(path string) bool {
 	return a.applyPath(pathTargetHC, path)
 }
 
-// applyPath saves one chosen path. hc reconnects at once; claude CLI already
-// has running child processes, so it says a restart is needed.
 func (a *App) applyPath(target, path string) bool {
 	path = filepath.Clean(path)
 	switch target {
@@ -753,11 +649,8 @@ func (a *App) applyPath(target, path string) bool {
 	}
 }
 
-// detectHCPath fills the field with the hc found by autodetect.
 func (a *App) detectHCPath() { a.detectPath(pathTargetHC) }
 
-// detectPath fills one field with the path autodetect finds. It never reads
-// the configured path, so it can recover from a wrong value.
 func (a *App) detectPath(target string) {
 	path := autodetectPath(target)
 	if path == "" {
@@ -768,10 +661,8 @@ func (a *App) detectPath(target string) {
 	a.applyPath(target, path)
 }
 
-// resetHCPath goes back to autodetect, both on disk and now.
 func (a *App) resetHCPath() { a.resetPath(pathTargetHC) }
 
-// resetPath clears one configured path, including what is on disk.
 func (a *App) resetPath(target string) {
 	a.setPathValue(target, "")
 	switch target {
@@ -802,23 +693,13 @@ func (a *App) resetPath(target string) {
 	}
 }
 
-// reconnectHC rebuilds the hc client after a path change. Without a
-// running context (before Start, or while stopping) the new path is
-// saved for the next launch and the UI says so.
-//
-// Only the quick state changes run on the UI thread. A shell start in
-// flight can take its whole deadline to answer, and ending its terminal
-// can take more, so those waits run on a goroutine; the client swap is
-// then submitted back to the UI thread. hcReconnecting keeps the panels
-// from attaching a shell or terminal to the client being closed.
 func (a *App) reconnectHC() {
 	if a.runCtx == nil || a.stopping {
 		a.notify(i18n.T("hc path saved; restart jijm to take effect", "hc 路径已保存，重启 jijm 后生效"), false)
 		return
 	}
 	if a.hcReconnecting {
-		// The switch in flight starts the new client from the current
-		// a.hcPath, so it already carries this change.
+
 		a.notify(i18n.T("hc path updated; reconnecting", "hc 路径已更新，正在重连"), false)
 		return
 	}
@@ -829,18 +710,13 @@ func (a *App) reconnectHC() {
 	a.installHCReconnect(old, ctx)
 }
 
-// installHCReconnect closes the old client and starts the new one. It
-// runs on the UI thread: the old client is closed before the new one
-// exists, and its handlers check a.hc, so no callback from the old
-// daemon can overwrite the new state.
 func (a *App) installHCReconnect(old *hc.Client, ctx context.Context) {
 	if a.stopping || a.runCtx != ctx {
 		a.hcReconnecting = false
 		return
 	}
 	if a.hc != nil && a.hc != old {
-		// Someone else installed a client; leave it and this reconnect's
-		// guard behind.
+
 		a.hcReconnecting = false
 		return
 	}
@@ -850,16 +726,13 @@ func (a *App) installHCReconnect(old *hc.Client, ctx context.Context) {
 	a.hc = nil
 	a.conn = hc.ConnStatus{}
 	a.machinesLoaded = false
-	// The new hc is a different document server: its chats and projects
-	// documents have their own version and merge base, so none of the old
-	// server's state may be reused for a write.
+
 	a.resetChatDocuments()
 	a.resetProjectDocuments()
 	a.startHCClient(ctx)
 	a.hcReconnecting = false
 }
 
-// pickerName labels the chooser's target: hc or claude.
 func (a *App) pickerName() string {
 	switch a.settingsForm.picker.target {
 	case pathTargetClaude:
@@ -869,9 +742,6 @@ func (a *App) pickerName() string {
 	}
 }
 
-// filePickerEntry is one row of the chooser. path is what the row stands
-// for, the child's absolute path or the parent's for "..", which the List
-// keys its rows by.
 type filePickerEntry struct {
 	name    string
 	dir     bool
@@ -880,9 +750,6 @@ type filePickerEntry struct {
 	path    string
 }
 
-// filePickerRows is ".." followed by the listing. The root keeps its ".."
-// row, muted, as it always showed it. The rows are plain data; the List
-// builds only those in view.
 func (a *App) filePickerRows() []filePickerEntry {
 	p := &a.settingsForm.picker
 	parent := filepath.Dir(p.dir)

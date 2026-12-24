@@ -10,9 +10,6 @@ import (
 	"jijm/internal/memory"
 )
 
-// DefaultMemoryScope is the scope remember and memory_search use when the call
-// omits one. A project bot writes project memory by default; a bot whose record
-// says global writes global memory.
 func DefaultMemoryScope(memoryScope string) memory.Scope {
 	if core.NormalizeBotMemoryScope(memoryScope) == core.BotMemoryScopeGlobal {
 		return memory.ScopeGlobal
@@ -20,10 +17,6 @@ func DefaultMemoryScope(memoryScope string) memory.Scope {
 	return memory.ScopeProject
 }
 
-// MayWriteMemoryScope is the remember boundary. A bot may always write its own
-// project's memory; global memory is cross-project, so only a bot whose record
-// grants global memory may write it. Project memory is never promoted to
-// global by a tool call.
 func MayWriteMemoryScope(memoryScope string, scope memory.Scope) bool {
 	switch scope {
 	case memory.ScopeProject, memory.ScopeProjectShared, memory.ScopeBot:
@@ -34,10 +27,6 @@ func MayWriteMemoryScope(memoryScope string, scope memory.Scope) bool {
 	return false
 }
 
-// RememberStoresState reports whether a proposed memory is a snapshot the board
-// or chat_read can answer. The rule is deliberately narrow: a chat or run
-// reference together with a status word, or a raw jijm label. A decision that
-// mentions a chat without claiming its status stays writable.
 func RememberStoresState(text string) bool {
 	lower := strings.ToLower(strings.Join(strings.Fields(text), " "))
 	if lower == "" {
@@ -56,9 +45,7 @@ func RememberStoresState(text string) bool {
 	if !statusWord {
 		return false
 	}
-	// A chat reference is "chat <id>", "chat/<id>", "会话 <id>" or a run
-	// reference; require an 8-hex-looking id so ordinary prose about "the
-	// chat" does not trip the rule.
+
 	for _, prefix := range []string{"chat", "会话", "run", "worker", "chat/", "聊天"} {
 		at := strings.Index(lower, prefix)
 		for at >= 0 {
@@ -76,7 +63,6 @@ func RememberStoresState(text string) bool {
 	return false
 }
 
-// isHexPrefix reports whether s is exactly 8 lowercase hex characters.
 func isHexPrefix(s string) bool {
 	if len(s) != 8 {
 		return false
@@ -89,10 +75,6 @@ func isHexPrefix(s string) bool {
 	return true
 }
 
-// RememberEntry turns a remember call into the entry to write. Go stamps
-// created, updated, confidence=explicit and the source pointer; the memory
-// store stamps the id (and keeps it when it folds the text into a
-// near-identical current entry).
 func RememberEntry(scope Scope, args RememberArgs, now time.Time) (memory.Entry, error) {
 	entryScope := DefaultMemoryScope(scope.Bot.MemoryScope)
 	if args.Scope != "" {
@@ -139,7 +121,6 @@ func RememberEntry(scope Scope, args RememberArgs, now time.Time) (memory.Entry,
 	return entry, nil
 }
 
-// Remember writes one explicit curated memory.
 func Remember(r Reader, scope Scope, raw json.RawMessage, now time.Time) (RememberResult, error) {
 	args, err := ParseRememberArgs(raw)
 	if err != nil {
@@ -173,9 +154,6 @@ func Remember(r Reader, scope Scope, raw json.RawMessage, now time.Time) (Rememb
 	}, nil
 }
 
-// MemorySearchOptions applies the memory_search scope rule: project by
-// default, project scope stays in this project, and global scope is the only
-// cross-project read.
 func MemorySearchOptions(scope Scope, args MemoryArgs) (memory.SearchOptions, error) {
 	searchScope := DefaultMemoryScope(scope.Bot.MemoryScope)
 	if args.Scope != "" {
@@ -207,8 +185,6 @@ func MemorySearchOptions(scope Scope, args MemoryArgs) (memory.SearchOptions, er
 	return opts, nil
 }
 
-// MemorySearch searches curated memory. It is read-only; global scope is the
-// only search that may see another project's context.
 func MemorySearch(r Reader, scope Scope, raw json.RawMessage) (MemoryResult, error) {
 	args, err := ParseMemoryArgs(raw)
 	if err != nil {
@@ -253,14 +229,9 @@ func MemorySearch(r Reader, scope Scope, raw json.RawMessage) (MemoryResult, err
 	return out, nil
 }
 
-// ApplyGoal is the goal_update policy and merge in one pure step. A new goal
-// needs a title; an update changes only the fields the call names. Marking a
-// goal done needs a new progress conclusion in the same call: that conclusion
-// is the report the completion rests on (docs/project-bot.md 6).
 func ApplyGoal(goal memory.Goal, args GoalArgs, projectID, source string, now time.Time) (memory.Goal, error) {
 	goal.ProjectID = strings.TrimSpace(projectID)
-	// A goal's source points at the transcript that created or last changed
-	// it, so an update moves it to this call's bot-chat turn.
+
 	goal.Source = source
 	if args.Title != nil {
 		title := CleanName(*args.Title)
@@ -314,12 +285,8 @@ func ApplyGoal(goal memory.Goal, args GoalArgs, projectID, source string, now ti
 	return goal, nil
 }
 
-// SyncGoalCheck is the host hook that keeps a goal's follow-up timer in step
-// with its state. The GUI shell schedules it on the bot runtime's engine; the
-// headless host forwards it to its timer callbacks.
 type SyncGoalCheck func(scope Scope, goal memory.Goal, now time.Time) (time.Time, error)
 
-// GoalUpdate creates or updates one project goal.
 func GoalUpdate(r Reader, scope Scope, raw json.RawMessage, now time.Time, sync SyncGoalCheck) (GoalResult, error) {
 	args, err := ParseGoalArgs(raw)
 	if err != nil {
@@ -380,8 +347,6 @@ func GoalUpdate(r Reader, scope Scope, raw json.RawMessage, now time.Time, sync 
 	return out, nil
 }
 
-// validateGoalLinks checks that linked chats and runs belong to this project.
-// A goal may only point at work this project owns.
 func validateGoalLinks(r Reader, scope Scope, args GoalArgs) error {
 	if args.LinkedChats != nil {
 		for _, id := range *args.LinkedChats {

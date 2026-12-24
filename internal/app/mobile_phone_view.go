@@ -133,8 +133,6 @@ func (a *App) mobilePhoneListView() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
 		a.mobileOfflineBanner()
 
-		// Headerless Home: only show a slim status chip row when viewing
-		// Archive, Bot, or a filtered single project.
 		ui.DynamicOn(statusBar.Get, func(mode string) {
 			if mode == "" {
 				return
@@ -194,7 +192,6 @@ func (a *App) mobilePhoneListView() {
 			})
 		})
 
-		// Body by bottom tab.
 		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			ui.DynamicOn(tab.Get, func(cur phoneTab) {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip), jui.PageInMotion()).Children(func() {
@@ -210,7 +207,6 @@ func (a *App) mobilePhoneListView() {
 			})
 		})
 
-		// Thumb-reachable search bar directly above bottom dock.
 		ui.Show(searchOn, func() {
 			ui.Row().Style(jui.BannerMotion(), s.Width(s.Fill), s.Padding(jui.Space4, jui.Space12, jui.SpaceTight, jui.Space12)).Children(func() {
 				ui.Row().Style(
@@ -238,8 +234,6 @@ func (a *App) mobilePhoneListView() {
 			})
 		})
 
-		// Right-handed bottom dock: low-frequency More parked far bottom-left;
-		// high-frequency Chats / Activity / Search / New Chat clustered right.
 		ui.Row().Label("phone.dock").Style(
 			s.Width(s.Fill), s.NoShrink(true),
 			s.Padding(jui.Space4, jui.Space12, jui.SpaceTight, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
@@ -366,18 +360,11 @@ func (a *App) mobilePhoneListView() {
 	})
 }
 
-// mobileChatListEntry is one stable row of the phone chat list: a project
-// group header or a chat. Rows are keyed in ui.For by entry.key and their
-// content binds through sel memos, so a republish (host sync, streaming
-// updates) never rebuilds the row a finger is pressing. The old
-// Dynamic(rev) rebuilt every row on any publish, and a rebuild between
-// finger-down and finger-up silently ate the tap — chats with live
-// updates could not be tapped into at all.
 type mobileChatListEntry struct {
 	key    string
 	header bool
-	projID string // header: project id ("" = general); chat: owning project id
-	chatID string // chat rows only
+	projID string
+	chatID string
 }
 
 func (a *App) mobileChatListEntries() []mobileChatListEntry {
@@ -685,9 +672,7 @@ func (a *App) mobilePhoneChatRow(chatID string, index int) {
 		return mobileChatDot{}
 	}, func(x, y mobileChatDot) bool { return x == y })
 	actionActive := sel(a, func() bool { return a.mobileUI.phoneChatActionID == chatID })
-	// MenuItemMotion, not ListItemMotion: its FLIP Position transition makes
-	// Bounds() a moving target while rows enter, and the long-press action
-	// sheet anchors to the pressed row's Bounds(). Pose-only here is safe.
+
 	row := ui.ButtonBase().Label("phone.chat."+chatID).Style(
 		jui.MenuItemMotion(index),
 		s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16),
@@ -722,8 +707,7 @@ func (a *App) mobilePhoneChatRow(chatID string, index int) {
 		})
 	})
 	row.OnClick(func() {
-		// A press that already turned into the action sheet opened at two
-		// thirds of the system long-press delay must not also open the chat.
+
 		if a.mobileUI.phoneChatActionID == chatID {
 			return
 		}
@@ -737,15 +721,14 @@ func (a *App) mobilePhoneChatRow(chatID string, index int) {
 			}
 		case ui.PointerMove:
 			dx, dy := ev.X-a.mobileUI.phoneChatPressX, ev.Y-a.mobileUI.phoneChatPressY
-			if dx*dx+dy*dy > 144 { // moved past ~12pt: it is a scroll, not a hold
+			if dx*dx+dy*dy > 144 {
 				a.cancelPhoneChatLongPress()
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			a.cancelPhoneChatLongPress()
 		}
 	})
-	// The framework's own long press (500ms) stays as a fallback for presses
-	// the pointer timer somehow missed; the sheet opens once.
+
 	row.OnLongPress(func() { a.openPhoneChatActionSheet(chatID, row.Bounds()) })
 	mobileHairline(16)
 }
@@ -824,8 +807,7 @@ func (a *App) mobilePhoneBotList() {
 	}
 	ui.ScrollView().Label("phone.botList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, jui.Space8, 0)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			// Creating a bot used to be desktop-only: the phone Bot tab
-			// could list bots but never make the first one.
+
 			ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16, jui.Space4, jui.Space16)).Children(func() {
 				ui.Spacer()
 				a.mobilePillButton(i18n.T("New Bot", "新建 Bot"), "phone.newBot", false, func() {
@@ -893,8 +875,7 @@ func (a *App) mobilePhoneChatView() {
 	})
 	ui.Column().Label("phone.chatView").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
 		termSummary := sel(a, a.chatTerminalToggleSummary)
-		// The link sheet runs to the top: its page replaces this header
-		// (and carries no chat title), the floating ✕ returns here.
+
 		linkOpen := sel(a, func() bool { return a.mobileUI.linkOpen })
 		ui.Show(sel(a, func() bool { return !linkOpen.Get() }), func() {
 			ui.Row().Style(
@@ -1074,9 +1055,6 @@ func (a *App) mobilePhoneProjectSheet() {
 	})
 }
 
-// phoneChatLongPressDelay is how long a finger must hold a chat row before
-// its action sheet opens: a third sooner than the system's 500ms long
-// press, so the sheet answers while the hold still feels like a press.
 const phoneChatLongPressDelay = 500 * time.Millisecond * 2 / 3
 
 func (a *App) armPhoneChatLongPress(chatID string, rect ui.Rect, x, y float32) {
@@ -1086,7 +1064,7 @@ func (a *App) armPhoneChatLongPress(chatID string, rect ui.Rect, x, y float32) {
 	a.mobileUI.phoneChatPressTimer = time.AfterFunc(phoneChatLongPressDelay, func() {
 		mygo.RunOnMain(func() {
 			if a.mobileUI.phoneChatPressGen != gen {
-				return // the finger lifted or moved before the delay ran out
+				return
 			}
 			mygo.Haptics.Medium()
 			a.openPhoneChatActionSheet(chatID, rect)
@@ -1174,8 +1152,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 				if canArchive {
 					actionCount = 3
 				}
-				// Panel padding 16 + 52pt rows with 4pt gaps, then the 10pt
-				// gap and 52pt Cancel pill below it (the popover-menu standard).
+
 				menuH := 16 + actionCount*52 + (actionCount-1)*4 + 10 + 52
 				if impact != "" {
 					menuH += 26
@@ -1183,7 +1160,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 				top := mobileChatActionPopoverTop(rowTop, rowBottom, viewH, menuH)
 				originY := float32(1)
 				if top >= rowBottom-1 {
-					originY = 0 // panel hangs below the row: squash grows from its top
+					originY = 0
 				}
 
 				ui.Column().Style(
@@ -1194,9 +1171,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 						jui.MenuStyleAt(1, originY),
 						s.Width(s.Fill), s.Padding(jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusXL),
 						s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
-						// 1pt light rim, as the popover menus wear: a whisper of
-						// white around the dark panel instead of a dark hairline
-						// that vanishes on the scrim.
+
 						s.BorderWidth(1), s.BorderColor(func() s.Color {
 							t := ui.Current().Theme()
 							if t.Dark {
@@ -1257,7 +1232,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 						}
 
 						if !confirmDel {
-							// A chat nothing was ever sent in needs no second tap.
+
 							neverSent := a.chatNeverSent(chat)
 							actionRow("phone.chatAction.delete", jui.IconTrash, i18n.T("Delete chat", "删除对话"), s.Palette.Danger, clearBg, false, func() {
 								if neverSent {

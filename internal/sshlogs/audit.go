@@ -17,7 +17,6 @@ import (
 
 var errSessionDenied = errors.New("project session is no longer authorized")
 
-// AuditEntry is defined in internal/model; aliased here.
 type AuditEntry = model.SSHLogsAuditEntry
 
 func newAuditEntry(project, chat string, tool ToolCall, now time.Time) AuditEntry {
@@ -115,8 +114,6 @@ func saveAudit(filename string, entry AuditEntry) error {
 	return errors.Join(writeErr, file.Close())
 }
 
-// Recent returns up to 30 operation records for the selected project and
-// resource, newest first. The read is bounded even as the audit file grows.
 func Recent(filename, project, target string) ([]AuditEntry, error) {
 	f, err := os.Open(filename)
 	if errors.Is(err, os.ErrNotExist) {

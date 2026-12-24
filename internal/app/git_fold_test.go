@@ -39,7 +39,6 @@ func TestGitDiffSectionsCarryFoldMarks(t *testing.T) {
 		t.Fatalf("sections = %+v, want the vendored mark", sections)
 	}
 
-	// A rename keeps the mark its old path carries.
 	sections, err = buildGitDiffSections(git.FileDiff{
 		Work:  git.Diff{Text: appRenamedPatch},
 		Folds: map[string]string{"old.txt": git.FoldBinary},

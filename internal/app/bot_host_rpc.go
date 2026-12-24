@@ -9,8 +9,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// botHostLink is the live link to the host that runs a bot. An empty host uses
-// this window's local execution host.
 func (a *App) botHostLink(hostID string) (*remoteChatLink, error) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
@@ -30,9 +28,6 @@ func (a *App) botHostLink(hostID string) (*remoteChatLink, error) {
 	return link, nil
 }
 
-// submitStandaloneBot creates a standalone bot on the local execution host.
-// The host is the only writer: it mints the home, the bot record and the bot
-// chat, and publishes them through the normal projection.
 func (a *App) submitStandaloneBot(name, instructions, model string, done func(Chat, error)) {
 	hostID := strings.TrimSpace(a.localExecutionHostID())
 	link, err := a.botHostLink(hostID)
@@ -72,8 +67,6 @@ func (a *App) submitStandaloneBot(name, instructions, model string, done func(Ch
 	}()
 }
 
-// submitBotOwnerChange assigns, transfers or clears one project's owner on the
-// host that holds the project. Both ids empty clears the assignment.
 func (a *App) submitBotOwnerChange(projectID, homeID, botID string, done func(error)) {
 	project, ok := a.projectByID(strings.TrimSpace(projectID))
 	if !ok {
@@ -117,8 +110,6 @@ func (a *App) submitBotOwnerChange(projectID, homeID, botID string, done func(er
 	}()
 }
 
-// botProjectChoices lists the real work projects the bot's execution host can
-// run: storage homes, unloaded rows and projects bound elsewhere are out.
 func (a *App) botProjectChoices(homeID string) []Project {
 	home, ok := a.projectByID(strings.TrimSpace(homeID))
 	hostID := ""
@@ -145,8 +136,6 @@ func (a *App) botProjectChoices(homeID string) []Project {
 	return out
 }
 
-// submitBotDelete deletes a standalone bot home on its execution host and
-// applies the returned unassignments and archived chats to the app projection.
 func (a *App) submitBotDelete(homeID, botID string, done func(error)) {
 	homeID = strings.TrimSpace(homeID)
 	botID = normalizeChatRef(botID)
@@ -198,9 +187,6 @@ func (a *App) submitBotDelete(homeID, botID string, done func(error)) {
 	}()
 }
 
-// applyBotDeleted removes a deleted bot home from the live projection, clears
-// project ownership references, marks its chats archived, and moves away from
-// an open chat or subview that belonged to it.
 func (a *App) applyBotDeleted(result remote.BotDeleteResult) {
 	homeID := strings.TrimSpace(result.HomeID)
 	botID := normalizeChatRef(result.BotID)

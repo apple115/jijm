@@ -1,7 +1,5 @@
 package review
 
-// ReviewFreshness says whether a captured review still matches the working
-// tree.
 type ReviewFreshness string
 
 const (

@@ -9,8 +9,6 @@ import (
 	"jijm/internal/memory"
 )
 
-// targetArgs is the part of every tool's arguments that selects a project:
-// either named directly, or implied by the chat the call is about.
 type targetArgs struct {
 	ProjectID string   `json:"project_id"`
 	ChatID    string   `json:"chat_id"`
@@ -18,11 +16,6 @@ type targetArgs struct {
 	Scope     string   `json:"scope"`
 }
 
-// Retarget moves the scope to the work project op acts on, or refuses the
-// call. A bot may act in every project it owns, so a call that could mean
-// more than one names project_id; a call about a chat takes the chat's
-// project and refuses a project_id that disagrees. Calls that touch only the
-// bot's own state (wait, cron, notify, bot or global memory) keep the home.
 func (s Scope) Retarget(r Reader, op string, raw json.RawMessage) (Scope, error) {
 	var args targetArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -64,8 +57,6 @@ func (s Scope) Retarget(r Reader, op string, raw json.RawMessage) (Scope, error)
 	return s.keepHome(want)
 }
 
-// keepHome accepts an optional project_id on a call that needs no project,
-// still refusing one the bot does not own.
 func (s Scope) keepHome(want string) (Scope, error) {
 	if want != "" {
 		if _, err := s.find(want); err != nil {
@@ -84,8 +75,6 @@ func (s Scope) find(id string) (core.Project, error) {
 	return core.Project{}, fmt.Errorf("%w: project %q is not one of this bot's projects", ErrScope, id)
 }
 
-// target selects one work project. An omitted project_id is accepted only
-// when the bot has exactly one.
 func (s Scope) target(want string) (Scope, error) {
 	var project core.Project
 	switch {
@@ -115,9 +104,6 @@ func (s Scope) target(want string) (Scope, error) {
 	return out, nil
 }
 
-// forChats targets the project the named chats belong to. A chat the bot
-// cannot see is left for ChatInScope to refuse, so the refusal reads the same
-// whether or not the id exists.
 func (s Scope) forChats(r Reader, want string, ids ...string) (Scope, error) {
 	chats := r.Chats()
 	projectID := ""

@@ -24,9 +24,6 @@ const (
 
 var reviewCacheMu sync.Mutex
 
-// ReviewSnapshotID names one snapshot by its frozen contents: the identity and
-// capture time are cleared first, so the same capture always hashes the same
-// and a cache hit proves the bytes did not change.
 func ReviewSnapshotID(s review.ReviewSnapshot) (string, error) {
 	s.ID, s.CapturedAt = "", time.Time{}
 	data, err := json.Marshal(s)
@@ -36,9 +33,6 @@ func ReviewSnapshotID(s review.ReviewSnapshot) (string, error) {
 	return review.Hash("review-v1\x00" + string(data)), nil
 }
 
-// encodeReviewSnapshot matches the helper's ensure_ascii=False JSON: it does
-// not HTML-escape <, > or &. The cache limit then measures the same persisted
-// representation that crossed reviewReplyLimit, not an inflated variant.
 func encodeReviewSnapshot(s *review.ReviewSnapshot) ([]byte, error) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
@@ -61,10 +55,6 @@ func reviewCacheName(owner review.Owner, id string) (string, error) {
 	return reviewCachePrefix(owner) + id + ".json", nil
 }
 
-// SaveReviewSnapshot stores one immutable value in the caller's private cache.
-// At most 3 snapshots per owner and 8 / 32 MiB globally survive. No repository
-// files are written. Failure returns no usable cache path; the caller can keep
-// its previous snapshot. The cache is disposable, not an automatic history DB.
 func SaveReviewSnapshot(dir string, s *review.ReviewSnapshot) (string, error) {
 	reviewCacheMu.Lock()
 	defer reviewCacheMu.Unlock()
@@ -118,7 +108,7 @@ func SaveReviewSnapshot(dir string, s *review.ReviewSnapshot) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Link publishes a complete file atomically and cannot overwrite an ID.
+
 	if err := root.Link(tmp, name); err != nil {
 		return "", err
 	}

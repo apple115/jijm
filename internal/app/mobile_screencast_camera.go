@@ -27,9 +27,6 @@ func (r castRect) intersect(stageW, stageH float64) castRect {
 	return castRect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 }
 
-// castCamera ports ScreenCastCamera.swift's zoom/pan/viewport geometry so the
-// unified MyGo client mirrors the previous remote-control feel across iPhone
-// and iPad.
 type castCamera struct {
 	zoom    float64
 	centerX float64
@@ -160,8 +157,6 @@ func (c *castCamera) viewport(aspect, stageW, stageH, displayScale float64) scre
 	}
 }
 
-// castPointerAcceleration matches ScreenCastPointerMotion's curve: slow drags
-// remain precise while quick swipes sweep across the Mac screen comfortably.
 func castPointerAcceleration(speed float64) float64 {
 	normalized := clamp01((max(0, speed) - 40) / 900)
 	return 1 + 2.6*math.Pow(normalized, 1.6)

@@ -71,10 +71,6 @@ func (a *App) sendActiveTerminalActionKey(key string) {
 	}
 }
 
-// toggleActiveTerminalKeyboard shows the software keyboard when the
-// active terminal does not hold first responder and hides it when it
-// does, so the accessory Keyboard button can also dismiss the keyboard
-// (tapping the terminal itself focuses it natively, unseen by Go).
 func (a *App) toggleActiveTerminalKeyboard() {
 	if ts, ok := a.chatTerminalDock().screen.(*iosTermScreen); ok && ts != nil {
 		ts.view.ToggleFocus()

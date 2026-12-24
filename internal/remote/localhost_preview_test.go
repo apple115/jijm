@@ -16,17 +16,6 @@ import (
 	"time"
 )
 
-// TestLocalPreviewProbe serves a real loopback app through the shipping client
-// mirror: the ports it uses are mirrored on this client, every byte rides one
-// encrypted jijm stream, and a page that fetches a second loopback port (an
-// artboard's frame server) still resolves.
-//
-//	JIJM_PROBE_PORT=27319 go test -tags previewprobe ./internal/remote -run '^TestLocalPreviewProbe$' -count=1 -v
-//
-// JIJM_PROBE_BOARD_PORT mirrors the frame port too, JIJM_PROBE_MODE picks
-// QUIC (default) or RelayTLS, JIJM_PROBE_BROWSER names an executable that
-// receives the local URL, and JIJM_PROBE_HOLD=90s keeps the mirrors up and
-// prints READY <origin>.
 func TestLocalPreviewProbe(t *testing.T) {
 	port, err := strconv.Atoi(os.Getenv("JIJM_PROBE_PORT"))
 	if err != nil || !validTunnelPort(port) {
@@ -76,7 +65,6 @@ func runProbe(t *testing.T, script, url string) {
 	}
 }
 
-// mirror is one loopback port on the client, served by the shipping mirror.
 type mirror struct {
 	localPort int
 	url       string
@@ -85,8 +73,6 @@ type mirror struct {
 
 func (m *mirror) origin() string { return m.url }
 
-// startMirror keeps the app's port number here. It binds the IPv6 loopback, so
-// a probe can hold that number while the app itself owns it on 127.0.0.1.
 func startMirror(t *testing.T, mode string, port int) *mirror {
 	t.Helper()
 	open := tunnelFor(t, mode)
@@ -124,9 +110,6 @@ func tunnelFor(t *testing.T, mode string) StreamOpener {
 	}
 }
 
-// probeRelayTLS carries each tunnel stream over the local WebSocket relay,
-// wrapped in TLS 1.3. The shipping relay refuses plain tunnel hellos, so this
-// isolated endpoint accepts them to prove the transport works.
 func probeRelayTLS(t *testing.T) StreamOpener {
 	t.Helper()
 	srv, _, device, _ := newTestServer(t)
@@ -185,7 +168,6 @@ func probeRelayTLS(t *testing.T) StreamOpener {
 	}
 }
 
-// probeConn gives a tunnel stream the net.Conn identity a TLS client needs.
 type probeConn struct{ StreamConn }
 
 func (probeConn) LocalAddr() net.Addr    { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }

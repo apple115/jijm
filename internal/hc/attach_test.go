@@ -16,7 +16,6 @@ import (
 	"time"
 )
 
-// attachParams is the terminal.attach request the framed server checks.
 type attachParams struct {
 	Terminal            string `json:"terminal"`
 	Cols                uint16 `json:"cols"`
@@ -26,9 +25,6 @@ type attachParams struct {
 	ResizeNotifications bool   `json:"resize_notifications"`
 }
 
-// serveAttachHandshake answers hello in line mode, then reads the framed
-// attach request. It fails the test and returns false when the order or
-// the parameters are wrong.
 func serveAttachHandshake(t *testing.T, c *fakeConn) (attachParams, bool) {
 	t.Helper()
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -83,7 +79,6 @@ func serveAttachHandshake(t *testing.T, c *fakeConn) (attachParams, bool) {
 	return p, true
 }
 
-// replyAttach sends the framed attach reply on channel 0.
 func replyAttach(t *testing.T, c *fakeConn, result any) bool {
 	t.Helper()
 	payload, err := json.Marshal(struct {
@@ -137,7 +132,6 @@ func serverReadFrame(t *testing.T, c *fakeConn) (uint32, byte, []byte, error) {
 	return channel, kind, payload, err
 }
 
-// expectCredit reads one CREDIT frame and checks its amount.
 func expectCredit(t *testing.T, c *fakeConn, want uint32) bool {
 	t.Helper()
 	channel, kind, payload, err := serverReadFrame(t, c)
@@ -156,8 +150,6 @@ func expectCredit(t *testing.T, c *fakeConn, want uint32) bool {
 	return true
 }
 
-// drain reads the client's frames until it closes, so the server side never
-// closes the stream early.
 func drain(c *fakeConn) {
 	_, _ = io.Copy(io.Discard, c.reader)
 }
@@ -318,7 +310,7 @@ func TestAttachResize(t *testing.T) {
 		if !serverData(t, c, 1, "x") {
 			return
 		}
-		_, _, _, _ = readFrame(c.reader) // the CREDIT for "x"
+		_, _, _, _ = readFrame(c.reader)
 		drain(c)
 	})
 
@@ -344,8 +336,7 @@ func TestAttachResize(t *testing.T) {
 	if _, err := st.Read(buf); err != nil {
 		t.Fatalf("read after RESIZE: %v", err)
 	}
-	// The hook runs on the reader goroutine before "x" reaches Read, so it
-	// has run by now.
+
 	if got := hookSize.Load(); got == nil || got.([2]uint16) != [2]uint16{132, 43} {
 		t.Errorf("resize hook = %v, want [132 43]", got)
 	}
@@ -447,8 +438,6 @@ func TestAttachErrorReply(t *testing.T) {
 	}
 }
 
-// Like ExecTransport's CommandContext, this transport stays alive only while
-// its Connect context does. A successful handshake must not cancel that context.
 func TestAttachHandshakeKeepsTransportContextAlive(t *testing.T) {
 	base := newFakeTransport(func(_ int, c *fakeConn) {
 		if _, ok := serveAttachHandshake(t, c); !ok {
@@ -507,13 +496,10 @@ func TestAttachConnectTimeout(t *testing.T) {
 	}
 }
 
-// TestAttachHandshakeTimeoutAndRetry: a core that accepts the connection but
-// never answers the handshake must not block Attach forever, and the same
-// client must be able to attach once the core answers.
 func TestAttachHandshakeTimeoutAndRetry(t *testing.T) {
 	transport := newFakeTransport(func(n int, c *fakeConn) {
 		if n == 1 {
-			// Read the hello, then never answer it.
+
 			drain(c)
 			return
 		}
@@ -664,9 +650,6 @@ func waitGoroutines(t *testing.T, want int) {
 	}
 }
 
-// TestRealHCAttach exercises a real core: it starts a temporary terminal,
-// attaches, reads its first paint, writes a line, and removes it. It is
-// skipped unless JIJM_REAL_HC=1.
 func TestRealHCAttach(t *testing.T) {
 	if os.Getenv("JIJM_REAL_HC") == "" {
 		t.Skip("set JIJM_REAL_HC=1 to attach a real hc terminal")
@@ -721,7 +704,6 @@ func TestRealHCAttach(t *testing.T) {
 	t.Logf("attached %s: %d bytes before write, %d after", run.Address, len(first), len(echoed))
 }
 
-// readUntil reads until want appears or the stream ends.
 func readUntil(ctx context.Context, st *AttachStream, want string) (string, error) {
 	type result struct {
 		text string

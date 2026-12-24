@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// Workspace is the small document shared by every paired device: project and
-// chat metadata, the host list, and the document version vector.
 type Workspace struct {
 	Schema          int                         `json:"schema"`
 	WorkspaceID     string                      `json:"workspace_id"`
@@ -22,22 +20,18 @@ type Workspace struct {
 	pending         pendingOps                  `json:"-"`
 }
 
-// BotMemoryRecord is one synced memory row. Data is the memory entry or goal
-// payload written by the memory store; Deleted is a grow-only tombstone.
 type BotMemoryRecord struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 	Deleted bool            `json:"deleted,omitempty"`
 	Stamp   Stamp           `json:"stamp"`
 }
 
-// BotMemoryChange is one bot.memory op payload.
 type BotMemoryChange struct {
 	ID      string          `json:"id"`
 	Data    json.RawMessage `json:"data,omitempty"`
 	Deleted bool            `json:"deleted,omitempty"`
 }
 
-// Project is one project row. The map key is its id.
 type Project struct {
 	ID        string `json:"-"`
 	Name      string `json:"name"`
@@ -46,35 +40,23 @@ type Project struct {
 	Path      string `json:"path"`
 	CreatedAt int64  `json:"created_at"`
 	Deleted   bool   `json:"deleted"`
-	// Bots is the project's bot list and the authoritative shape. A writer
-	// only writes this field; a row written before multi-bot has none.
+
 	Bots []Bot `json:"bots,omitempty"`
-	// Bot is the legacy single-bot record. A row written before bots were a
-	// list carries it and no Bots; readers synthesize the list. A bots write
-	// clears it in the same op.
+
 	Bot *Bot `json:"bot,omitempty"`
-	// BotHome marks a storage namespace for a standalone bot: no directory.
+
 	BotHome bool `json:"bot_home,omitempty"`
-	// Owner names the bot that owns this work directory. The pair is one
-	// last-writer-wins field: a write replaces both ids, and an empty value
-	// (not nil) is a real write that restores the project's own primary bot.
+
 	Owner  *ProjectOwner    `json:"owner,omitempty"`
 	Fields map[string]Stamp `json:"fields,omitempty"`
 }
 
-// ProjectOwner is the bot a project is assigned to, as stored.
 type ProjectOwner struct {
 	HomeID string `json:"home_id,omitempty"`
 	BotID  string `json:"bot_id,omitempty"`
 }
 
-// Bot is the projection of one project's bot record: the stored fields of
-// app.Bot, without its behavior methods. The app layer owns validation and
-// defaults; the document keeps the record as it was written and never invents
-// a name, so a hand-edited row reads back exactly.
 type Bot struct {
-	// ID is the bot's stable identity inside its project. Empty in a record
-	// written before multi-bot means the legacy bot, whose key is ProjectID.
 	ID             string   `json:"id,omitempty"`
 	ProjectID      string   `json:"project_id"`
 	Name           string   `json:"name"`
@@ -87,7 +69,6 @@ type Bot struct {
 	Created        int64    `json:"created"`
 }
 
-// ChatMeta is one chat row in the workspace document. The map key is its id.
 type ChatMeta struct {
 	ID           string `json:"-"`
 	Title        string `json:"title"`
@@ -98,32 +79,26 @@ type ChatMeta struct {
 	Model        string `json:"model"`
 	Effort       string `json:"effort"`
 	Mode         string `json:"mode"`
-	// Engine names the chat's current engine; empty is Claude Code, which
-	// is also what every row written before engines existed reads as.
+
 	Engine     string `json:"engine,omitempty"`
 	SessionID  string `json:"session_id"`
 	CreatedAt  int64  `json:"created_at"`
 	UpdatedAt  int64  `json:"updated_at"`
 	ArchivedAt int64  `json:"archived_at,omitempty"`
-	// AutoTitle is the legacy eligibility flag of the retired automatic
-	// title feature, kept for document compatibility.
+
 	AutoTitle bool `json:"auto_title"`
-	// TitleLocked marks a title the person chose; automatic topic updates
-	// leave it alone.
+
 	TitleLocked bool `json:"title_locked,omitempty"`
-	// Role says whose chat this is: user, bot or work. An empty value is a
-	// row written before the field existed, which reads as a user chat; no
-	// migration runs and the empty value is kept as written.
+
 	Role string `json:"role,omitempty"`
-	// BotID is the bot that owns the chat, empty when none does.
+
 	BotID string `json:"bot_id,omitempty"`
-	// ParentChat is the chat this one was opened from, empty when none.
+
 	ParentChat string           `json:"parent_chat,omitempty"`
 	Deleted    bool             `json:"deleted"`
 	Fields     map[string]Stamp `json:"fields,omitempty"`
 }
 
-// Host is one executor in the workspace host list. The map key is its id.
 type Host struct {
 	ID         string           `json:"-"`
 	Name       string           `json:"name"`
@@ -132,8 +107,6 @@ type Host struct {
 	Fields     map[string]Stamp `json:"fields,omitempty"`
 }
 
-// TerminalPreset is one quick-launch terminal command preset synced across
-// paired devices. The map key is its id.
 type TerminalPreset struct {
 	ID           string            `json:"-"`
 	Name         string            `json:"name"`
@@ -144,7 +117,6 @@ type TerminalPreset struct {
 	Fields       map[string]Stamp  `json:"fields,omitempty"`
 }
 
-// NewWorkspace returns an empty workspace document.
 func NewWorkspace(id string, createdAt int64) *Workspace {
 	return &Workspace{
 		Schema:          Schema,
@@ -159,13 +131,8 @@ func NewWorkspace(id string, createdAt int64) *Workspace {
 	}
 }
 
-// UnmarshalJSON decodes a workspace snapshot. The JSON keeps each row id only
-// as its map key, so the id is written back into the row; the maps, the
-// version vector and each row's field stamps are made writable too, and nil
-// rows are dropped so a later apply cannot dereference one.
 func (w *Workspace) UnmarshalJSON(data []byte) error {
-	// The alias keeps this method off the decode path, so the plain struct
-	// shape is what encoding/json fills.
+
 	type workspaceAlias Workspace
 	var decoded workspaceAlias
 	if err := json.Unmarshal(data, &decoded); err != nil {
@@ -176,8 +143,6 @@ func (w *Workspace) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// NormalizeWorkspace restores the row ids the snapshot JSON keeps only as map
-// keys and makes the document writable after a decode.
 func NormalizeWorkspace(w *Workspace) {
 	if w.Projects == nil {
 		w.Projects = make(map[string]*Project)
@@ -244,8 +209,6 @@ func NormalizeWorkspace(w *Workspace) {
 	}
 }
 
-// Snapshot returns a copy of the materialized state without the pending
-// out-of-order buffer.
 func (w *Workspace) Snapshot() Workspace {
 	cp := *w
 	cp.pending = nil
@@ -320,25 +283,6 @@ func cloneBotMemoryRecord(src *BotMemoryRecord) *BotMemoryRecord {
 	return &out
 }
 
-// OverlayLocalState merges the receiving replica's state into this decoded
-// peer snapshot, field by field, under the document's own LWW stamps.
-//
-// A replica that does not know a field keeps the field's stamp in Fields but
-// cannot store its value: decoding and re-encoding its snapshot drops the
-// value and keeps the stamp. Replacing local state with that snapshot would
-// silently discard a value the stamps say is current (the bot names reset to
-// their defaults was this bug through an older iOS replica). The import is
-// therefore a merge:
-//
-//   - the imported value wins only when its field stamp is strictly newer;
-//   - the local value wins when its stamp is strictly newer;
-//   - when the stamps are equal (or neither row stamped the field), the local
-//     value is kept only when the imported value is empty and the local one
-//     is not, which is exactly the shape a schema-limited replica produces.
-//
-// A row the snapshot lacks is kept: a complete snapshot carries a deletion as
-// a tombstone, never as a missing row. Tombstones are grow-only, and
-// created_at is first-writer-wins like it is on the apply path.
 func (w *Workspace) OverlayLocalState(local *Workspace) {
 	if local == nil {
 		return
@@ -400,9 +344,6 @@ func (w *Workspace) OverlayLocalState(local *Workspace) {
 	}
 }
 
-// overlayBotMemory keeps the record with the newer stamp. An equal stamp with
-// an empty peer value is the shape a replica that did not know this row
-// produces, so the local value stays.
 func overlayBotMemory(dst, src *BotMemoryRecord) {
 	if src.Stamp.After(dst.Stamp) {
 		*dst = *cloneBotMemoryRecord(src)
@@ -413,10 +354,6 @@ func overlayBotMemory(dst, src *BotMemoryRecord) {
 	}
 }
 
-// localFieldWins reports whether a field keeps the local value when a peer
-// snapshot is imported. peerEmpty and localEmpty describe the two values, so
-// an empty imported value never clears a non-empty local one unless the
-// import carries a strictly newer stamp (a real clear).
 func localFieldWins(peer, local map[string]Stamp, name string, peerEmpty, localEmpty bool) bool {
 	peerStamp, peerOK := peer[name]
 	localStamp, localOK := local[name]
@@ -429,15 +366,12 @@ func localFieldWins(peer, local map[string]Stamp, name string, peerEmpty, localE
 	return peerEmpty && !localEmpty
 }
 
-// copyStamp records the winning local stamp on the imported row, so a later
-// write compares against the value's true version.
 func copyStamp(dst, src map[string]Stamp, name string) {
 	if stamp, ok := src[name]; ok {
 		dst[name] = stamp
 	}
 }
 
-// overlayProject merges one local project row into the imported row.
 func overlayProject(dst, src *Project) {
 	if dst.Fields == nil {
 		dst.Fields = make(map[string]Stamp)
@@ -464,9 +398,7 @@ func overlayProject(dst, src *Project) {
 		}
 		copyStamp(dst.Fields, src.Fields, "owner")
 	}
-	// The two bot fields are merged independently: a peer that predates the
-	// list keeps the legacy record, and a peer that predates the whole bot
-	// model keeps neither value.
+
 	if localFieldWins(dst.Fields, src.Fields, "bots", len(dst.Bots) == 0, len(src.Bots) == 0) {
 		dst.Bots = cloneBotRows(src.Bots)
 		copyStamp(dst.Fields, src.Fields, "bots")
@@ -482,7 +414,6 @@ func overlayProject(dst, src *Project) {
 	mergeTombstone(dst.Fields, src.Fields, &dst.Deleted, src.Deleted)
 }
 
-// overlayChat merges one local chat row into the imported row.
 func overlayChat(dst, src *ChatMeta) {
 	if dst.Fields == nil {
 		dst.Fields = make(map[string]Stamp)
@@ -529,7 +460,6 @@ func overlayChat(dst, src *ChatMeta) {
 	mergeTombstone(dst.Fields, src.Fields, &dst.Deleted, src.Deleted)
 }
 
-// overlayHost merges one local host row into the imported row.
 func overlayHost(dst, src *Host) {
 	if dst.Fields == nil {
 		dst.Fields = make(map[string]Stamp)
@@ -548,8 +478,6 @@ func overlayHost(dst, src *Host) {
 	}
 }
 
-// mergeTombstone keeps a deletion from either replica. The tombstone stamp
-// travels with it so a later import still sees it as the newest write.
 func mergeTombstone(dstFields, srcFields map[string]Stamp, dstDeleted *bool, srcDeleted bool) {
 	if !srcDeleted || *dstDeleted {
 		return
@@ -558,8 +486,6 @@ func mergeTombstone(dstFields, srcFields map[string]Stamp, dstDeleted *bool, src
 	copyStamp(dstFields, srcFields, "deleted")
 }
 
-// cloneProjectRow deep-copies one row so an imported document never shares a
-// slice or a record pointer with the state it replaced.
 func cloneProjectRow(src *Project) *Project {
 	out := *src
 	out.Bots = cloneBotRows(src.Bots)
@@ -657,14 +583,10 @@ func cloneStamps(fields map[string]Stamp) map[string]Stamp {
 	return out
 }
 
-// PendingOps returns the buffered out-of-order ops in deterministic order.
-// Compaction writes them back to the log so a gap is not lost.
 func (w *Workspace) PendingOps() []Op {
 	return w.pending.sorted()
 }
 
-// Apply applies one workspace op. Duplicates are ignored, and an op with a
-// sequence gap is buffered until the gap fills.
 func (w *Workspace) Apply(op Op) error {
 	if err := op.validate(); err != nil {
 		return err
@@ -693,25 +615,20 @@ type upsertPayload struct {
 	UpdatedAt    *int64  `json:"updated_at"`
 	ArchivedAt   *int64  `json:"archived_at"`
 	SessionID    *string `json:"session_id"`
-	// AutoTitle is a pointer so "absent" means "leave this row's flag alone".
+
 	AutoTitle *bool `json:"auto_title"`
-	// TitleLocked follows the same pointer rule.
+
 	TitleLocked *bool `json:"title_locked,omitempty"`
-	// Role, BotID and ParentChat follow the same pointer rule.
+
 	Role       *string `json:"role"`
 	BotID      *string `json:"bot_id"`
 	ParentChat *string `json:"parent_chat"`
-	// Bot is a project's legacy bot record. A nil pointer leaves the stored
-	// record alone, so a writer that predates bots (or a project list that
-	// dropped it) cannot erase one.
+
 	Bot *Bot `json:"bot,omitempty"`
-	// BotHome and Owner follow the pointer rule: nil leaves the row alone.
+
 	BotHome *bool         `json:"bot_home,omitempty"`
 	Owner   *ProjectOwner `json:"owner,omitempty"`
-	// Bots is a project's whole bot list. A nil pointer means "leave this
-	// project's list alone"; a non-nil pointer replaces it, and an empty list
-	// means the project has no bots. A bots write clears the legacy Bot in
-	// the same op.
+
 	Bots         *[]Bot             `json:"bots,omitempty"`
 	Kind         *string            `json:"kind"`
 	LastSeenMS   *int64             `json:"last_seen_ms"`
@@ -730,8 +647,6 @@ func decodeUpsert(op Op) (upsertPayload, error) {
 	return p, nil
 }
 
-// ValidateWorkspaceOp reports whether one workspace op carries the payload its
-// type requires. It only reads the payload; it never mutates a workspace.
 func ValidateWorkspaceOp(op Op) error {
 	if op.Type == "bot.memory" {
 		_, err := decodeBotMemory(op)
@@ -753,9 +668,6 @@ func decodeBotMemory(op Op) (BotMemoryChange, error) {
 	return p, nil
 }
 
-// decodeWorkspaceOp decodes the payload one workspace op type requires. Apply
-// and ValidateWorkspaceOp share it, so an op accepted at append time is the
-// same shape a replay accepts.
 func decodeWorkspaceOp(op Op) (upsertPayload, error) {
 	switch op.Type {
 	case "project.upsert", "project.delete", "chat.upsert", "chat.delete", "host.upsert",
@@ -822,18 +734,14 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 		proj.Fields = make(map[string]Stamp)
 	}
 	stamp := Stamp{HLC: op.HLC, Device: op.Device}
-	// host_id is an ordinary last-writer-wins field: a reinstalled host
-	// mints a new id, and an explicit rebind must reach every replica. An
-	// empty value is a real write too (the legacy local binding).
+
 	if p.HostID != nil && setField(proj.Fields, "host_id", stamp) {
 		proj.HostID = *p.HostID
 	}
 	if p.Name != nil && setField(proj.Fields, "name", stamp) {
 		proj.Name = *p.Name
 	}
-	// The machine names the hc machine the project's path lives on. An empty
-	// value is a real write (the local machine), so only a nil pointer means
-	// "unchanged".
+
 	if p.Machine != nil && setField(proj.Fields, "machine", stamp) {
 		proj.Machine = *p.Machine
 	}
@@ -850,21 +758,17 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 	if p.Bots != nil && setField(proj.Fields, "bots", stamp) {
 		bots := make([]Bot, len(*p.Bots))
 		for i, bot := range *p.Bots {
-			// The skills slice is detached from the payload so a later
-			// decode or edit cannot reach through the row.
+
 			bot.Skills = append([]string(nil), bot.Skills...)
 			bots[i] = bot
 		}
 		proj.Bots = bots
-		// The list is the only truth from now on: the same op drops the
-		// legacy alias so a reader that predates bots cannot resurrect it
-		// from this row.
+
 		proj.Bot = nil
 	}
 	if p.Bot != nil && setField(proj.Fields, "bot", stamp) {
 		bot := *p.Bot
-		// The skills slice is detached from the payload so a later decode
-		// or edit cannot reach through the row.
+
 		bot.Skills = append([]string(nil), p.Bot.Skills...)
 		proj.Bot = &bot
 	}
@@ -915,7 +819,7 @@ func (w *Workspace) applyChatUpsert(id string, op Op, p upsertPayload) {
 		chat.Fields = make(map[string]Stamp)
 	}
 	stamp := Stamp{HLC: op.HLC, Device: op.Device}
-	// See applyProjectUpsert: the binding follows the newest write.
+
 	if p.HostID != nil && setField(chat.Fields, "host_id", stamp) {
 		chat.HostID = *p.HostID
 	}

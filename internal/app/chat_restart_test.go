@@ -8,10 +8,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestRemoteChatRestartCrossesTheHost covers the restart action: it asks the
-// host that owns the chat to restart it, over that chat's link, and a chat
-// whose host is not on the other end of a live link is refused with the reason
-// instead of being restarted here.
 func TestRemoteChatRestartCrossesTheHost(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -36,8 +32,6 @@ func TestRemoteChatRestartCrossesTheHost(t *testing.T) {
 		return confirmed
 	})
 
-	// A chat whose own host is offline is refused with the reason: the
-	// restart never falls back to this machine and never reaches another host.
 	offlineHost, offlineBackend := f.addSecondHost(t)
 	const otherChatID = "abcdef34"
 	f.ui.do(t, func() {

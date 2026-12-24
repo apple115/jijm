@@ -1,5 +1,3 @@
-// Package layerdep enforces Clean Architecture package dependency directions
-// across the jijm module.
 package layerdep
 
 import (
@@ -45,18 +43,15 @@ func run(pass *analysis.Pass) (any, error) {
 			imp := rules.ImportPath(spec)
 			seen[imp] = true
 
-			// Non-delivery layers must never depend on the mygo GUI framework.
 			if srcLayer != rules.LayerDelivery && rules.IsMyGoImport(imp) {
 				pass.Reportf(spec.Path.Pos(), "layerdep: %s package %q must not import GUI framework %q", srcLayer, pkgPath, imp)
 				continue
 			}
 
-			// Only check internal jijm module imports for layer direction.
 			if imp != rules.ModulePath && !strings.HasPrefix(imp, rules.ModulePath+"/") {
 				continue
 			}
 
-			// Headless host must not depend on the desktop GUI shell internal/app.
 			if pkgPath == "jijm/cmd/jijm-host" && imp == "jijm/internal/app" {
 				key := rules.AllowKey("layerdep", pkgPath, base, imp)
 				if _, ok := rules.LegacyAllowlist[key]; ok {
@@ -77,7 +72,6 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 
-		// Ratchet check: flag stale allowlist entries for this file.
 		prefix := "layerdep|" + pkgPath + "|" + base + "|"
 		for key := range rules.LegacyAllowlist {
 			if !strings.HasPrefix(key, prefix) {
@@ -100,8 +94,7 @@ func allowedDependency(src, dst rules.Layer, dstPkg string) bool {
 	case rules.LayerUseCase:
 		return dst == rules.LayerDomain || dst == rules.LayerUseCase
 	case rules.LayerInfra:
-		// Infra packages reach each other only through L1 ports wired at a
-		// composition root; same-layer edges are forbidden.
+
 		return dst == rules.LayerDomain || dst == rules.LayerUseCase
 	case rules.LayerDelivery:
 		return true

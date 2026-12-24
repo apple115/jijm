@@ -84,9 +84,6 @@ func turnHasProgress(c *runtimeSession, userItemID string) bool {
 	return false
 }
 
-// saveRestartResume writes a consume-once checkpoint of in-flight and queued
-// turns during graceful shutdown (e.g. host update or service restart) so the
-// next process can resume them automatically without risking crash loops.
 func (r *ChatRuntime) saveRestartResume() {
 	path := r.restartResumePath()
 	if path == "" {
@@ -121,7 +118,7 @@ func (r *ChatRuntime) saveRestartResume() {
 			}
 		}
 		for _, p := range c.pending {
-			// Remote durable exec items already stay queued in localstore.
+
 			if p.exec != nil {
 				continue
 			}
@@ -181,9 +178,6 @@ func restartBlobRefs(images []core.ChatImage, attachments []core.ChatAttachment)
 	return refs
 }
 
-// restoreRestartResume consumes the graceful-restart checkpoint once on
-// startup and re-queues eligible turns that were interrupted by a planned
-// restart or update.
 func (r *ChatRuntime) restoreRestartResume() {
 	path := r.restartResumePath()
 	if path == "" {
@@ -193,7 +187,7 @@ func (r *ChatRuntime) restoreRestartResume() {
 	if err != nil {
 		return
 	}
-	// Always consume once before resuming so a subsequent crash can never loop.
+
 	_ = os.Remove(path)
 
 	var cp restartResumeCheckpoint

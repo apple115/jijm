@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// stubTempFile delegates to a real temp file but fails Sync or Close on
-// demand, which is how a full disk surfaces during those steps.
 type stubTempFile struct {
 	*os.File
 	syncErr  error
@@ -33,9 +31,6 @@ func (f *stubTempFile) Close() error {
 	return err
 }
 
-// TestStorePutMapsNoSpaceFromSyncAndClose covers a disk that fills while the
-// bytes are being flushed: ENOSPC from Sync or Close must read as
-// ErrStorageFull, not as a generic internal error.
 func TestStorePutMapsNoSpaceFromSyncAndClose(t *testing.T) {
 	noSpace := &os.PathError{Op: "fsync", Path: "host.log", Err: syscall.ENOSPC}
 	ioErr := &os.PathError{Op: "close", Path: "host.log", Err: syscall.EIO}
@@ -177,11 +172,11 @@ func TestStoreReportsStorageFullButKeepsWhatItHas(t *testing.T) {
 	if err != nil || string(got) != "123456" {
 		t.Fatalf("first blob after full = %q, %v", got, err)
 	}
-	// A blob already on disk does not consume the budget again.
+
 	if _, err := store.Put([]byte("123456")); err != nil {
 		t.Fatalf("dedupe at full: %v", err)
 	}
-	// Reopening accounts for the existing bytes instead of resetting.
+
 	reopened, err := Open(dir, 10)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
@@ -191,9 +186,6 @@ func TestStoreReportsStorageFullButKeepsWhatItHas(t *testing.T) {
 	}
 }
 
-// TestStoreGetRangePagesOneBlob covers the read window blob.get uses: pages
-// never read beyond the requested range, next advances by the bytes returned,
-// and eof marks the last page.
 func TestStoreGetRangePagesOneBlob(t *testing.T) {
 	store, err := Open(t.TempDir(), 0)
 	if err != nil {
@@ -218,7 +210,7 @@ func TestStoreGetRangePagesOneBlob(t *testing.T) {
 	if string(second) != "89abcdefghij" || next != int64(len(data)) || !eof {
 		t.Fatalf("second page = %q next=%d eof=%v", second, next, eof)
 	}
-	// An offset past the end is an empty last page, not an error.
+
 	tail, next, eof, err := store.GetRange(id, int64(len(data))+5, 4)
 	if err != nil {
 		t.Fatalf("GetRange past end: %v", err)
@@ -294,7 +286,7 @@ func TestStorePruneHonorsMinimumAge(t *testing.T) {
 	if has, err := store.Has(id); err != nil || !has {
 		t.Fatalf("fresh blob after prune = %v, %v", has, err)
 	}
-	// Move the clock past the grace window without sleeping.
+
 	store.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 	if result, err := store.Prune(nil, time.Hour); err != nil || result.Removed != 1 {
 		t.Fatalf("aged Prune = %+v, %v, want one removed", result, err)
@@ -318,8 +310,7 @@ func TestStorePruneToleratesAMissingFile(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, gone)); err != nil {
 		t.Fatalf("remove %s: %v", gone, err)
 	}
-	// Neither a keep entry for a file that is gone nor an orphan whose file
-	// vanished is an error.
+
 	result, err := store.Prune(map[string]bool{kept: true, gone: true}, 0)
 	if err != nil {
 		t.Fatalf("Prune with a missing file: %v", err)
@@ -350,10 +341,6 @@ func TestStorePruneReturnsTheBudget(t *testing.T) {
 	}
 }
 
-// TestStorePruneSerializesWithPutAndGet runs the sweep beside the normal
-// paths. A reader may lose the race and see ErrNotFound (that is the point of
-// deleting an unreferenced file), but it must never see partial bytes and no
-// call may deadlock or corrupt the directory.
 func TestStorePruneSerializesWithPutAndGet(t *testing.T) {
 	store, err := Open(t.TempDir(), 0)
 	if err != nil {

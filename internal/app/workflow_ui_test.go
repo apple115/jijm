@@ -13,9 +13,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// workflowDocStore is a thread-safe document store shared by the rename
-// and delete tests. Every write is announced on sets, so a test can wait
-// for the background save instead of sleeping.
 type workflowDocStore struct {
 	mu       sync.Mutex
 	values   map[string]json.RawMessage
@@ -76,8 +73,6 @@ func (s *workflowDocStore) waitSet(t *testing.T) docSetCall {
 	}
 }
 
-// postedCallbacks collects save callbacks so the test thread, not the
-// save goroutine, applies them.
 func postedCallbacks(a *App) chan func() {
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
@@ -258,8 +253,6 @@ func TestDeleteChatWithNoWorkersHasNoImpactSentence(t *testing.T) {
 	}
 }
 
-// A chat nothing was ever sent in deletes at once, with no confirmation;
-// anything sent, drafted, attached or session-backed still asks first.
 func TestDeleteNeverSentChatSkipsConfirmation(t *testing.T) {
 	setup := func(mutate func(c *chatState)) (*App, *chatState) {
 		a := New("")
@@ -328,8 +321,7 @@ func TestDeleteChatClearsItsPanelsAndDraft(t *testing.T) {
 
 	a.requestDeleteChat(second.meta.ID)
 	a.confirmDelete()
-	// The row and its panels stay while the sidecar closes; the removal
-	// applies the cleanup.
+
 	if len(a.chats) != 2 || !a.chatDeleting(second.meta.ID) {
 		t.Fatalf("the confirmed delete removed the chat early: %+v", a.chats)
 	}
@@ -472,8 +464,6 @@ func TestProjectDeleteButtonConfirmsBeforeDeleting(t *testing.T) {
 	}
 }
 
-// TestBotRowRenameChangesOnlyItsTarget opens the shared rename form from one
-// bot row and checks the record and chat of that bot alone.
 func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
 	englishUI(t)
 	primary := DefaultBot("p1", time.Unix(100, 0))
@@ -548,7 +538,6 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	a.loadActiveMirror(a.chatByID("bbbb0002"))
 	tt := ui.NewTester(a.View, float32(1200), float32(800))
 
-	// The primary row's delete is disabled with its reason.
 	if err := tt.RightClick("bot row PM"); err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +548,6 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	// The second bot's row deletes it after asking.
 	if err := tt.RightClick("bot row Bot 2"); err != nil {
 		t.Fatal(err)
 	}

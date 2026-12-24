@@ -6,49 +6,15 @@ import (
 	"testing"
 )
 
-// Property tests for the chat-row merge in overlayChat (the merge behind
-// Workspace.OverlayLocalState). merge(a, b) below means "import b into a
-// copy of a": clone a, then overlayChat(dst=a-copy, src=b).
-//
-// Two validity preconditions on a pair of replicas are baked into the
-// generator; both come from reading localFieldWins, not from wishing:
-//
-//   - A stamp identifies one write. Two replicas carrying the exact same
-//     stamp for a field may differ only in the lossy-replica shape the
-//     overlay is built for (equal stamp, one side's value dropped to the
-//     zero value). Two different non-empty values under one stamp cannot
-//     both be that write, and localFieldWins gives no order between them:
-//     with equal stamps (or no stamps at all) and both values non-empty it
-//     keeps the destination, so merge(a, b) and merge(b, a) disagree. That
-//     dst-wins tie is pinned in
-//     TestWorkspaceMergeCharacterizationAsymmetries and excluded here; the
-//     archive law is stated under the same precondition ("same stamp, same
-//     value").
-//   - created_at is first-writer-wins on every path (apply and overlay):
-//     both non-zero values are the one creation write, so they are equal
-//     and carry its stamp; a zero side carries neither.
-//
-// Within those preconditions every value field commutes. The one exception
-// is the stamp map's "deleted" entry: mergeTombstone returns early when the
-// destination is already deleted, so when both sides are deleted with
-// different stamps the merged row keeps the destination's stamp and
-// merge(a, b) / merge(b, a) differ in Fields["deleted"] while agreeing on
-// Deleted. That stamp is therefore extracted from the stamp-map
-// commutativity assertion and pinned separately; the tombstone law itself
-// (Deleted absorbing) is asserted unconditionally.
-
 const mergePropertyCases = 2000
 
 var mergeTestDevices = []string{"dev-a", "dev-b"}
 
-// mergeChatPair merges b into a copy of a and returns the copy.
 func mergeChatPair(a, b *ChatMeta) *ChatMeta {
 	dst := cloneChatRow(a)
 	overlayChat(dst, cloneChatRow(b))
 	return dst
 }
-
-// --- generators -----------------------------------------------------------
 
 type chatMergeGenerator struct {
 	r *rand.Rand
@@ -61,8 +27,6 @@ func (g *chatMergeGenerator) stamp() Stamp {
 	}
 }
 
-// stampPair draws one stamp relationship: independent stamps, one shared
-// stamp, one-sided stamps, or no stamps (a pre-stamp row).
 func (g *chatMergeGenerator) stampPair() (a, b Stamp, aOK, bOK bool) {
 	switch g.r.Intn(5) {
 	case 0:
@@ -79,9 +43,6 @@ func (g *chatMergeGenerator) stampPair() (a, b Stamp, aOK, bOK bool) {
 	}
 }
 
-// tieShape reports the stamp shapes where localFieldWins falls back to
-// "non-empty beats empty, else destination wins": equal stamps or neither
-// side stamped. Only there must the two values not be different non-empties.
 func tieShape(a, b Stamp, aOK, bOK bool) bool {
 	return (!aOK && !bOK) || (aOK && bOK && a == b)
 }
@@ -97,7 +58,7 @@ func (g *chatMergeGenerator) stringField(values []string) (string, string, Stamp
 	token := values[g.r.Intn(len(values))]
 	aVal, bVal := values[g.r.Intn(len(values))], values[g.r.Intn(len(values))]
 	if tieShape(aStamp, bStamp, aOK, bOK) {
-		// Equal values, or the lossy shape (one side dropped to empty).
+
 		switch g.r.Intn(4) {
 		case 0:
 			aVal, bVal = token, ""
@@ -131,8 +92,6 @@ func (g *chatMergeGenerator) intField(values []int64) (int64, int64, Stamp, Stam
 	return aVal, bVal, aStamp, bStamp, aOK, bOK
 }
 
-// boolField needs no tie constraint: for a bool the "empty" fallback picks
-// true from either direction, so the result commutes unconditionally.
 func (g *chatMergeGenerator) boolField() (bool, bool, Stamp, Stamp, bool, bool) {
 	aStamp, bStamp, aOK, bOK := g.stampPair()
 	return g.r.Intn(2) == 0, g.r.Intn(2) == 0, aStamp, bStamp, aOK, bOK
@@ -198,8 +157,6 @@ func (g *chatMergeGenerator) randomPair() (*ChatMeta, *ChatMeta) {
 	setMergeStamp(a.Fields, "title_locked", s1, ok1)
 	setMergeStamp(b.Fields, "title_locked", s2, ok2)
 
-	// created_at: one creation write, either carried by both sides or
-	// dropped to zero on one side (see the precondition note above).
 	createdAt := []int64{0, 1000, 2000}[g.r.Intn(3)]
 	createdStamp := g.stamp()
 	a.CreatedAt, b.CreatedAt = createdAt, createdAt
@@ -216,7 +173,6 @@ func (g *chatMergeGenerator) randomPair() (*ChatMeta, *ChatMeta) {
 		b.Fields["created_at"] = createdStamp
 	}
 
-	// deleted: an independent tombstone per side, stamped when set.
 	a.Deleted = g.r.Intn(4) == 0
 	if a.Deleted {
 		a.Fields["deleted"] = g.stamp()
@@ -228,8 +184,6 @@ func (g *chatMergeGenerator) randomPair() (*ChatMeta, *ChatMeta) {
 
 	return a, b
 }
-
-// --- law assertions -------------------------------------------------------
 
 func requireTombstoneAbsorbing(t *testing.T, a, b *ChatMeta) {
 	t.Helper()
@@ -244,10 +198,6 @@ func requireTombstoneAbsorbing(t *testing.T, a, b *ChatMeta) {
 	}
 }
 
-// expectedArchived is the ArchiveLWW winner for a valid pair: the larger
-// stamp's value, the only stamp when one side is unstamped, and in a tie
-// (equal stamps or neither stamped) the non-zero value — never a flip
-// between two different non-zero values, which the precondition excludes.
 func expectedArchived(a, b *ChatMeta) (int64, Stamp, bool) {
 	aStamp, aOK := a.Fields["archived_at"]
 	bStamp, bOK := b.Fields["archived_at"]
@@ -341,13 +291,11 @@ func requireMergeCommutative(t *testing.T, a, b *ChatMeta) {
 	if !chatValuesEqual(ab, ba) {
 		t.Fatalf("merge(a,b) and merge(b,a) values differ:\nmerge(a,b)=%+v\nmerge(b,a)=%+v\na=%+v\nb=%+v", ab, ba, a, b)
 	}
-	// Fields["deleted"] is the one extracted stamp (see the file note).
+
 	if !stampsEqualExcept(ab.Fields, ba.Fields, "deleted") {
 		t.Fatalf("merge(a,b) and merge(b,a) stamps differ (outside deleted):\n%+v\n%+v\na=%+v\nb=%+v", ab.Fields, ba.Fields, a, b)
 	}
 }
-
-// --- property 1: tombstone absorbing --------------------------------------
 
 func TestWorkspaceMergeTombstoneAbsorbing(t *testing.T) {
 	g := &chatMergeGenerator{r: rand.New(rand.NewSource(20240521))}
@@ -387,8 +335,6 @@ func TestWorkspaceMergeTombstoneAbsorbing(t *testing.T) {
 	}
 }
 
-// boundaryChat is a minimal row for the boundary tables: the fields the
-// case does not name are held equal on both sides.
 func boundaryChat(archivedAt int64, deleted bool, stamps map[string]Stamp) *ChatMeta {
 	fields := make(map[string]Stamp, len(stamps))
 	for name, stamp := range stamps {
@@ -405,8 +351,6 @@ func boundaryChat(archivedAt int64, deleted bool, stamps map[string]Stamp) *Chat
 		Fields:     fields,
 	}
 }
-
-// --- property 2: archive LWW ----------------------------------------------
 
 func TestWorkspaceMergeArchiveLWW(t *testing.T) {
 	g := &chatMergeGenerator{r: rand.New(rand.NewSource(20240522))}
@@ -473,8 +417,6 @@ func TestWorkspaceMergeArchiveLWW(t *testing.T) {
 		})
 	}
 }
-
-// --- property 3: idempotent + commutative ---------------------------------
 
 func TestWorkspaceMergeIdempotentCommutative(t *testing.T) {
 	g := &chatMergeGenerator{r: rand.New(rand.NewSource(20240523))}
@@ -600,20 +542,13 @@ func TestWorkspaceMergeIdempotentCommutative(t *testing.T) {
 	}
 }
 
-// TestWorkspaceMergeCharacterizationAsymmetries pins the two direction-
-// dependent behaviours the file note extracts from the commutativity
-// assertions, so they stay visible instead of being silently skipped.
-// Neither breaks the tombstone or archive laws: Deleted is a grow-only
-// OR, and the archive precondition forbids the equal-stamp tie below.
 func TestWorkspaceMergeCharacterizationAsymmetries(t *testing.T) {
 	t.Run("deleted stamp keeps destination when both sides deleted", func(t *testing.T) {
 		s100 := Stamp{HLC: HLC{MS: 100}, Device: "dev-a"}
 		s200 := Stamp{HLC: HLC{MS: 200}, Device: "dev-b"}
 		a := boundaryChat(0, true, map[string]Stamp{"deleted": s100})
 		b := boundaryChat(0, true, map[string]Stamp{"deleted": s200})
-		// mergeTombstone early-returns when the destination is already
-		// deleted, so the newer src stamp never replaces it. Deleted
-		// itself still absorbs from either side.
+
 		if got := mergeChatPair(a, b).Fields["deleted"]; got != s100 {
 			t.Fatalf("merge(a,b) deleted stamp = %+v, want destination stamp %+v", got, s100)
 		}
@@ -631,9 +566,7 @@ func TestWorkspaceMergeCharacterizationAsymmetries(t *testing.T) {
 			return row
 		}
 		a, b := mk("alpha"), mk("beta")
-		// Two different non-empty values under one stamp are outside the
-		// valid-replica precondition: localFieldWins has no order between
-		// them and keeps the destination, in both directions.
+
 		if got := mergeChatPair(a, b).Title; got != "alpha" {
 			t.Fatalf("merge(a,b).Title = %q, want destination alpha", got)
 		}
@@ -643,12 +576,6 @@ func TestWorkspaceMergeCharacterizationAsymmetries(t *testing.T) {
 	})
 }
 
-// --- property 4: deleted rows ignore later upserts ------------------------
-
-// TestDeletedRowIgnoresLaterFieldWrites pins applyChatUpsert's early
-// return: once a row is Deleted, no chat.upsert field write reaches it,
-// however new the write's stamp is. It goes through Workspace.Apply so
-// the observable behaviour (not just the helper) is what is asserted.
 func TestDeletedRowIgnoresLaterFieldWrites(t *testing.T) {
 	apply := func(t *testing.T, w *Workspace, seq uint64, typ string, payload map[string]any) {
 		t.Helper()
@@ -701,19 +628,8 @@ func TestDeletedRowIgnoresLaterFieldWrites(t *testing.T) {
 	})
 }
 
-// --- fuzz entry -----------------------------------------------------------
-
-// FuzzWorkspaceMerge asserts only the two core laws (tombstone
-// absorbing and archive LWW) plus no-panic. `go test` runs the seed
-// corpus below as ordinary tests in CI; a real fuzz run is opt-in and
-// deliberately not wired into CI. The target is named Fuzz* rather than
-// TestFuzz* because Go reserves the Test prefix for *testing.T unit
-// tests and rejects a *testing.F parameter under it.
 func FuzzWorkspaceMerge(f *testing.F) {
-	// Seeds cover the tombstone x archive corners: neither/one/both
-	// deleted, archive vs clear under newer/older/equal stamps, and the
-	// equal-stamp lossy-empty shape. Args: aDeleted, bDeleted, arch code
-	// and stamp code per side, generator seed.
+
 	f.Add(false, false, uint8(0), uint8(0), uint8(0), uint8(0), uint8(1))
 	f.Add(true, false, uint8(1), uint8(2), uint8(2), uint8(1), uint8(2))
 	f.Add(false, true, uint8(2), uint8(1), uint8(1), uint8(2), uint8(3))
@@ -752,8 +668,7 @@ func FuzzWorkspaceMerge(f *testing.F) {
 		b.Fields["archived_at"] = stampFromCode(bStampCode)
 		if a.Fields["archived_at"] == b.Fields["archived_at"] &&
 			a.ArchivedAt != b.ArchivedAt && a.ArchivedAt != 0 && b.ArchivedAt != 0 {
-			// Equal stamps are one write: reconcile differing non-zero
-			// values to the lossy shape the valid precondition allows.
+
 			if seed%2 == 0 {
 				b.ArchivedAt = a.ArchivedAt
 			} else {

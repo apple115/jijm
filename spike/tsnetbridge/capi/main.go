@@ -1,8 +1,5 @@
 package main
 
-/*
-#include <stdlib.h>
-*/
 import "C"
 
 import (
@@ -227,7 +224,6 @@ func streamFor(id C.int) *tsnetbridge.Stream {
 	return mgr.conns[id]
 }
 
-//export jijm_ts_start
 func jijm_ts_start(dir, hostname, authkey, controlURL *C.char) C.int {
 	rc := mgr.start(tsnetbridge.NodeConfig{
 		Dir:        C.GoString(dir),
@@ -241,7 +237,6 @@ func jijm_ts_start(dir, hostname, authkey, controlURL *C.char) C.int {
 	return rc
 }
 
-//export jijm_ts_login_url
 func jijm_ts_login_url(out **C.char) C.int {
 	if out == nil {
 		return setErr(errors.New("jijm_ts_login_url: nil out"))
@@ -250,7 +245,6 @@ func jijm_ts_login_url(out **C.char) C.int {
 	return 0
 }
 
-//export jijm_ts_status_json
 func jijm_ts_status_json(out **C.char) C.int {
 	if out == nil {
 		return setErr(errors.New("jijm_ts_status_json: nil out"))
@@ -267,7 +261,6 @@ func jijm_ts_status_json(out **C.char) C.int {
 	return 0
 }
 
-//export jijm_ts_quic_connect
 func jijm_ts_quic_connect(host *C.char, port C.int, fingerprint, alpn *C.char, timeoutMS C.int) C.int {
 	if timeoutMS <= 0 {
 		return setErr(errors.New("jijm_ts_quic_connect: invalid timeout"))
@@ -275,7 +268,6 @@ func jijm_ts_quic_connect(host *C.char, port C.int, fingerprint, alpn *C.char, t
 	return mgr.dial(C.GoString(host), int(port), C.GoString(fingerprint), C.GoString(alpn), time.Duration(timeoutMS)*time.Millisecond)
 }
 
-//export jijm_ts_read
 func jijm_ts_read(id C.int, buf unsafe.Pointer, n C.int) C.int {
 	stream := streamFor(id)
 	if stream == nil {
@@ -297,7 +289,6 @@ func jijm_ts_read(id C.int, buf unsafe.Pointer, n C.int) C.int {
 	return C.int(read)
 }
 
-//export jijm_ts_write
 func jijm_ts_write(id C.int, buf unsafe.Pointer, n C.int) C.int {
 	stream := streamFor(id)
 	if stream == nil {
@@ -313,7 +304,6 @@ func jijm_ts_write(id C.int, buf unsafe.Pointer, n C.int) C.int {
 	return C.int(written)
 }
 
-//export jijm_ts_close_conn
 func jijm_ts_close_conn(id C.int) {
 	mgr.mu.Lock()
 	stream := mgr.conns[id]
@@ -324,7 +314,6 @@ func jijm_ts_close_conn(id C.int) {
 	}
 }
 
-//export jijm_ts_preview_start
 func jijm_ts_preview_start(host *C.char, port C.int, outPort *C.int) C.int {
 	if host == nil || outPort == nil {
 		return setErr(errors.New("jijm_ts_preview_start: nil argument"))
@@ -337,7 +326,6 @@ func jijm_ts_preview_start(host *C.char, port C.int, outPort *C.int) C.int {
 	return id
 }
 
-//export jijm_ts_preview_stop
 func jijm_ts_preview_stop(id C.int) {
 	mgr.mu.Lock()
 	proxy := mgr.previews[id]
@@ -348,19 +336,16 @@ func jijm_ts_preview_stop(id C.int) {
 	}
 }
 
-//export jijm_ts_stop
 func jijm_ts_stop() {
 	mgr.stop()
 }
 
-//export jijm_ts_free
 func jijm_ts_free(s *C.char) {
 	if s != nil {
 		C.free(unsafe.Pointer(s))
 	}
 }
 
-//export jijm_ts_errmsg
 func jijm_ts_errmsg(out **C.char) C.int {
 	if out == nil {
 		return -1

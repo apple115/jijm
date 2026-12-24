@@ -7,8 +7,6 @@ import (
 	"jijm/internal/host"
 )
 
-// sidebarRunRank puts the runs that need a person first, then the ones
-// still working, then everything else.
 func sidebarRunRank(r Run) int {
 	switch r.Status {
 	case "blocked":
@@ -20,9 +18,6 @@ func sidebarRunRank(r Run) int {
 	}
 }
 
-// sidebarRuns is the Runs section's order: blocked first, working next,
-// then the rest, newest first within each rank. The caller's list is not
-// reordered.
 func sidebarRuns(runs []Run) []Run {
 	out := append([]Run(nil), runs...)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -39,8 +34,6 @@ var (
 	terminalStatus = host.TerminalStatus
 )
 
-// runAge is the run card's relative timestamp: the compact age of the run,
-// empty when the terminal reported no creation time.
 func runAge(r Run, now time.Time) string {
 	if r.CreatedMS == 0 {
 		return ""
@@ -48,8 +41,6 @@ func runAge(r Run, now time.Time) string {
 	return relativeTime(int64(r.CreatedMS/1000), now)
 }
 
-// runAgeTip is the absolute time behind runAge, so resting on the timestamp
-// shows when the run started and, once finished, when it ended.
 func runAgeTip(r Run) string {
 	if r.CreatedMS == 0 {
 		return ""

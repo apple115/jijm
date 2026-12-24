@@ -9,18 +9,10 @@ import (
 	"unicode/utf8"
 )
 
-// ErrFrameDropped is returned by a delivery callback to drop the encoded
-// frame instead of writing it; the next captured frame is encoded as a
-// keyframe because later pictures reference the dropped one.
 var ErrFrameDropped = errors.New("screencast: frame dropped by delivery pacing")
 
-// keyFrameRequestInterval throttles RequestKeyFrame calls so a struggling
-// receiver cannot force a keyframe storm.
 const keyFrameRequestInterval = 500 * time.Millisecond
 
-// FrameControl carries delivery-side requests into the capture loop, which
-// is the only goroutine that talks to the encoder. RequestKeyFrame is safe
-// for concurrent use; the capture loop consumes requests between frames.
 type FrameControl struct {
 	force          atomic.Bool
 	desiredBitrate atomic.Int64
@@ -29,9 +21,6 @@ type FrameControl struct {
 	now            func() time.Time
 }
 
-// RequestKeyFrame asks the capture loop to encode its next frame as a
-// keyframe. Requests inside keyFrameRequestInterval of the previous one
-// are folded into it.
 func (c *FrameControl) RequestKeyFrame() {
 	if c == nil {
 		return
@@ -47,22 +36,14 @@ func (c *FrameControl) RequestKeyFrame() {
 	c.force.Store(true)
 }
 
-// PendingKeyFrameRequest reports whether a keyframe request is waiting to
-// be consumed by the capture loop.
 func (c *FrameControl) PendingKeyFrameRequest() bool {
 	return c != nil && c.force.Load()
 }
 
-// ConsumeKeyFrameRequest reports and clears a pending keyframe request.
-// Capture backends that drive their own encode loop call it before each
-// frame, exactly like the built-in capture loop does.
 func (c *FrameControl) ConsumeKeyFrameRequest() bool {
 	return c != nil && c.force.Swap(false)
 }
 
-// SetBitrateBps asks the capture loop to retune the encoder's average
-// bitrate. The zero value is ignored; the last call before the next frame
-// wins.
 func (c *FrameControl) SetBitrateBps(bps int) {
 	if c == nil || bps < 1 {
 		return
@@ -70,8 +51,6 @@ func (c *FrameControl) SetBitrateBps(bps int) {
 	c.desiredBitrate.Store(int64(bps))
 }
 
-// DesiredBitrateBps reports the most recently requested bitrate, or zero
-// when none is pending.
 func (c *FrameControl) DesiredBitrateBps() int {
 	if c == nil {
 		return 0
@@ -79,8 +58,6 @@ func (c *FrameControl) DesiredBitrateBps() int {
 	return int(c.desiredBitrate.Load())
 }
 
-// TakeBitrateBps consumes a pending bitrate retune: it returns the
-// requested bitrate when it differs from the encoder's current one.
 func (c *FrameControl) TakeBitrateBps(current int) (int, bool) {
 	if c == nil {
 		return current, false
@@ -99,9 +76,6 @@ func (c *FrameControl) nowTime() time.Time {
 	return time.Now()
 }
 
-// Config selects a capture source and an encoding budget. A zero WindowID
-// selects the display named by DisplayID, or the main display when both are
-// zero.
 type Config struct {
 	WindowID  uint32
 	DisplayID uint32
@@ -110,17 +84,11 @@ type Config struct {
 	Bitrate   int
 	Viewport  *Viewport
 
-	// Control, when set, lets the delivery side request keyframes from the
-	// capture loop (see FrameControl).
 	Control *FrameControl
 
-	// Codec selects the hardware encoder: "" or "h264" for H.264, "hevc"
-	// for HEVC with automatic fallback to H.264 when no HEVC session can
-	// be created. The codec actually produced is reported per frame.
 	Codec string
 }
 
-// VirtualDisplaySpec describes an on-demand virtual display sized for the client.
 type VirtualDisplaySpec struct {
 	Width  int `json:"width"`
 	Height int `json:"height"`
@@ -145,7 +113,6 @@ func (s VirtualDisplaySpec) Valid() bool {
 	return s.Width*s.Scale <= 4096 && s.Height*s.Scale <= 4096
 }
 
-// Region is expressed in fractions of the original source, from the top left.
 type Region struct {
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
@@ -175,9 +142,6 @@ func (v Viewport) Dimensions(width, height float64) (int, int) {
 	return max(16, int(width*scale)&^1), max(16, int(height*scale)&^1)
 }
 
-// Frame is an AVCC access unit in the codec named by MediaType ("video/h264"
-// or "video/hevc"). Keyframes include their parameter sets first: SPS/PPS
-// for H.264, VPS/SPS/PPS for HEVC, each length-prefixed with uint16 BE.
 type Frame struct {
 	Data          []byte
 	Width, Height int
@@ -187,7 +151,6 @@ type Frame struct {
 	MediaType     string
 }
 
-// Window is an on-screen window offered by the Mac GUI as a capture source.
 type Window struct {
 	ID      uint32 `json:"id"`
 	Title   string `json:"title"`
@@ -195,8 +158,6 @@ type Window struct {
 	Preview []byte `json:"preview,omitempty"`
 }
 
-// App is an installed or running macOS application offered by the phone's
-// app picker. BundleID is the stable identifier used to launch or reopen it.
 type App struct {
 	BundleID string `json:"bundle_id"`
 	Name     string `json:"name"`
@@ -204,8 +165,6 @@ type App struct {
 	Running  bool   `json:"running"`
 }
 
-// Input is an action against the current screen, with pointer coordinates
-// normalized to the displayed source.
 type Input struct {
 	Action    string    `json:"action"`
 	X         float64   `json:"x,omitempty"`
@@ -219,10 +178,6 @@ type Input struct {
 	WindowID  uint32    `json:"window_id,omitempty"`
 	BundleID  string    `json:"bundle_id,omitempty"`
 
-	// Delivery statistics for the "cast_stats" action, reported by the
-	// viewer over a measurement window so the host can adapt the encoding
-	// bitrate. They are not pointer/keyboard input and never reach a
-	// Controller.
 	ReceivedFrames   int `json:"received_frames,omitempty"`
 	SeqGaps          int `json:"seq_gaps,omitempty"`
 	Freezes          int `json:"freezes,omitempty"`

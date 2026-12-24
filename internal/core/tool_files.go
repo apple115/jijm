@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// ChatFileLimit and ChatFileTextLimit bound per-row file references and parsed
-// diff/input sizes.
 const (
 	ChatFileLimit     = 64
 	ChatFileTextLimit = 128 * 1024
@@ -43,8 +41,6 @@ func normalizeToolName(name string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "functions."))
 }
 
-// ClassifyFileTool returns "read", "edit", "write", "patch", or "" for a tool
-// name across Claude, Codex, Pi, and Agy.
 func ClassifyFileTool(name string) string {
 	switch normalizeToolName(name) {
 	case "read", "read_file", "readfile", "view_file", "viewfile":
@@ -63,8 +59,6 @@ func ClassifyFileTool(name string) string {
 	return ""
 }
 
-// IsShellTool reports whether name belongs to the shell/command tool family
-// across engines.
 func IsShellTool(name string) bool {
 	switch normalizeToolName(name) {
 	case "bash", "shell", "exec", "run_command", "codemode", "terminal",
@@ -74,8 +68,6 @@ func IsShellTool(name string) bool {
 	return false
 }
 
-// UnwrapToolInput extracts the inner JSON payload when a transport wrapped a
-// tool input under {"__unparsedToolInput": {"raw": "<json>"}}.
 func UnwrapToolInput(input json.RawMessage) json.RawMessage {
 	if len(input) == 0 {
 		return input
@@ -91,7 +83,6 @@ func UnwrapToolInput(input json.RawMessage) json.RawMessage {
 	return input
 }
 
-// ChatFilePathValid reports whether path is a safe filesystem reference shape.
 func ChatFilePathValid(path string) bool {
 	return path != "" && path != "." && path != ".." && len(path) <= 4096 &&
 		!strings.ContainsAny(path, "\x00\r\n\t") && !strings.Contains(path, "://") &&
@@ -99,8 +90,6 @@ func ChatFilePathValid(path string) bool {
 		!strings.HasPrefix(path, "//")
 }
 
-// ParseToolFileRefs extracts file references and edit ops from one tool call's
-// name and raw JSON input across Claude, Codex, Pi, and Agy.
 func ParseToolFileRefs(name string, input json.RawMessage) []ChatFileRef {
 	kind := ClassifyFileTool(name)
 	if kind == "" {
@@ -140,8 +129,6 @@ func ParseToolFileRefs(name string, input json.RawMessage) []ChatFileRef {
 	return []ChatFileRef{ref}
 }
 
-// StructuredToolPaths returns all file paths named by a structured file-writing
-// tool call (including both source and destination on move/rename directives).
 func StructuredToolPaths(name string, input json.RawMessage) []string {
 	kind := ClassifyFileTool(name)
 	if kind != "edit" && kind != "write" && kind != "patch" {
@@ -329,9 +316,6 @@ func parseToolEdits(kind string, obj map[string]json.RawMessage) []ChatFileEdit 
 	return nil
 }
 
-// ParseApplyPatchFiles parses explicit apply_patch file directives without
-// scanning prose. Add/Update bodies produce counts; Delete File keeps its op
-// with Counted=false because deleted line count is unknown.
 func ParseApplyPatchFiles(patch string) []ChatFileRef {
 	if len(patch) > ChatFileTextLimit {
 		return nil
@@ -396,7 +380,6 @@ func ParseApplyPatchFiles(patch string) []ChatFileRef {
 	return refs
 }
 
-// StructuredHunk mirrors the Claude SDK structuredPatch hunk shape.
 type StructuredHunk struct {
 	OldStart int      `json:"oldStart"`
 	OldLines int      `json:"oldLines"`
@@ -405,8 +388,6 @@ type StructuredHunk struct {
 	Lines    []string `json:"lines"`
 }
 
-// BuildStructuredPatch validates and builds a ChatFileRef from structured
-// hunks.
 func BuildStructuredPatch(path string, hunks []StructuredHunk) (ChatFileRef, bool) {
 	ref := ChatFileRef{Path: path, Tool: true}
 	if len(hunks) == 0 || len(hunks) > 512 {
@@ -456,8 +437,6 @@ func BuildStructuredPatch(path string, hunks []StructuredHunk) (ChatFileRef, boo
 	return ref, true
 }
 
-// ParseStructuredToolResult parses SDK-owned structured tool_use_result data
-// (`{"filePath": ..., "structuredPatch": [...], "staged": ...}`).
 func ParseStructuredToolResult(name string, content, result json.RawMessage) (refs []ChatFileRef, staged bool, matched bool) {
 	kind := ClassifyFileTool(name)
 	if kind == "" || kind == "read" {

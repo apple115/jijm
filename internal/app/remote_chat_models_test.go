@@ -9,10 +9,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestRemoteChatModelPaletteOpenWarmsHostModels pins that opening the model
-// palette on a fresh remote chat asks the host to discover its models and
-// shows the host's answer once it lands; nothing is loaded until the palette
-// is opened.
 func TestRemoteChatModelPaletteOpenWarmsHostModels(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -60,7 +56,7 @@ func (b *remoteHostTestBackend) RefreshChatModels(chatID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.chatSettings.Engine == "" {
-		return remote.ErrUnsupported // legacy fixture stays unsupported after a retry
+		return remote.ErrUnsupported
 	}
 	b.chatSettings.Models = []remote.ChatSettingsChoice{{Value: "fixture/new", Name: "New model"}}
 	return nil
@@ -107,7 +103,7 @@ func TestPiPaletteKeepsHighlightedModelAcrossRefresh(t *testing.T) {
 		Models: []remote.ChatSettingsChoice{{Value: "a"}, {Value: "b"}},
 	})
 	c.composer.modelOpen = true
-	c.composer.modelCursor = 2 // Default, a, b
+	c.composer.modelCursor = 2
 	a.applyChatSettingsProjection(c, remote.ChatSettings{Engine: "pi", ModelsLoaded: true,
 		Models: []remote.ChatSettingsChoice{{Value: "b"}},
 	})

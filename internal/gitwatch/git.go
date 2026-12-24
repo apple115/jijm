@@ -8,10 +8,6 @@ import (
 	"strings"
 )
 
-// ReadGit runs a local read without letting status write the watched index.
-// It lives here rather than in internal/platform: resolving and watching Git
-// directories is gitwatch's whole job, and the watcher implementation
-// (WatchPaths, per-OS files alongside) belongs with its only consumer chain.
 func ReadGit(ctx context.Context, cwd string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks"}, args...)...)
 	cmd.Dir = cwd

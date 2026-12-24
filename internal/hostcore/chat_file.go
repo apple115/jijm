@@ -22,9 +22,6 @@ var chatFileSearchIgnored = map[string]bool{
 	".venv": true, "dist": true, "build": true,
 }
 
-// LoadChatFile resolves and reads a file, directory, or image reference from a
-// chat message against origin. Only local origins are served directly; remote
-// targets return model.ErrUnsupported.
 func LoadChatFile(origin core.ChatFileOrigin, refPath string) (model.ChatFileResult, error) {
 	if origin.Err != "" || strings.TrimSpace(origin.Target.On) != "" {
 		return model.ChatFileResult{}, model.ErrUnsupported
@@ -307,8 +304,7 @@ func trimPartialUTF8(data []byte) []byte {
 		cut--
 	}
 	if cut > 0 && !utf8.Valid(data[:cut]) {
-		// If the leading byte at cut-1 starts a multi-byte rune that was split,
-		// drop it as well.
+
 		if !utf8.FullRune(data[cut-1:]) {
 			cut--
 		}

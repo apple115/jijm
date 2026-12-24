@@ -7,10 +7,6 @@ import (
 	"jijm/internal/model"
 )
 
-// WatchGit starts a recursive filesystem watcher for one validated repository
-// or worktree on this host machine. The host process owns the files, so the
-// same platform watcher (FSEvents on macOS, inotify on Linux) runs here and
-// pushes git.changed events to remote clients instead of forcing them to poll.
 func (h *LocalHost) WatchGit(ctx context.Context, project ProjectRef, repo string, onChange func(GitChange)) (func(), error) {
 	if h == nil {
 		return nil, ErrNotReady
@@ -25,14 +21,11 @@ func (h *LocalHost) WatchGit(ctx context.Context, project ProjectRef, repo strin
 	if err != nil {
 		return nil, err
 	}
-	// The platform watcher runs on this host's filesystem; a project whose
-	// Git commands execute over hc on another machine cannot be watched here.
+
 	if target.On != "" && target.On != "local" {
 		return nil, fmt.Errorf("%w: project is on %s", ErrGitWatchUnavailable, target.On)
 	}
-	// An invalid target is not a missing capability: a project root containing
-	// several repositories may not itself be a Git worktree, and the client
-	// should retry once repository discovery selects a checkout.
+
 	if h.gitWatch.Resolve == nil || h.gitWatch.WatchMany == nil {
 		return nil, fmt.Errorf("%w: watcher not configured", ErrGitWatchUnavailable)
 	}
@@ -43,10 +36,7 @@ func (h *LocalHost) WatchGit(ctx context.Context, project ProjectRef, repo strin
 		}
 		return nil, fmt.Errorf("%w: %v", ErrGitRepoInvalid, err)
 	}
-	// Watch every checkout of this repository, not only the resolved
-	// one: an agent moving into a linked worktree must be covered from
-	// the first edit there. Worktree listing is best effort -- on any
-	// failure the single resolved tree is watched exactly as before.
+
 	rootsList := []model.GitRoots{roots}
 	if res, werr := h.Git().Worktrees(ctx, project, repo); werr == nil && res.Error == "" {
 		seenTree := map[string]bool{roots.Tree: true}
@@ -79,15 +69,11 @@ func (h *LocalHost) WatchGit(ctx context.Context, project ProjectRef, repo strin
 	return stop, nil
 }
 
-// GitWatchDeps supplies the filesystem watcher the WatchGit domain
-// needs. Composition roots (cmd/jijm-host) inject the real
-// internal/gitwatch implementation; nil disables WatchGit.
 type GitWatchDeps struct {
 	Resolve   func(ctx context.Context, cwd string) (model.GitRoots, error)
 	WatchMany func(ctx context.Context, rootsList []model.GitRoots, publish func(model.GitChange)) (func(), error)
 }
 
-// WithGitWatch gives the host its filesystem watcher.
 func (h *LocalHost) WithGitWatch(deps GitWatchDeps) *LocalHost {
 	if h != nil {
 		h.gitWatch = deps

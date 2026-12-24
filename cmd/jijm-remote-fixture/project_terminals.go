@@ -161,13 +161,13 @@ func (b *fixtureBackend) RunTerminalRaw(connID, runID string, data []byte) error
 	}
 	for _, ch := range data {
 		switch ch {
-		case 0x03: // Ctrl+C
+		case 0x03:
 			s.line = nil
 			s.out.WriteString("^C\r\n" + fixtureTermPrompt)
-		case 0x0c: // Ctrl+L
+		case 0x0c:
 			s.line = nil
 			s.out.WriteString("\x1b[2J\x1b[H" + fixtureTermPrompt)
-		case 0x7f, 0x08: // Backspace
+		case 0x7f, 0x08:
 			if len(s.line) > 0 {
 				s.line = s.line[:len(s.line)-1]
 				s.out.WriteString("\b \b")

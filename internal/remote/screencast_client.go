@@ -14,15 +14,11 @@ import (
 	"time"
 )
 
-// ScreenCastFrame is one decoded wire frame pushed by the host's screen cast
-// stream. Data holds the raw H.264/HEVC access unit or JPEG bytes.
 type ScreenCastFrame struct {
 	Header ScreenCastFrameHeader
 	Data   []byte
 }
 
-// ScreenCastClient owns one authenticated, encrypted screen-cast stream to a
-// paired jijm host. It mirrors serveScreenCast on the server side.
 type ScreenCastClient struct {
 	stream StreamConn
 	codec  frameCoder
@@ -39,8 +35,6 @@ type ScreenCastClient struct {
 	closeOnce sync.Once
 }
 
-// DialScreenCast connects to a paired host (trying cfg.Addrs in order) and
-// opens a dedicated screen-cast stream using hello.ScreenCast.
 func DialScreenCast(ctx context.Context, cfg ClientConfig, req ScreenCastHello) (*ScreenCastClient, error) {
 	cfg = clientConfigWithDefaults(cfg)
 	if err := validateClientConfig(cfg); err != nil {
@@ -168,24 +162,18 @@ func handshakeScreenCastStream(stream StreamConn, cfg ClientConfig, req ScreenCa
 	return sc, nil
 }
 
-// Frames delivers incoming screen cast frames. If the consumer falls behind,
-// older queued frames are dropped to keep latency bounded.
 func (c *ScreenCastClient) Frames() <-chan ScreenCastFrame { return c.frames }
 
-// Errors delivers human-readable status/error notices sent by the host.
 func (c *ScreenCastClient) Errors() <-chan string { return c.errs }
 
-// Done closes when the stream ends.
 func (c *ScreenCastClient) Done() <-chan struct{} { return c.done }
 
-// Err returns the terminal stream error, if any.
 func (c *ScreenCastClient) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.err
 }
 
-// SendInput sends one encrypted model.Input action to the host.
 func (c *ScreenCastClient) SendInput(input model.Input) error {
 	data, err := json.Marshal(input)
 	if err != nil {
@@ -209,17 +197,14 @@ func (c *ScreenCastClient) SendInput(input model.Input) error {
 	return err
 }
 
-// RequestKeyFrame asks the host encoder to emit a fresh keyframe.
 func (c *ScreenCastClient) RequestKeyFrame() error {
 	return c.SendInput(model.Input{Action: "keyframe"})
 }
 
-// SetViewport requests a server-side viewport crop.
 func (c *ScreenCastClient) SetViewport(vp model.Viewport) error {
 	return c.SendInput(model.Input{Action: "viewport", Viewport: &vp})
 }
 
-// Close closes the screen cast stream and releases its goroutine.
 func (c *ScreenCastClient) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
@@ -288,7 +273,7 @@ func (c *ScreenCastClient) dispatchBinary(plaintext []byte) {
 	select {
 	case c.frames <- frame:
 	default:
-		// Drop the oldest non-keyframe if present, otherwise drop oldest.
+
 		if !frame.Header.Keyframe {
 			return
 		}

@@ -57,7 +57,6 @@ func TestChatRuntimeTurnFinishMarksUnreadPersistsAndClears(t *testing.T) {
 		}
 	})
 
-	// Persisted unread survives host restart.
 	r2 := newRuntime()
 	loop.do(t, r2.Start)
 	defer loop.do(t, r2.Stop)

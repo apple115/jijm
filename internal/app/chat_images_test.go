@@ -27,7 +27,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// writeTestPNG writes a solid picture and returns its path.
 func writeTestPNG(t *testing.T, dir, name string, w, h int) string {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -112,10 +111,6 @@ func TestChatImageDirs(t *testing.T) {
 	}
 }
 
-// TestChatImageDirsFollowTheChatNotTheSelectedRun is the audit case: two
-// chats each have a run and a shot.png. With chat B active, the sidebar's
-// selected run may still belong to chat A, but B's picture must resolve in
-// B's directory.
 func TestChatImageDirsFollowTheChatNotTheSelectedRun(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	writeTestPNG(t, dirA, "shot.png", 6, 4)
@@ -131,7 +126,7 @@ func TestChatImageDirsFollowTheChatNotTheSelectedRun(t *testing.T) {
 		{ID: "run-a", ChatID: chatA.meta.ID, Cwd: dirA},
 		{ID: "run-b", ChatID: chatB.meta.ID, Cwd: dirB},
 	}
-	// The run list still follows a run of the other chat.
+
 	a.selectedRun = "run-a"
 
 	dirs, remote := a.chatImageDirs()
@@ -146,8 +141,6 @@ func TestChatImageDirsFollowTheChatNotTheSelectedRun(t *testing.T) {
 		t.Fatalf("shot.png resolved to %q, want %q", got, wantB)
 	}
 
-	// Switching chats moves the resolution to A without touching the
-	// sidebar selection.
 	a.loadActiveMirror(chatA)
 	dirs, _ = a.chatImageDirs()
 	if !slices.Equal(dirs, []string{dirA}) {
@@ -155,9 +148,6 @@ func TestChatImageDirsFollowTheChatNotTheSelectedRun(t *testing.T) {
 	}
 }
 
-// TestChatImageDirsTakeUnlabelledRunsOfTheSameProject covers the fallback
-// rule: before every run carries a chat label, one labelled with the
-// chat's project still contributes its cwd.
 func TestChatImageDirsTakeUnlabelledRunsOfTheSameProject(t *testing.T) {
 	a := New("")
 	a.projects = []Project{{ID: "proj1", Name: "app", Path: "/srv/app"}}
@@ -188,7 +178,7 @@ func TestFirstToolImagePath(t *testing.T) {
 	if got := firstToolImagePath(item); got != "/tmp/out.png" {
 		t.Fatalf("path = %q", got)
 	}
-	// Only the head is searched.
+
 	long := "/tmp/" + string(make([]byte, toolImageScanBytes)) + "/late.png"
 	if got := firstToolImagePath(ChatItem{ToolDetail: long}); got != "" {
 		t.Fatalf("a path past the scan limit was found: %q", got)
@@ -412,8 +402,7 @@ func TestFilesPanelPreviewsARemoteImage(t *testing.T) {
 	if data.err != "" || data.image == nil {
 		t.Fatalf("data = %+v", data)
 	}
-	// file.read would corrupt the bytes on the wire, so the picture must
-	// come back through base64 on machine.exec with an argv, not a shell.
+
 	if fake.reads != 0 {
 		t.Fatalf("image went through file.read %d times", fake.reads)
 	}
@@ -438,8 +427,6 @@ func TestFilesPanelReportsARemoteImageFailure(t *testing.T) {
 	}
 }
 
-// hugePNGHeader builds a valid PNG header for a picture too large to
-// decode. Only IHDR is written, so the check never allocates the bitmap.
 func hugePNGHeader(t *testing.T, w, h uint32) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -447,8 +434,8 @@ func hugePNGHeader(t *testing.T, w, h uint32) []byte {
 	ihdr := make([]byte, 13)
 	binary.BigEndian.PutUint32(ihdr[0:], w)
 	binary.BigEndian.PutUint32(ihdr[4:], h)
-	ihdr[8] = 8 // bit depth
-	ihdr[9] = 6 // color type: RGBA
+	ihdr[8] = 8
+	ihdr[9] = 6
 	var chunk bytes.Buffer
 	binary.Write(&chunk, binary.BigEndian, uint32(len(ihdr)))
 	chunk.WriteString("IHDR")
@@ -483,8 +470,6 @@ func TestFilesPanelRejectsAnOversizeImageHeader(t *testing.T) {
 	}
 }
 
-// currentGoroutineID identifies the goroutine running the test, which
-// stands in for the UI thread in a headless tester.
 func currentGoroutineID() uint64 {
 	buf := make([]byte, 64)
 	n := runtime.Stack(buf, false)
@@ -552,8 +537,6 @@ func TestChatImageCacheEvictsTheLeastRecentlyUsed(t *testing.T) {
 		t.Fatalf("entries = %d, want %d", len(a.chatImageCache), chatImageCacheMaxEntries)
 	}
 
-	// A picture the current reply just drew moves to the newest end, so
-	// the next insert costs the second-oldest entry instead.
 	a.touchChatImageCache(path(0))
 	a.putChatImageCache("/shots/new.png", chatImageEntry{src: src, bytes: 1})
 	if _, ok := a.chatImageCache[path(0)]; !ok {
@@ -566,7 +549,6 @@ func TestChatImageCacheEvictsTheLeastRecentlyUsed(t *testing.T) {
 		t.Fatalf("entries = %d order = %d", len(a.chatImageCache), len(a.chatImageOrder))
 	}
 
-	// The byte budget evicts too, even when the count would fit.
 	b := New("")
 	half := chatImageCacheMaxBytes/2 + 1
 	b.putChatImageCache("a.png", chatImageEntry{src: src, bytes: half})
@@ -581,9 +563,7 @@ func TestChatImageCacheEvictsTheLeastRecentlyUsed(t *testing.T) {
 
 func TestChatImageBudgetCountsDecodedPixels(t *testing.T) {
 	dir := t.TempDir()
-	// A solid picture compresses to a small file but decodes to many
-	// pixels; the cache must charge both, or one file passes for megabytes
-	// less than it costs.
+
 	bigPath := writeTestPNG(t, dir, "big.png", 600, 600)
 	bigData, err := os.ReadFile(bigPath)
 	if err != nil {
@@ -611,9 +591,6 @@ func TestChatImageBudgetCountsDecodedPixels(t *testing.T) {
 		t.Fatal(small.err)
 	}
 
-	// Room for the large picture and two small ones. Adding the third
-	// small picture overflows the budget, and the large one goes first
-	// although three small ones would fit in its place.
 	a := New("")
 	a.chatImageBudget = big.bytes + 3*small.bytes - 1
 	a.putChatImageCache(bigPath, big)
@@ -671,8 +648,7 @@ func TestChatImageDecodesAreBounded(t *testing.T) {
 	for _, path := range paths {
 		a.startChatImageLoad(path, path, nil)
 	}
-	// Every path waits for a slot, so drawing it again must not queue it
-	// a second time.
+
 	if len(a.chatImageLoading) != total {
 		t.Fatalf("loading = %d, want %d", len(a.chatImageLoading), total)
 	}
@@ -710,10 +686,6 @@ func TestChatImageDecodesAreBounded(t *testing.T) {
 	}
 }
 
-// A decoded picture stays as one element while the window keeps drawing
-// frames. Housekeeping bumps the app's UI revision every frame, so a picture
-// whose view follows the raw revision is torn down and made again each frame:
-// it flickers. The element may only change when its own picture does.
 func TestChatImagesStayStableAcrossFrames(t *testing.T) {
 	dir := t.TempDir()
 	toolPath := writeTestPNG(t, dir, "tool-shot.png", 40, 30)
@@ -757,10 +729,6 @@ func TestChatImagesStayStableAcrossFrames(t *testing.T) {
 	}
 }
 
-// A turn can name more high-resolution screenshots than used to fit in the
-// picture cache. Their thumbnails must decode small enough to stay cached:
-// otherwise the oldest is evicted, rebuilt, and decoded again as the view
-// asks for it, keeping the decoder and the GPU busy without end.
 func TestChatImagesKeepBoundedThumbnailsCached(t *testing.T) {
 	dir := t.TempDir()
 	const count = 12

@@ -7,15 +7,12 @@ import (
 	"jijm/internal/model"
 )
 
-// MethodMachineExec runs one program without a terminal.
 const MethodMachineExec = "machine.exec"
 
-// ExecSpec and ExecResult are defined in internal/model; aliased here.
 type ExecSpec = model.ExecSpec
 
 type ExecResult = model.ExecResult
 
-// execParams is the by-name params object of machine.exec (hc schema).
 type execParams struct {
 	Argv    []string          `json:"argv,omitempty"`
 	Cwd     string            `json:"cwd,omitempty"`
@@ -26,8 +23,6 @@ type execParams struct {
 	Timeout float64           `json:"timeout,omitempty"`
 }
 
-// execWireResult matches ExecResult on the wire. stdout and stderr are
-// base64 there.
 type execWireResult struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
@@ -38,9 +33,6 @@ type execWireResult struct {
 	MS        uint64 `json:"ms"`
 }
 
-// Exec runs one program here or on a machine and returns exactly what it
-// wrote. A nonzero exit, a timeout and truncated output are results; only
-// transport, RPC and malformed-output failures are errors.
 func (c *Client) Exec(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	params := execParams{
 		Argv: spec.Argv,
@@ -52,7 +44,7 @@ func (c *Client) Exec(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	if len(spec.Input) > 0 {
 		params.Input = base64.StdEncoding.EncodeToString(spec.Input)
 	}
-	// Timeout is a double in seconds; zero or negative keeps hc's default.
+
 	if spec.Timeout > 0 {
 		params.Timeout = spec.Timeout.Seconds()
 	}

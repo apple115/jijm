@@ -20,7 +20,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// testRemoteHostPSK is a deterministic 32-byte pairing secret.
 func testRemoteHostPSK(seed byte) []byte {
 	psk := make([]byte, remote.PSKSize)
 	for i := range psk {
@@ -29,8 +28,6 @@ func testRemoteHostPSK(seed byte) []byte {
 	return psk
 }
 
-// testRemoteHostRecord builds a valid persisted host. Host ids are 16
-// lowercase hex, like every document id.
 func testRemoteHostRecord(hostID, name string) HostRecord {
 	return HostRecord{
 		HostID:          hostID,
@@ -89,7 +86,6 @@ func TestRemoteHostRegistryRoundTrip(t *testing.T) {
 		t.Fatalf("upsert: %v", err)
 	}
 
-	// A fresh registry reads the file back, including the secret.
 	reloaded := NewHostRegistry(path)
 	if err := reloaded.load(); err != nil {
 		t.Fatalf("reload: %v", err)
@@ -117,8 +113,6 @@ func TestRemoteHostRegistryRoundTrip(t *testing.T) {
 		t.Fatalf("reloaded psk = %x, want %x", psk, testRemoteHostPSK(1))
 	}
 
-	// The file declares its version and holds exactly the shape the docs
-	// promise: a top-level version and a hosts array.
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read saved file: %v", err)
@@ -176,7 +170,7 @@ func TestRemoteHostRegistryCorruptFile(t *testing.T) {
 	if got := reg.list(); len(got) != 0 {
 		t.Fatalf("corrupt file yielded hosts %+v, want none", got)
 	}
-	// Loading must not silently rewrite the file a person may want to recover.
+
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read back: %v", err)
@@ -186,8 +180,6 @@ func TestRemoteHostRegistryCorruptFile(t *testing.T) {
 	}
 }
 
-// TestHostRecordFromURIName: a link carrying a host name labels the record;
-// a link without one leaves the name empty for only the id fallback shows.
 func TestHostRecordFromURIName(t *testing.T) {
 	uri, err := remote.PairingURI(remote.Pairing{
 		Version:         remote.ProtocolVersion,
@@ -214,8 +206,6 @@ func TestHostRecordFromURIName(t *testing.T) {
 	}
 }
 
-// TestHostRegistryFillName: sync backfills a nameless record once, persists
-// it, and a later nameless re-pairing never erases it.
 func TestHostRegistryFillName(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts.json")
 	reg := NewHostRegistry(path)
@@ -258,8 +248,7 @@ func TestRemoteHostRegistryUpsertAndRemove(t *testing.T) {
 	if err := reg.upsert(first); err != nil {
 		t.Fatalf("upsert first: %v", err)
 	}
-	// Re-pairing the same host replaces the record, including the PSK. A
-	// stale secret must never survive a new pairing link.
+
 	repaired := testRemoteHostRecord("0123456789abcdef", "repaired")
 	repaired.PSK = base64.RawURLEncoding.EncodeToString(testRemoteHostPSK(9))
 	repaired.Addrs = []string{"198.51.100.7:47800"}
@@ -301,7 +290,6 @@ func TestRemoteHostRegistryUpsertAndRemove(t *testing.T) {
 		t.Fatal("removing an unknown host succeeded")
 	}
 
-	// Removal is persisted, not only held in memory.
 	reloaded := NewHostRegistry(path)
 	if err := reloaded.load(); err != nil {
 		t.Fatalf("reload: %v", err)
@@ -321,21 +309,19 @@ func TestRemoteHostRecordNeedsEndpoint(t *testing.T) {
 	if err := reg.upsert(rec); err == nil {
 		t.Fatal("a record with neither addresses nor relay details was accepted")
 	}
-	// Relay details alone are a valid record even though the direct dialer
-	// cannot use it yet.
+
 	rec.RelayURL = "wss://relay.example/sync"
 	rec.Room = strings.Repeat("ab", 16)
 	if err := reg.upsert(rec); err != nil {
 		t.Fatalf("relay-only record: %v", err)
 	}
-	// A relay without a room is incomplete.
+
 	rec.Room = ""
 	if err := reg.upsert(rec); err == nil {
 		t.Fatal("a relay without a room was accepted")
 	}
 }
 
-// testPairingURI builds a modern pairing link for one loopback host.
 func testPairingURI(t *testing.T, host string, port int, workspaceID, hostID string, device remote.Device) string {
 	t.Helper()
 	uri, err := remote.PairingURI(remote.Pairing{
@@ -433,7 +419,6 @@ func TestRemoteHostAddUsesPairingLink(t *testing.T) {
 	}
 }
 
-// noticeCollector records manager notices from several goroutines.
 type noticeCollector struct {
 	mu    sync.Mutex
 	texts []string
@@ -452,14 +437,12 @@ func (c *noticeCollector) snapshot() []string {
 }
 
 func TestRemoteHostSyncNowTriggersASession(t *testing.T) {
-	// A manager with a live worker but no server: SyncNow must reach the
-	// worker (the dial fails, so the last error changes) instead of silently
-	// returning.
+
 	reg := NewHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
 	if err := reg.load(); err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	// Reserve a loopback UDP port and close it so nothing answers.
+
 	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -500,7 +483,6 @@ func TestRemoteHostSyncNowTriggersASession(t *testing.T) {
 	}
 }
 
-// testOtherWorkspaceID returns a valid workspace id that differs from local.
 func testOtherWorkspaceID(local string) string {
 	if local == "8f3a1c2d4e5f6071" {
 		return "7f3a1c2d4e5f6071"
@@ -508,8 +490,6 @@ func testOtherWorkspaceID(local string) string {
 	return "8f3a1c2d4e5f6071"
 }
 
-// testRemoteHostWorker builds a worker for direct calls outside the manager
-// run loop.
 func testRemoteHostWorker(mgr *PairedHostManager, rec HostRecord) *PairedHostWorker {
 	return &PairedHostWorker{
 		mgr:     mgr,
@@ -520,8 +500,6 @@ func testRemoteHostWorker(mgr *PairedHostManager, rec HostRecord) *PairedHostWor
 	}
 }
 
-// startTestRemoteHostWorker runs one worker until the returned stop function
-// is called; cleanup stops it too.
 func startTestRemoteHostWorker(t *testing.T, w *PairedHostWorker) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -537,9 +515,6 @@ func startTestRemoteHostWorker(t *testing.T, w *PairedHostWorker) func() {
 	return stop
 }
 
-// TestRemoteHostWorkerAdoptsHostWorkspaceWhenEmpty covers spec 7.2 on the
-// client side: an empty desktop joins the host's workspace instead of
-// refusing every session over a local id it can never change.
 func TestRemoteHostWorkerAdoptsHostWorkspaceWhenEmpty(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	hostWorkspace := testOtherWorkspaceID(svc.WorkspaceID())
@@ -584,9 +559,6 @@ func TestRemoteHostWorkerAdoptsHostWorkspaceWhenEmpty(t *testing.T) {
 	}
 }
 
-// TestRemoteHostWorkerRefusesNonEmptyWorkspace pins the other outcome: a client
-// that already holds a chat never merges, even though every link from the host
-// names the same workspace id.
 func TestRemoteHostWorkerRefusesNonEmptyWorkspace(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	localID := svc.WorkspaceID()
@@ -645,8 +617,6 @@ func TestRemoteHostWorkerRefusesNonEmptyWorkspace(t *testing.T) {
 	}
 }
 
-// TestRemoteHostWorkerAdoptionIsIdempotent covers a worker that checks the same
-// adopted id again: no error, no id change, no marker rewrite.
 func TestRemoteHostWorkerAdoptionIsIdempotent(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	rec := testRemoteHostRecord("0123456789abcdef", "host")
@@ -675,10 +645,6 @@ func TestRemoteHostWorkerAdoptionIsIdempotent(t *testing.T) {
 	}
 }
 
-// TestRemoteHostWorkerFailedAdoptionLeavesNoPartialState blocks the snapshot
-// write so the join fails after writing its marker: the id must stay local, the
-// marker must be gone, and the same client must still be able to join once the
-// disk problem clears.
 func TestRemoteHostWorkerFailedAdoptionLeavesNoPartialState(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -712,9 +678,6 @@ func TestRemoteHostWorkerFailedAdoptionLeavesNoPartialState(t *testing.T) {
 	}
 }
 
-// TestRemoteHostWorkerDoesNotAdoptInvalidHostWorkspace keeps a corrupt record
-// from rewriting the local workspace: the host id is read from the record and
-// must be a valid document id before anything is adopted.
 func TestRemoteHostWorkerDoesNotAdoptInvalidHostWorkspace(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	localID := svc.WorkspaceID()
@@ -733,10 +696,6 @@ func TestRemoteHostWorkerDoesNotAdoptInvalidHostWorkspace(t *testing.T) {
 	}
 }
 
-// TestRemoteHostClientConfigRelayFallback pins the config the worker hands to
-// the dial seam: direct addresses first, the relay candidate last, and a
-// fallback Dialer only when the record carries relay details. No relay is
-// dialed here; the seam captures the config before it reaches the network.
 func TestRemoteHostClientConfigRelayFallback(t *testing.T) {
 	relayURL := "wss://relay.example/sync"
 	room := strings.Repeat("ab", 16)

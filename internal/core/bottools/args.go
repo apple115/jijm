@@ -9,8 +9,6 @@ import (
 	"jijm/internal/core"
 )
 
-// DecodeArgs decodes an argument object. A missing body is an empty object; a
-// body that is not an object is refused.
 func DecodeArgs(raw json.RawMessage, v any) error {
 	raw = json.RawMessage(strings.TrimSpace(string(raw)))
 	if len(raw) == 0 || string(raw) == "null" {
@@ -22,7 +20,6 @@ func DecodeArgs(raw json.RawMessage, v any) error {
 	return nil
 }
 
-// NeedsImages reports whether op accepts an images argument.
 func NeedsImages(op string) bool {
 	switch strings.ToLower(strings.TrimSpace(op)) {
 	case OpChatNew, OpChatSend:
@@ -31,8 +28,6 @@ func NeedsImages(op string) bool {
 	return false
 }
 
-// NormalizeImagePaths trims the picture paths, drops empties and repeats, and
-// enforces the count cap. The files themselves are read by the host.
 func NormalizeImagePaths(raw []string) ([]string, error) {
 	seen := make(map[string]bool, len(raw))
 	out := make([]string, 0, len(raw))
@@ -51,7 +46,6 @@ func NormalizeImagePaths(raw []string) ([]string, error) {
 	return out, nil
 }
 
-// ImagePaths decodes just the images argument of an image-carrying op.
 func ImagePaths(op string, raw json.RawMessage) ([]string, error) {
 	if !NeedsImages(op) {
 		return nil, nil
@@ -71,7 +65,6 @@ type ChatListArgs struct {
 	Offset          int  `json:"offset"`
 }
 
-// ParseChatListArgs decodes and bounds chat_list.
 func ParseChatListArgs(raw json.RawMessage) (ChatListArgs, error) {
 	var args ChatListArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -89,7 +82,6 @@ type ChatReadArgs struct {
 	Limit  int    `json:"limit"`
 }
 
-// ParseChatReadArgs decodes and bounds chat_read.
 func ParseChatReadArgs(raw json.RawMessage) (ChatReadArgs, error) {
 	var args ChatReadArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -110,9 +102,6 @@ type ChatNewArgs struct {
 	Images  []string `json:"images"`
 }
 
-// ParseChatNewArgs decodes chat_new. A work chat without a brief is not work,
-// so both fields are required and the title is normalized the same way a
-// rename is. Images stay paths; the host reads their bytes.
 func ParseChatNewArgs(raw json.RawMessage) (ChatNewArgs, error) {
 	var args ChatNewArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -143,7 +132,6 @@ type ChatSendArgs struct {
 	Images  []string `json:"images"`
 }
 
-// ParseChatSendArgs decodes chat_send's required fields.
 func ParseChatSendArgs(raw json.RawMessage) (ChatSendArgs, error) {
 	var args ChatSendArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -173,7 +161,6 @@ type ChatRenameArgs struct {
 	Title  string `json:"title"`
 }
 
-// ParseChatRenameArgs decodes chat_rename and normalizes the title.
 func ParseChatRenameArgs(raw json.RawMessage) (ChatRenameArgs, error) {
 	var args ChatRenameArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -191,16 +178,12 @@ func ParseChatRenameArgs(raw json.RawMessage) (ChatRenameArgs, error) {
 	return args, nil
 }
 
-// ChatArchiveArgs is the decoded chat_archive argument object. Archived
-// defaults to true, so a bare chat_ids list archives.
 type ChatArchiveArgs struct {
 	ChatIDs  []string `json:"chat_ids"`
 	ChatID   string   `json:"chat_id,omitempty"`
 	Archived *bool    `json:"archived"`
 }
 
-// ParseChatArchiveArgs decodes chat_archive. At least one chat id is required;
-// refs are trimmed and de-duplicated so a repeated id is one row.
 func ParseChatArchiveArgs(raw json.RawMessage) (ChatArchiveArgs, error) {
 	var args ChatArchiveArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -220,7 +203,6 @@ type ChatInterruptArgs struct {
 	ChatID string `json:"chat_id"`
 }
 
-// ParseChatInterruptArgs decodes chat_interrupt.
 func ParseChatInterruptArgs(raw json.RawMessage) (ChatInterruptArgs, error) {
 	var args ChatInterruptArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -237,7 +219,6 @@ type ChatWatchArgs struct {
 	ChatID string `json:"chat_id"`
 }
 
-// ParseChatWatchArgs decodes chat_watch.
 func ParseChatWatchArgs(raw json.RawMessage) (ChatWatchArgs, error) {
 	var args ChatWatchArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -258,8 +239,6 @@ type RememberArgs struct {
 	Tags    []string `json:"tags"`
 }
 
-// ParseRememberArgs decodes remember's fields without applying scope policy:
-// that needs the bot record and stays in RememberEntry.
 func ParseRememberArgs(raw json.RawMessage) (RememberArgs, error) {
 	var args RememberArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -289,9 +268,6 @@ type HistoryArgs struct {
 	Limit  int    `json:"limit"`
 }
 
-// ParseHistoryArgs decodes history_search and turns the RFC3339 bounds into a
-// core.BotHistoryQuery. The chat filter is validated against the project by
-// the caller, which has the Reader.
 func ParseHistoryArgs(raw json.RawMessage) (core.BotHistoryQuery, HistoryArgs, error) {
 	var args HistoryArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -338,7 +314,6 @@ type MemoryArgs struct {
 	Limit int    `json:"limit"`
 }
 
-// ParseMemoryArgs decodes memory_search.
 func ParseMemoryArgs(raw json.RawMessage) (MemoryArgs, error) {
 	var args MemoryArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -349,15 +324,11 @@ func ParseMemoryArgs(raw json.RawMessage) (MemoryArgs, error) {
 	return args, nil
 }
 
-// GoalStep is one plan step in a goal_update call.
 type GoalStep struct {
 	Text string `json:"text"`
 	Done bool   `json:"done"`
 }
 
-// GoalArgs is the decoded goal_update argument object. The optional fields are
-// pointers so "not mentioned" is different from "set to empty": an update only
-// changes what the call names.
 type GoalArgs struct {
 	GoalID      string      `json:"goal_id"`
 	Title       *string     `json:"title"`
@@ -368,7 +339,6 @@ type GoalArgs struct {
 	LinkedRuns  *[]string   `json:"linked_runs"`
 }
 
-// ParseGoalArgs decodes goal_update.
 func ParseGoalArgs(raw json.RawMessage) (GoalArgs, error) {
 	var args GoalArgs
 	if err := DecodeArgs(raw, &args); err != nil {
@@ -384,7 +354,6 @@ type WaitArgs struct {
 	ChatID    string `json:"chat_id,omitempty"`
 }
 
-// ParseWaitArgs decodes wait and bounds its timer.
 func ParseWaitArgs(raw json.RawMessage) (WaitArgs, error) {
 	var args WaitArgs
 	if err := DecodeArgs(raw, &args); err != nil {

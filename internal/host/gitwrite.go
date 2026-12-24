@@ -9,12 +9,6 @@ import (
 	"strings"
 )
 
-// The Git domain's one mutation entry point. Every write the panel offers is
-// one WriteOp, so the local host, the wire and a host-side implementation all
-// answer the same question, and the server validates paths in one place,
-// exactly as the read methods do.
-
-// Write kinds are defined in internal/model; aliased here.
 const (
 	WriteStage           = model.WriteStage
 	WriteUnstage         = model.WriteUnstage
@@ -42,8 +36,6 @@ type WriteOp = model.WriteOp
 
 type WriteResult = model.WriteResult
 
-// validate checks the fields one kind uses before any command runs, so an
-// invalid request cannot reach git and a refused path cannot reach the disk.
 func validateWriteOp(op WriteOp) error {
 	invalid := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrGitPathInvalid, fmt.Sprintf(format, args...))
@@ -102,7 +94,6 @@ var (
 	commitHashPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
 )
 
-// validateStashRef confines a stash operation to a stash entry name.
 func validateStashRef(ref string) error {
 	if !stashRefPattern.MatchString(ref) {
 		return fmt.Errorf("%w: stash ref %q", ErrGitPathInvalid, ref)
@@ -110,8 +101,6 @@ func validateStashRef(ref string) error {
 	return nil
 }
 
-// validateCommitHash confines a commit argument to a hexadecimal id, so it
-// can never reach argv as an option.
 func validateCommitHash(commit string) error {
 	if !commitHashPattern.MatchString(commit) {
 		return fmt.Errorf("%w: commit %q", ErrGitPathInvalid, commit)
@@ -119,9 +108,6 @@ func validateCommitHash(commit string) error {
 	return nil
 }
 
-// validateWriteBranch refuses a branch name git must not receive as an option
-// or with bytes a command line cannot carry. git itself validates the ref
-// format; this is the argv boundary.
 func validateWriteBranch(name string) error {
 	if name == "" || strings.TrimSpace(name) != name || strings.HasPrefix(name, "-") ||
 		strings.IndexByte(name, 0) >= 0 {
@@ -130,9 +116,6 @@ func validateWriteBranch(name string) error {
 	return nil
 }
 
-// validateWorktreePath confines one new or removed worktree to the project
-// root. The panel derives a worktree path beside its repository; a remote
-// host accepts it only while the project contains it.
 func validateWorktreePath(root, worktree string) error {
 	root = filepath.Clean(root)
 	worktree = filepath.Clean(worktree)
@@ -142,9 +125,6 @@ func validateWorktreePath(root, worktree string) error {
 	return nil
 }
 
-// Write runs one mutation on this machine or this host's machine.exec target.
-// The repository is confined to the project exactly as a read is, and a
-// worktree path must stay inside the project as well.
 func (g localGit) Write(ctx context.Context, project ProjectRef, repo string, op WriteOp) (WriteResult, error) {
 	if err := validateWriteOp(op); err != nil {
 		return WriteResult{}, err
@@ -211,8 +191,7 @@ func (g localGit) Write(ctx context.Context, project ProjectRef, repo string, op
 		runErr = working.Push(ctx)
 	}
 	if runErr != nil {
-		// A command git refused still answered the request; the panel shows
-		// its stderr exactly as it does for a local target.
+
 		return WriteResult{Error: runErr.Error()}, nil
 	}
 	return WriteResult{}, nil

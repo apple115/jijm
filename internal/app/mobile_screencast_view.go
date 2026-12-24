@@ -45,8 +45,7 @@ type castPadState struct {
 	twoFingerMidY float64
 	twoFingerAt   time.Time
 	lastSendAt    time.Time
-	// pinchSeen/lastPinchC* track the previous OnPinch for the detached
-	// trackpad, whose two-finger scroll is the pinch center's movement.
+
 	pinchSeen           bool
 	lastPinchCX         float64
 	lastPinchCY         float64
@@ -93,7 +92,6 @@ func (a *App) mobileScreenCastBody() {
 	keySig := a.bindString(&st.keyInput)
 	searchSig := a.bindString(&st.appsQuery)
 
-	// High-frequency local signals so cursor moves & pinches avoid rebuilding the tree.
 	ptrRev := ui.NewSignal(0)
 	camRev := ui.NewSignal(0)
 	bumpPtr := func() { ptrRev.Update(func(v int) int { return v + 1 }) }
@@ -108,11 +106,6 @@ func (a *App) mobileScreenCastBody() {
 	pad := newCastPadState()
 	stagePad := newCastPadState()
 
-	// Pinch delivery differs by backend: iOS/Android and macOS send a
-	// two-finger pinch only as PointerZoom (ui.OnPinch) and never as raw
-	// per-finger Touch events, so the hand-rolled OnTouch pinch below is
-	// dead there. Windows/Linux/web send both, so keep the OnTouch pinch
-	// there and take OnPinch only where touches never arrive.
 	useOnPinch := runtime.GOOS == "ios" || runtime.GOOS == "android" || runtime.GOOS == "darwin"
 
 	computeStageSize := func(split bool) (float64, float64) {
@@ -157,7 +150,6 @@ func (a *App) mobileScreenCastBody() {
 		bumpPtr()
 	}
 
-	// Detached/direct video stage + cursor.
 	renderStage := func(split bool) {
 		var stageBox ui.Element
 		stageStyle := s.Of(s.Width(s.Fill), s.Background(s.Hex("#09090b")), s.Overflow(s.Clip))
@@ -199,7 +191,6 @@ func (a *App) mobileScreenCastBody() {
 				})
 			})
 
-			// Touch / pointer overlay on the video itself.
 			var overlay ui.Element
 			overlay = ui.Box().Label("cast.stageOverlay").Style(
 				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
@@ -379,7 +370,6 @@ func (a *App) mobileScreenCastBody() {
 				}
 			})
 
-			// Virtual cursor overlay.
 			ui.Show(sel(a, func() bool { return phase.Get() == castPlaying && !lockedSig.Get() }), func() {
 				ui.Box().Label("cast.cursor").Style(
 					s.Position(s.Absolute),
@@ -403,7 +393,6 @@ func (a *App) mobileScreenCastBody() {
 				)
 			})
 
-			// Connecting / error overlay.
 			ui.Show(sel(a, func() bool { return phase.Get() != castPlaying }), func() {
 				ui.Column().Style(
 					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
@@ -426,7 +415,6 @@ func (a *App) mobileScreenCastBody() {
 		})
 	}
 
-	// Quick keyboard strip + stadium input row (shown when keyboardOpen is active).
 	renderKeyboardStrip := func() {
 		ui.Column().Label("cast.keyboardBar").Style(
 			s.Width(s.Fill), s.NoShrink(true),
@@ -472,7 +460,6 @@ func (a *App) mobileScreenCastBody() {
 		})
 	}
 
-	// Shared toolbar chips/buttons for middle action strip (portrait) or top floating bar (landscape/iPad).
 	renderAppsButton := func() {
 		b := ui.ButtonBase().Label("cast.apps").Tooltip(i18n.T("Switch App", "切换 App")).Style(
 			s.Height(34), s.Padding(0, jui.Space12), s.Radius(jui.RadiusLG), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true),
@@ -582,7 +569,6 @@ func (a *App) mobileScreenCastBody() {
 		})
 	}
 
-	// Detached trackpad slab (portrait iPhone).
 	renderDetachedTrackpad := func() {
 		sz := c.Size().Get()
 		reserve := castPortraitBottomReserve(float64(sz.Height))
@@ -595,7 +581,7 @@ func (a *App) mobileScreenCastBody() {
 
 		var touchArea ui.Element
 		slab.Children(func() {
-			// Centered status watermark.
+
 			ui.Text(func() string {
 				if phase.Get() != castPlaying {
 					return i18n.T("Waiting for video", "等待画面")
@@ -606,7 +592,6 @@ func (a *App) mobileScreenCastBody() {
 				return i18n.T("Trackpad", "触控板")
 			}).Style(mobileFontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 
-			// Right-edge 10% one-finger scroll zone.
 			ui.Row().Style(
 				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0),
 				s.Width(func() float32 {
@@ -624,7 +609,6 @@ func (a *App) mobileScreenCastBody() {
 				ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			})
 
-			// Interactive trackpad hit layer.
 			touchArea = ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 			inScrollZone := func(x, padW float64) bool {
 				return x >= padW-castScrollZoneWidth(padW)
@@ -783,7 +767,7 @@ func (a *App) mobileScreenCastBody() {
 				scale := float64(pinch.Scale)
 				centerMoved := pad.pinchSeen && math.Hypot(cx-pad.lastPinchCX, cy-pad.lastPinchCY) > 1
 				if centerMoved && math.Abs(math.Log(max(scale, 1e-6))) < 0.02 {
-					// Two fingers travelling together: scroll the Mac.
+
 					if canControl() {
 						a.castScroll(st.pointerX, st.pointerY, cx-pad.lastPinchCX, cy-pad.lastPinchCY)
 					}
@@ -870,7 +854,6 @@ func (a *App) mobileScreenCastBody() {
 				}
 			})
 
-			// Top-right Zoom / Pan handle (offset left of the scroll zone).
 			panBtn := ui.Box().Label("cast.panHandle").Tooltip(i18n.T("Tap to zoom 2×, drag to pan", "点按 2× 缩放，拖动平移")).Style(
 				s.Position(s.Absolute), s.Top(8),
 				s.Right(func() float32 {
@@ -937,7 +920,6 @@ func (a *App) mobileScreenCastBody() {
 		})
 	}
 
-	// Window & App switcher overlay (shared between portrait and landscape).
 	renderAppPicker := func() {
 		ui.Show(appsOpen, func() {
 			ui.Column().Label("cast.appPicker").Style(
@@ -1055,7 +1037,7 @@ func (a *App) mobileScreenCastBody() {
 						renderStage(true)
 						renderAppPicker()
 					})
-					// Middle action bar.
+
 					ui.Row().Style(
 						s.Width(s.Fill), s.Height(48), s.NoShrink(true),
 						s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
@@ -1074,7 +1056,7 @@ func (a *App) mobileScreenCastBody() {
 				})
 				return
 			}
-			// iPad / landscape immersive stage.
+
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
 				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					renderStage(false)

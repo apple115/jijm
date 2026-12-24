@@ -1,16 +1,3 @@
-// jijm-host runs the jijm host without the desktop window.
-//
-//	jijm-host            run until SIGINT/SIGTERM
-//	jijm-host run        the same, explicitly
-//	jijm-host pair       enable mobile access, print one pairing URI and a QR
-//	jijm-host status     print the listener and paired devices
-//	jijm-host doctor     report dependencies, docs lock and chat index
-//	jijm-host permissions request [screen-recording|control]
-//	                     ask macOS for a permission, or open Settings
-//	jijm-host permissions guide screen-recording|control
-//	                     show the drag-into-Settings panel
-//	jijm-host update     replace the installed binary with the published release
-//	jijm-host version    print the build version
 package main
 
 import (
@@ -93,8 +80,6 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run dispatches one command. It returns the process exit code so tests can
-// drive every command without signals.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	command := "run"
 	rest := args
@@ -131,8 +116,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// commonFlags are the two paths every command accepts. An empty flag leaves
-// the environment override and the platform default in place.
 type commonFlags struct {
 	settings string
 	mobile   string
@@ -164,8 +147,6 @@ func newFlagSet(name string, stderr io.Writer, common *commonFlags) *flag.FlagSe
 	return fs
 }
 
-// parseCommon parses the shared flags and rejects stray arguments. A help
-// request is reported as handled with code 0.
 func parseCommon(fs *flag.FlagSet, args []string, common *commonFlags, stderr io.Writer) (code int, ok bool) {
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -184,8 +165,6 @@ func parseCommon(fs *flag.FlagSet, args []string, common *commonFlags, stderr io
 	return 0, true
 }
 
-// runHost starts the app core without a window, reports the listener once,
-// and waits for the signal context.
 func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var common commonFlags
 	fs := newFlagSet("run", stderr, &common)
@@ -205,8 +184,7 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			"addr": state.Addr, "port": state.Port, "devices": len(state.Devices),
 		})
 	case state.Enabled && state.LastError != "":
-		// The saved switch was on but the listener never bound. This host is
-		// not serving phones, so the process fails instead of idling.
+
 		runtime.logError("mobile listener failed: "+state.LastError, map[string]any{
 			"port": state.Port, "devices": len(state.Devices),
 		})
@@ -231,9 +209,6 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// pairCommand enables mobile access when needed, pairs a device and prints
-// its URI. The URI carries the device PSK, so it is the only thing written
-// to stdout; the scannable QR goes to stderr.
 func pairCommand(args []string, stdout, stderr io.Writer) int {
 	var common commonFlags
 	name := "iPhone"
@@ -281,8 +256,6 @@ func pairMobileDevice(name string) (string, error) {
 	return uri, err
 }
 
-// statusCommand reads the saved mobile configuration and reports it without
-// binding the port or starting hc.
 func statusCommand(args []string, stdout, stderr io.Writer) int {
 	var common commonFlags
 	asJSON := false

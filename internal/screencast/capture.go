@@ -1,4 +1,3 @@
-// Package screencast captures and encodes the active Mac GUI session on demand.
 package screencast
 
 import (
@@ -8,9 +7,6 @@ import (
 	"jijm/internal/model"
 )
 
-// ErrFrameDropped, FrameControl, Config, VirtualDisplaySpec, Region,
-// Viewport, Frame, Window and App are defined in internal/model;
-// aliased here for existing callers.
 var ErrFrameDropped = model.ErrFrameDropped
 
 type FrameControl = model.FrameControl
@@ -31,13 +27,10 @@ type Window = model.Window
 
 type App = model.App
 
-// NewVirtualDisplay creates an on-demand virtual display matching spec.
 func NewVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	return newVirtualDisplay(spec)
 }
 
-// ReconfigureVirtualDisplay resizes an existing live virtual display so a
-// reconnect keeps one WindowServer display instead of leaking a new one.
 func ReconfigureVirtualDisplay(vd VirtualDisplay, spec VirtualDisplaySpec) error {
 	reconfigurable, ok := vd.(interface {
 		Reconfigure(VirtualDisplaySpec) error
@@ -120,9 +113,6 @@ func isWindowSpace(value byte) bool {
 
 var errUnsupported = errors.New("screen casting is unavailable on this platform")
 
-// scaledViewportBitrate keeps the encoder's bits-per-pixel budget steady when
-// a zoomed viewport only captures part of the source, instead of spending the
-// full-frame bitrate on a small crop.
 func scaledViewportBitrate(baseBitrate, fullWidth, fullHeight, width, height int) int {
 	if baseBitrate <= 0 || fullWidth <= 0 || fullHeight <= 0 || width <= 0 || height <= 0 {
 		return baseBitrate
@@ -142,8 +132,6 @@ func scaledViewportBitrate(baseBitrate, fullWidth, fullHeight, width, height int
 	return bitrate
 }
 
-// Capture streams the chosen source until ctx is canceled or a capture,
-// encoding, or delivery error occurs. A delivery callback must honor ctx.
 func Capture(ctx context.Context, config Config, deliver func(context.Context, Frame) error) error {
 	if deliver == nil {
 		return errors.New("screen cast delivery callback is required")

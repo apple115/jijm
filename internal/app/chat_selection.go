@@ -1,7 +1,5 @@
 package app
 
-// Chat ownership or a matching project keeps a worker useful after a switch.
-// Unlabelled workers remain available to projectless legacy conversations.
 func (a *App) runMatchesActiveChat(r Run) bool {
 	if r.ChatID != "" && r.ChatID == a.activeChatID {
 		return true
@@ -15,8 +13,6 @@ func (a *App) runMatchesActiveChat(r Run) bool {
 	return r.ChatID == "" && r.Project == ""
 }
 
-// A view switch releases only UI selection and attach state. It never stops
-// the worker, its source conversation, or the person's independent Shell.
 func (a *App) syncChatSelection() {
 	if r, ok := a.selected(); !ok || !a.runMatchesActiveChat(r) {
 		a.selectedRun = ""

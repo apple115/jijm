@@ -29,8 +29,6 @@ type localTerminalPresetDelete struct {
 	ID string `json:"id"`
 }
 
-// TerminalPresets returns every non-deleted preset in the workspace document,
-// ordered by creation time then name.
 func (s *Service) TerminalPresets() []core.TerminalPreset {
 	if s == nil {
 		return nil
@@ -83,7 +81,6 @@ func (s *Service) TerminalPresets() []core.TerminalPreset {
 	return out
 }
 
-// UpsertTerminalPreset writes a terminal_preset.upsert op into doc.Workspace.
 func (s *Service) UpsertTerminalPreset(p core.TerminalPreset) error {
 	if s == nil {
 		return errors.New("app: local docs unavailable")
@@ -133,7 +130,6 @@ func (s *Service) UpsertTerminalPreset(p core.TerminalPreset) error {
 	return err
 }
 
-// DeleteTerminalPreset writes a terminal_preset.delete tombstone for id.
 func (s *Service) DeleteTerminalPreset(id string) error {
 	if s == nil {
 		return errors.New("app: local docs unavailable")

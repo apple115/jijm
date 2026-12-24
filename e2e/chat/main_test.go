@@ -19,9 +19,6 @@ var (
 	buildErr  error
 )
 
-// TestMain doubles as the fake Claude CLI process. The host starts its
-// configured claude binary as a child; the test binary re-enters here before
-// the testing flag parser runs and speaks the stream-json protocol instead.
 func TestMain(m *testing.M) {
 	if os.Getenv("JIJM_E2E_FAKE_CLAUDE") == "1" {
 		os.Exit(runFakeClaude(os.Args[1:], os.Stdin, os.Stdout))
@@ -33,8 +30,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// hostBinary compiles the real jijm-host binary once per test run, exactly as
-// a user would run it. The E2E test never calls host functions in-process.
 func hostBinary(t *testing.T) string {
 	t.Helper()
 	buildOnce.Do(func() {

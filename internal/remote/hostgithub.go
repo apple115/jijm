@@ -6,10 +6,6 @@ import (
 	"jijm/internal/model"
 )
 
-// hostGitHubSnapshot serves github.snapshot: one checkout's GitHub state,
-// read with the host's own gh and git. A missing gh, an unauthenticated gh
-// and a checkout without a GitHub remote travel in the result, not as a
-// transport error, exactly as the legacy handler carried them.
 func hostGitHubSnapshot(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -31,7 +27,6 @@ func hostGitHubSnapshot(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitHubPRs serves github.prs: one repository's review queue.
 func hostGitHubPRs(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -57,7 +52,6 @@ func hostGitHubPRs(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitHubChecks serves github.checks: one PR's detailed checks.
 func hostGitHubChecks(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -80,7 +74,6 @@ func hostGitHubChecks(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitHubPRCommit serves github.prCommit: the PR a commit belongs to.
 func hostGitHubPRCommit(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -107,8 +100,6 @@ func hostGitHubPRCommit(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostGitHubPRActivity serves github.prActivity: checks, reviews and
-// comments for one PR.
 func hostGitHubPRActivity(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`

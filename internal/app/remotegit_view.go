@@ -7,9 +7,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// remoteReadOnlyBadge is the panels' one read-only mark: a lock and a short
-// reason, so a remote tab never looks editable. It is drawn from the target
-// host's CanWrite capability, not from a feature probe.
 func (a *App) remoteReadOnlyBadge(label, reason string) {
 	ui.Row().Style(s.Align(s.Center), s.Gap(jui.Space4), s.NoShrink(true), s.Height(24), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border)).Label(label).Tooltip(reason).

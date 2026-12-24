@@ -22,13 +22,6 @@ func (l *localListener) Close() error {
 	return errors.Join(l.UnixListener.Close(), l.lock.Close())
 }
 
-// StartLocal serves the same protocol on a same-user Unix socket. It is
-// independent of Start: a host can serve its GUI locally while the network
-// listener is disabled, and both can run on one Server.
-//
-// Access is the socket file's ownership plus the kernel's peer credentials;
-// no certificate and no PSK are involved. The path must be inside a directory
-// only this user can write.
 func (s *Server) StartLocal(path string) error {
 	if s == nil {
 		return errors.New("remote: nil server")
@@ -99,10 +92,6 @@ func listenLocal(path string) (_ *localListener, err error) {
 	return &localListener{UnixListener: ln, lock: lock}, nil
 }
 
-// prepareLocalSocket clears a stale socket
-// left by a host that exited without unlinking it. A non-socket at the path
-// is an error: removing it could destroy a file the caller did not mean to
-// replace.
 func prepareLocalSocket(path string) error {
 	info, err := os.Lstat(path)
 	switch {
@@ -174,10 +163,6 @@ func (s *Server) serveLocalConn(conn *net.UnixConn, ln *localListener) {
 	}
 }
 
-// serveLocalHello authenticates a hello that arrived on a same-user socket.
-// The acceptor verified the peer uid, so there is no proof and no session
-// keys; the connection still announces its device id and receives the same
-// hello event a paired client does.
 func (s *Server) serveLocalHello(c *conn, hello helloMessage, deadline time.Time) {
 	id, remoteAddr, stream := c.id, c.remoteAddr, c.stream
 	if hello.T != "hello" || hello.V != ProtocolVersion || !hello.Local {

@@ -123,7 +123,6 @@ func TestTLSNegotiatesTLS13(t *testing.T) {
 	}
 }
 
-// pinningTLSConfig trusts exactly the given certificate, as the phone does.
 func pinningTLSConfig(t *testing.T, certPEM []byte) *tls.Config {
 	t.Helper()
 	want, err := CertificateFingerprint(certPEM)

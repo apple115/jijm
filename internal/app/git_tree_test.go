@@ -32,7 +32,7 @@ func TestParseGitTreeRefsClassifiesAndSorts(t *testing.T) {
 	if got := parseGitTreeRefs("  ", local); got != nil {
 		t.Fatalf("empty refs = %+v, want nil", got)
 	}
-	// Without a local branch list, a slash name is treated as remote.
+
 	got := parseGitTreeRefs("release/0.15", nil)
 	if len(got) != 1 || got[0].Kind != gitTreeRefRemote || got[0].Label != "release/0.15" {
 		t.Fatalf("unknown slash ref = %+v, want remote fallback", got)
@@ -81,7 +81,7 @@ func TestLayoutGitGraphMergesAndFork(t *testing.T) {
 	if got := gitGraphWidth([]gitGraphRow{{lanes: 5}}); got != 5*gitLaneWidth {
 		t.Fatalf("5-lane graph width = %v, want %v", got, 5*gitLaneWidth)
 	}
-	// A parent outside the loaded page must not keep a lane alive.
+
 	cut := layoutGitGraph([]model.Commit{{Hash: "tip", Parents: "missing"}})
 	if len(cut) != 1 || len(cut[0].edges) != 0 || len(cut[0].through) != 0 {
 		t.Fatalf("cut log row = %+v, want no dangling edge", cut[0])
@@ -208,8 +208,6 @@ func TestChatGitTreeTabLocatesWithoutFilteringOrExpanding(t *testing.T) {
 		t.Fatal("tag chip missing")
 	}
 
-	// Clicking a Tree row is read-only: it expands nothing and keeps
-	// History's selection untouched.
 	rect, _ := tt.Find("git tree commit " + commits[2].Hash)
 	tt.ClickAt(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
 	tt.Frame()
@@ -223,7 +221,6 @@ func TestChatGitTreeTabLocatesWithoutFilteringOrExpanding(t *testing.T) {
 		t.Fatal("tree row click expanded a commit diff")
 	}
 
-	// Typing a query never filters the topology, and does not remake the pane.
 	if err := tt.Focus("git tree search input"); err != nil {
 		t.Fatalf("focus tree search: %v", err)
 	}
@@ -240,7 +237,6 @@ func TestChatGitTreeTabLocatesWithoutFilteringOrExpanding(t *testing.T) {
 		}
 	}
 
-	// Enter locates a tag match and highlights that row.
 	if err := tt.Focus("git tree search input"); err != nil {
 		t.Fatalf("focus tree search before query: %v", err)
 	}
@@ -255,7 +251,6 @@ func TestChatGitTreeTabLocatesWithoutFilteringOrExpanding(t *testing.T) {
 		t.Fatalf("locate = %q, want tagged commit %q", a.git.treeLocate, commits[2].Hash)
 	}
 
-	// The clear button clears the query and the highlight.
 	if err := tt.Click("clear git tree search"); err != nil {
 		t.Fatalf("clear tree search: %v", err)
 	}
@@ -264,7 +259,6 @@ func TestChatGitTreeTabLocatesWithoutFilteringOrExpanding(t *testing.T) {
 		t.Fatalf("cleared search = %q locate = %q", a.git.treeSearch, a.git.treeLocate)
 	}
 
-	// Leaving Tree clears search and returns to the untouched History.
 	if err := tt.Focus("git tree search input"); err != nil {
 		t.Fatalf("focus tree search before leaving: %v", err)
 	}

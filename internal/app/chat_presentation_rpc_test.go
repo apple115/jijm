@@ -10,11 +10,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestDesktopArchiveAndRenameSyncThroughDocuments pins the doc-first
-// presentation path: archive and rename are workspace field ops in
-// the local document library, and sync carries them to the bound
-// host — no RPC and no rollback; the bound host merges fields by
-// LWW like every other device.
 func TestDesktopArchiveAndRenameSyncThroughDocuments(t *testing.T) {
 	settingsFile(t)
 
@@ -80,7 +75,6 @@ func TestDesktopArchiveAndRenameSyncThroughDocuments(t *testing.T) {
 		})
 	}
 
-	// Archive on desktop: the stamp syncs to the bound host's document.
 	loop.do(t, func() {
 		c := a.chatByID(chatID)
 		if changed, err := a.setChatArchived(c, true, time.Now()); err != nil || !changed {
@@ -94,7 +88,6 @@ func TestDesktopArchiveAndRenameSyncThroughDocuments(t *testing.T) {
 		return ok && m.ArchivedAt > 0
 	})
 
-	// Restore: the cleared stamp syncs back the same way.
 	loop.do(t, func() {
 		c := a.chatByID(chatID)
 		if changed, err := a.setChatArchived(c, false, time.Now()); err != nil || !changed {
@@ -109,7 +102,6 @@ func TestDesktopArchiveAndRenameSyncThroughDocuments(t *testing.T) {
 		return ok && m.ArchivedAt == 0
 	})
 
-	// Rename: the title field syncs to the bound host.
 	loop.do(t, func() {
 		if ok := a.renameChat(chatID, "Renamed Title"); !ok {
 			t.Fatal("renameChat returned false")

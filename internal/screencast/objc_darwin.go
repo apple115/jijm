@@ -43,7 +43,6 @@ func objcError(id objc.ID) error {
 	return errors.New("Objective-C call failed")
 }
 
-// objcString copies an NSString into Go memory.
 func objcString(id objc.ID) string {
 	if id == 0 {
 		return ""
@@ -59,9 +58,6 @@ func objcString(id objc.ID) string {
 	return string(goBytes(uintptr(ptr), int(n)))
 }
 
-// goBytes views C memory at addr as a Go byte slice. The uintptr -> pointer
-// conversion goes through a pointer-sized slot so go vet can see it is a
-// deliberate round trip (the same pattern used by purego/objc consumers).
 func goBytes(addr uintptr, n int) []byte {
 	if addr == 0 || n <= 0 {
 		return nil
@@ -71,8 +67,6 @@ func goBytes(addr uintptr, n int) []byte {
 	return unsafe.Slice(p, n)
 }
 
-// withPool runs fn on a locked OS thread inside an autorelease pool, matching
-// the pattern in internal/app/notification_darwin.go.
 func withPool(fn func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

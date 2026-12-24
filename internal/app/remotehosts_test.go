@@ -10,7 +10,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// testRemoteHostPSK is a deterministic 32-byte pairing secret.
 func testRemoteHostPSK(seed byte) []byte {
 	psk := make([]byte, remote.PSKSize)
 	for i := range psk {
@@ -19,8 +18,6 @@ func testRemoteHostPSK(seed byte) []byte {
 	return psk
 }
 
-// testRemoteHostRecord builds a valid persisted host. Host ids are 16
-// lowercase hex, like every document id.
 func testRemoteHostRecord(hostID, name string) remoteHostRecord {
 	return remoteHostRecord{
 		HostID:          hostID,
@@ -35,7 +32,6 @@ func testRemoteHostRecord(hostID, name string) remoteHostRecord {
 	}
 }
 
-// testPairingURI builds a modern pairing link for one loopback host.
 func testPairingURI(t *testing.T, host string, port int, workspaceID, hostID string, device remote.Device) string {
 	t.Helper()
 	uri, err := remote.PairingURI(remote.Pairing{
@@ -56,7 +52,6 @@ func testPairingURI(t *testing.T, host string, port int, workspaceID, hostID str
 	return uri
 }
 
-// noticeCollector records manager notices from several goroutines.
 type noticeCollector struct {
 	mu    sync.Mutex
 	texts []string

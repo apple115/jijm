@@ -13,8 +13,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// TemplateKind is a worker template name. The file is jijm-<kind>.md in
-// hc's templates directory (docs/architecture.md 4.4).
 type TemplateKind string
 
 const (
@@ -23,8 +21,6 @@ const (
 	TemplatePi     TemplateKind = "pi"
 )
 
-// The built-in templates. The body is the worker contract; the front
-// matter is what hc merges with the task into the first message.
 const (
 	templateClaudeDescription = "jijm worker: Claude Code"
 	templateCodexDescription  = "jijm worker: Codex"
@@ -37,46 +33,30 @@ in the current directory and end your turn.
 `
 )
 
-// The built-in commands are for preview and tests only. Install writes a
-// resolved absolute path instead (TemplateContentForCommand).
 const (
 	TemplateClaudeContent = "---\ndescription: " + templateClaudeDescription + "\ncommand: claude\n---\n" + templateBody
 
-	// codex must be --no-daemon: otherwise its commands run outside hc.
 	TemplateCodexContent = "---\ndescription: " + templateCodexDescription + "\ncommand: codex --no-daemon\n---\n" + templateBody
 
-	// pi must stay an interactive TUI, so no -p.
 	TemplatePiContent = "---\ndescription: " + templatePiDescription + "\ncommand: pi\n---\n" + templateBody
 )
 
-// templateKinds is the order precheck and install walk.
 var templateKinds = []TemplateKind{TemplateClaude, TemplateCodex, TemplatePi}
 
-// TemplateFileClient is the part of hc the template check needs. *hc.Client
-// satisfies it; tests use a fake with no process.
 type TemplateFileClient interface {
 	FileRead(ctx context.Context, on, path string) (string, error)
 	FileWrite(ctx context.Context, on, path, content string) error
 }
 
-// TemplateClient is the part of hc installing templates needs: file access
-// plus machine.exec to resolve each agent's absolute path. *hc.Client
-// satisfies it; tests use a fake with no process.
 type TemplateClient interface {
 	TemplateFileClient
 	Exec(ctx context.Context, spec hc.ExecSpec) (hc.ExecResult, error)
 }
 
-// TemplatePath is where one template lives under home. hc does not expand
-// ~ in file.read/file.write, so home must already be the target machine's
-// absolute home directory; it is never guessed here.
 func TemplatePath(home string, kind TemplateKind) string {
 	return filepath.Join(home, ".config", "herdr-core", "templates", "jijm-"+string(kind)+".md")
 }
 
-// TemplateContentForCommand returns the built-in template for kind with
-// command in its front matter. The description and body never change:
-// only the command line carries the resolved absolute agent path.
 func TemplateContentForCommand(kind TemplateKind, command string) string {
 	description := templateDescription(kind)
 	if description == "" || command == "" {
@@ -85,8 +65,6 @@ func TemplateContentForCommand(kind TemplateKind, command string) string {
 	return "---\ndescription: " + description + "\ncommand: " + command + "\n---\n" + templateBody
 }
 
-// templateAgent is the program each template runs. It is what
-// machine.exec resolves; the kinds happen to share their agent's name.
 func templateAgent(kind TemplateKind) string {
 	switch kind {
 	case TemplateClaude, TemplateCodex, TemplatePi:
@@ -109,15 +87,10 @@ func templateDescription(kind TemplateKind) string {
 	}
 }
 
-// templateResolveLine finds an agent outside hc's minimal PATH
-// (/usr/bin:/bin:/usr/sbin:/sbin). The assignment covers the usual
-// per-user installers and Homebrew's prefixes before the inherited PATH.
 func templateResolveLine(agent string) string {
 	return `PATH="$HOME/.local/bin:$HOME/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; command -v ` + agent
 }
 
-// templatePathForCommand shell-quotes a resolved path only when it needs
-// it, so a plain path stays readable in the template.
 func templatePathForCommand(path string) string {
 	if !strings.ContainsAny(path, " \t\n\"'") {
 		return path
@@ -125,7 +98,6 @@ func templatePathForCommand(path string) string {
 	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
-// templateMachineName names on in an error. An empty on is this machine.
 func templateMachineName(on string) string {
 	if on == "" {
 		return "this machine"
@@ -133,9 +105,6 @@ func templateMachineName(on string) string {
 	return on
 }
 
-// resolveTemplateCommand asks on's shell for the agent's absolute path. A
-// nonzero exit, a signal, a timeout or empty output means the agent is not
-// installed, and install must not write a template for it.
 func resolveTemplateCommand(ctx context.Context, client TemplateClient, on string, kind TemplateKind) (string, error) {
 	agent := templateAgent(kind)
 	if agent == "" {
@@ -161,9 +130,6 @@ func resolveTemplateCommand(ctx context.Context, client TemplateClient, on strin
 	return path, nil
 }
 
-// TemplateStatus is one kind's precheck outcome. Missing means hc reported
-// the file absent; Err is any other read failure, so an unreachable
-// machine is not mistaken for an uninstalled template.
 type TemplateStatus struct {
 	Kind    TemplateKind
 	Path    string
@@ -172,14 +138,11 @@ type TemplateStatus struct {
 	Err     error
 }
 
-// TemplatePrecheck is every template's status on one machine. On is the
-// machine the check ran against; empty means this one.
 type TemplatePrecheck struct {
 	On       string
 	Statuses []TemplateStatus
 }
 
-// Missing returns the kinds that are not installed.
 func (p TemplatePrecheck) Missing() []TemplateKind {
 	var kinds []TemplateKind
 	for _, status := range p.Statuses {
@@ -190,12 +153,6 @@ func (p TemplatePrecheck) Missing() []TemplateKind {
 	return kinds
 }
 
-// PrecheckTemplates reads every jijm template on on without writing
-// anything. An empty on is this machine; a non-empty on is passed to hc
-// unchanged. home is the target machine's absolute home, obtained by the
-// caller (os.UserHomeDir locally, $HOME over machine.exec remotely). A read
-// failure is returned in its status, not as an error: the caller shows it
-// beside the missing templates.
 func PrecheckTemplates(ctx context.Context, files TemplateFileClient, on, home string) TemplatePrecheck {
 	precheck := TemplatePrecheck{On: on}
 	for _, kind := range templateKinds {
@@ -214,8 +171,6 @@ func PrecheckTemplates(ctx context.Context, files TemplateFileClient, on, home s
 	return precheck
 }
 
-// hc puts the file error kind in data; message is human-readable text.
-// Keep the legacy exact message when no structured kind is available.
 func templateFileMissing(err error) bool {
 	var rpc *hc.RPCError
 	if !errors.As(err, &rpc) || rpc == nil {
@@ -230,14 +185,6 @@ func templateFileMissing(err error) bool {
 	return rpc.Message == "not_found"
 }
 
-// InstallTemplates writes the templates that are missing on on. Each
-// command is first resolved to an absolute path with machine.exec, because
-// hc's PATH is minimal; an agent that cannot be found writes nothing and
-// fails the install. It only runs when a person explicitly asks to install:
-// a remote machine's config is never changed silently
-// (docs/architecture.md 8.5). If any read fails it stops before writing, so
-// a flaky connection cannot half-install. It returns the kinds it wrote,
-// which may be partial on a resolve or write error.
 func InstallTemplates(ctx context.Context, client TemplateClient, on, home string) ([]TemplateKind, error) {
 	precheck := PrecheckTemplates(ctx, client, on, home)
 	for _, status := range precheck.Statuses {
@@ -270,22 +217,12 @@ func InstallTemplates(ctx context.Context, client TemplateClient, on, home strin
 	return installed, nil
 }
 
-// The local machine gets its own key so a remote that happens to be called
-// "local" cannot share its precheck (docs/architecture.md 4.5).
 const localTemplateKey = "\x00local"
 
-// remoteHomeLine asks a remote shell for its home. hc does not expand ~,
-// so the template path is always built from the target machine's own
-// $HOME; a missing answer is an error, never a guessed path.
 const remoteHomeLine = `printf %s "$HOME"`
 
-// installTimeout covers InstallTemplates' own read pass plus up to three
-// writes: a cold remote may exceed the read timeout, while a partial
-// install must still be reported (docs/architecture.md 4.5).
 const installTimeout = 30 * time.Second
 
-// templateCheckState is one machine's cached template precheck. Every
-// field is plain data, owned by the UI thread.
 type templateCheckState struct {
 	precheck   TemplatePrecheck
 	home       string
@@ -295,26 +232,20 @@ type templateCheckState struct {
 	checked    bool
 	at         time.Time
 	selected   TemplateKind
-	// installErr is an install failure kept in the details pane. It stays
-	// until the next explicit install or refresh, not for a toast's four
-	// seconds.
+
 	installErr string
 }
 
-// templateSummary is a precheck sorted into the three states the UI draws.
 type templateSummary struct {
 	Installed []TemplateKind
 	Missing   []TemplateKind
 	Failed    []TemplateKind
 }
 
-// canInstall is true only when there is something missing and no read
-// failure: InstallTemplates refuses to write after a failed read.
 func (s templateSummary) canInstall() bool {
 	return len(s.Missing) > 0 && len(s.Failed) == 0
 }
 
-// templateKindState is what one row of the modal shows.
 type templateKindState int
 
 const (
@@ -323,8 +254,6 @@ const (
 	templateFailed
 )
 
-// summarizePrecheck partitions a precheck. A home failure makes every kind
-// unreadable, including when there are no statuses to partition.
 func summarizePrecheck(precheck TemplatePrecheck, homeErr string) templateSummary {
 	var summary templateSummary
 	if homeErr != "" && len(precheck.Statuses) == 0 {
@@ -355,15 +284,10 @@ func kindState(status TemplateStatus, homeErr string) templateKindState {
 	}
 }
 
-// installEnabled is the install button's rule: something is missing, no
-// read failed, and neither a check nor an install is in flight.
 func installEnabled(summary templateSummary, loading, installing bool) bool {
 	return !loading && !installing && summary.canInstall()
 }
 
-// templateButtonState is how a machine row's template button looks. It is
-// never hidden: a clean machine keeps a muted button so the modal and a
-// manual precheck stay reachable.
 type templateButtonState int
 
 const (
@@ -372,9 +296,6 @@ const (
 	templateButtonDanger
 )
 
-// cleanHome turns what os.UserHomeDir or $HOME said into the absolute path
-// TemplatePath joins with. An empty or relative answer is an error; it is
-// never replaced with a guess.
 func cleanHome(raw string) (string, error) {
 	home := strings.TrimSpace(raw)
 	if home == "" {
@@ -387,8 +308,6 @@ func cleanHome(raw string) (string, error) {
 	return home, nil
 }
 
-// homeFromExec reads machine.exec's answer to remoteHomeLine. A nonzero
-// exit, a signal (nil Code) and a timeout are failures, not empty homes.
 func homeFromExec(result hc.ExecResult, err error) (string, error) {
 	if err != nil {
 		return "", err
@@ -412,7 +331,6 @@ func remoteHome(ctx context.Context, client execCaller, on string) (string, erro
 	return homeFromExec(client.Exec(ctx, hc.ExecSpec{On: on, Line: remoteHomeLine}))
 }
 
-// emptyPrecheck names every kind so a home failure still has rows to draw.
 func emptyPrecheck(on string) TemplatePrecheck {
 	precheck := TemplatePrecheck{On: on}
 	for _, kind := range templateKinds {
@@ -454,8 +372,6 @@ func templateIssueTip(summary templateSummary) string {
 	return strings.Join(parts, "；")
 }
 
-// installResultText reports an install's outcome. A partial install is a
-// failure that names what was written before it stopped.
 func installResultText(installed []TemplateKind, err error) (text string, isErr bool) {
 	switch {
 	case err != nil && len(installed) > 0:
@@ -484,8 +400,6 @@ func installTip(summary templateSummary, loading, installing bool) string {
 	}
 }
 
-// templateState returns the cached check for key, creating an empty one.
-// It runs on the UI thread only.
 func (a *App) templateState(key string) *templateCheckState {
 	state := a.templates[key]
 	if state == nil {
@@ -495,9 +409,6 @@ func (a *App) templateState(key string) *templateCheckState {
 	return state
 }
 
-// precheckAllTemplates checks this machine and every connected remote once.
-// A machine already in the cache keeps its result until a person refreshes
-// or installs.
 func (a *App) precheckAllTemplates() {
 	if a.hc == nil {
 		return
@@ -514,9 +425,6 @@ func (a *App) precheckAllTemplates() {
 	}
 }
 
-// precheckTemplates resolves the machine's home and reads the three
-// templates in the background. Only plain data crosses to the goroutine;
-// the result lands on the UI thread through submit.
 func (a *App) precheckTemplates(key string) {
 	client := a.hc
 	if client == nil {
@@ -569,9 +477,6 @@ func (a *App) precheckTemplates(key string) {
 	}()
 }
 
-// installTemplates writes only the missing files, and only after this
-// explicit click. A successful or failed install is reported with a toast
-// and followed by a fresh precheck.
 func (a *App) installTemplates(key string) {
 	client := a.hc
 	state := a.templates[key]

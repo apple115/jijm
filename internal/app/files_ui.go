@@ -13,16 +13,10 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// filesIconButton is the inspector's quiet glyph control: a 26px square,
-// smaller than the window's main controls, so a header row stays calm.
 func filesIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	return filesIconButtonReason(ic, label, tip, "", disabled, fn)
 }
 
-// filesIconButtonReason is filesIconButton with the reason the control is
-// unavailable now. A disabled button hides its own tooltip, so the tip
-// lives on an enabled wrapper around it and the reason joins it while the
-// button is dimmed.
 func filesIconButtonReason(ic *ui.SVG, label, tip, reason string, disabled bool, fn func()) ui.Element {
 	shown := tip
 	if disabled && reason != "" {
@@ -48,20 +42,14 @@ func filesIconButtonReason(ic *ui.SVG, label, tip, reason string, disabled bool,
 	return row
 }
 
-// filesListAppearance tints a chosen row with the accent's soft wash rather
-// than a solid fill, as the calm artboard selects files. The row's own text
-// and glyphs take the real accent.
 func filesListAppearance(t *ui.Theme) *ui.Theme {
-	// The list's chosen row is the selected step of paper, as everywhere
-	// else: no tint, no hue.
+
 	soft := *t
 	soft.Accent = t.SurfacePressed
 	soft.AccentText = t.Text
 	return &soft
 }
 
-// filesSizeLabel is a file's size in the design's compact steps: bytes up
-// to a kilobyte, then one decimal below ten and whole numbers above it.
 func filesSizeLabel(size int64) string {
 	if size < 1024 {
 		return fmt.Sprintf("%d B", size)
@@ -71,23 +59,16 @@ func filesSizeLabel(size int64) string {
 	for value >= 1024 && unit < len(units)-1 {
 		value, unit = value/1024, unit+1
 	}
-	// The design keeps one decimal until a size reaches three digits, so
-	// 6.0K and 18.5K stay exact while 128K drops the empty fraction.
+
 	if value < 100 {
 		return strconv.FormatFloat(value, 'f', 1, 64) + units[unit]
 	}
 	return strconv.FormatFloat(value, 'f', 0, 64) + units[unit]
 }
 
-// filesRow draws one row of a directory listing, as the design does: a
-// leading glyph (a chevron for a folder, an arrow for "..", a faint page
-// for a file), the name, and a file's size at the right edge. Folders sit
-// under no second head; files follow the one quiet caption. A chosen row is
-// the selected step of paper, as every other list's choice is.
 func filesRow(row filesListRow, selected func() bool, t *ui.Theme) {
 	if row.caption {
-		// The caption is a section head: it stays put while the files below
-		// scroll under it, so it paints the panel's own surface.
+
 		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Padding(0, jui.Space12), s.Background(jui.InspectorSurface(t))).Label("files section caption").
 			Children(func() {
 				ui.Text(row.name).Style(s.FontSize(textSize(textInterface, -2)), s.FontWeight(600), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
@@ -120,8 +101,6 @@ func filesRow(row filesListRow, selected func() bool, t *ui.Theme) {
 	})
 }
 
-// filesCrumb is one breadcrumb segment: a directory that navigates, the
-// current page's name, or the leading ellipsis of a long path.
 type filesCrumb struct {
 	label    string
 	dir      string
@@ -130,9 +109,6 @@ type filesCrumb struct {
 	ellipsis bool
 }
 
-// filesLineOffsets returns the byte range of a 1-based line in text whose
-// lines end in \n, as the editor's selections count. A line past the end
-// selects the end of the text.
 func filesLineOffsets(text string, line int) (int, int) {
 	start := 0
 	for n := 1; n < line; n++ {
@@ -149,13 +125,10 @@ func filesLineOffsets(text string, line int) (int, int) {
 	return start, start + end
 }
 
-// filesLF normalizes line endings for comparisons and editor offsets.
 func filesLF(text string) string {
 	return strings.ReplaceAll(text, "\r\n", "\n")
 }
 
-// filesEditorText is the document as the buffer holds it, with the line
-// ending the file had.
 func filesEditorText(st *editor.State) string {
 	text := st.Buffer.String()
 	if st.Buffer.LineEnding() == "\r\n" {
@@ -164,10 +137,6 @@ func filesEditorText(st *editor.State) string {
 	return text
 }
 
-// filesEditorTheme is the restrained code palette of the artboard: purple
-// keywords, blue types and calls, green strings, amber numbers, and gray
-// comments on a near-white page. The dark appearance keeps the editor's
-// default code colors over the raised surface.
 func filesEditorTheme(t *ui.Theme) *editor.Theme {
 	ct := editor.DefaultTheme(t)
 	if t.Dark {
@@ -184,9 +153,7 @@ func filesEditorTheme(t *ui.Theme) *editor.Theme {
 	ct.InactiveSelection = t.Accent.Alpha(0.09)
 	ct.MatchingBracket = t.Accent.Alpha(0.45)
 	token := func(k editor.TokenKind, hex string) { ct.Tokens[k].Color = s.Hex(hex) }
-	// Only what the artboard tints is tinted: keywords, calls, strings,
-	// numbers, and comments. Operands, operators and type names stay text
-	// colored, so a file reads quietly rather than as a rainbow.
+
 	token(editor.TokenKeyword, "#7b4bbd")
 	token(editor.TokenOperator, "#3a3a3e")
 	token(editor.TokenType, "#3a3a3e")
@@ -203,7 +170,6 @@ func filesEditorTheme(t *ui.Theme) *editor.Theme {
 	return ct
 }
 
-// filesLanguage names the document's language for the status line.
 func filesLanguage(path string) string {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".go":
@@ -252,8 +218,6 @@ func filesLanguage(path string) string {
 	return strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), "."))
 }
 
-// filesLineCount is how many lines a document has, counting a last line
-// that does not end in a newline.
 func filesLineCount(text string) int {
 	if text == "" {
 		return 0
@@ -265,8 +229,6 @@ func filesLineCount(text string) int {
 	return n
 }
 
-// filesStatusBar is the editor's quiet footing: language, encoding, line
-// ending, and how many lines the document has.
 func (a *App) filesStatusBar(path, text func() string) {
 	language := sel(a, func() string { return filesLanguage(path()) })
 	ending := sel(a, func() string {

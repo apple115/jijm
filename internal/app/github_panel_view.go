@@ -65,7 +65,7 @@ func (a *App) githubRepoSwitcher() {
 	})
 	b.OnClick(func() {
 		if !a.github.repoOpen {
-			// A fresh open starts from the whole list, not a stale filter.
+
 			a.github.repoQuery = ""
 		}
 		a.github.repoOpen = !a.github.repoOpen
@@ -80,8 +80,6 @@ func (a *App) githubRepoSwitcher() {
 	})
 }
 
-// githubBranchChip is the header's right end: the checked-out branch in
-// the design's plain mono, with the icon it is drawn by and no pill.
 func (a *App) githubBranchChip() {
 	c := ui.Current()
 	t := c.Theme()
@@ -265,8 +263,7 @@ func (a *App) githubRepoPopoverRow(repo model.Repo, i int) {
 }
 
 func (a *App) githubSegments() {
-	// The design's segmented control: one washi track, the chosen item a
-	// white slider inside it, and the counts riding the labels.
+
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Height(48), s.Padding(0, jui.Space16), s.Gap(jui.Space8), s.Align(s.Center), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
 		ui.Row().Style(s.Gap(jui.SpaceTight), s.Height(28), s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Background(s.Palette.
@@ -288,8 +285,7 @@ func (a *App) githubSegment(tab githubTab, text, label string) {
 	active := sel(a, func() bool { return a.github.tab == tab })
 	count := sel(a, func() int { return githubSegmentCount(tab, a.github.data) })
 	b := ui.ButtonBase().Style(s.Height(22), s.Padding(0, jui.Space12), s.Radius(jui.RadiusXS),
-		// The slider is the only white in the track, so the choice reads at
-		// a glance without a border.
+
 		s.When(active, s.Background(jui.RaisedSurface(t))),
 		s.When(func() bool { return !active.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 		Label(label).Children(func() {
@@ -325,12 +321,10 @@ const (
 func githubBodyKindOf(a *App) githubBodyKind {
 	switch {
 	case a.remoteGitHubActive() && a.hostNeedsUpgrade():
-		// One prompt for the whole panel: an older host is not probed
-		// feature by feature.
+
 		return githubBodyHostUpgrade
 	case a.remoteGitHubActive() && a.githubDomainMissing():
-		// A same-version host without gh has no GitHub domain; the panel
-		// says so once instead of degrading every section.
+
 		return githubBodyHostDomain
 	case a.remoteGitHubOffline():
 		return githubBodyOffline
@@ -342,15 +336,13 @@ func githubBodyKindOf(a *App) githubBodyKind {
 		return githubBodyNoRepos
 	case a.github.data.errKind == githubErrGeneric:
 		return githubBodyError
-	// A host repository's remote is unknown until its snapshot arrives, so
-	// the loader must win over the no-remote state on a first remote read.
+
 	case a.github.loading && a.github.data.loadedAt.IsZero() && a.github.data.errKind == githubErrNone:
 		return githubBodyLoading
 	case a.github.selected.Remote.String() == "":
 		return githubBodyNoRemote
 	case a.githubPullRequestQuiet():
-		// The design's empty PR page: a pushed branch with nothing open is a
-		// settled state, not an action card.
+
 		return githubBodyQuiet
 	}
 	return githubBodyContent
@@ -412,8 +404,6 @@ func (a *App) githubBody() {
 	})
 }
 
-// githubQuietState is one centered confirmation on the panel's paper: a
-// hairline ring, the state in one line, and the repo/branch that earned it.
 func (a *App) githubQuietState() {
 	c := ui.Current()
 	t := c.Theme()
@@ -903,8 +893,6 @@ func (a *App) githubLoginState() {
 	})
 }
 
-// githubDisabledState is the one body a host-bound GitHub tab draws when the
-// host cannot serve it: an older interface, or a host without the domain.
 func (a *App) githubDisabledState(title, hint string) {
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space8)).Children(func() {
 		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
@@ -939,7 +927,7 @@ func (a *App) githubNoReposState() {
 	hostLabel := sel(a, func() string { return a.remoteGitHubHostLabel() })
 	title := sel(a, func() string {
 		if a.github.reposErr != "" {
-			// A failed discovery is not an empty project.
+
 			return i18n.T("Failed to read host repositories", "读取主机仓库失败")
 		}
 		return i18n.T("No host repositories found", "没有找到主机仓库")
@@ -1110,8 +1098,7 @@ func (a *App) githubAllReposView() {
 				selPath := selectedPath.Get()
 				ui.Column().Style(s.Width(s.Fill)).Children(func() {
 					if remoteKnown.Peek() {
-						// Host repositories carry no per-repo remote until read,
-						// so the GitHub/local split would be a guess.
+
 						a.githubRepoGroup(i18n.T("Host repositories", "主机仓库"), jui.IconRepo, fs, selPath, a.selectGitHubRepo)
 						if len(fs) == 0 {
 							ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space16, jui.Space12), s.Gap(jui.Space4)).Children(func() {

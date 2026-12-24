@@ -6,9 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestSidebarProjectChatsSortByRecency puts recent conversations first
-// inside each project group, with Created as the fallback for an old
-// document and the id as the tiebreak.
 func TestSidebarProjectChatsSortByRecency(t *testing.T) {
 	a := New("")
 	a.projects = []Project{{ID: "p1", Name: "one"}}
@@ -18,10 +15,10 @@ func TestSidebarProjectChatsSortByRecency(t *testing.T) {
 	middle.meta.Updated = 30_000
 	newest := newChatState("newest", "p1")
 	newest.meta.Updated = 20_000
-	// An untouched document stores no Updated; Created (seconds) stands in.
+
 	legacy := newChatState("legacy", "p1")
 	legacy.meta.Updated, legacy.meta.Created = 0, 25
-	// Equal timestamps fall back to the id, never to document order.
+
 	tieHigh := newChatState("tie-high", "p1")
 	tieHigh.meta.ID, tieHigh.meta.Updated = "bbbbbbbb", 50_000
 	tieLow := newChatState("tie-low", "p1")
@@ -50,8 +47,6 @@ func TestSidebarProjectChatsSortByRecency(t *testing.T) {
 	}
 }
 
-// TestSelectProjectChatChoosesMostRecent picks the project's latest
-// conversation, not the first one the document happens to list.
 func TestSelectProjectChatChoosesMostRecent(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -97,8 +92,6 @@ func TestProjectModalClearsSidebarFilter(t *testing.T) {
 	}
 }
 
-// TestProjectModalEmptyStatesHaveText replaces the dialog's icon-only
-// empty states with words, and keeps the filtered state recoverable.
 func TestProjectModalEmptyStatesHaveText(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
@@ -134,9 +127,6 @@ func TestProjectModalEmptyStatesHaveText(t *testing.T) {
 	}
 }
 
-// TestEmptyChatShowsGuidanceAndComposerPlaceholder gives an empty
-// conversation a starting hint, and the composer the same guidance when it
-// is empty.
 func TestEmptyChatShowsGuidanceAndComposerPlaceholder(t *testing.T) {
 	a := New("")
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
@@ -157,9 +147,6 @@ func TestEmptyChatShowsGuidanceAndComposerPlaceholder(t *testing.T) {
 	}
 }
 
-// TestWorkerCountLineOrdersActionNeededFirst orders the workers for a
-// supervisor: blocked before working before the rest, newest first within a
-// rank.
 func TestWorkerCountLineOrdersActionNeededFirst(t *testing.T) {
 	runs := []Run{
 		{ID: "done", Terminal: "t1", Name: "keep-done", State: "live", Status: "done", CreatedMS: 500},

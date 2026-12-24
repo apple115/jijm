@@ -13,10 +13,6 @@ import (
 
 var lookupUserShell = systemUserShell
 
-// DefaultShell returns the user's preferred login shell: $SHELL when set,
-// otherwise the OS account's configured login shell (so macOS Finder/LaunchAgent
-// launches without $SHELL still pick fish/zsh instead of a hardcoded default),
-// falling back to /bin/zsh on macOS and /bin/sh elsewhere.
 func DefaultShell() string {
 	if s := strings.TrimSpace(os.Getenv("SHELL")); s != "" {
 		return s
@@ -30,9 +26,6 @@ func DefaultShell() string {
 	return "/bin/sh"
 }
 
-// LocalShellArgv returns argv to launch configured (or DefaultShell) as an
-// interactive login shell so PATH and shell startup profiles load cleanly even
-// when started from a GUI app or launchd service.
 func LocalShellArgv(configured string) []string {
 	shell := strings.TrimSpace(configured)
 	if shell == "" {

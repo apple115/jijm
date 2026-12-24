@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// Each engine answers a resume for a session it does not have in its own
-// words. Open has to report those as ErrSessionNotFound, because retrying the
-// same id can only fail again: the runtimes clear the id and start over.
-
 func TestCodexReportsMissingThread(t *testing.T) {
 	for name, reply := range map[string]string{
 		"unknown thread": `{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id 11111111-2222-3333-4444-555555555555"}}`,
@@ -75,8 +71,6 @@ done
 	}
 }
 
-// Pi reports a fresh path even when --session-id did not find a session.
-// The startup warning on stderr can arrive after the get_state response.
 func TestPiReportsSessionItSilentlyCreated(t *testing.T) {
 	for name, warning := range map[string]string{
 		"before warning": "",
@@ -103,7 +97,6 @@ done
 	}
 }
 
-// An existing Pi session can have zero messages.
 func TestPiKeepsARealSession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

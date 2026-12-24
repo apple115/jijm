@@ -14,9 +14,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// chatFallbackRPC answers the Files helper by operation and git by argv. It
-// records every call so a test can prove when a suffix search did or did not
-// run, and on which machine.
 type chatFallbackRPC struct {
 	mu          sync.Mutex
 	ops         []filesOperation
@@ -135,8 +132,8 @@ func TestChatFileFallbackUniqueSuffixOpensResolvedFile(t *testing.T) {
 	}
 	a.files.rpc = rpc
 	clickChatPath(t, tt)
-	nextPost(t, posted) // the missing read reports the suffix search
-	nextPost(t, posted) // the resolved file's read arrives
+	nextPost(t, posted)
+	nextPost(t, posted)
 
 	if a.files.req.file != resolved || a.files.req.target.On != "chat-box" {
 		t.Fatalf("request %+v", a.files.req)
@@ -297,9 +294,6 @@ func TestChatFileWorkspaceDiffMultipleHitsListsCandidates(t *testing.T) {
 	}
 }
 
-// The machine helper matches a full relative suffix first and only falls
-// back to the basename when nothing matches, never reading file contents and
-// never leaving the root or following a symlink.
 func TestFilesHelperFindMatchesSuffixBeforeBasename(t *testing.T) {
 	client, target, _ := filesTempFixture(t)
 	ctx := context.Background()

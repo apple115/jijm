@@ -10,7 +10,7 @@ func TestFrameControlRequestKeyFrameThrottlesAndConsumes(t *testing.T) {
 	control := &FrameControl{now: func() time.Time { return now }}
 
 	var nilControl *FrameControl
-	nilControl.RequestKeyFrame() // must not panic
+	nilControl.RequestKeyFrame()
 	if nilControl.PendingKeyFrameRequest() || nilControl.ConsumeKeyFrameRequest() {
 		t.Fatal("nil FrameControl reported a pending request")
 	}
@@ -26,13 +26,12 @@ func TestFrameControlRequestKeyFrameThrottlesAndConsumes(t *testing.T) {
 		t.Fatal("consumed request stayed pending")
 	}
 
-	// Inside the throttle interval a repeat request is folded away...
 	now = now.Add(keyFrameRequestInterval - time.Millisecond)
 	control.RequestKeyFrame()
 	if control.PendingKeyFrameRequest() {
 		t.Fatal("throttled request pended")
 	}
-	// ...and once the interval passes it pends again.
+
 	now = now.Add(time.Millisecond)
 	control.RequestKeyFrame()
 	if !control.PendingKeyFrameRequest() {

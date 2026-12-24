@@ -8,8 +8,6 @@ import (
 	"jijm/internal/core"
 )
 
-// mobileBotFixture puts a project bot chat on screen in the phone shell,
-// the way tapping a bot row in the Bot tab does.
 func mobileBotFixture(t *testing.T) (*App, *chatState, *ui.Tester) {
 	t.Helper()
 	dir := t.TempDir()
@@ -31,11 +29,6 @@ func mobileBotFixture(t *testing.T) (*App, *chatState, *ui.Tester) {
 	return a, botChat, tt
 }
 
-// Typing in the bot page's composer must survive the publishes every
-// keystroke and every streamed token cause: the field keeps keyboard
-// focus and the draft keeps growing. Before the fix the whole bot body
-// sat under Dynamic(rev), so each publish rebuilt the native text field
-// and the iOS keyboard lost its editor after the first character.
 func TestMobileBotComposerKeepsFocusWhileTyping(t *testing.T) {
 	a, _, tt := mobileBotFixture(t)
 
@@ -61,9 +54,6 @@ func TestMobileBotComposerKeepsFocusWhileTyping(t *testing.T) {
 	}
 }
 
-// The bot composer's controls are fingers on a phone: attach and send
-// clear the 34pt floor the mobile composer uses, and the field itself
-// stays wide enough to type in beside them.
 func TestMobileBotComposerTouchTargets(t *testing.T) {
 	_, _, tt := mobileBotFixture(t)
 
@@ -85,8 +75,6 @@ func TestMobileBotComposerTouchTargets(t *testing.T) {
 	}
 }
 
-// Switching bot sub-tabs must still work from the segmented bar, and each
-// tab's own content mount is the only thing rebuilt.
 func TestMobileBotTabsSwitch(t *testing.T) {
 	a, _, tt := mobileBotFixture(t)
 
@@ -112,9 +100,6 @@ func TestMobileBotTabsSwitch(t *testing.T) {
 	}
 }
 
-// On a phone the memory page is one pane at a time: editing takes the
-// full width (not the sliver left by the desktop's fixed 380 list pane),
-// and the back row returns to the list.
 func TestMobileBotMemoryNarrowSinglePane(t *testing.T) {
 	a, _, tt := mobileBotFixture(t)
 
@@ -164,9 +149,6 @@ func TestMobileBotMemoryNarrowSinglePane(t *testing.T) {
 	}
 }
 
-// The phone Bot tab can create its first bot: the button opens the
-// dialog on-screen (clamped to the phone width) and its name field
-// takes typed input that survives publishes.
 func TestMobileBotCreateDialogOnPhone(t *testing.T) {
 	a := NewMobile()
 	a.projects = []Project{{ID: "p1", Name: "Alpha"}}

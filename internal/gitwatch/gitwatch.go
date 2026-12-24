@@ -1,7 +1,3 @@
-// Package gitwatch resolves a checkout's Git directories and turns filesystem
-// events into coalesced "the working tree or refs changed" notifications. It
-// runs on the machine that owns the files: the desktop's local watcher and the
-// host's watcher for remote panels both use it.
 package gitwatch
 
 import (
@@ -14,13 +10,10 @@ import (
 	"time"
 )
 
-// Change is defined in internal/model; aliased here.
 type Change = model.GitChange
 
-// Roots is defined in internal/model; aliased here.
 type Roots = model.GitRoots
 
-// Resolve returns the absolute worktree, git dir and common git dir for cwd.
 func Resolve(ctx context.Context, cwd string) (Roots, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -66,8 +59,6 @@ func within(root, child string) bool {
 	return root == child || strings.HasPrefix(child, root+string(filepath.Separator))
 }
 
-// classify ignores Git's transient locks, object database and reflogs; only
-// final metadata and worktree changes invalidate a Git summary.
 func classifyRoots(r Roots, path string) (changed, refs bool) {
 	for _, dir := range []string{r.Dir, r.Common} {
 		if !strings.HasPrefix(path, dir+"/") {
@@ -92,10 +83,6 @@ func classifyRoots(r Roots, path string) (changed, refs bool) {
 	return true, false
 }
 
-// Watch starts a watcher for cwd and calls publish for each coalesced batch.
-// The returned stop function is idempotent and safe from any goroutine. Errors
-// reported after startup are delivered as a Change with Err set; a startup
-// error is returned directly.
 func Watch(ctx context.Context, cwd string, publish func(Change)) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -110,16 +97,10 @@ func Watch(ctx context.Context, cwd string, publish func(Change)) (func(), error
 	return WatchRoots(ctx, roots, publish)
 }
 
-// WatchRoots starts the platform watcher for roots already resolved by
-// Resolve. Hosts use it after validating the repository before claiming the
-// platform watcher is available.
 func WatchRoots(ctx context.Context, roots Roots, publish func(Change)) (func(), error) {
 	return WatchMany(ctx, []Roots{roots}, publish)
 }
 
-// WatchMany is WatchRoots over several checkouts of one repository (its
-// main tree and every linked worktree). All entries share the common Git
-// directory; each batch reports the single tree it touched, if any.
 func WatchMany(ctx context.Context, rootsList []Roots, publish func(Change)) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()

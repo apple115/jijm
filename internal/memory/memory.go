@@ -1,45 +1,3 @@
-// Package memory implements jijm's thin curated memory layer.
-//
-// Curated memory is deliberately small: it holds behavior (how the user wants
-// the bot to work) and stable conclusions, and every entry points back to the
-// transcript that produced it. Raw history is indexed elsewhere; nothing here
-// replaces it, and nothing here is allowed to be a summary of it.
-//
-// Everything on disk is a local Markdown or JSON file under a root directory
-// the caller supplies (typically <settings>/memory):
-//
-//	<root>/global/instructions.md
-//	<root>/global/notes.md
-//	<root>/global/index.md
-//	<root>/global/entries/<id>.md
-//	<root>/projects/<project_id>/facts.md
-//	<root>/projects/<project_id>/decisions.md
-//	<root>/projects/<project_id>/goals.md
-//	<root>/projects/<project_id>/index.md
-//	<root>/projects/<project_id>/entries/<id>.md
-//	<root>/pending/<project_id>.jsonl
-//	<root>/tombstones/<id>.json
-//
-// entries/<id>.md is the source of truth for one curated entry. index.md is a
-// generated one-line-per-entry view. instructions.md, notes.md, facts.md and
-// decisions.md are human-facing collection files that the user may edit
-// freely. goals.md holds typed Goal records with their plan and progress.
-// pending/*.jsonl holds extraction candidates waiting for the user to approve
-// them, and tombstones/*.json records deletions so a later tidy-up pass cannot
-// resurrect them.
-//
-// Writes are atomic (temp file in the same directory, fsync, rename) and the
-// files are mode 0600. The store assumes a single writer process and takes no
-// locks: one bot runs in one GUI process. Reads are forgiving. A hand edit that
-// adds unknown frontmatter fields keeps them (they round-trip), drops metadata
-// that can be inferred from the path, or removes the frontmatter entirely still
-// reads as a usable entry. Values are only validated when they are written, so
-// "no source, no entry" is enforced at the write path rather than at read time.
-//
-// The memory core (Core) is behavior memory only and is capped hard at
-// CoreLimit. Facts and decisions are never injected: they are retrieved on
-// demand through Search, because a stale conclusion in the prompt is worse than
-// one extra query.
 package memory
 
 import (
@@ -54,12 +12,8 @@ import (
 	"time"
 )
 
-// CoreLimit is the hard byte cap for the rendered memory core. The prompt
-// segment built from Core never exceeds it.
 const CoreLimit = 8 * 1024
 
-// Directory and file names of the on-disk layout. They are fixed by the
-// design; callers only choose the root.
 const (
 	globalDirName        = "global"
 	projectsDirName      = "projects"
@@ -77,21 +31,16 @@ const (
 	goalsFileName        = "goals.md"
 )
 
-// Errors reported by the store. Validation failures wrap ErrMissingSource when
-// the missing field is source.
 var (
-	// ErrNotFound means no entry, goal or tombstone with that id exists.
 	ErrNotFound = errors.New("memory: not found")
-	// ErrMissingSource means an entry had no source pointer and was refused.
+
 	ErrMissingSource = errors.New("memory: entry source is required")
-	// ErrTombstoned means the id was deleted and must not be written again.
+
 	ErrTombstoned = errors.New("memory: entry is tombstoned")
-	// ErrInactive means the entry is already superseded or expired.
+
 	ErrInactive = errors.New("memory: entry is already inactive")
 )
 
-// ValidationError marks a refused write. Field names the offending field and
-// Reason is meant for the person or the model, not for logs.
 type ValidationError struct {
 	Field  string
 	Reason string
@@ -108,9 +57,6 @@ func (e *ValidationError) Error() string {
 
 func (e *ValidationError) Unwrap() error { return e.Err }
 
-// Store is a handle on one memory root. It is not safe for concurrent writers:
-// the design keeps a single writer process and relies on atomic file writes
-// instead of locks.
 type Store struct {
 	root string
 	now  func() time.Time
@@ -118,8 +64,6 @@ type Store struct {
 	rows map[string]Row
 }
 
-// Open prepares root and returns a store. The root is supplied by the caller;
-// tests pass t.TempDir(). Opening is idempotent and never overwrites user files.
 func Open(root string) (*Store, error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
@@ -136,14 +80,10 @@ func Open(root string) (*Store, error) {
 	return s, nil
 }
 
-// Root reports the absolute memory root the store was opened on.
 func (s *Store) Root() string { return s.root }
 
 func (s *Store) clock() time.Time { return s.now().UTC() }
 
-// bootstrap creates the global layout and the two shared directories that do
-// not belong to a scope. Project directories are created when a project is
-// first touched so an unused project leaves no empty tree behind.
 func (s *Store) bootstrap() error {
 	dirs := []string{
 		s.root,
@@ -166,18 +106,13 @@ func (s *Store) bootstrap() error {
 			return err
 		}
 	}
-	// index.md is a generated view, so Open rebuilds it instead of preserving it.
+
 	if _, err := s.RebuildIndex(ScopeGlobal, "", ""); err != nil {
 		return err
 	}
 	return nil
 }
 
-// ensureProjectLayout creates the directory of the scope being written, with
-// its collection files. It is called by every project-scoped write, never by
-// reads, so a bot that has never written leaves no tree behind. The primary
-// keeps projects/<id>/; every other bot owns projects/<id>/bots/<bot>/ and
-// writing one never touches the other.
 func (s *Store) ensureProjectLayout(projectID, botID string) error {
 	if err := validateProjectID(projectID); err != nil {
 		return err
@@ -211,9 +146,6 @@ func (s *Store) globalEntriesDir() string { return filepath.Join(s.globalDir(), 
 func (s *Store) projectsDir() string      { return filepath.Join(s.root, projectsDirName) }
 func (s *Store) tombstonesDir() string    { return filepath.Join(s.root, tombstonesDirName) }
 
-// normalizeBotID collapses "the primary bot" to one representation: an empty
-// bot id, or the project's own id (the legacy bot's key), means the primary
-// and keeps the pre-multi-bot paths. Every other value names a bot directory.
 func normalizeBotID(projectID, botID string) string {
 	botID = strings.TrimSpace(botID)
 	if botID == "" || botID == strings.TrimSpace(projectID) {
@@ -222,8 +154,6 @@ func normalizeBotID(projectID, botID string) string {
 	return botID
 }
 
-// validateBotID keeps a bot id safe as one path element. An empty id is the
-// primary and valid by definition.
 func validateBotID(botID string) error {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
@@ -262,8 +192,6 @@ func (s *Store) ensureProjectSharedLayout(projectID string) error {
 	return nil
 }
 
-// projectDir resolves one (project, bot) scope. The primary keeps the legacy
-// projects/<project_id> directory; a new bot lives under its bots/ subtree.
 func (s *Store) projectDir(projectID, botID string) string {
 	dir := filepath.Join(s.projectsDir(), projectID)
 	if botID = normalizeBotID(projectID, botID); botID != "" {
@@ -272,9 +200,6 @@ func (s *Store) projectDir(projectID, botID string) string {
 	return dir
 }
 
-// botPrefsDir holds one bot's preferences under its home project. The
-// directory is named for the bot even when it is the home's primary, so bot
-// preferences never mix with the home project's own memory.
 func (s *Store) botPrefsDir(projectID, botID string) string {
 	return filepath.Join(s.projectsDir(), projectID, prefsDirName, botID)
 }
@@ -287,9 +212,6 @@ func (s *Store) projectEntriesDir(projectID, botID string) string {
 	return filepath.Join(s.projectDir(projectID, botID), entriesDirName)
 }
 
-// pendingPath resolves the pending-candidate file. The primary keeps
-// pending/<project_id>.jsonl; a new bot uses
-// pending/<project_id>/bots/<bot_id>.jsonl.
 func (s *Store) pendingPath(projectID, botID string) string {
 	if botID = normalizeBotID(projectID, botID); botID != "" {
 		return filepath.Join(s.root, pendingDirName, projectID, botsDirName, botID+".jsonl")
@@ -301,7 +223,6 @@ func (s *Store) tombstonePath(id string) string {
 	return filepath.Join(s.tombstonesDir(), id+".json")
 }
 
-// entriesDir resolves the entries directory for a scope.
 func (s *Store) entriesDir(scope Scope, projectID, botID string) (string, error) {
 	switch scope {
 	case ScopeGlobal:
@@ -330,7 +251,6 @@ func (s *Store) entriesDir(scope Scope, projectID, botID string) (string, error)
 	}
 }
 
-// indexPath resolves index.md for a scope.
 func (s *Store) indexPath(scope Scope, projectID, botID string) (string, error) {
 	switch scope {
 	case ScopeGlobal:
@@ -359,9 +279,6 @@ func (s *Store) indexPath(scope Scope, projectID, botID string) (string, error) 
 	}
 }
 
-// writeFileAtomic writes data to path through a temp file in the same
-// directory and renames it into place, so a reader never sees a half-written
-// entry. Files end up mode 0600.
 func writeFileAtomic(path string, data []byte) error {
 	return fileutil.WriteFileAtomic(path, data, fileutil.AtomicWriteOptions{
 		Perm:    0o600,
@@ -369,8 +286,6 @@ func writeFileAtomic(path string, data []byte) error {
 	})
 }
 
-// ensureFile creates path with content only when it does not exist yet, so a
-// user edit is never overwritten by a later Open.
 func ensureFile(path, content string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
@@ -380,10 +295,6 @@ func ensureFile(path, content string) error {
 	return writeFileAtomic(path, []byte(content))
 }
 
-// Candidate is one extraction candidate waiting in pending/<project_id>.jsonl
-// for the user to approve. v1 only writes through Remember; the pending path
-// exists so the v1.1 extraction pass has a landing zone that cannot reach
-// memory without consent.
 type Candidate struct {
 	Kind       Kind       `json:"kind"`
 	Body       string     `json:"body"`
@@ -393,9 +304,6 @@ type Candidate struct {
 	Created    time.Time  `json:"created,omitempty"`
 }
 
-// AppendPending appends one candidate to the bot's pending JSONL file. The
-// file is append-only; a torn last line is ignored by Pending. Candidate has
-// no bot id: the path already names the owner.
 func (s *Store) AppendPending(projectID, botID string, c Candidate) error {
 	if err := validateProjectID(projectID); err != nil {
 		return err
@@ -429,8 +337,6 @@ func (s *Store) AppendPending(projectID, botID string, c Candidate) error {
 	return nil
 }
 
-// Pending reads the bot's pending candidates. Malformed or torn lines are
-// dropped: a crash mid-append must not make the file unreadable.
 func (s *Store) Pending(projectID, botID string) ([]Candidate, error) {
 	if err := validateProjectID(projectID); err != nil {
 		return nil, err

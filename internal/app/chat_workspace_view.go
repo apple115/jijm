@@ -13,8 +13,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// workspaceSelectable reports whether the active chat can bind a workspace:
-// user chats in a loaded project can, bot chats and projectless chats cannot.
 func (a *App) workspaceSelectable() bool {
 	c := a.active()
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot || strings.TrimSpace(c.meta.ProjectID) == "" {
@@ -24,9 +22,6 @@ func (a *App) workspaceSelectable() bool {
 	return ok
 }
 
-// setWorkspaceOpen keeps the field and the popover's bridged signal in step.
-// The popover is dismissed by mygo itself, so the bridge is the only way both
-// sides learn about a click outside or Escape.
 func (a *App) setWorkspaceOpen(open bool) {
 	a.workspace.open = open
 	if !open {
@@ -65,18 +60,12 @@ func (a *App) toggleWorkspaceMenu() {
 	a.publishUI()
 }
 
-// chatGitToggle is the composer's quiet workspace status: the chat's
-// workspace breadcrumb (repo / worktree / branch) with the branch and change
-// summary. It opens the lightweight workspace picker; it sits with no fill or
-// border in the status line above the composer, and only gains a surface on
-// hover.
 func (a *App) chatGitToggle() {
 	summary := sel(a, a.chatGitSummary)
 	canPick := a.workspaceSelectable()
 
 	chip := ui.Row().Label("chat workspace chip").Style(s.AlignSelf(s.Start), s.Height(24), s.NoShrink(true), s.MinWidth(0), s.Align(s.Center)).Children(func() {
-		// The 8px inset matches the composer's own padding, so the branch glyph
-		// starts on the same vertical guide as the placeholder below it.
+
 		trigger := ui.ButtonBase().KeepFocus().Label("chat workspace trigger").Tooltip(i18n.T("Repository, worktree and branch", "切换仓库、工作树与分支")).Disabled(!canPick).
 			Style(s.Height(24), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space4), s.Align(s.Center), s.MinWidth(0), s.Background(s.Transparent),
 				s.When(canPick, s.Hover(s.Background(s.Palette.SurfaceHover)))).
@@ -92,10 +81,7 @@ func (a *App) chatGitToggle() {
 					monoAdd := s.Of(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Success))
 					monoDel := s.Of(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Danger))
 					plain := s.Of(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
-					// One Spans for the whole summary keeps the breadcrumb, the
-					// git counts and "N files" on one text baseline even though
-					// they mix mono, sans and colour; separate Text nodes centre
-					// by line box and read as slightly raised.
+
 					spans := make([]ui.Span, 0, 14)
 					push := func(text string, style s.Attr) {
 						spans = append(spans, ui.Span{Text: text, Style: style})
@@ -158,10 +144,6 @@ func (a *App) chatGitToggle() {
 	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 8})
 }
 
-// chatToolsToggle is the Git action beside Terminal in the composer's status
-// line. It always opens the tools card on Git, replacing whatever tab is
-// already showing instead of closing the card; the card's own X closes it.
-// The glyph turns from muted to ink while Git is the visible tab.
 func (a *App) chatToolsToggle() {
 	gitOpen := sel(a, func() bool { return a.chatToolsVisible() && a.inspector.tab == inspectorGit })
 	b := ui.ButtonBase().KeepFocus().Label("chat git toggle").Tooltip(i18n.T("Git", "Git")).
@@ -389,7 +371,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 							}
 						}
 
-					default: // branches and new branch
+					default:
 						label := i18n.T("Branches", "分支")
 						ui.Row().Style(s.Width(s.Fill), s.Height(20), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 							ui.Text(label).Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
@@ -462,7 +444,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 						}
 						if len(brs) == 0 {
 							if repoPath == "" {
-								// The "pick a repository" line above already says it.
+
 							} else if curBranch != "" {
 								a.workspacePickerRow(workspacePickerRow{
 									label: "workspace branch " + curBranch, text: curBranch, icon: jui.IconBranch,

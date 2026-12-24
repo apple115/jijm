@@ -7,10 +7,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestRemoteFilesPanelBrowsesHostProject is the Files contract: the root and
-// every subdirectory come from files.list, a text file opens in the preview,
-// a binary file shows the placeholder, a truncated one keeps its notice, and
-// every request carries the chat's project id and a project-relative path.
 func TestRemoteFilesPanelBrowsesHostProject(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
@@ -48,7 +44,6 @@ func TestRemoteFilesPanelBrowsesHostProject(t *testing.T) {
 		t.Fatalf("entries = %+v, want the wire dir flags", root.entries)
 	}
 
-	// A subdirectory asks for the project-relative dir, not an absolute path.
 	f.ui.do(t, func() { f.app.enterFilesDir("src") })
 	f.waitFiles("the host's subdirectory", func(a *App) bool {
 		return len(a.files.data.entries) == 1 && a.files.data.entries[0].Name == "main.go"
@@ -60,7 +55,6 @@ func TestRemoteFilesPanelBrowsesHostProject(t *testing.T) {
 		t.Fatalf("files.list calls = %+v, want root then src for the chat's project", lists)
 	}
 
-	// Up returns to the project root.
 	f.ui.do(t, func() { f.app.filesUp() })
 	f.waitFiles("the project root again", func(a *App) bool {
 		return len(a.files.data.entries) == 4
@@ -69,7 +63,6 @@ func TestRemoteFilesPanelBrowsesHostProject(t *testing.T) {
 		t.Fatalf("last files.list = %+v, want the root", lists)
 	}
 
-	// A text file opens read-only in the existing preview.
 	f.ui.do(t, func() { f.app.openFilesFile("README.md") })
 	f.waitFiles("the host's text file", func(a *App) bool {
 		return a.files.data.file != "" && !a.files.loading
@@ -90,7 +83,6 @@ func TestRemoteFilesPanelBrowsesHostProject(t *testing.T) {
 		t.Fatal("a remote file opened as an editable document, want read-only")
 	}
 
-	// A binary file shows the existing placeholder.
 	f.ui.do(t, func() { f.app.openFilesFile("logo.bin") })
 	f.waitFiles("the host's binary file", func(a *App) bool {
 		return a.files.data.file != "" && !a.files.loading
@@ -100,7 +92,6 @@ func TestRemoteFilesPanelBrowsesHostProject(t *testing.T) {
 		t.Fatalf("binary data = %+v, want the binary placeholder with the wire size", binary)
 	}
 
-	// A truncated file keeps its notice.
 	f.ui.do(t, func() { f.app.openFilesFile("big.txt") })
 	f.waitFiles("the host's truncated file", func(a *App) bool {
 		return a.files.data.file != "" && !a.files.loading
@@ -123,7 +114,6 @@ func TestRemoteFilesPanelBrowsesHostProject(t *testing.T) {
 	}
 }
 
-// remoteGitFilesEntryNames joins the listing's names for a readable assertion.
 func remoteGitFilesEntryNames(entries []pathEntry) string {
 	names := make([]string, len(entries))
 	for i, entry := range entries {
@@ -132,8 +122,6 @@ func remoteGitFilesEntryNames(entries []pathEntry) string {
 	return remoteGitFilesJoin(names)
 }
 
-// remoteGitFilesJoin joins strings with a comma without pulling strings into
-// every call site.
 func remoteGitFilesJoin(values []string) string {
 	out := ""
 	for i, value := range values {

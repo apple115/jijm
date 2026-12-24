@@ -69,19 +69,6 @@ func (a *App) mobileComposerSummary(chat *chatState) string {
 	return base
 }
 
-// mobileComposerExpanded reports whether the draft outgrows the single-row
-// capsule, so the capsule stacks: the text takes the full width on the first
-// row and the trailing controls drop to a right-aligned row below it. In the
-// single row the controls reserve their column for every line, which is why
-// a long draft used to wrap in the left half with the right half empty.
-//
-// The answer depends only on the draft and the window width, never on the
-// current layout, so crossing the threshold while typing flips once and
-// cannot oscillate. The width is estimated (wide runes at a full em, the
-// rest at half) against the single-row text width: the column's 24 of
-// side air on a phone, the capsule's own 16, the 148 of trailing controls (add, voice, options, send and their
-// plus their 8 gap, and the text row's 8 left inset. The 0.95 factor
-// leaves room for word wrap breaking a line a little early.
 func mobileComposerExpanded(draft string, windowWidth, fontSize float32) bool {
 	if strings.Contains(draft, "\n") {
 		return true
@@ -96,15 +83,12 @@ func mobileComposerExpanded(draft string, windowWidth, fontSize float32) bool {
 	return mobileDraftTextWidth(draft, fontSize) > avail*0.95
 }
 
-// mobileDraftTextWidth estimates a draft's rendered width: wide (CJK,
-// fullwidth, emoji) runes at one em, combining marks at nothing, and every
-// other rune at half an em.
 func mobileDraftTextWidth(draft string, fontSize float32) float32 {
 	width := float32(0)
 	for _, r := range draft {
 		switch {
 		case r >= 0x0300 && r <= 0x036f:
-			// Combining marks ride on the previous rune.
+
 		case mobileWideRune(r):
 			width += fontSize
 		default:
@@ -162,17 +146,8 @@ func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 	})
 }
 
-// mobileComposer renders the low-slung stadium capsule composer (Radius 22,
-// 5px vertical padding, concentric 34x34 Radius 17 circular end controls) so
-// the transcript keeps maximum vertical breathing room on phones. A draft
-// that would wrap in the single row stacks the capsule instead (see
-// mobileComposerExpanded): only styles change, the same elements stay put,
-// so typing across the threshold never rebuilds the text field.
 func (a *App) mobileComposer() {
-	// The capsule takes the chat column's width, centered: on a phone that
-	// is the pane less 24, so its edges land on the same 12pt guide as the
-	// transcript and the status bar above it; on a wide pane it stops at
-	// the column instead of stretching edge to edge.
+
 	ui.Column().Label("composer").Style(
 		s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center),
 		s.Padding(0, 0, jui.Space4, 0), s.Gap(jui.Space8), s.NoShrink(true),
@@ -193,9 +168,6 @@ func (a *App) mobileComposer() {
 			return s.Horizontal
 		}
 
-		// Phones keep the stadium: at phone widths every point of capsule
-		// height counts. A wide stage has room to spare, so the composer
-		// takes the desktop rectangle (RadiusMD, 8px padding) instead.
 		capsuleRadius := jui.RadiusXL
 		capsulePadV := jui.Space4
 		if c.Size().Get().Width >= mobileWideBreakpoint {
@@ -262,7 +234,7 @@ func (a *App) mobileComposer() {
 		})
 
 		capsule.Children(func() {
-			// Leading controls inside the stadium pill.
+
 			ui.Dynamic(func() {
 				leftSig.Get()
 				chat := a.active()
@@ -297,7 +269,6 @@ func (a *App) mobileComposer() {
 				stopDict.OnClick(a.toggleMobileDictation)
 			})
 
-			// Expanding center text area.
 			ui.DynamicOn(sel(a, func() string {
 				if chat := a.active(); chat != nil {
 					return chat.meta.ID
@@ -317,19 +288,14 @@ func (a *App) mobileComposer() {
 				})
 			})
 
-			// Trailing controls inside the stadium pill (right-hand easy reach).
 			ui.Dynamic(func() {
 				rightSig.Get()
 				chat := a.active()
 				btwOpen := chat != nil && chat.btw.open
-				// Justify End is a no-op in the single row (the row hugs its
-				// buttons at the end); stacked, the capsule stretches this row
-				// to the full width and End puts the buttons back at the right.
+
 				ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 					if !btwOpen && chat != nil {
-						// Quiet glyphs inside the capsule: only Send is filled, so
-						// the eye lands on the one action that acts. Hover (or
-						// opening Options) still gives a control its ground.
+
 						addBtn := ui.ButtonBase().Label("composer.mobile.add").Tooltip(i18n.T("Add", "添加")).Style(
 							s.Width(34), s.Height(34), s.Radius(jui.RadiusPill), s.NoShrink(true),
 							s.Align(s.Center), s.Justify(s.Center),
@@ -350,9 +316,6 @@ func (a *App) mobileComposer() {
 							})
 						}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: s.End}})
 
-						// Voice input sits outside the Add menu: it is used on nearly
-						// every message, so it earns a permanent seat next to Send;
-						// photos and files stay in the menu behind "+".
 						dictTip := i18n.T("Voice dictation", "语音输入")
 						if a.mobileUI.dictating {
 							dictTip = i18n.T("Stop dictation", "停止语音输入")

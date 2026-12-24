@@ -72,7 +72,6 @@ func TestServerChatDocDeleteUnsupportedWithoutBackend(t *testing.T) {
 		t.Fatalf("chat.doc_delete = %+v, want unsupported", resp.Error)
 	}
 
-	// Parameter validation still wins over the capability check.
 	resp = client.request(t, "chat.doc_delete", map[string]any{})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
 		t.Fatalf("bad-params resp = %+v, want bad_request", resp.Error)

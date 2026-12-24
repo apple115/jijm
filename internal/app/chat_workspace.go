@@ -11,7 +11,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// workspaceMenuPage is one lightweight page of the chat workspace picker.
 type workspaceMenuPage uint8
 
 const (
@@ -21,9 +20,6 @@ const (
 	workspacePageNewBranch
 )
 
-// workspaceMenuState is transient UI state for the composer workspace chip.
-// The persisted target itself lives on the chat row (Chat.RepoPath and
-// Chat.WorktreePath). UI thread only.
 type workspaceMenuState struct {
 	open      bool
 	page      workspaceMenuPage
@@ -32,19 +28,11 @@ type workspaceMenuState struct {
 	observed  observedWorkspaceState
 }
 
-// gitReadsActive reports whether a Git read has a visible consumer: the
-// inspector tools card, the composer's workspace picker, the chip of a
-// remote chat whose host can push live updates, or a chat whose workspace
-// is still being detected from its agent harness run.
 func (a *App) gitReadsActive() bool {
 	return a.git.open || a.workspace.open || a.remoteGitLiveSupported(a.active()) ||
 		a.workspaceAutoBindPending() || a.projectlessHarnessActive() || a.observedWorkspaceActive()
 }
 
-// agentHarnessRun returns the run whose working directory is this chat's
-// current agent harness: the selected run when it serves the chat, otherwise
-// the chat's own labelled run when every run of the chat shares one host and
-// working directory. Conflicting runs are ambiguous and report false.
 func (a *App) agentHarnessRun(c *chatState) (Run, bool) {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
 		return Run{}, false
@@ -66,10 +54,6 @@ func (a *App) agentHarnessRun(c *chatState) (Run, bool) {
 	return found, have
 }
 
-// workspaceForHarnessCwd maps an agent harness working directory onto the
-// deepest discovered checkout that contains it. A linked worktree resolves
-// back to its main repository when the worktree list, the local .git
-// pointer, or the checkout containing the run names the main checkout.
 func (a *App) workspaceForHarnessCwd(root, on, runCwd string, paths []string) (repo, worktree string, ok bool) {
 	root = strings.TrimSpace(root)
 	runCwd = strings.TrimSpace(runCwd)
@@ -135,9 +119,6 @@ func (a *App) workspaceForHarnessCwd(root, on, runCwd string, paths []string) (r
 	return match, "", true
 }
 
-// workspaceAutoBindPending reports whether the active project chat has no
-// bound workspace yet and its current agent harness works inside the project
-// tree, so repository discovery should run to bind it automatically.
 func (a *App) workspaceAutoBindPending() bool {
 	c := a.active()
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot || a.chatIsRemote(c) {
@@ -157,8 +138,6 @@ func (a *App) workspaceAutoBindPending() bool {
 	return pathWithin(p.Path, strings.TrimSpace(run.Cwd))
 }
 
-// projectlessHarnessActive reports whether an active projectless chat is
-// following an agent harness run, so its chip and Git read have a target.
 func (a *App) projectlessHarnessActive() bool {
 	c := a.active()
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot || a.chatIsRemote(c) {
@@ -171,10 +150,6 @@ func (a *App) projectlessHarnessActive() bool {
 	return ok
 }
 
-// syncWorkspaceAutoBind follows the current agent harness: an unbound
-// project chat discovers repositories so it can bind the run's checkout
-// automatically, while a projectless chat lets the chip and Git read follow
-// the run's directory without persisting a project binding.
 func (a *App) syncWorkspaceAutoBind() {
 	c := a.active()
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot || a.chatIsRemote(c) {
@@ -210,9 +185,6 @@ func (a *App) syncWorkspaceAutoBind() {
 	a.loadGit()
 }
 
-// chatWorkspaceRepoWorktree returns the cleaned repository and linked
-// worktree stored on a chat. An empty worktree means the repository's main
-// worktree. Bot chats do not bind a workspace.
 func chatWorkspaceRepoWorktree(c *chatState) (repo, worktree string) {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
 		return "", ""
@@ -231,13 +203,10 @@ func chatWorkspaceRepoWorktree(c *chatState) (repo, worktree string) {
 	return repo, worktree
 }
 
-// chatWorkspaceCwdFor is the working directory a chat uses inside project.
 func chatWorkspaceCwdFor(project Project, meta Chat) string {
 	return core.ChatWorkspaceCwd(&project, meta)
 }
 
-// chatWorkspaceDir returns the absolute directory for one chat's workspace on
-// its project's host, or the project path when nothing valid is bound.
 func chatWorkspaceDir(c *chatState, project Project) string {
 	if c == nil {
 		return project.Path
@@ -279,7 +248,6 @@ func defaultGitRepositoryChoice(paths []string, baseCwd string) string {
 	return choice
 }
 
-// chatWorkspaceTargetID names the Git target a worktree selection belongs to.
 func (a *App) chatWorkspaceTargetID() string {
 	if a.chatIsRemote(a.active()) {
 		if target, ok := a.remoteGitPanelTarget(); ok {
@@ -293,10 +261,6 @@ func (a *App) chatWorkspaceTargetID() string {
 	return ""
 }
 
-// applyChatWorkspace points the App's live Git selection at the chat's saved
-// workspace. Git reads for a local chat read the chat row directly as well;
-// this keeps the inspector selectors and remote Git loader in step when the
-// active chat changes.
 func (a *App) applyChatWorkspace(c *chatState) {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
 		return
@@ -316,9 +280,6 @@ func (a *App) applyChatWorkspace(c *chatState) {
 	}
 }
 
-// setActiveChatWorkspace saves the active chat's repository and linked
-// worktree. A move to another directory opens a fresh engine session on the
-// host while the chat's message history stays in the document.
 func (a *App) setActiveChatWorkspace(repo, worktree string) bool {
 	c := a.active()
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
@@ -356,8 +317,6 @@ func (a *App) setActiveChatWorkspace(repo, worktree string) bool {
 	return a.assignActiveChatWorkspace(c, p, repo, worktree)
 }
 
-// assignActiveChatWorkspace writes one workspace binding to the chat and
-// updates every panel that follows it.
 func (a *App) assignActiveChatWorkspace(c *chatState, p Project, repo, worktree string) bool {
 	if c == nil {
 		return false
@@ -380,9 +339,6 @@ func (a *App) assignActiveChatWorkspace(c *chatState, p Project, repo, worktree 
 	return true
 }
 
-// bindActiveChatWorkspaceForDiscovery initializes a chat that has never bound
-// a workspace to the Git default it already shows. It does not mark an
-// untouched placeholder chat as used.
 func (a *App) bindActiveChatWorkspaceForDiscovery(c *chatState, p Project, repo, worktree string) bool {
 	if c == nil || repo == "" || ChatRoleOf(c.meta) == ChatRoleBot {
 		return false
@@ -400,10 +356,6 @@ func (a *App) bindActiveChatWorkspaceForDiscovery(c *chatState, p Project, repo,
 	return true
 }
 
-// restoreActiveChatWorkspace applies a saved chat workspace after local
-// repository discovery. If the chat has never chosen one, the default Git
-// target is saved to the chat; an explicit project-root choice stays valid
-// even when the root itself is not a repository.
 func (a *App) restoreActiveChatWorkspace(base gitRequest, paths []string, limited bool) (restored, bound bool) {
 	c := a.active()
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
@@ -439,8 +391,7 @@ func (a *App) restoreActiveChatWorkspace(base gitRequest, paths []string, limite
 	r.selected = choice
 	a.git.worktreePath, a.git.worktreeID = "", ""
 	if repo != "" && limited {
-		// A bounded discovery is not proof the remembered repository left;
-		// keep the saved target rather than replacing it with a sample.
+
 		return false, false
 	}
 	if run, hasRun := a.agentHarnessRun(c); hasRun && run.Host == base.on {
@@ -472,8 +423,6 @@ func remoteDefaultGitChoice(root string, paths []string) string {
 	return ""
 }
 
-// restoreRemoteActiveChatWorkspace is the remote-host half of
-// restoreActiveChatWorkspace.
 func (a *App) restoreRemoteActiveChatWorkspace(target remotePanelTarget, root string, paths []string, limited bool) (restored, bound bool) {
 	c := a.active()
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
@@ -525,9 +474,6 @@ func (a *App) restoreRemoteActiveChatWorkspace(target remotePanelTarget, root st
 	return false, bound
 }
 
-// projectRootIsRepo reports whether the project directory itself is a Git
-// checkout, using discovered repositories, loaded worktrees or a local .git
-// entry. It only chooses a label; targets come from the chat row.
 func (a *App) projectRootIsRepo(p Project) bool {
 	root := strings.TrimSpace(p.Path)
 	if root == "" {
@@ -551,8 +497,6 @@ func (a *App) projectRootIsRepo(p Project) bool {
 	return false
 }
 
-// workspaceRepoDisplayName names a repository by its directory, or the
-// project name when it is the project root itself.
 func workspaceRepoDisplayName(p Project, repo string) string {
 	if repo == "" || samePath(repo, p.Path) {
 		return p.Name
@@ -560,9 +504,6 @@ func workspaceRepoDisplayName(p Project, repo string) string {
 	return filepath.Base(filepath.Clean(repo))
 }
 
-// chatHoverWorkspaceLabel is the hover card's workspace line for a chat:
-// the repository and worktree it is bound to, or empty when it has none.
-// Bot chats are drawn from the bot's own card, so they have no workspace
 // line here.
 func (a *App) chatHoverWorkspaceLabel(c *chatState) string {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
@@ -592,9 +533,6 @@ func (a *App) chatHoverWorkspaceLabel(c *chatState) string {
 	return repoName + " · " + i18n.T("main worktree", "主工作树")
 }
 
-// chatWorkspaceCrumbs returns the chip's repository and worktree labels:
-// worktree is empty for a main-worktree repository and "根目录" for an
-// explicit project-root workspace.
 func (a *App) chatWorkspaceCrumbs() (repoLabel, worktreeLabel string) {
 	c := a.active()
 	p, ok := a.selectedProject()
@@ -647,8 +585,6 @@ func (a *App) chatWorkspaceCrumbs() (repoLabel, worktreeLabel string) {
 	return repoLabel, ""
 }
 
-// workspaceRepoPaths lists the repositories the picker offers for the active
-// project, excluding linked worktrees (those belong to the worktree page).
 func (a *App) workspaceRepoPaths() []string {
 	r := &a.git.repositories
 	remote := a.chatIsRemote(a.active())
@@ -673,8 +609,6 @@ func (a *App) workspaceRepoPaths() []string {
 	return out
 }
 
-// workspaceWorktrees lists the active repository's worktrees, always
-// including the main checkout even before the host's list arrives.
 func (a *App) workspaceWorktrees() []git.Worktree {
 	repo, worktree := a.chatEffectiveWorkspace(a.active())
 	if repo == "" {
@@ -698,9 +632,6 @@ func (a *App) workspaceWorktrees() []git.Worktree {
 	return []git.Worktree{{Path: repo, Branch: branch, Main: true}}
 }
 
-// workspaceGitReady reports whether the picker already has the active
-// workspace's branch and repository data, so opening it does not flash the
-// card to a loading state after a recent read.
 func (a *App) workspaceGitReady() bool {
 	if a.git.loading {
 		return false

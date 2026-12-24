@@ -17,8 +17,6 @@ import (
 
 type ScreenCastBackend = core.ScreenCastBackend
 
-// screenCastPermissionBackend asks the host to trigger the macOS Screen
-// Recording prompt when a client checks casting availability.
 type screenCastPermissionBackend interface {
 	RequestScreenCastPermission()
 }
@@ -36,8 +34,6 @@ type screenCastControlBackend interface {
 	NewScreenController(uint32) core.CastController
 }
 
-// screenCastControlPermissionBackend asks the host for Accessibility access
-// when a client starts controlling the screen without it.
 type screenCastControlPermissionBackend interface {
 	RequestScreenControlPermission()
 }
@@ -47,9 +43,8 @@ type screenCastVirtualBackend interface {
 	NewDisplayController(uint32) core.CastController
 }
 
-// screenCastStats counts one cast session's pacing outcomes for the log
 // line written when the stream ends; it is the baseline record for how
-// often the link could not keep up with the encoder.
+
 type screenCastStats struct {
 	written          atomic.Int64
 	dropped          atomic.Int64
@@ -63,8 +58,7 @@ type ScreenCastFrameHeader = screenCastFrameHeader
 type screenCastHello struct {
 	WindowID uint32                    `json:"window_id"`
 	Virtual  *model.VirtualDisplaySpec `json:"virtual,omitempty"`
-	// Codec is the viewer's preferred video codec ("hevc"); empty means
-	// H.264. Unknown values fall back to H.264.
+
 	Codec string `json:"codec,omitempty"`
 }
 
@@ -89,9 +83,6 @@ type screenCastFrameHeader struct {
 	CanType    *bool         `json:"screen_can_type,omitempty"`
 }
 
-// A real-time frame may wait this long for network backpressure to clear.
-// Capture keeps only the latest raw frame while delivery is blocked, so a
-// slow link lowers the frame rate instead of closing the stream.
 const screenCastWriteTimeout = 8 * time.Second
 
 var tailnetIPv4 = netip.MustParsePrefix("100.64.0.0/10")
@@ -103,9 +94,7 @@ const (
 
 func (c *conn) allowsScreenCast() bool {
 	if c.relayed {
-		// The WSS relay has already completed the pairing handshake, so its
-		// authenticated stream may carry screen video just like LAN,
-		// Tailscale, loopback, or a direct private-network connection.
+
 		return true
 	}
 	ip, err := netip.ParseAddr(c.remoteAddr)
@@ -222,8 +211,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 			}
 			if input.Action == "viewport" {
 				if input.Viewport != nil && input.Viewport.Valid() {
-					// Only the latest viewport matters if the encoder is still
-					// finishing a previous change.
+
 					select {
 					case <-viewports:
 					default:
@@ -233,9 +221,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 				continue
 			}
 			if input.Action == "keyframe" {
-				// The viewer lost its decode reference; ask for a fresh
-				// keyframe instead of waiting out the GOP interval.
-				// FrameControl throttles repeats.
+
 				stats.keyframeRequests.Add(1)
 				frameControl.RequestKeyFrame()
 				continue
@@ -276,8 +262,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 		config.FPS = 30
 		config.MaxWidth = 1920
 	} else {
-		// Direct LAN links carry 2K-class 60 fps. The encoder budget is
-		// scaled down for a cropped viewport in native capture.
+
 		config.FPS = 60
 		config.MaxWidth = 2560
 	}
@@ -318,8 +303,7 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 		case result := <-done:
 			stop()
 			if config.Viewport != nil && !result.wroteFrame && !result.writeFailed && ctx.Err() == nil {
-				// If this Mac rejects a capture configuration, keep the
-				// original stream and let the phone zoom locally.
+
 				c.srv.logf("screen cast viewport fallback: %v", result.err)
 				config.Viewport = nil
 				continue
@@ -354,15 +338,10 @@ func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend,
 		if keys, ok := controller.(interface{ KeyboardAvailable() bool }); ok && frame.Keyframe {
 			canType = keys.KeyboardAvailable()
 		}
-		// Pace before timestamping: AtMS becomes the viewer's PTS, so it
-		// should mark when the frame is written, not when it was encoded.
-		// The reservation estimates the sealed size (header + AEAD
-		// overhead) from the access unit; a few hundred bytes of slack
-		// per frame does not skew the bucket.
+
 		wait, accepted := pacer.reserve(len(frame.Data)+256, frame.Keyframe)
 		if !accepted {
-			// Writing this frame would queue it behind a full pacer
-			// window; drop it whole and recover at the next keyframe.
+
 			stats.dropped.Add(1)
 			frameControl.RequestKeyFrame()
 			return model.ErrFrameDropped
@@ -403,15 +382,13 @@ func (c *conn) screenCastEnded(ctx context.Context, result screenCaptureResult) 
 	if result.err == nil || ctx.Err() != nil {
 		return
 	}
-	// A failed write may have left part of an AEAD frame on the stream.
+
 	if !result.writeFailed {
 		c.writeScreenCastStatus("Mac 投屏已停止")
 	}
 	c.srv.logf("screen cast ended: %v", result.err)
 }
 
-// requestControlPermission asks the host to guide the user to Accessibility
-// access when a controller could not be created for lack of it.
 func requestControlPermission(backend any, controller core.CastController) core.CastController {
 	if controller != nil {
 		return controller
@@ -474,7 +451,7 @@ func (c *conn) writeScreenCastStatus(message string) {
 		return
 	}
 	if stream, ok := c.stream.(*quic.Stream); ok && stream.Close() == nil {
-		// A FIN allows the final status to arrive. Reset only the read side.
+
 		stream.CancelRead(streamCancelCode)
 		c.closeDisarmed.Store(true)
 	}

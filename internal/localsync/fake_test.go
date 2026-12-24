@@ -13,17 +13,11 @@ import (
 
 const testWorkspaceID = "ws-test"
 
-// fakeStore is an in-memory Store backed by the real doc CRDT. It keeps the
-// op log so OpsSince can answer deltas, and a compaction floor so tests can
-// model an op log that no longer reaches an old version vector.
 type fakeStore struct {
 	docs map[string]*fakeDoc
-	// gone models a document that exists only as a tombstone: every access
-	// reports localsync.ErrDocDeleted.
+
 	gone map[string]bool
-	// importErr, when set, is returned by ImportSnapshot. It models a store
-	// that rejects a snapshot after the engine's coverage check, for example
-	// because a local write landed in between.
+
 	importErr error
 }
 
@@ -242,8 +236,6 @@ func (s *fakeStore) has(docID string) bool {
 	return ok
 }
 
-// compact drops ops covered by through from the log and remembers the floor,
-// so a peer behind the floor must be served a snapshot.
 func (s *fakeStore) compact(docID string, through doc.VV) {
 	d := s.docs[docID]
 	if d == nil {
@@ -392,9 +384,6 @@ func pushOps(t *testing.T, e *localsync.Engine, docID string, ops []doc.Op) loca
 	return decode[localsync.Ack](t, out[0])
 }
 
-// exchange drives one side of a sync: `to` pushes the ops `from` lacks and
-// pulls the documents `from` holds. The plan was computed by `from` from
-// `to`'s hello. When pullFirst is false the push happens before the pull.
 func exchange(t *testing.T, from, to *localsync.Engine, fromStore, toStore *fakeStore, plan localsync.Plan, pushFirst bool) {
 	t.Helper()
 	if pushFirst {
@@ -450,8 +439,7 @@ func pullDoc(t *testing.T, from, to *localsync.Engine, toStore *fakeStore, docID
 		if snapshot == nil || ack == nil || ack.VV.Covers(snapshot.VV) {
 			return
 		}
-		// The snapshot carries the sender's VV, so it names exactly which
-		// local ops the sender lacks.
+
 		ops, _, err := toStore.OpsSince(docID, snapshot.VV)
 		if err != nil {
 			t.Fatalf("ops since rejected snapshot: %v", err)
@@ -464,9 +452,6 @@ func pullDoc(t *testing.T, from, to *localsync.Engine, toStore *fakeStore, docID
 	t.Fatalf("pull %s did not settle", docID)
 }
 
-// seededStores writes offline state on both sides: overlapping project and
-// chat metadata, a chat both sides wrote to, a chat only B has, and a chat
-// only A has.
 func seededStores(t *testing.T) (*fakeStore, *fakeStore) {
 	t.Helper()
 	a := newFakeStore()

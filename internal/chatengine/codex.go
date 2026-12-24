@@ -65,7 +65,6 @@ func (e CodexEngine) connect(ctx context.Context, opts OpenOptions) (*codexSessi
 	return s, nil
 }
 
-// model/list needs an initialized app-server, but no thread.
 func (e CodexEngine) Models(ctx context.Context, cwd string) ([]Model, error) {
 	s, err := e.connect(ctx, OpenOptions{Cwd: cwd})
 	if err != nil {

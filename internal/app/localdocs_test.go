@@ -14,9 +14,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// mustOpenLocalDocs opens a service on dir and closes it at test cleanup.
-// A test that closes and reopens explicitly can call Close twice; the
-// second close is a no-op.
 func mustOpenLocalDocs(t *testing.T, dir string) *localDocsService {
 	t.Helper()
 	svc, err := openLocalDocs(dir)
@@ -27,8 +24,6 @@ func mustOpenLocalDocs(t *testing.T, dir string) *localDocsService {
 	return svc
 }
 
-// flushLocalDocs makes queued document writes durable so a test may read the
-// op logs from disk.
 func flushLocalDocs(t *testing.T, svc *localDocsService) {
 	t.Helper()
 	if err := svc.Flush(context.Background()); err != nil {
@@ -100,7 +95,6 @@ func peerHostUpsert(t *testing.T, svc *localDocsService, hostID, name, kind stri
 	}
 }
 
-// projectRowHostID is one project's persisted host binding.
 func projectRowHostID(t *testing.T, svc *localDocsService, id string) string {
 	t.Helper()
 	if ws := svc.WorkspaceDoc(); ws != nil {
@@ -111,7 +105,6 @@ func projectRowHostID(t *testing.T, svc *localDocsService, id string) string {
 	return ""
 }
 
-// workspaceProjectOpFor returns the last project.upsert op naming id.
 func workspaceProjectOpFor(t *testing.T, dir, id string) (localProjectUpsert, bool) {
 	t.Helper()
 	var found localProjectUpsert
@@ -131,7 +124,6 @@ func workspaceProjectOpFor(t *testing.T, dir, id string) (localProjectUpsert, bo
 	return found, ok
 }
 
-// hostOpsNamed counts the host.upsert rows naming one hc machine.
 func hostOpsNamed(t *testing.T, dir, name string) int {
 	t.Helper()
 	n := 0
@@ -150,9 +142,6 @@ func hostOpsNamed(t *testing.T, dir, name string) int {
 	return n
 }
 
-// TestAppendWorkspaceOpRejectsInvalidOpBeforeAppend checks an invalid payload
-// never reaches the op log: appendWorkspaceOpLocked must validate before it
-// appends, while a legal op still appends and applies.
 func TestAppendWorkspaceOpRejectsInvalidOpBeforeAppend(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -192,10 +181,6 @@ func isLowerHex(s string, n int) bool {
 	return true
 }
 
-// TestLocalDocsWorkspaceRoundTrip is the task's failing test: projects and
-// chats written through the DocStore seam survive a close and reopen, the
-// device and workspace ids stay stable, and the hc document names are
-// never used as local files.
 func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -228,15 +213,10 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 	}
 	writeLocalChats(t, svc, chats)
 
-	// The projection carries the host binding: every project this app
-	// creates belongs to this jijm host, so every chat inherits this device.
-	// The hc machine name is a project field: it names where the path lives
-	// and survives the reopen.
 	wantChats := append([]Chat(nil), chats...)
 	wantChats[0].HostID = device
 	wantChats[1].HostID = device
-	// The project projection carries the same binding: every project created
-	// through this app belongs to this jijm host.
+
 	wantProjects := append([]Project(nil), projects...)
 	for i := range wantProjects {
 		wantProjects[i].HostID = device
@@ -271,11 +251,6 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 	}
 }
 
-// TestLocalDocsProjectBindsLocalJijmHost covers a project created against a
-// named hc machine: the machine name is where the project's path lives, but
-// the jijm host that owns the project (and every chat in it) is this device.
-// A synthetic host derived from the name would never match a paired host's
-// device id, so its chats could never start a sidecar or sync.
 func TestLocalDocsProjectBindsLocalJijmHost(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -293,8 +268,6 @@ func TestLocalDocsProjectBindsLocalJijmHost(t *testing.T) {
 		t.Fatalf("project.upsert = %+v, found %v; want host %q", op, ok, svc.DeviceID())
 	}
 
-	// No host row is minted for the machine; the machine lives on the
-	// project row only.
 	for id, host := range svc.WorkspaceDoc().Hosts {
 		if host.Name == "studio" {
 			t.Fatalf("a synthetic host %q was minted for the hc machine", id)
@@ -304,8 +277,6 @@ func TestLocalDocsProjectBindsLocalJijmHost(t *testing.T) {
 		t.Fatalf("host.upsert rows naming the machine = %d, want none", n)
 	}
 
-	// A chat in the project inherits the local host: the UI must not treat
-	// it as remote, or it would wait for a host that can never own it.
 	writeLocalChats(t, svc, []Chat{{
 		ID: "9f8e7d6c", Title: "fix", ProjectID: projectID,
 		Created: 1762764001, Updated: 1762764001000,
@@ -325,8 +296,6 @@ func TestLocalDocsProjectBindsLocalJijmHost(t *testing.T) {
 	}
 }
 
-// TestLocalDocsProjectWithoutMachineBindsLocalHost is the regression guard:
-// a local project keeps the local host binding.
 func TestLocalDocsProjectWithoutMachineBindsLocalHost(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -341,9 +310,6 @@ func TestLocalDocsProjectWithoutMachineBindsLocalHost(t *testing.T) {
 	}
 }
 
-// TestLocalDocsProjectMachinePersists covers the hc machine as a project
-// field: a project created for machine "studio" writes the machine and a
-// fresh open still reports it, while the jijm host binding stays this device.
 func TestLocalDocsProjectMachinePersists(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -378,9 +344,6 @@ func TestLocalDocsProjectMachinePersists(t *testing.T) {
 	}
 }
 
-// TestLocalDocsProjectMachineUpdates covers the LWW machine field: a changed
-// machine is written, an unrelated update leaves it untouched, and clearing
-// to the local machine is an explicit write.
 func TestLocalDocsProjectMachineUpdates(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -421,16 +384,12 @@ func TestLocalDocsProjectMachineUpdates(t *testing.T) {
 	}
 }
 
-// TestLocalDocsUpdateKeepsProjectHostBinding covers the ordinary update
-// path: an edit from this app, even one naming another Machine, must not
-// rebind an existing project or rewrite its host_id field.
 func TestLocalDocsUpdateKeepsProjectHostBinding(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
 	const projectID = "3c4d5e6f"
 	hlc := doc.HLC{MS: time.Now().Add(-time.Minute).UnixMilli()}
 
-	// A user's project bound to a paired host arrives through sync.
 	op, err := doc.NewOp("workspace", "aaaaaaaaaaaaaaaa", 1, hlc, "project.upsert", map[string]any{
 		"id": projectID, "name": "old", "path": "/srv/old", "host_id": remoteHostTestID,
 		"created_at": int64(1762764000000),
@@ -458,13 +417,10 @@ func TestLocalDocsUpdateKeepsProjectHostBinding(t *testing.T) {
 	}
 }
 
-// TestLocalDocsMachineHostRowStaysInert covers a shipped workspace that
-// already carries a synthetic machine row: the row is left untouched and no
-// project binds to it.
 func TestLocalDocsMachineHostRowStaysInert(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
-	// The old mapping's synthetic host id for machine "studio".
+
 	const machineHostID = "688100d04ca8a6e7"
 	writeTestHost(t, svc, machineHostID, "studio")
 	const projectID = "4d5e6f70"
@@ -545,9 +501,6 @@ func TestLocalDocsFirstOpenCreatesDeviceAndHost(t *testing.T) {
 	}
 }
 
-// TestTouchLocalHostCoalescesAndRewritesOnIdentityChange covers the sync
-// path's host refresh: no write inside the window, but a projected name or
-// kind that no longer matches the live process identity lands immediately.
 func TestTouchLocalHostCoalescesAndRewritesOnIdentityChange(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -565,8 +518,6 @@ func TestTouchLocalHostCoalescesAndRewritesOnIdentityChange(t *testing.T) {
 		t.Fatalf("host.upsert rows inside the window = %d, want %d", got, afterOpen)
 	}
 
-	// A row that lost the rename is corrected on the next touch instead of
-	// waiting for the window to expire.
 	peerHostUpsert(t, svc, hostID, "previous-name", localDocsHostKind(), time.Now().UnixMilli())
 	if err := svc.TouchLocalHost(); err != nil {
 		t.Fatalf("TouchLocalHost after a rename: %v", err)
@@ -580,7 +531,6 @@ func TestTouchLocalHostCoalescesAndRewritesOnIdentityChange(t *testing.T) {
 		t.Fatalf("host name after the rewrite = %q, want %q", name, localHostname())
 	}
 
-	// The kind is part of the identity, so the same rule covers it.
 	peerHostUpsert(t, svc, hostID, localHostname(), "other-kind", time.Now().UnixMilli())
 	beforeKind := hostOpsNamed(t, dir, localHostname())
 	if err := svc.TouchLocalHost(); err != nil {
@@ -678,7 +628,6 @@ func TestLocalDocsDeleteWritesTombstone(t *testing.T) {
 		t.Fatalf("projects after delete = %+v", got)
 	}
 
-	// A later list that names the deleted id again must not resurrect it.
 	writeLocalProjects(t, svc, []Project{keep, gone})
 	if got := svc.ProjectList(); len(got) != 1 || got[0].ID != keep.ID {
 		t.Fatalf("projects after resurrect attempt = %+v", got)
@@ -693,9 +642,6 @@ func TestLocalDocsDeleteWritesTombstone(t *testing.T) {
 	}
 }
 
-// TestLocalDocsDeleteChatRemovesDocument covers the local half of deletion:
-// once the workspace tombstone is written, the chat's document must not stay
-// on disk as readable history.
 func TestLocalDocsDeleteChatRemovesDocument(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -764,8 +710,6 @@ func TestLocalDocsVersionConflict(t *testing.T) {
 func TestLocalDocsClockRollback(t *testing.T) {
 	dir := t.TempDir()
 
-	// Seed a workspace and a chat document whose stamps are in the future,
-	// as a wall-clock rollback would leave them.
 	store, err := doc.OpenStore(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -816,9 +760,6 @@ func TestLocalDocsClockRollback(t *testing.T) {
 		t.Fatalf("project op HLC %+v did not advance past the loaded workspace HLC %+v", latest.HLC, futureWorkspace)
 	}
 
-	// Chat documents now load lazily, so the workspace op above never saw the
-	// chat's stamp. The invariant is per document: writing into the chat
-	// loads it first and stamps the op above the chat's own HLCs.
 	if err := svc.SetChatItemText("abcdef01", "item-1", "after rollback"); err != nil {
 		t.Fatalf("SetChatItemText: %v", err)
 	}
@@ -891,8 +832,6 @@ func TestLocalDocsImportsOps(t *testing.T) {
 		t.Fatalf("ImportChatOps: %v", err)
 	}
 
-	// A local write after the import keeps its own device id and sequence
-	// space, and its HLC follows the imported stamps.
 	renamed := projects[0]
 	renamed.Name = "legacy renamed"
 	writeLocalProjects(t, svc, []Project{renamed})
@@ -910,9 +849,6 @@ func TestLocalDocsImportsOps(t *testing.T) {
 	}
 }
 
-// TestLocalDocsPartialImportMovesCAS covers a migration that applies some
-// workspace ops and then fails: a list write captured before the import must
-// not succeed and tombstone the rows the import already applied.
 func TestLocalDocsPartialImportMovesCAS(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -971,9 +907,6 @@ func TestLocalDocsDocStoreSeam(t *testing.T) {
 	}
 }
 
-// TestLocalDocsRefusesSecondInstance covers two jijm processes sharing one
-// docs directory: both would mint the same device id and sequence numbers, so
-// the second must not open the same logs.
 func TestLocalDocsRefusesSecondInstance(t *testing.T) {
 	dir := t.TempDir()
 	first := mustOpenLocalDocs(t, dir)
@@ -990,9 +923,6 @@ func TestLocalDocsRefusesSecondInstance(t *testing.T) {
 	}
 }
 
-// TestLocalDocsSkipsUnreadableChatDoc covers one corrupt chat op log: the
-// workspace and the other chats must still open, and the damaged chat must
-// keep reporting an error instead of being replaced by an empty document.
 func TestLocalDocsSkipsUnreadableChatDoc(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -1032,11 +962,6 @@ func TestLocalDocsSkipsUnreadableChatDoc(t *testing.T) {
 	}
 }
 
-// TestGUIOpenWithBrokenCacheDirStillInstallsProxy: the desktop document
-// service is the local host's library, reached through the proxy, so a
-// gui-cache path that cannot be used as a directory (endpoint cache and
-// write queue live there) degrades those side files instead of failing
-// the open — and must never fall back to writing hc documents.
 func TestGUIOpenWithBrokenCacheDirStillInstallsProxy(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "gui-cache")
 	if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
@@ -1057,9 +982,6 @@ func TestGUIOpenWithBrokenCacheDirStillInstallsProxy(t *testing.T) {
 	}
 }
 
-// TestLocalDocsChatAutoTitleRoundTrip checks the eligibility flag through
-// the workspace layer: a new row writes it, the projection and ChatTitle
-// read it, an existing-row diff writes a later change, and a reopen keeps it.
 func TestLocalDocsChatAutoTitleRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -1118,7 +1040,6 @@ func TestLocalDocsChatAutoTitleRoundTrip(t *testing.T) {
 		t.Fatal("the new chat row did not carry auto_title")
 	}
 
-	// A legacy row that becomes eligible later is an ordinary field diff.
 	legacy.AutoTitle = true
 	version := localChatsVersion(t, svc)
 	if _, err := svc.DocSet(context.Background(), ChatsDoc, chatsDoc{Chats: []Chat{eligible, legacy}}, version); err != nil {

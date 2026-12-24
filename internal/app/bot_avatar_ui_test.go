@@ -13,15 +13,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// This file pins the avatar the person actually sees: the default robot
-// derived from the theme, the per-bot custom picture, and the two ways of
-// changing it. Every assertion reads the real view through the offscreen
-// tester, so a regression in the drawing path fails here.
-
-// botHeaderPixel samples the middle of the header avatar: the body of the
-// little robot, or the middle of a custom picture. The circle's hairline and
-// the face stay outside that one pixel, so it answers "which avatar" rather
-// than "which antialiased edge".
 func botHeaderPixel(t *testing.T, tt *ui.Tester) color.RGBA {
 	t.Helper()
 	r, ok := tt.Find("bot header avatar")
@@ -31,8 +22,6 @@ func botHeaderPixel(t *testing.T, tt *ui.Tester) color.RGBA {
 	return tt.Image().RGBAAt(int(r.X+r.W/2), int(r.Y+r.H/2))
 }
 
-// botAvatarSeedFile writes a picture somewhere the picker can return it, and
-// hands the path over.
 func botAvatarSeedFile(t *testing.T, name string, data []byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -42,12 +31,8 @@ func botAvatarSeedFile(t *testing.T, name string, data []byte) string {
 	return path
 }
 
-// botPixelLuma is a cheap brightness: a white body is near 765, the dark
-// body near 80.
 func botPixelLuma(c color.RGBA) int { return int(c.R) + int(c.G) + int(c.B) }
 
-// botAvatarStubPicker installs a picker that answers with path and runs the
-// pick synchronously, as the test seam intends.
 func botAvatarStubPicker(t *testing.T, path string) {
 	t.Helper()
 	oldPick, oldRun := pickBotAvatarPath, runBotAvatarPick
@@ -56,9 +41,6 @@ func botAvatarStubPicker(t *testing.T, path string) {
 	pickBotAvatarPath = func(*mygo.Window) (string, error) { return path, nil }
 }
 
-// TestBotAvatarDefaultFollowsTheme pins the default avatar: one source per
-// palette, cached, and a body that actually changes with the appearance
-// instead of freezing the colors the app started in.
 func TestBotAvatarDefaultFollowsTheme(t *testing.T) {
 	a, tt, _, _, _, _ := botSurfaceFixture(t)
 
@@ -96,9 +78,6 @@ func TestBotAvatarDefaultFollowsTheme(t *testing.T) {
 	}
 }
 
-// TestBotAvatarMenuPicksAndResets pins the header menu end to end: choosing a
-// picture writes BotRoot/avatar.png and draws it, and 恢复默认形象 removes
-// the file and falls back to the default robot.
 func TestBotAvatarMenuPicksAndResets(t *testing.T) {
 	a, tt, _, _, _, _ := botSurfaceFixture(t)
 	a.post = func(fn func()) { fn() }
@@ -169,9 +148,6 @@ func TestBotAvatarMenuPicksAndResets(t *testing.T) {
 	}
 }
 
-// TestBotAvatarUIFallsBackOnCorruptFile pins the corrupt case: a junk file
-// is still "present", so the page keeps drawing the default and still
-// offers the reset that repairs it.
 func TestBotAvatarUIFallsBackOnCorruptFile(t *testing.T) {
 	a, tt, _, _, _, _ := botSurfaceFixture(t)
 	a.post = func(fn func()) { fn() }

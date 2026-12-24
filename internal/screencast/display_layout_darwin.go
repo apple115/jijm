@@ -44,11 +44,6 @@ var loadDisplayLayout = sync.OnceValues(func() (*displayLayoutAPI, error) {
 	return api, nil
 })
 
-// MakeDisplayMain moves the selected display to origin (0, 0) so macOS treats
-// it as the main display. The returned restore function puts both displays
-// back where they were. Making the virtual display main is what lets the
-// loginwindow lock screen (clock, avatar and password field) render on the
-// virtual desktop while the Mac is locked.
 func MakeDisplayMain(displayID uint32) (func() error, error) {
 	api, err := loadDisplayLayout()
 	if err != nil {
@@ -72,10 +67,7 @@ func MakeDisplayMain(displayID uint32) (func() error, error) {
 		err = applyDisplayOrigin(api, displayID, 0, 0, previousMain, int32(targetBounds.Width), 0)
 	}
 	if err == nil {
-		// WindowServer applies display configurations asynchronously on some
-		// macOS builds. Wait until it actually reports the virtual display as
-		// main, and retry once if the first request was dropped while a mode
-		// change was still settling.
+
 		deadline := time.Now().Add(800 * time.Millisecond)
 		for api.displayIsMain(displayID) == 0 && time.Now().Before(deadline) {
 			time.Sleep(25 * time.Millisecond)
@@ -105,16 +97,11 @@ func MakeDisplayMain(displayID uint32) (func() error, error) {
 		once.Do(func() {
 			displayLayoutMu.Lock()
 			defer displayLayoutMu.Unlock()
-			// If the user changed the main display while casting, leave their
-			// arrangement alone instead of fighting it on disconnect.
+
 			if api.mainDisplayID() != displayID || api.displayIsMain(displayID) == 0 {
 				return
 			}
-			// Put the previous main display back at its own origin and move
-			// the virtual display beside it. Passing the virtual display's
-			// pre-cast origin is not safe: a newly created display often
-			// reports (0, 0), which would overlap the restored main display
-			// and leave the virtual display as main.
+
 			restoreX := int32(previousBounds.X + previousBounds.Width)
 			restoreY := int32(previousBounds.Y)
 			restoreErr = applyDisplayOrigin(api, previousMain,
@@ -161,7 +148,7 @@ func applyDisplayOrigin(api *displayLayoutAPI, first uint32, firstX, firstY int3
 			return fmt.Errorf("CGConfigureDisplayOrigin failed (%d)", code)
 		}
 	}
-	if code := api.complete(config, 1); code != 0 { // kCGConfigureForSession
+	if code := api.complete(config, 1); code != 0 {
 		api.cancel(config)
 		return fmt.Errorf("CGCompleteDisplayConfiguration failed (%d)", code)
 	}

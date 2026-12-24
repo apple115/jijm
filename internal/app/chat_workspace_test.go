@@ -64,7 +64,6 @@ func TestChatWorkspacePickerChoosesRepoWorktreeAndBranchWorktree(t *testing.T) {
 		}
 	}
 
-	// The chip names the chat's workspace and opens the picker.
 	mustFind("chat workspace chip")
 	if !tt.HasText("repo-a / main") {
 		t.Fatalf("chip lacks workspace/branch summary: %q", tt.Texts())
@@ -81,15 +80,12 @@ func TestChatWorkspacePickerChoosesRepoWorktreeAndBranchWorktree(t *testing.T) {
 	mustFind("workspace repo root")
 	mustFind("workspace repo /code/jijm/repo-b")
 
-	// Picking another repo updates the chat and starts a fresh session.
 	click("workspace repo /code/jijm/repo-b")
 	if chat.meta.RepoPath != "/code/jijm/repo-b" || chat.meta.WorktreePath != "" || chat.meta.SessionID != "" {
 		t.Fatalf("repo pick = %q / %q session %q", chat.meta.RepoPath, chat.meta.WorktreePath, chat.meta.SessionID)
 	}
 	mustNotFind("chat workspace picker")
 
-	// Back on repo-a, picking a linked worktree stores both the main
-	// repository and the worktree.
 	seed("/code/jijm/repo-b")
 	click("chat workspace trigger")
 	click("workspace repo pill")
@@ -108,8 +104,6 @@ func TestChatWorkspacePickerChoosesRepoWorktreeAndBranchWorktree(t *testing.T) {
 		t.Fatalf("sidebar row should keep its message preview: %q", tt.Texts())
 	}
 
-	// Back to the main worktree, then a branch checked out in another
-	// worktree moves the chat there without asking git to switch it.
 	seed("/code/jijm/repo-a-wt")
 	click("chat workspace trigger")
 	click("workspace repo pill")
@@ -195,7 +189,7 @@ func TestChatWorkspaceToolsCardIsCompact(t *testing.T) {
 	if card.W <= 0 {
 		t.Fatalf("card rect = %+v", card)
 	}
-	// The Git action opens/replaces the Git tab instead of closing the card.
+
 	a.openChatTools(inspectorFiles)
 	tt.Frame()
 	if _, ok := tt.Find("files panel"); !ok {
@@ -241,8 +235,7 @@ func TestChatWorkspaceBindsFromAgentHarnessRunWorktree(t *testing.T) {
 	if err := os.MkdirAll(wt, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A linked worktree's .git file points at the main checkout's
-	// worktrees directory.
+
 	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "wt")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +295,7 @@ func TestChatWorkspaceKeepsExplicitChoiceOverAgentRunCwd(t *testing.T) {
 	a.loadActiveMirror(chat)
 	a.runs = []Run{{ID: "run-1", ChatID: chat.meta.ID, Cwd: wt}}
 	a.selectedRun = "run-1"
-	// The explicit repo-b choice stays even though the worker runs in repo-a-wt.
+
 	a.git.repositories.seq = 1
 	a.applyGitRepositories(1, gitRequest{runID: "project:p1", cwd: root}, gitDiscovery{paths: []string{repoA, repoB}})
 	if chat.meta.RepoPath != repoB || chat.meta.WorktreePath != "" {
@@ -333,7 +326,7 @@ func TestProjectlessChatFollowsOwnedAgentHarnessRun(t *testing.T) {
 	if !a.gitReadsActive() {
 		t.Fatal("projectless chat with an owned harness run should read Git for its chip")
 	}
-	// Conflicting harness directories are ambiguous and leave the chip empty.
+
 	a.runs = append(a.runs, Run{ID: "run-2", ChatID: chat.meta.ID, Host: "box", Cwd: "/srv/other"})
 	if repo, worktree := a.chatWorkspaceCrumbs(); repo != "" || worktree != "" {
 		t.Fatalf("ambiguous crumbs = %q / %q, want empty", repo, worktree)
@@ -369,9 +362,6 @@ func observedWorkspaceFixture(t *testing.T) (*App, *chatState, string, string) {
 	return a, chat, repo, wt
 }
 
-// setHostObserved installs the link projection the host would push for
-// the chat: detection itself is hostcore's job (covered there), the UI
-// contract is snapshot observed -> crumbs/targets.
 func setHostObserved(t *testing.T, a *App, chat *chatState, repo, worktree string, rev uint64) {
 	t.Helper()
 	link := a.remoteChats[a.chatHostID(chat)]
@@ -418,14 +408,11 @@ func TestChatWorkspaceObservedWorktreeFollowsNewestWriteAndManualPick(t *testing
 		t.Fatalf("newest worktree edit = %q, want feat", wtLabel)
 	}
 
-	// A newer observed move back to the main checkout returns there.
 	setHostObserved(t, a, chat, repo, "", 2)
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "" {
 		t.Fatalf("observed main checkout still showed worktree %q", wtLabel)
 	}
 
-	// Moving into the worktree again switches back; a stale (lower-rev)
-	// projection never overwrites the newer one.
 	setHostObserved(t, a, chat, repo, wt, 3)
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
 		t.Fatalf("latest worktree edit = %q, want feat", wtLabel)

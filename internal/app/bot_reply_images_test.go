@@ -13,8 +13,6 @@ import (
 	"jijm/internal/claude"
 )
 
-// writeNoisePNG writes a large incompressible picture, so a test can exceed
-// the total attachment budget without relying on a fixed file.
 func writeNoisePNG(t *testing.T, dir, name string, w, h int) string {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))

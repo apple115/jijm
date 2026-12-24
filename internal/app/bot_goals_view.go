@@ -16,10 +16,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// botSurfaceState is the bot page's transient state. The board reads live
-// chat and run state every frame; the Goals dialog and the Memory page read
-// their memory files when they open, because those files are not part of the
-// frame's chat data. UI thread only.
 type botSurfaceState struct {
 	goalsOpen      bool
 	goalsProjectID string
@@ -28,10 +24,6 @@ type botSurfaceState struct {
 	goalsLoaded    bool
 	goalsErr       string
 
-	// The memory page (bot_memory_view.go). memoryEntries holds the project's
-	// entries followed by the global ones 核心 needs; memoryProjectID is the
-	// project the page belongs to, so another project's bot chat never shows
-	// it.
 	memoryOpen       bool
 	memoryProjectID  string
 	memoryBotID      string
@@ -61,9 +53,6 @@ type botSurfaceState struct {
 	memorySaving        bool
 }
 
-// openBotGoals opens the project's Goals dialog and reads goals.md once. The
-// read is explicit: the person asked for this surface, so bootstrapping the
-// memory directory here is the same cost as the bot's own memory step.
 func (a *App) openBotGoals(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -76,9 +65,6 @@ func (a *App) openBotGoals(projectID, botID string) {
 	a.publishUI()
 }
 
-// ensureBotGoalsLoaded loads the project's goals when absent or switched to a
-// different project/bot without opening the modal dialog or publishing during
-// render.
 func (a *App) ensureBotGoalsLoaded(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -92,9 +78,6 @@ func (a *App) ensureBotGoalsLoaded(projectID, botID string) {
 	a.loadBotGoalsWith(projectID, botID, false)
 }
 
-// loadBotGoals reads every goal of the project, not only the active ones:
-// the view's job is to show the project's goals with their status, plan and
-// progress, including the ones that are done or paused.
 func (a *App) loadBotGoals(projectID, botID string) {
 	a.loadBotGoalsWith(projectID, botID, true)
 }
@@ -135,8 +118,6 @@ func (a *App) loadBotGoalsWith(projectID, botID string, publish bool) {
 	}
 }
 
-// botGoalsView is the Goals dialog. It is reachable from the board's one
-// control and has no other entry, so the bot's surface stays one place.
 func (a *App) botGoalsView() {
 	jui.ManagementDialog(a.bindBool(&a.botSurface.goalsOpen), "goals dialog",
 		func(width, height float32, panel ui.Element) {
@@ -227,9 +208,6 @@ func (a *App) botGoalsBody(projectID, botID string, maxHeight float32, inDialog 
 	})
 }
 
-// botGoalCard is one goal: its title and status, its plan with the finished
-// steps marked, its progress, and the chats or runs working on it. Every link
-// is a jump target; nothing on the card edits memory.
 func (a *App) botGoalCard(goal memory.Goal) {
 	c := ui.Current()
 	t := c.Theme()
@@ -385,8 +363,6 @@ func (a *App) botGoalCard(goal memory.Goal) {
 	})
 }
 
-// botGoalChatChip links a goal to one of its chats. A chat that is not loaded
-// stays a visible id instead of becoming a dead jump.
 func (a *App) botGoalChatChip(goalID, chatID string) {
 	chat := a.chatByID(chatID)
 	title := strings.TrimSpace(chatID)
@@ -417,7 +393,6 @@ func (a *App) botGoalChatChip(goalID, chatID string) {
 	})
 }
 
-// botGoalRunChip links a goal to one of its runs.
 func (a *App) botGoalRunChip(goalID, runID string) {
 	run, found := a.runByID(runID)
 	title := strings.TrimSpace(runID)
@@ -447,8 +422,6 @@ func (a *App) botGoalRunChip(goalID, runID string) {
 	})
 }
 
-// goalPlanCounts is a goal's plan completion: finished steps and total steps.
-// A goal without a plan counts nothing, so the view can omit the column.
 func goalPlanCounts(plan []memory.PlanStep) (done, total int) {
 	for _, step := range plan {
 		total++
@@ -459,7 +432,6 @@ func goalPlanCounts(plan []memory.PlanStep) (done, total int) {
 	return done, total
 }
 
-// goalStatusLabel is the one word the view shows for a goal status.
 func goalStatusLabel(status memory.GoalStatus) string {
 	switch status {
 	case memory.GoalActive:
@@ -474,8 +446,6 @@ func goalStatusLabel(status memory.GoalStatus) string {
 	return strings.TrimSpace(string(status))
 }
 
-// goalStatusColor keeps status quiet except for an active goal, which is the
-// project's current intent.
 func goalStatusColor(t *ui.Theme, status memory.GoalStatus) s.Color {
 	switch status {
 	case memory.GoalActive:
@@ -486,8 +456,6 @@ func goalStatusColor(t *ui.Theme, status memory.GoalStatus) s.Color {
 	return t.TextMuted
 }
 
-// botGoalAge is a goal's relative update time in the same vocabulary as the
-// rest of the app.
 func botGoalAge(at, now time.Time) string {
 	if at.IsZero() {
 		return ""

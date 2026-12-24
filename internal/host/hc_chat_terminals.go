@@ -28,7 +28,6 @@ var (
 	ErrChatTerminalLimit = model.ErrChatTerminalLimit
 )
 
-// ChatTerminalsHC is the narrow hc subset needed to manage chat-scoped PTYs.
 type ChatTerminalsHC interface {
 	List(ctx context.Context) (model.ListResult, error)
 	Run(ctx context.Context, spec model.RunSpec) (model.RunResult, error)
@@ -36,13 +35,11 @@ type ChatTerminalsHC interface {
 	Rm(ctx context.Context, address string) (model.RemoveResult, error)
 }
 
-// ChatTerminalTarget describes where a chat's terminals should start.
 type ChatTerminalTarget struct {
 	On  string
 	Cwd string
 }
 
-// HCChatTerminalsConfig configures HCChatTerminals.
 type HCChatTerminalsConfig struct {
 	HC        func() ChatTerminalsHC
 	Resolve   func(chatID, hintProjectID string) (ChatTerminalTarget, error)
@@ -50,10 +47,6 @@ type HCChatTerminalsConfig struct {
 	LoginArgv func(on string) []string
 }
 
-// HCChatTerminals manages chat-scoped interactive shells backed by hc.
-// Every terminal carries jijm.chat.terminal=1 + jijm.chat=<chatID> labels so
-// it stays strictly isolated to its owning chat and can be torn down together
-// when the chat is archived or deleted.
 type HCChatTerminals struct {
 	cfg HCChatTerminalsConfig
 
@@ -83,9 +76,6 @@ func (b *HCChatTerminals) stopped() bool {
 	return b == nil || (b.cfg.Stopping != nil && b.cfg.Stopping())
 }
 
-// localShellArgvFallback is the default local login argv when no
-// LoginArgv was injected; production wiring (cmd/jijm-host, desktop)
-// injects hc.LocalShellArgv, which also consults the OS account shell.
 func localShellArgvFallback() []string {
 	shell := strings.TrimSpace(os.Getenv("SHELL"))
 	if shell == "" {
@@ -131,9 +121,6 @@ func chatTerminalInfoFromHC(term model.Terminal) ChatTerminalInfo {
 	}
 }
 
-// HasAddress reports whether address is a known chat terminal (created in this
-// process or not yet closed). Used so terminal.attach can connect immediately
-// after Create without waiting for hc's background poll snapshot.
 func (b *HCChatTerminals) HasAddress(address string) bool {
 	address = strings.TrimSpace(address)
 	if b == nil || address == "" {
@@ -148,8 +135,6 @@ func (b *HCChatTerminals) HasAddress(address string) bool {
 	return ok
 }
 
-// ActiveChatIDs returns the set of chat IDs known to have live chat terminals
-// tracked in memory, plus any currently listed in hc when client is available.
 func (b *HCChatTerminals) ActiveChatIDs(ctx context.Context) []string {
 	if b == nil {
 		return nil
@@ -226,8 +211,7 @@ func (b *HCChatTerminals) ListChatTerminals(ctx context.Context, chatID string) 
 		b.pending[term.Address] = info
 		out = append(out, info)
 	}
-	// Drop stale pending entries for this chat that hc no longer reports
-	// (unless created in the last 3 seconds while hc list catches up).
+
 	now := time.Now().UnixMilli()
 	for addr, row := range b.pending {
 		if row.ChatID != chatID || seen[addr] {
@@ -344,7 +328,6 @@ func (b *HCChatTerminals) CloseChatTerminal(ctx context.Context, chatID, address
 		ctx = context.Background()
 	}
 
-	// Verify ownership before killing so a chat cannot kill another chat's or a worker's terminal.
 	owned := false
 	b.mu.Lock()
 	if row, ok := b.pending[address]; ok && row.ChatID == chatID {
@@ -423,7 +406,7 @@ func (b *HCChatTerminals) destroyAddress(ctx context.Context, client ChatTermina
 	_, _ = client.Kill(ctx, address)
 	_, err := client.Rm(ctx, address)
 	if err != nil {
-		// Retry once briefly if hc is still reaping the killed process.
+
 		time.Sleep(150 * time.Millisecond)
 		_, err = client.Rm(ctx, address)
 	}

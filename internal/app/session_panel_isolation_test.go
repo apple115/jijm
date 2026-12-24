@@ -2,9 +2,6 @@ package app
 
 import "testing"
 
-// TestChatSwitchSavesAndRestoresInspectorPanel switches away from a chat
-// whose panel is open on a session tab. The tab must not follow the new
-// chat, and returning must restore the saved open state and tab.
 func TestChatSwitchSavesAndRestoresInspectorPanel(t *testing.T) {
 	a := New("")
 	first := a.active()
@@ -37,8 +34,6 @@ func TestChatSwitchSavesAndRestoresInspectorPanel(t *testing.T) {
 	}
 }
 
-// TestNewChatInheritsProjectGitFilesPanel covers the first-entry rule for
-// the two project-scoped tabs.
 func TestNewChatInheritsProjectGitFilesPanel(t *testing.T) {
 	for _, tab := range []inspectorTab{inspectorGit, inspectorFiles} {
 		t.Run(map[inspectorTab]string{inspectorGit: "git", inspectorFiles: "files"}[tab], func(t *testing.T) {
@@ -59,8 +54,6 @@ func TestNewChatInheritsProjectGitFilesPanel(t *testing.T) {
 	}
 }
 
-// TestNewChatSameProjectKeepsSessionTabsClosed makes sure the inheritance
-// is limited to Git and Files.
 func TestNewChatSameProjectKeepsSessionTabsClosed(t *testing.T) {
 	a := New("")
 	first := a.active()
@@ -76,8 +69,6 @@ func TestNewChatSameProjectKeepsSessionTabsClosed(t *testing.T) {
 	}
 }
 
-// TestNewChatCrossProjectClosesInspectorPanel covers the other half of the
-// first-entry rule.
 func TestNewChatCrossProjectClosesInspectorPanel(t *testing.T) {
 	a := New("")
 	first := a.active()

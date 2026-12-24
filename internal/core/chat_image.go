@@ -17,9 +17,6 @@ const (
 
 var markdownImageRE = regexp.MustCompile(`!\[[^\]]*\]\(([^)]+)\)`)
 
-// ParseFileURL unwraps a local file:// URL into its decoded absolute filesystem
-// path and optional fragment. Remote hosts (other than localhost), query
-// strings, userinfo, control characters, and non-absolute paths are rejected.
 func ParseFileURL(raw string) (path, fragment string, ok bool) {
 	s := strings.TrimSpace(raw)
 	if strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") {
@@ -72,8 +69,6 @@ func MarkdownImageDestinations(text string) []string {
 		}
 	}
 
-	// Append standalone paths after explicit images: chat.image addresses
-	// the latter by index, including on clients that only know Markdown.
 	var fence string
 	for line := range strings.Lines(text) {
 		line = strings.TrimRight(line, " \t\r\n")
@@ -140,9 +135,6 @@ type ChatImage struct {
 	BlobID      string
 }
 
-// ChatAttachment is one non-image file attached to a person's message. The
-// original bytes live in the blob store and are materialized to a host file
-// so the engine can read them itself; Jijm never parses the contents.
 type ChatAttachment struct {
 	Name        string
 	MediaType   string

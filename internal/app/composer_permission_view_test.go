@@ -71,7 +71,7 @@ func TestComposerPermissionEscapeRestoresComposerFocus(t *testing.T) {
 func TestComposerPermissionKeyboardSelects(t *testing.T) {
 	_, chat, tt := composerFixture(t)
 	tt.Frame()
-	// auto is first, bypassPermissions is last.
+
 	if err := tt.Click("chat permission"); err != nil {
 		t.Fatal(err)
 	}

@@ -409,7 +409,6 @@ func TestFrameStreamWakeHookFiresOnDataResizeAndClose(t *testing.T) {
 	s := newFrameStream(conn, 80, 24, 1<<10, 1<<10)
 	defer s.Close()
 
-	// Buffer bytes before registering SetWakeHook to verify immediate catch-up wake.
 	conn.push("pre")
 	frameEventually(t, func() bool {
 		s.mu.Lock()
@@ -420,7 +419,7 @@ func TestFrameStreamWakeHookFiresOnDataResizeAndClose(t *testing.T) {
 	var wakes atomic.Int32
 	woke := make(chan struct{}, 8)
 	s.SetWakeHook(func() {
-		// Call Frame inside wake to verify s.mu is never held when wake runs.
+
 		_, _ = s.Frame()
 		wakes.Add(1)
 		select {

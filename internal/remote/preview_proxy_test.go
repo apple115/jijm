@@ -289,7 +289,6 @@ func TestPreviewOpenRPCProxiesHTTPAndRewritesHeaders(t *testing.T) {
 		t.Fatalf("unexpected PreviewOpenResult: %+v", res)
 	}
 
-	// Second call for the same port reuses the same listener/URL.
 	var res2 PreviewOpenResult
 	if err := client.Call(t.Context(), "preview.open", PreviewOpenParams{Host: "localhost", Port: upstreamPort}, &res2); err != nil {
 		t.Fatalf("second preview.open: %v", err)
@@ -333,7 +332,6 @@ func TestPreviewOpenRPCProxiesHTTPAndRewritesHeaders(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Redirect Location pointing at localhost:<port> should be rewritten to proxy origin.
 	redirResp, err := httpClient.Get(res.URL + "/redirect")
 	if err != nil {
 		t.Fatalf("GET redirect: %v", err)
@@ -344,7 +342,6 @@ func TestPreviewOpenRPCProxiesHTTPAndRewritesHeaders(t *testing.T) {
 		t.Fatalf("Location = %q, want %q", gotLoc, wantLocation)
 	}
 
-	// Stopping the server closes the proxy listener.
 	srv.Stop()
 	if _, err := httpClient.Get(res.URL + "/app"); err == nil {
 		t.Fatal("proxy remained reachable after Server.Stop")
@@ -443,7 +440,7 @@ func TestPreviewOpenRPCWebSocketRoundTrip(t *testing.T) {
 }
 
 func TestPreviewOpenRPCErrors(t *testing.T) {
-	// Reserve an unused loopback port by listening and closing immediately.
+
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -528,7 +525,6 @@ func TestPreviewProxyIdleReaperAndActiveProtection(t *testing.T) {
 		t.Fatal("slow request did not start")
 	}
 
-	// Wait longer than idleTTL while request is in flight: proxy must stay alive.
 	time.Sleep(110 * time.Millisecond)
 	mgr.mu.Lock()
 	aliveDuringReq := len(mgr.proxies)
@@ -543,7 +539,6 @@ func TestPreviewProxyIdleReaperAndActiveProtection(t *testing.T) {
 		t.Fatalf("in-flight request failed: %v", err)
 	}
 
-	// Once idle longer than idleTTL, reaper must close and remove the entry.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		mgr.mu.Lock()

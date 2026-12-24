@@ -12,78 +12,42 @@ import (
 	"time"
 )
 
-// The Terminal domain. A panel asks a host for one attachment and drives it as
-// an ordinary terminal Conn: the bytes it writes reach the program's pty, the
-// bytes it reads are the screen's VT, the size it lays out is the size the host
-// draws, and closing it lets the host free its mirror. LocalHost answers with
-// the app's hc attach stream; RemoteHost answers with a Conn over the live
-// link. A panel cannot tell the two apart.
-
-// Terminal is defined in internal/core; aliased here.
 type Terminal = core.TerminalPort
 
-// Conn is defined in internal/core; aliased here.
 type Conn = core.TerminalConn
 
-// ExitInfo is a Conn that reports why its screen ended, for a panel that keeps
-// a run's last screen with its exit state. Code is the program's exit code when
-// the host knows one; message is the reason's own text.
 type ExitInfo interface {
 	Exit() (code int, hasCode bool, message string)
 }
 
-// FrameResizer is a Conn that carries the host's screen as framed VT, each
-// frame at the size it was drawn. A terminal that draws at the host's size
-// (mygo's ResizeByConn) binds its own Resize here before it reads, so every
-// frame is laid out at the size the host drew it. Read waits for the binding
-// while a sized frame is at the head, so a frame can never land at the wrong
-// size.
 type FrameResizer interface {
 	BindFrameSize(resize func(cols, rows int))
 }
 
 type TerminalAttachResult = model.TerminalAttachResult
 
-// TerminalConnector is defined in internal/core; aliased here.
 type TerminalConnector = core.TerminalConnector
 
-// Bounds of one attachment, shared with the wire so a request cannot name a
-// size or a write the protocol cannot carry. internal/remote reuses them.
 const (
-	// MaxTerminalCols and MaxTerminalRows bound the size a view may ask for.
 	MaxTerminalCols = model.MaxTerminalCols
 	MaxTerminalRows = model.MaxTerminalRows
-	// MaxTerminalRawBytes caps one input write. A terminal sends whole key
-	// sequences and bracketed pastes; a larger chunk is split.
+
 	MaxTerminalRawBytes = model.MaxTerminalRawBytes
-	// DefaultTerminalCols and DefaultTerminalRows stand in for a view that
-	// has not laid out yet.
+
 	DefaultTerminalCols = model.DefaultTerminalCols
 	DefaultTerminalRows = model.DefaultTerminalRows
 )
 
-// remoteTermCallTimeout bounds one attach, write or resize over the live link.
-// It is the budget the shell panel has always used: a half-open host cannot
-// keep a keystroke queued forever.
 const remoteTermCallTimeout = 5 * time.Second
 
-// FrameSource is a Link that also delivers the host's pushed screen frames to
-// an open attachment. Subscribe runs fn on the connection's reader goroutine,
-// so a Conn queues frames without touching UI state; the returned stop is
-// idempotent and safe to call from any goroutine.
 type FrameSource interface {
 	SubscribeFrames(fn func(name string, data []byte)) (stop func())
 }
 
-// Errors the Terminal domain reports.
 var (
-	// ErrTerminalUnavailable is defined in internal/model; aliased here.
-	// It travels as not_ready.
 	ErrTerminalUnavailable = model.ErrTerminalUnavailable
 )
 
-// clampTerminalSize keeps one attachment inside the bounds the wire and the
-// host screens accept. A missing size is the panel's default grid.
 func clampTerminalSize(cols, rows int) (int, int) {
 	if cols <= 0 || rows <= 0 {
 		return DefaultTerminalCols, DefaultTerminalRows
@@ -91,10 +55,6 @@ func clampTerminalSize(cols, rows int) (int, int) {
 	return min(cols, MaxTerminalCols), min(rows, MaxTerminalRows)
 }
 
-// terminalFrame is the payload of one pushed screen frame. RunID is set for a
-// run's terminal and empty for the personal shell. Closed ends the screen,
-// with ExitCode or Error explaining why; a frame that only names a size
-// carries no data and is how the attach reply hands the screen its size.
 type terminalFrame struct {
 	RunID    string `json:"run_id,omitempty"`
 	Cols     int    `json:"cols,omitempty"`
@@ -105,14 +65,10 @@ type terminalFrame struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// localTerminal is the Terminal domain of this machine.
 type localTerminal struct {
 	host *LocalHost
 }
 
-// Attach opens one hc attach stream to the target's screen. The connector owns
-// the hc client, so this method only decides what to attach to and how big it
-// starts.
 func (t localTerminal) Attach(ctx context.Context, target ProjectRef, cols, rows int) (Conn, error) {
 	h := t.host
 	if h == nil || h.terminal == nil {
@@ -136,15 +92,10 @@ func (t localTerminal) Attach(ctx context.Context, target ProjectRef, cols, rows
 	return conn, nil
 }
 
-// remoteTerminal is the Terminal domain of one paired machine.
 type remoteTerminal struct {
 	host *RemoteHost
 }
 
-// Attach opens one attachment over the live link. The personal shell speaks
-// shell.attach/shell.raw/shell.resize/shell.detach; one run's terminal speaks
-// the terminal.* family, so the personal shell's stream is exactly what it was
-// before run attach existed.
 func (t remoteTerminal) Attach(ctx context.Context, target ProjectRef, cols, rows int) (Conn, error) {
 	h := t.host
 	if h == nil || h.link == nil {
@@ -171,15 +122,11 @@ func (t remoteTerminal) Attach(ctx context.Context, target ProjectRef, cols, row
 		return nil, terminalLinkError(err)
 	}
 	conn.setReady()
-	// The reply's size reaches the screen through the same path as a frame's:
-	// a size-only frame resizes before the bytes that follow it.
+
 	conn.push(terminalFrame{Cols: result.Cols, Rows: result.Rows})
 	return conn, nil
 }
 
-// terminalLinkError maps a link failure onto this package's sentinels. A host
-// that cannot stream the screen answers unsupported; every other failure keeps
-// its text for the panel's state.
 func terminalLinkError(err error) error {
 	if err == nil {
 		return nil
@@ -190,18 +137,11 @@ func terminalLinkError(err error) error {
 	return err
 }
 
-// remoteTermConn is the Conn over the live link: frames pushed by the host's
-// publish tick are queued for the terminal's reader, writes and resizes travel
-// back as requests, and Close frees the host's mirror. It is fed on the link's
-// reader goroutine and read on the terminal's own goroutine; every field is
-// under mu.
 type remoteTermConn struct {
 	link   Link
 	family string
 	runID  string
 
-	// sendMu orders writes and resizes with each other, so a burst of keys
-	// reaches the program in the order the terminal produced it.
 	sendMu sync.Mutex
 
 	mu        sync.Mutex
@@ -218,10 +158,6 @@ type remoteTermConn struct {
 	done      chan struct{}
 }
 
-// remoteTermQueueMax bounds the frames waiting for the terminal to read them.
-// The terminal reads them in microseconds, so a backlog this deep means it
-// stopped; the conn fails so the panel starts the attachment over rather than
-// growing without bound.
 const remoteTermQueueMax = 256
 
 func newRemoteTermConn(link Link, family, runID string) *remoteTermConn {
@@ -235,9 +171,6 @@ func newRemoteTermConn(link Link, family, runID string) *remoteTermConn {
 	}
 }
 
-// subscribe asks the link for the host's pushed frames. The subscription is in
-// place before the attach request, so no frame pushed between the reply and
-// the first read is lost.
 func (c *remoteTermConn) subscribe() {
 	src, ok := c.link.(FrameSource)
 	if !ok {
@@ -265,16 +198,12 @@ func (c *remoteTermConn) subscribe() {
 	c.mu.Unlock()
 }
 
-// setReady lets the conn send requests; before the attach reply they are
-// dropped, so a size the view asks for while it is built cannot resize a
-// screen no mirror is watching yet.
 func (c *remoteTermConn) setReady() {
 	c.mu.Lock()
 	c.ready = true
 	c.mu.Unlock()
 }
 
-// BindFrameSize gives the conn the terminal that draws its frames.
 func (c *remoteTermConn) BindFrameSize(resize func(cols, rows int)) {
 	c.mu.Lock()
 	if c.frameSize == nil {
@@ -284,10 +213,6 @@ func (c *remoteTermConn) BindFrameSize(resize func(cols, rows int)) {
 	c.mu.Unlock()
 }
 
-// push queues one frame from the host, in arrival order. A frame that closes
-// the screen ends the attachment when it arrives, not when the terminal next
-// reads: the frames already queued still read out first, and a reader that
-// stopped cannot keep the attachment alive.
 func (c *remoteTermConn) push(frame terminalFrame) {
 	c.mu.Lock()
 	if c.closed {
@@ -321,8 +246,6 @@ func (c *remoteTermConn) push(frame terminalFrame) {
 	}
 }
 
-// Read serves the queued frames, applying each one's size first and ending on
-// the host's close.
 func (c *remoteTermConn) Read(p []byte) (int, error) {
 	for {
 		c.mu.Lock()
@@ -336,9 +259,7 @@ func (c *remoteTermConn) Read(p []byte) (int, error) {
 			frame := c.pending[0]
 			resize := c.frameSize
 			if frame.Cols > 0 && frame.Rows > 0 && resize == nil {
-				// A sized frame waits for the terminal that draws it; the
-				// panel binds this right after it builds the screen. The
-				// frame stays at the head, so nothing is lost while it waits.
+
 				bound := c.bound
 				c.mu.Unlock()
 				select {
@@ -372,8 +293,6 @@ func (c *remoteTermConn) Read(p []byte) (int, error) {
 	}
 }
 
-// terminalExitError is the error a closed screen reports, shaped like hc's own
-// close reason so a panel shows the same exit text either way.
 func terminalExitError(frame terminalFrame) error {
 	if frame.ExitCode != nil {
 		return &terminalCloseError{reason: frame.Error, exitCode: frame.ExitCode}
@@ -384,8 +303,6 @@ func terminalExitError(frame terminalFrame) error {
 	return nil
 }
 
-// terminalCloseError mirrors hc's attach close facts without this package
-// importing the client.
 type terminalCloseError struct {
 	reason   string
 	exitCode *int
@@ -401,7 +318,6 @@ func (e *terminalCloseError) Error() string {
 	return "terminal closed"
 }
 
-// ExitCode is the program's exit code when the host reported one.
 func (e *terminalCloseError) ExitCode() (int, bool) {
 	if e.exitCode == nil {
 		return 0, false
@@ -409,14 +325,12 @@ func (e *terminalCloseError) ExitCode() (int, bool) {
 	return *e.exitCode, true
 }
 
-// Err is the reason the screen ended, if the host gave one.
 func (c *remoteTermConn) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.exitErr
 }
 
-// Exit reports the end facts of a screen the host closed.
 func (c *remoteTermConn) Exit() (int, bool, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -433,9 +347,6 @@ func (c *remoteTermConn) Exit() (int, bool, string) {
 	return 0, false, c.exitErr.Error()
 }
 
-// Write sends what the terminal produced, split at the protocol's per-request
-// budget. The terminal's bytes are copied: it may reuse p as soon as Write
-// returns.
 func (c *remoteTermConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -448,7 +359,7 @@ func (c *remoteTermConn) Write(p []byte) (int, error) {
 	}
 	data := append([]byte(nil), p...)
 	if !ready {
-		// The attach is still on its way; the host has no mirror to hear it.
+
 		return len(p), nil
 	}
 	c.sendMu.Lock()
@@ -463,9 +374,6 @@ func (c *remoteTermConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Resize asks the host to draw its screen at the size the view fits. A
-// terminal sized by the host's frames (FrameResizer) calls this only with the
-// size it laid out.
 func (c *remoteTermConn) Resize(cols, rows int) error {
 	if cols <= 0 || rows <= 0 || cols > MaxTerminalCols || rows > MaxTerminalRows {
 		return nil
@@ -485,8 +393,6 @@ func (c *remoteTermConn) Resize(cols, rows int) error {
 	return c.call(c.family+".resize", params)
 }
 
-// inputParams names the bytes one raw write carries, with the run when this is
-// a run's terminal.
 func (c *remoteTermConn) inputParams(data []byte) map[string]any {
 	params := map[string]any{"data": data}
 	if c.runID != "" {
@@ -495,17 +401,12 @@ func (c *remoteTermConn) inputParams(data []byte) map[string]any {
 	return params
 }
 
-// call sends one request with the panel's own budget, so a half-open host
-// cannot keep a keystroke queued forever.
 func (c *remoteTermConn) call(method string, params any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), remoteTermCallTimeout)
 	defer cancel()
 	return c.link.Call(ctx, method, params, nil)
 }
 
-// Close ends the read side and frees the host's mirror. The detach is
-// best-effort and off this goroutine: Close runs on whatever goroutine owns
-// the view, and a half-open host must not stall it.
 func (c *remoteTermConn) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -525,7 +426,6 @@ func (c *remoteTermConn) Close() error {
 	return nil
 }
 
-// detachParams names the run a detach frees, empty for the personal shell.
 func (c *remoteTermConn) detachParams() map[string]any {
 	if c.runID == "" {
 		return map[string]any{}
@@ -533,5 +433,4 @@ func (c *remoteTermConn) detachParams() map[string]any {
 	return map[string]any{"run_id": c.runID}
 }
 
-// Done is closed when the attachment ended.
 func (c *remoteTermConn) Done() <-chan struct{} { return c.done }

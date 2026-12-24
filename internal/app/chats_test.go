@@ -9,9 +9,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// chatDocStore is an in-memory store for ChatsDoc. setErrs are consumed
-// one per DocSet call, so the first write can conflict and the retry
-// succeed.
 type chatDocStore struct {
 	value   json.RawMessage
 	version uint64
@@ -68,9 +65,6 @@ func TestChatsDocRoundTrip(t *testing.T) {
 	}
 }
 
-// TestChatsDocRoundTripsAutoTitle checks the persisted eligibility flag:
-// a chat created after the feature shipped keeps it through the document,
-// and an old row without it stays ineligible.
 func TestChatsDocRoundTripsAutoTitle(t *testing.T) {
 	store := &chatDocStore{version: 1}
 	want := []Chat{
@@ -92,8 +86,6 @@ func TestChatsDocRoundTripsAutoTitle(t *testing.T) {
 	}
 }
 
-// TestLegacyBackfillKeepsAutoTitleOff checks that the default-title fill a
-// legacy document needs never makes the chat eligible for auto titles.
 func TestLegacyBackfillKeepsAutoTitleOff(t *testing.T) {
 	store := &chatDocStore{
 		version: 3,
@@ -111,8 +103,6 @@ func TestLegacyBackfillKeepsAutoTitleOff(t *testing.T) {
 	}
 }
 
-// TestNewChatsAreNotAutoTitleEligible checks every runtime creation path:
-// automatic titles are gone, so no new chat carries the legacy flag.
 func TestNewChatsAreNotAutoTitleEligible(t *testing.T) {
 	a := New("")
 	if len(a.chats) != 1 || a.chats[0].meta.AutoTitle {
@@ -150,8 +140,7 @@ func TestLoadChatsFiltersInvalidIDsAndFillsTitles(t *testing.T) {
 	if chats[0].ID != "1234abcd" || chats[0].Title != "keep" {
 		t.Fatalf("first %+v", chats[0])
 	}
-	// The uppercase id is normalized, and the missing title becomes the
-	// stable positional placeholder.
+
 	if chats[1].ID != "abcdef12" || chats[1].Title != "chat 2" {
 		t.Fatalf("second %+v", chats[1])
 	}
@@ -266,15 +255,12 @@ func TestDeleteChatSelectsANeighbourThenGrowsADefault(t *testing.T) {
 	first := newChatState("chat 1", "")
 	second := newChatState("chat 2", "")
 	third := newChatState("chat 3", "")
-	// The sidebar reads newest first, so pin the row order the assertions
-	// below walk: first, second, third. Creation timestamps alone tie and
-	// fall back to id order.
+
 	first.meta.Updated, second.meta.Updated, third.meta.Updated = 3000, 2000, 1000
 	a.chats = []*chatState{first, second, third}
 	a.activeChatID = second.meta.ID
 	a.loadActiveMirror(second)
 
-	// Deleting the active middle chat selects the one after it.
 	a.deleteChat(second.meta.ID)
 	if len(a.chats) != 2 || a.active() != third {
 		t.Fatalf("after delete chats %d active %+v", len(a.chats), a.active())
@@ -283,13 +269,11 @@ func TestDeleteChatSelectsANeighbourThenGrowsADefault(t *testing.T) {
 		t.Fatalf("active id %q", a.activeChatID)
 	}
 
-	// Deleting the last active chat falls back to the previous one.
 	a.deleteChat(third.meta.ID)
 	if a.active() != first {
 		t.Fatalf("after last delete active %+v", a.active())
 	}
 
-	// Deleting everything creates a fresh default chat.
 	a.deleteChat(first.meta.ID)
 	if len(a.chats) != 1 || !isDefaultChatTitle(a.chats[0].meta.Title) {
 		t.Fatalf("auto chat %+v", a.chats)
@@ -327,7 +311,6 @@ func TestDeriveChatTitleFromTheFirstMessage(t *testing.T) {
 		t.Fatalf("title is not one short line: %q", c.meta.Title)
 	}
 
-	// A second message no longer retitles the chat.
 	a.appendUserFor(c, text, nil)
 	a.deriveChatTitle(c, "another message")
 	if c.meta.Title != want {
@@ -379,7 +362,6 @@ func TestRunsRouteByChatLabel(t *testing.T) {
 		t.Fatalf("chat0001 runs %v", got)
 	}
 
-	// Unlabelled runs appear only in the pre-load compatibility mode.
 	items, _ = syncChatItems(nil, runs, "chat0001", true)
 	got = got[:0]
 	for _, item := range items {
@@ -413,8 +395,6 @@ func TestSyncChatItemsDropsStaleAndDuplicateCards(t *testing.T) {
 		t.Fatal("dropping stale and duplicate cards must report a change")
 	}
 
-	// Reconciling the same run set again leaves the slice alone, so the
-	// row memo can serve another frame.
 	again, changed := syncChatItems(got, runs, "chat0001", false)
 	if changed {
 		t.Fatal("an unchanged run set reported a change")
@@ -437,15 +417,14 @@ func TestFreshChatStateRetriesDuplicateIDs(t *testing.T) {
 		return id
 	}
 
-	a := New("") // the default chat takes the first aaaaaaaa
+	a := New("")
 	before := len(a.chats)
 	c := a.freshChatState("chat 2", "")
 
 	if c.meta.ID != "bbbbbbbb" {
 		t.Fatalf("duplicate id kept: %q", c.meta.ID)
 	}
-	// Building candidates must not add them to the tab list; only the
-	// caller appends the one it keeps.
+
 	if len(a.chats) != before {
 		t.Fatalf("freshChatState changed the chat list: %d -> %d", before, len(a.chats))
 	}
@@ -460,7 +439,7 @@ func TestFreshChatStateStopsRetryingABrokenIDSource(t *testing.T) {
 		return "aaaaaaaa"
 	}
 
-	a := New("") // the default chat takes aaaaaaaa
+	a := New("")
 	c := a.freshChatState("chat 2", "")
 
 	if c.meta.ID != "00000000" {
@@ -469,8 +448,7 @@ func TestFreshChatStateStopsRetryingABrokenIDSource(t *testing.T) {
 	if a.chatByID(c.meta.ID) != nil {
 		t.Fatal("the fallback id collides with an existing chat")
 	}
-	// New, the 100 bounded attempts, then the fallback candidate. A cap
-	// that is missing or different never takes this path.
+
 	if calls != 102 {
 		t.Fatalf("newChatID calls %d, want 102: the retry cap is wrong", calls)
 	}

@@ -13,8 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// One process-wide trampoline. FSEvents copies the integer context, never a
-// pointer into Go's heap. A callback racing teardown can only reach its own sink.
 var eventSinks sync.Map
 var eventID atomic.Uint64
 
@@ -92,8 +90,6 @@ func deliverFileEvents(_ uintptr, key uintptr, n uintptr, paths **byte, flags *u
 	send(batch, rescan, nil)
 }
 
-// WatchPaths starts a recursive, file-level FSEvents stream. The returned
-// stop function must be called once, outside the delivery queue.
 func WatchPaths(roots []string, send func([]string, bool, error)) (func(), error) {
 	f, err := nativeEvents()
 	if err != nil {
@@ -104,7 +100,7 @@ func WatchPaths(roots []string, send func([]string, bool, error)) (func(), error
 	}
 	paths := make([]uintptr, len(roots))
 	for i, path := range roots {
-		paths[i] = f.stringCreate(0, path, 0x08000100) // UTF-8
+		paths[i] = f.stringCreate(0, path, 0x08000100)
 		if paths[i] == 0 {
 			return nil, fmt.Errorf("FSEvents: invalid path %q", path)
 		}

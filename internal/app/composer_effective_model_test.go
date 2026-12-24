@@ -8,10 +8,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestComposerChipNamesTheModelTheEngineRuns pins the difference between a
-// selection and what the engine actually runs. A chat that never picked a
-// model still has one, and the chip shows it instead of "Default", which
-// would hide the model the next turn uses.
 func TestComposerChipNamesTheModelTheEngineRuns(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSettings(remote.ChatSettings{
@@ -34,9 +30,6 @@ func TestComposerChipNamesTheModelTheEngineRuns(t *testing.T) {
 	}
 }
 
-// TestComposerChipKeepsDefaultWhenTheHostNamesNothing covers hosts that do not
-// report an effective model: the chip keeps its own word rather than borrowing
-// the host's placeholder.
 func TestComposerChipKeepsDefaultWhenTheHostNamesNothing(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSettings(remote.ChatSettings{
@@ -55,11 +48,6 @@ func TestComposerChipKeepsDefaultWhenTheHostNamesNothing(t *testing.T) {
 	}
 }
 
-// TestNewChatNamesTheModelFromTheCatalogItsHostAlreadyReported is the case the
-// composer forgot: a chat opened in this window has no row on the host, so the
-// host has said nothing about it and its chip read "Default". The catalog the
-// same host reported for the same engine is what stands in until the chat
-// itself is answered for.
 func TestNewChatNamesTheModelFromTheCatalogItsHostAlreadyReported(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSettings(remote.ChatSettings{

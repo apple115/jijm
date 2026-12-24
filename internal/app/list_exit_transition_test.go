@@ -33,9 +33,6 @@ func TestSidebarChatDeleteRespectsReduceMotion(t *testing.T) {
 	}
 }
 
-// Archiving from the sidebar moves the remaining rows up in place: only the
-// archived row collapses, while the rows around it keep their elements and
-// glide to their new slots instead of replaying their entrance.
 func TestSidebarArchiveMovesSiblingsWithoutReentering(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	for i := 1; i <= 3; i++ {
@@ -86,8 +83,6 @@ func TestSidebarArchiveMovesSiblingsWithoutReentering(t *testing.T) {
 	}
 }
 
-// A new chat pushes the existing rows down in place: only the new row enters,
-// while the rows already listed keep their elements and glide to their slots.
 func TestSidebarNewChatSlidesExistingRowsWithoutReentering(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
@@ -219,7 +214,6 @@ func TestDraftImageChipRemoveAnimatesSiblingSlide(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Note: after removal, index 0 is second.webp so its label becomes "attachment 1 second.webp".
 	secondStart, ok := tt.Find("attachment 1 second.webp")
 	if !ok {
 		t.Fatalf("remaining chip missing: %q", tt.Texts())

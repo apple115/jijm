@@ -13,9 +13,6 @@ import (
 	"time"
 )
 
-// PreviewProxy forwards loopback HTTP and WebSocket connections from the local
-// WebView through the embedded Tailscale node's TCP dialer to the host's
-// Tailscale preview proxy.
 type PreviewProxy struct {
 	ln        net.Listener
 	srv       *http.Server

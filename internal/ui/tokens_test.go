@@ -30,7 +30,7 @@ func TestRadiusInsetIsConcentric(t *testing.T) {
 		{16, 8, 8}, {12, 8, 4}, {24, 12, 12}, {12, 4, 8},
 		{8, 8, 0}, {12, 20, 0}, {0, 8, 0},
 		{999, 8, 999},
-		{14, 6, 8}, // legacy off-scale inputs snap down onto the scale
+		{14, 6, 8},
 		{12, 6, 4},
 	}
 	for _, c := range cases {

@@ -1,8 +1,3 @@
-// Command jijm-remote-fixture serves canned mobile state through the real
-// internal/remote QUIC server, pairing and crypto. It is the test fixture for
-// the iOS companion (spec §13.3): it never touches hc, listens on loopback,
-// prints one jijm://pair URI on stdout, and answers chat.send and
-// approval.resolve so the sim-use smoke test sees live state changes.
 package main
 
 import (
@@ -45,8 +40,7 @@ const (
 )
 
 func main() {
-	// The virtual-display helper is this same binary re-exec'd by the
-	// screencast package; dispatch before flag parsing like jijm-host does.
+
 	if len(os.Args) > 1 && os.Args[1] == "virtual-display-helper" {
 		os.Exit(screencast.VirtualDisplayHelper(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
@@ -67,10 +61,6 @@ func main() {
 		log.Fatalf("jijm-remote-fixture: %v", err)
 	}
 
-	// The fixture simulates a Mac whose phone is already paired. A device it
-	// creates starts as a pending QR entry with LastSeen zero; persisting that
-	// value makes a restarted fixture reject the already-paired phone once
-	// PendingPairingTTL has elapsed. Mark it seen so restarts stay valid.
 	if device.LastSeen == 0 {
 		device.LastSeen = time.Now().UnixMilli()
 	}
@@ -96,18 +86,14 @@ func main() {
 		config.HostAPI = host.HostAPIVersion
 	}
 	if *cast {
-		// Cast sessions log pacing/adaptation through Logf; stderr keeps
-		// stdout reserved for the pairing URI line.
+
 		config.Logf = log.Printf
 	}
 	server := remote.New(config, backend, nil)
 	if err := server.Start(); err != nil {
 		log.Fatalf("jijm-remote-fixture: listen: %v", err)
 	}
-	// The loopback WS relay stands in for the Cloudflare Worker so the smoke
-	// test exercises the relay handshake without a deployment. -relay-url
-	// points the same client at a deployed Worker instead. A restart reuses
-	// the room and host key so a paired phone reconnects.
+
 	var relayServer *fixtureRelayServer
 	if strings.TrimSpace(*relayURL) != "" {
 		relayServer, err = startRemoteRelay(server, *relayURL, loadRelayIdentity(*stateDir))
@@ -136,7 +122,7 @@ func main() {
 		server.Stop()
 		log.Fatalf("jijm-remote-fixture: pairing uri: %v", err)
 	}
-	// The smoke test captures exactly this line.
+
 	fmt.Println(uri)
 
 	stop := make(chan struct{})
@@ -161,9 +147,6 @@ func main() {
 	server.Stop()
 }
 
-// loadOrCreateState reuses the certificate and device recorded in stateDir so
-// a fixture restart keeps the same fingerprint and PSK; the phone reconnects
-// without pairing again. Without -state the identity is ephemeral.
 func loadOrCreateState(dir string) ([]byte, []byte, remote.Device, error) {
 	var path string
 	if dir != "" {
@@ -214,8 +197,6 @@ type fixtureState struct {
 	Device  remote.Device `json:"device"`
 }
 
-// loadRelayIdentity reads the relay a previous run used. A missing or
-// malformed file simply starts a fresh relay.
 func loadRelayIdentity(dir string) fixtureRelayIdentity {
 	if dir == "" {
 		return fixtureRelayIdentity{}
@@ -246,9 +227,6 @@ func saveRelayIdentity(dir string, id fixtureRelayIdentity) error {
 	return os.WriteFile(filepath.Join(dir, relayStateFile), data, 0o600)
 }
 
-// fixtureBackend is an in-memory remote.Backend. Its content mirrors the iOS
-// sample data (ids, titles, previews) so the smoke test's existing ids keep
-// their meaning while every byte now travels over QUIC.
 type fixtureBackend struct {
 	mu sync.Mutex
 
@@ -332,20 +310,14 @@ func (b *fixtureBackend) remapChatIDsToHex() {
 	b.images = newImgs
 }
 
-// fixtureShellPrompt is the prompt the canned personal shell shows and
-// returns to after a fixture restart.
 const fixtureShellPrompt = "$ "
 
-// fixtureImageKey identifies one servable picture, mirroring a chat.image
-// request.
 type fixtureImageKey struct {
 	chatID string
 	itemID string
 	index  int
 }
 
-// fixtureSettings is the canned chat settings the setters change in memory,
-// so the smoke test sees a chip change on the next push.
 type fixtureSettings struct {
 	model  string
 	effort string
@@ -501,9 +473,7 @@ func newFixtureBackend() *fixtureBackend {
 			PermissionNote:  "将 2 个提交推送到 origin/master",
 		},
 	}
-	// One person message carries two pictures so the iOS smoke test can
-	// exercise chat.image: the refs travel in the snapshot and the bytes are
-	// served on demand.
+
 	workspacePNG := solidPNG(96, 64, color.RGBA{R: 0x2f, G: 0x81, B: 0xf7, A: 0xff})
 	diffPNG := solidPNG(96, 64, color.RGBA{R: 0xf5, G: 0x9e, B: 0x0b, A: 0xff})
 	b.items["refine-workspace"] = append(b.items["refine-workspace"], remote.ChatItem{
@@ -522,9 +492,7 @@ func newFixtureBackend() *fixtureBackend {
 	b.images[fixtureImageKey{"refine-workspace", "refine-user-images", 1}] = remote.ChatImageResult{
 		MediaType: "image/png", Width: 96, Height: 64, Data: diffPNG,
 	}
-	// A dedicated thread whose only card is the pending AskUserQuestion, so
-	// the phone can open it without competing with the approval and image
-	// cards for scroll position.
+
 	b.items["answer-question"] = []remote.ChatItem{
 		{ID: "question-user", Kind: "user", Text: "先确认两个问题再动手。"},
 		{
@@ -673,8 +641,7 @@ func newFixtureBackend() *fixtureBackend {
 		MediaType: "image/png", Width: 96, Height: 64, Data: scrollPNG,
 	}
 	b.items["scroll-lab"] = scrollItems
-	// The project bots come first in the list and sort under today, and the
-	// failing chat exists so the board's 异常 group has a real jump target.
+
 	b.chats = append(fixtureBotChats(todayAt), b.chats...)
 	b.items["bot-jijm"] = []remote.ChatItem{
 		{ID: "bot-jijm-summary", Kind: "assistant", Text: "看板已更新：2 个 chat 等你处理，1 个异常。"},
@@ -734,7 +701,6 @@ func newFixtureBackend() *fixtureBackend {
 	return b
 }
 
-// Snapshot implements remote.Backend.
 func (b *fixtureBackend) Snapshot() remote.Snapshot {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -746,7 +712,6 @@ func (b *fixtureBackend) Snapshot() remote.Snapshot {
 	}
 }
 
-// Chat implements remote.Backend.
 func (b *fixtureBackend) Chat(chatID string) (remote.ChatSnapshot, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -760,7 +725,6 @@ func (b *fixtureBackend) Chat(chatID string) (remote.ChatSnapshot, error) {
 	}, nil
 }
 
-// SubscribeChat implements remote.Backend.
 func (b *fixtureBackend) SubscribeChat(chatID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -770,12 +734,6 @@ func (b *fixtureBackend) SubscribeChat(chatID string) error {
 	return nil
 }
 
-// Send implements remote.Backend: it appends the user row plus a canned
-// orchestrator reply so the phone sees the round trip in the next snapshot.
-// The reply stays "running" like a live turn, so the composer shows its stop
-// button until chat.interrupt settles it. Uploaded pictures are kept in
-// memory and served back through ChatImage, exactly like the desktop serves a
-// person's own attachments.
 func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload, attachments []remote.ChatAttachmentUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -842,12 +800,10 @@ func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.Chat
 	return nil
 }
 
-// NewChat implements remote.Backend.
 func (b *fixtureBackend) NewChat(projectID string) (string, error) {
 	return b.CreateChat(remote.NewChatParams{ProjectID: projectID})
 }
 
-// CreateChat implements remote.ClientChatCreator.
 func (b *fixtureBackend) CreateChat(params remote.NewChatParams) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -896,8 +852,6 @@ func (b *fixtureBackend) CreateChat(params remote.NewChatParams) (string, error)
 	return chatID, nil
 }
 
-// ResolveApproval implements remote.Backend. The pending item becomes
-// allowed/denied and a system line is appended, matching the desktop flow.
 func (b *fixtureBackend) ResolveApproval(chatID string, permissionID int, allow bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -912,8 +866,7 @@ func (b *fixtureBackend) ResolveApproval(chatID string, permissionID int, allow 
 		if items[i].PermissionState != "" && items[i].PermissionState != "pending" {
 			return remote.ErrStale
 		}
-		// A question card is answered through chat.answer_question; allowing
-		// or denying it would drop the answers the tool waits for.
+
 		if len(items[i].Questions) > 0 {
 			return remote.ErrUnsupported
 		}
@@ -954,11 +907,6 @@ func (b *fixtureBackend) ResolveApproval(chatID string, permissionID int, allow 
 	return remote.ErrStale
 }
 
-// AnswerQuestion implements remote.Backend. Like the desktop, a question card
-// never takes the approval path: the row becomes answered with its answers
-// kept, a notice records the decision, and the chat version moves so the next
-// publish pushes a delta. An incomplete or unknown-keyed map is rejected
-// whole.
 func (b *fixtureBackend) AnswerQuestion(chatID string, permissionID int, answers map[string]string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -994,8 +942,6 @@ func (b *fixtureBackend) AnswerQuestion(chatID string, permissionID int, answers
 	return remote.ErrStale
 }
 
-// fixtureQuestionAnswers validates answers keyed by question text, trimming
-// each value. Every question must be answered and no unknown key may remain.
 func fixtureQuestionAnswers(questions []remote.ChatQuestion, answers map[string]string) (map[string]string, bool) {
 	if len(questions) == 0 || len(answers) == 0 {
 		return nil, false
@@ -1014,7 +960,6 @@ func fixtureQuestionAnswers(questions []remote.ChatQuestion, answers map[string]
 	return out, true
 }
 
-// Interrupt implements remote.Backend.
 func (b *fixtureBackend) Interrupt(runID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1032,14 +977,8 @@ func (b *fixtureBackend) Interrupt(runID string) error {
 	return remote.ErrUnknownRun
 }
 
-// SendRunKeys implements remote.Backend. The fixture's terminal text is
-// canned, so there is no live worker to type the named keys into.
 func (b *fixtureBackend) SendRunKeys(runID string, keys []string) error { return nil }
 
-// InterruptChat implements remote.Backend. The fixture's only live turn is the
-// running reply Send appends: interrupting settles every running row, records a
-// system line, and puts the chat back to idle. Like the host, a chat with
-// nothing running refuses with ErrNotReady instead of inventing a turn.
 func (b *fixtureBackend) InterruptChat(chatID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1076,7 +1015,6 @@ func (b *fixtureBackend) InterruptChat(chatID string) error {
 	return nil
 }
 
-// Terminal implements remote.Backend.
 func (b *fixtureBackend) Terminal(runID string) (remote.TerminalText, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1092,13 +1030,8 @@ func (b *fixtureBackend) Terminal(runID string) (remote.TerminalText, bool) {
 	}, true
 }
 
-// RequestTerminal implements remote.Backend; the fixture's text is already
-// in memory, so there is nothing to refresh.
 func (b *fixtureBackend) RequestTerminal(runID string) {}
 
-// fixtureShellStatus is the fixture's constant personal-shell projection.
-// The fake shell is always connected, so the phone always has something to
-// type into.
 func fixtureShellStatus() remote.ShellStatusResult {
 	return remote.ShellStatusResult{
 		State:   "connected",
@@ -1109,12 +1042,10 @@ func fixtureShellStatus() remote.ShellStatusResult {
 	}
 }
 
-// ShellState implements remote.Backend.
 func (b *fixtureBackend) ShellState() remote.ShellStatusResult {
 	return fixtureShellStatus()
 }
 
-// ShellText implements remote.Backend with the fixture's plain-text screen.
 func (b *fixtureBackend) ShellText() remote.ShellTextResult {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1125,12 +1056,8 @@ func (b *fixtureBackend) ShellText() remote.ShellTextResult {
 	}
 }
 
-// ShellStart implements remote.Backend. There is nothing to start in the
-// fixture, so it is always ready.
 func (b *fixtureBackend) ShellStart() error { return nil }
 
-// ShellRestart implements remote.Backend: the fake screen goes back to a
-// fresh prompt so the smoke test can see the restart landed.
 func (b *fixtureBackend) ShellRestart() error {
 	b.mu.Lock()
 	b.shellText = fixtureShellPrompt
@@ -1138,9 +1065,6 @@ func (b *fixtureBackend) ShellRestart() error {
 	return nil
 }
 
-// ShellInput implements remote.Backend. Typing is appended as-is; enter
-// runs a deterministic canned reply so the smoke test proves input reached
-// the shell and output came back.
 func (b *fixtureBackend) ShellInput(text string, enter bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1156,8 +1080,6 @@ func (b *fixtureBackend) ShellInput(text string, enter bool) error {
 	return nil
 }
 
-// ShellKeys implements remote.Backend. Each named key leaves a visible
-// marker in the fake screen, so a shortcut from the phone is observable.
 func (b *fixtureBackend) ShellKeys(keys []string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1167,7 +1089,6 @@ func (b *fixtureBackend) ShellKeys(keys []string) error {
 	return nil
 }
 
-// fixtureShellKeyMarker renders one named key into the fixture screen.
 func fixtureShellKeyMarker(key string) string {
 	switch key {
 	case "enter":
@@ -1191,8 +1112,6 @@ func fixtureShellKeyMarker(key string) string {
 	return "<" + key + ">"
 }
 
-// ChatCommandsSnapshot implements remote.Backend's optional command surface,
-// so the phone's slash palette sees a loaded list without a real sidecar.
 func (b *fixtureBackend) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1212,7 +1131,6 @@ func (b *fixtureBackend) ChatCommandsSnapshot(chatID string) (remote.ChatCommand
 	}, nil
 }
 
-// RefreshChatCommands implements remote.ChatCommandsBackend.
 func (b *fixtureBackend) RefreshChatCommands(chatID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1222,8 +1140,6 @@ func (b *fixtureBackend) RefreshChatCommands(chatID string) error {
 	return nil
 }
 
-// ChatSettings implements remote.Backend with canned choices, so the phone
-// shows all three chips loaded.
 func (b *fixtureBackend) ChatSettings(chatID string) (remote.ChatSettings, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1233,7 +1149,6 @@ func (b *fixtureBackend) ChatSettings(chatID string) (remote.ChatSettings, error
 	return b.settingsLocked(), nil
 }
 
-// SetChatModel implements remote.Backend.
 func (b *fixtureBackend) SetChatModel(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1244,7 +1159,6 @@ func (b *fixtureBackend) SetChatModel(chatID, value string) error {
 	return nil
 }
 
-// SetChatEffort implements remote.Backend.
 func (b *fixtureBackend) SetChatEffort(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1255,7 +1169,6 @@ func (b *fixtureBackend) SetChatEffort(chatID, value string) error {
 	return nil
 }
 
-// SetChatPermission implements remote.Backend.
 func (b *fixtureBackend) SetChatPermission(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1266,7 +1179,6 @@ func (b *fixtureBackend) SetChatPermission(chatID, value string) error {
 	return nil
 }
 
-// SetChatEngine implements remote.Backend.
 func (b *fixtureBackend) SetChatEngine(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1343,8 +1255,6 @@ func fixtureModeName(value string) string {
 	}
 }
 
-// Host implements remote.HostBackend so the server dispatches git.*, files.*,
-// dir.list and github.snapshot through the unified host method table.
 func (b *fixtureBackend) Host() host.Host {
 	return fixtureHost{b: b}
 }
@@ -1358,8 +1268,7 @@ func (h fixtureHost) Caps() host.Caps {
 	if h.b != nil && h.b.enableTerminals {
 		return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
 	}
-	// The fixture serves reads only; announcing the read version keeps a
-	// client's write actions off, exactly as an older host build behaves.
+
 	return host.Caps{Version: host.HostWriteAPIVersion - 1, Domains: host.DomainsAll}
 }
 func (h fixtureHost) Git() host.Git           { return fixtureGit{b: h.b} }
@@ -1474,8 +1383,6 @@ func (fixtureTerminal) Attach(_ context.Context, _ host.ProjectRef, _, _ int) (h
 	return nil, remote.ErrUnsupported
 }
 
-// GitStatus returns a canned working tree that
-// matches the design's mobile Git rows.
 func (b *fixtureBackend) GitStatus(projectID string, limit int) (remote.GitStatusResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1495,7 +1402,7 @@ func (b *fixtureBackend) GitStatus(projectID string, limit int) (remote.GitStatu
 			Author:  "apple115", TimeMS: now.Add(-4 * time.Hour).UnixMilli(),
 		},
 	}
-	// The page follows the client's limit the way the host clamps it.
+
 	if limit <= 0 {
 		limit = 20
 	}
@@ -1525,8 +1432,6 @@ func (b *fixtureBackend) GitStatus(projectID string, limit int) (remote.GitStatu
 	}, nil
 }
 
-// GitCommit implements remote.Backend: the fixture commits carry a small
-// plausible patch, so a remote history row expands like a local one.
 func (b *fixtureBackend) GitCommit(projectID, repo, hash string, context int) (remote.GitCommitResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1556,8 +1461,6 @@ func (b *fixtureBackend) GitCommit(projectID, repo, hash string, context int) (r
 	}, nil
 }
 
-// GitDiff implements remote.Backend with a small plausible patch for the
-// requested path.
 func (b *fixtureBackend) GitDiff(projectID string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1602,9 +1505,6 @@ func (b *fixtureBackend) GitDiff(projectID string, entry remote.GitEntry) (remot
 	return result, nil
 }
 
-// The fixture's read-only project tree, served by files.list and files.read.
-// It stays in memory so the smoke test exercises the real encrypted frames
-// without depending on this repository's working tree.
 const (
 	fixtureReadmeText = "# jijm fixture\n\nThis README is served by the fixture's files.read.\n"
 	fixtureMainGoText = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello from the fixture\")\n}\n"
@@ -1615,8 +1515,6 @@ var fixtureFileTexts = map[string]string{
 	"src/main.go": fixtureMainGoText,
 }
 
-// FilesList implements remote.FilesBackend with a small deterministic tree:
-// the project root holds README.md and src/, and src/ holds main.go.
 func (b *fixtureBackend) FilesList(projectID, dir string) (remote.FilesListResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1647,7 +1545,6 @@ func (b *fixtureBackend) FilesList(projectID, dir string) (remote.FilesListResul
 	}
 }
 
-// FilesRead implements remote.FilesBackend from the same in-memory tree.
 func (b *fixtureBackend) FilesRead(projectID, filePath string) (remote.FilesReadResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1669,8 +1566,6 @@ func (b *fixtureBackend) FilesRead(projectID, filePath string) (remote.FilesRead
 	}, nil
 }
 
-// ChatImage implements remote.Backend: the fixture's pictures are generated
-// in memory, so there is no file to read or re-encode.
 func (b *fixtureBackend) ChatImage(chatID, itemID string, index int) (remote.ChatImageResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1684,9 +1579,6 @@ func (b *fixtureBackend) ChatImage(chatID, itemID string, index int) (remote.Cha
 	return result, nil
 }
 
-// imageSize reads an uploaded picture's dimensions. The fixture accepts any
-// bytes the protocol validated; an undecodable file still serves back with
-// zero dimensions, which the phone treats as unknown.
 func imageSize(data []byte) (int, int) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -1695,7 +1587,6 @@ func imageSize(data []byte) (int, int) {
 	return cfg.Width, cfg.Height
 }
 
-// solidPNG returns a small valid PNG of one color.
 func solidPNG(w, h int, c color.Color) []byte {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(img, img.Bounds(), &image.Uniform{C: c}, image.Point{}, draw.Src)

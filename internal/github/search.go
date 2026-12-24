@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-// PullRequestQuery is defined in internal/model; aliased here.
 type PullRequestQuery = model.PullRequestQuery
 
 const (
@@ -25,17 +24,12 @@ const (
 	pullRequestSearchMaxLimit = 50
 )
 
-// Review is defined in internal/model; aliased here.
 type Review = model.GitHubReview
 
-// Comment is defined in internal/model; aliased here.
 type Comment = model.GitHubComment
 
-// Activity is defined in internal/model; aliased here.
 type Activity = model.GitHubActivity
 
-// SearchPullRequests lists one repository's PRs for a review queue,
-// independent of the checked-out branch.
 func (c *Client) SearchPullRequests(ctx context.Context, dir string, remote Remote, q PullRequestQuery) ([]PullRequest, error) {
 	limit := q.Limit
 	if limit <= 0 {
@@ -76,7 +70,6 @@ func (c *Client) SearchPullRequests(ctx context.Context, dir string, remote Remo
 	return prs, nil
 }
 
-// PullRequestChecks reads one PR's detailed check rows.
 func (c *Client) PullRequestChecks(ctx context.Context, dir string, remote Remote, number int) ([]Check, error) {
 	if number <= 0 {
 		return nil, errors.New("github: invalid pull request number")
@@ -84,8 +77,6 @@ func (c *Client) PullRequestChecks(ctx context.Context, dir string, remote Remot
 	return c.prChecks(ctx, dir, remote, number)
 }
 
-// PullRequestForCommit finds the PR a commit belongs to through the
-// commits/{sha}/pulls API. No PR is nil, not an error.
 func (c *Client) PullRequestForCommit(ctx context.Context, dir string, remote Remote, hash string) (*PullRequest, error) {
 	hash = strings.TrimSpace(hash)
 	if !isHexHash(hash) {
@@ -108,7 +99,6 @@ func (c *Client) PullRequestForCommit(ctx context.Context, dir string, remote Re
 	return nil, nil
 }
 
-// PullRequestActivity reads one PR's checks, reviews and comments.
 func (c *Client) PullRequestActivity(ctx context.Context, dir string, remote Remote, number int) (Activity, error) {
 	if number <= 0 {
 		return Activity{}, errors.New("github: invalid pull request number")
@@ -138,8 +128,6 @@ func (c *Client) PullRequestActivity(ctx context.Context, dir string, remote Rem
 	return activity, nil
 }
 
-// apiPullRequestJSON is the REST shape returned by
-// repos/{owner}/{repo}/commits/{sha}/pulls.
 type apiPullRequestJSON struct {
 	Number    int        `json:"number"`
 	Title     string     `json:"title"`

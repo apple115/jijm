@@ -10,8 +10,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// hoverTip rests the pointer on a named element long enough for its
-// tooltip to show in the next frame.
 func hoverTip(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
 	r, ok := tt.Find(label)

@@ -46,8 +46,8 @@ func TestChatSearchMatchesTextCaseChineseAndToolDetail(t *testing.T) {
 		{"中文", 1},
 		{"通知", 1},
 		{"文件", 1},
-		{"bash", 0},      // the tool name is not searched, its detail is
-		{"run-alpha", 0}, // a run card holds no conversation text
+		{"bash", 0},
+		{"run-alpha", 0},
 		{"absent", 0},
 	}
 	for _, tc := range cases {
@@ -59,8 +59,7 @@ func TestChatSearchMatchesTextCaseChineseAndToolDetail(t *testing.T) {
 }
 
 func TestChatSearchMatchesFoldedToolGroups(t *testing.T) {
-	// Two tools fold into one row keyed by the first; its detail still
-	// makes the whole row a match.
+
 	rows := chatRows([]ChatItem{
 		{ID: "t1", Kind: ChatTool, ToolDetail: "first", ToolDone: true, ToolOK: true},
 		{ID: "t2", Kind: ChatTool, ToolDetail: "grep needle here", ToolDone: true, ToolOK: true},
@@ -129,7 +128,7 @@ func TestChatSearchBarCountsAndWraps(t *testing.T) {
 func TestChatSearchNavClicksKeepTheQueryFocused(t *testing.T) {
 	for _, tc := range []struct {
 		label string
-		want  int // the cursor after the one click, from alpha's first match
+		want  int
 	}{
 		{"next match", 1},
 		{"previous match", 2},
@@ -150,16 +149,16 @@ func TestChatSearchNavClicksKeepTheQueryFocused(t *testing.T) {
 			if a.chatSearch.cursor != tc.want {
 				t.Fatalf("the click did not step exactly once: cursor %d, want %d", a.chatSearch.cursor, tc.want)
 			}
-			// The button was clicked, but the keyboard belongs to the query.
+
 			if !tt.Focused("chat search") {
 				t.Fatalf("the click kept the keyboard on the button: %q", tt.Texts())
 			}
-			// Enter steps once from the input, it does not re-fire the button.
+
 			tt.Key(0, ui.KeyEnter)
 			if want := (tc.want + 1) % 3; a.chatSearch.cursor != want {
 				t.Fatalf("Enter stepped by more than one: cursor %d, want %d", a.chatSearch.cursor, want)
 			}
-			// Typing edits the query instead of reaching the button.
+
 			tt.Type("x")
 			if a.chatSearch.query != "alphax" {
 				t.Fatalf("typing did not edit the query: %q", a.chatSearch.query)
@@ -167,7 +166,7 @@ func TestChatSearchNavClicksKeepTheQueryFocused(t *testing.T) {
 			if !tt.Focused("chat search") {
 				t.Fatalf("the query lost the keyboard while typing: %q", tt.Texts())
 			}
-			// Esc from the query still closes the bar and refocuses the composer.
+
 			tt.Key(0, ui.KeyEscape)
 			if a.chatSearch.open {
 				t.Fatal("Esc left the search open")
@@ -204,7 +203,7 @@ func TestChatSearchEscClosesAndRestoresComposerFocus(t *testing.T) {
 	if err := tt.Click("next match"); err != nil {
 		t.Fatal(err)
 	}
-	// The click hands the keyboard back to the query, which handles Esc.
+
 	tt.Key(0, ui.KeyEscape)
 	if a.chatSearch.open {
 		t.Fatal("Esc left the search open")
@@ -231,8 +230,6 @@ func TestChatSearchKeepsTheChosenMatchWhenRowsChange(t *testing.T) {
 		t.Fatalf("cursor %d", a.chatSearch.cursor)
 	}
 
-	// A replayed message lands before the chosen one: the same row stays
-	// chosen, now one place later.
 	a.chat = append([]ChatItem{
 		{ID: "u0", Kind: ChatUser, Text: "alpha zero"},
 	}, a.chat...)
@@ -283,7 +280,6 @@ func TestChatSearchRecomputesAcrossChatsAndRemembersEach(t *testing.T) {
 		t.Fatalf("missing 1/1 in %q", tt.Texts())
 	}
 
-	// Coming back restores the match chosen in that chat, not its first.
 	a.selectChat(chats[0].meta.ID)
 	tt.Frame()
 	if a.chatSearch.cursor != 1 {

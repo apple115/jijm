@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// firstPendingQuestion returns the oldest question card still waiting for a
-// person. Approval cards are answered through their own shortcut.
 func firstPendingQuestion(c *chatState) (ChatItem, bool) {
 	if c == nil {
 		return ChatItem{}, false
@@ -15,9 +13,6 @@ func firstPendingQuestion(c *chatState) (ChatItem, bool) {
 	return f.pendingQuestion, f.hasPendingQuestion
 }
 
-// submitPendingQuestion submits exactly one card, the oldest question in the
-// active chat. It does nothing while an input method is composing into a
-// question's free-text field or until every question has an answer.
 func (a *App) submitPendingQuestion() {
 	c := a.active()
 	if c == nil || c.composer.questionComposing {
@@ -30,8 +25,6 @@ func (a *App) submitPendingQuestion() {
 	a.submitQuestionAnswer(c, item)
 }
 
-// questionSummary names the card in a notification: the first header when
-// present, else the first question.
 func questionSummary(questions []ChatQuestion) string {
 	if len(questions) == 0 {
 		return "回答"
@@ -43,9 +36,6 @@ func questionSummary(questions []ChatQuestion) string {
 	return truncate(strings.TrimSpace(q.Question), 60)
 }
 
-// submitQuestionAnswer sends the card's answers once. The card settles
-// immediately; a failed write puts it back to pending so the person can try
-// again, exactly like an approval decision.
 func (a *App) submitQuestionAnswer(c *chatState, item ChatItem) {
 	if c == nil || item.Kind != ChatPermission || item.PermissionState != permissionPending ||
 		len(item.Questions) == 0 {
@@ -55,15 +45,11 @@ func (a *App) submitQuestionAnswer(c *chatState, item ChatItem) {
 	if !ok {
 		return
 	}
-	// The answer settled the prompt: the next keystroke belongs in the
-	// composer, where the person continues with Claude.
+
 	c.composer.restoreFocus = true
 	a.answerRemoteQuestion(c, item, answers)
 }
 
-// answerRemoteQuestion sends one card's answers over the chat's live link.
-// The card settles immediately; a failed write restores pending and leaves
-// a notice, so an unreachable host never hides an answer it never received.
 func (a *App) answerRemoteQuestion(c *chatState, item ChatItem, answers map[string]string) {
 	link := a.remoteChatLink()
 	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline {
@@ -98,15 +84,10 @@ func (a *App) answerRemoteQuestion(c *chatState, item ChatItem, answers map[stri
 	}()
 }
 
-// setQuestionCardStateByID settles one question card in place. A nil answers
-// keeps the previous contents, so a failed write restores pending without
-// losing what the person chose.
 func (a *App) setQuestionCardStateByID(c *chatState, id, state string, answers map[string]string, errText string) {
 	a.setQuestionCardStateInPlace(c, id, state, answers, errText, true)
 }
 
-// setQuestionCardStateByIDLocal settles a card without writing the chat
-// document: a remote chat's document belongs to its host.
 func (a *App) setQuestionCardStateByIDLocal(c *chatState, id, state string, answers map[string]string, errText string) {
 	a.setQuestionCardStateInPlace(c, id, state, answers, errText, false)
 }

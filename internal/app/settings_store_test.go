@@ -77,8 +77,7 @@ func TestReadSettingsRejectsACorruptFile(t *testing.T) {
 	if _, err := readSettings(); err == nil {
 		t.Fatal("a corrupt file must be reported")
 	}
-	// The live loader keeps its old contract: a damaged file reads as the
-	// zero value, never as a panic.
+
 	if got := loadSettings(); got.Model != "" || !got.notificationsEnabled() {
 		t.Fatalf("fallback %+v", got)
 	}
@@ -153,8 +152,6 @@ func TestSaveSettingsIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Only the final file remains: the temporary write was renamed, not
-	// left beside it.
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)

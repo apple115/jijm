@@ -21,8 +21,6 @@ func TestBotMemoryPageShowsAndWritesProjectSharedMemory(t *testing.T) {
 		t.Fatalf("save shared memory failed: %q", a.botSurface.memoryEditErr)
 	}
 
-	// Switching to another bot in the same project still sees the shared entry
-	// under the "项目共享" filter.
 	a.openBotMemory("p1", "bot-be")
 	a.botMemorySetFilter(botMemoryFilterShared)
 	groups := a.botMemoryGroups()

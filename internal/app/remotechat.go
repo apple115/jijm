@@ -19,16 +19,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// The live chat links (spec 11.2). A chat bound to a remote host has no local
-// sidecar: its rows, approval cards and run state arrive over the host
-// protocol. Every paired host keeps one link for as long as the app runs, so
-// switching between chats on that host never redials. The active chat's host
-// link opens that chat; a link whose host has no active chat sends chat.close
-// but keeps its connection, and a lost host is retried with the sync worker's
-// backoff ladder. Every pushed event is routed by its ChatID, so a late event
-// from a previously watched chat can never touch the active projection.
-
-// remoteChatState is one link's connection state.
 type remoteChatState string
 
 const (
@@ -37,112 +27,62 @@ const (
 	remoteChatOnline     remoteChatState = "online"
 )
 
-// remoteChatOpenTimeout bounds one chat.open on a fresh connection.
 const remoteChatOpenTimeout = 5 * time.Second
 
-// remoteChatRequestTimeout bounds one Call on a live chat link. Panel reads
-// (github.snapshot runs githubLoadTimeout, git.repos and git.status run
-// gitLoadTimeout) are legitimately longer than the client's 10s default, so
-// the link sets its own budget. The sync worker keeps the default.
 const remoteChatRequestTimeout = 120 * time.Second
 
-// remoteRowPrefix marks a live row whose wire id is a chat-document item id.
-// The doc: prefix belongs to document projections; keeping the two apart lets
-// mergeDocRefreshRows prefer the live copy for the same document id.
 const remoteRowPrefix = "remote:"
 
-// errRemoteChatOffline reports that a live-chat request has no connection.
 var errRemoteChatOffline = errors.New("远端聊天未连接")
 
-// remoteChatLink is one paired host's live connection. It follows at most
-// one chat (chatID); the host connection itself outlives every chat switch
-// and is only closed when the host is removed or the app stops.
 type remoteChatLink struct {
 	app    *App
 	mgr    *remoteHostManager
 	record remoteHostRecord
 
-	// desired is the chat the open connection should watch, read by the
-	// background loop on any goroutine. nil means no chat. watchWake carries
-	// one pending change; the loop reads the latest desired value, so a
-	// switch while dialing never starts a second dial.
 	desired   atomic.Pointer[string]
 	watchWake chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// client is the current connection, for Call from any goroutine. It is
-	// the only field the background loop and action goroutines touch; every
-	// other field below is UI-thread only.
 	clientMu sync.Mutex
 	client   core.PairedClient
 
-	// UI-thread state.
-	chatID string // the chat this link wants to watch; "" when none
+	chatID string
 	state  remoteChatState
-	// projectedChatID names the chat snapshot belongs to. It lags chatID
-	// while a switch is on the wire, so the old chat's rows are never read
-	// as the new chat's projection.
+
 	projectedChatID string
 	lastErr         string
 	gen             int
 	version         uint64
 	hasVersion      bool
-	// liveRows keys the rows this link installed per chat, so a complete
-	// snapshot can drop the live rows it no longer names without touching
-	// document rows. A key is the row's document id, else its row id. The
-	// per-chat split keeps one chat's rows out of another's snapshot and
-	// survives a reconnect, when the next full snapshot still has cleanup to
-	// do.
+
 	liveRows map[string]map[string]bool
 	snapshot remote.ChatSnapshot
-	// appliedVersions is the last projection version applied per chat. Unlike
-	// version/hasVersion it survives a reconnect and a watch switch, so the
-	// next chat.open can ask the host to resume from the state this app
-	// actually holds. The connection loop reads it while the UI loop writes,
-	// so a mutex guards it.
+
 	appliedMu       sync.Mutex
 	appliedVersions map[string]uint64
-	// loadedRows names the chats whose projection rows are in memory. A
-	// version may only be resumed from when its rows came with it.
+
 	loadedMu   sync.Mutex
 	loadedRows map[string]bool
-	// hostChats is the newest host chat list this connection pushed, keyed by
-	// chat id. The host broadcasts it on every ready connection, so it is the
-	// only evidence an unopened chat's turn runs. It dies with the
-	// connection: leaving online or closing the link clears it, so a dead
-	// link can never spin a row.
+
 	hostChats          map[string]remote.ChatSummary
 	readInFlight       map[string]int
 	closed             bool
 	restartUnsupported bool
 
-	// hostHello, hostAPI and hostDomains are what the host announced in its
-	// hello event. A panel reads them from a git goroutine, so they are
-	// atomic; the UI loop writes them when the event arrives.
 	hostHello       atomic.Bool
 	hostAPI         atomic.Int64
 	hostDomains     atomic.Uint32
 	chatBlobImages  atomic.Bool
 	chatAttachments atomic.Bool
 
-	// subs are the panels listening to this link's pushed events. They are
-	// registered and unregistered on the UI loop and called there for every
-	// event of the current connection, after the chat projection merged it.
 	subs    map[int]func(remote.Event)
 	nextSub int
 
-	// ackUnsupported records that the host answered chat.ack with an unknown
-	// method, so this connection stops retrying it. A new connection resets
-	// it; the projection cursor still advances locally either way.
 	ackUnsupported atomic.Bool
 
-	// frameSubs are the open terminal attachments listening to this link's
-	// pushed screen frames. Unlike subs they are registered from the
-	// attachment's own goroutine and called on the connection's reader
-	// goroutine, so an attachment queues frames without a trip through the
-	// UI loop; frameMu guards them.
 	frameMu      sync.Mutex
 	frameSubs    map[int]func(name string, data []byte)
 	nextFrameSub int
@@ -170,10 +110,6 @@ func (l *remoteChatLink) storeClient(c core.PairedClient) {
 	l.clientMu.Unlock()
 }
 
-// newRemoteChatLink starts one host link with no watch. It must run on the UI
-// loop. The link dials immediately so a host with no active chat still owns
-// a live connection; watch selects the chat it should follow.
-// turnTimeout bounds one live control call to a host.
 const turnTimeout = 10 * time.Second
 
 func (a *App) newRemoteChatLink(record remoteHostRecord) *remoteChatLink {
@@ -197,7 +133,6 @@ func (a *App) newRemoteChatLink(record remoteHostRecord) *remoteChatLink {
 	return l
 }
 
-// remoteChatLinkForHost returns hostID's live link, if the host has one.
 func (a *App) remoteChatLinkForHost(hostID string) *remoteChatLink {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" || hostID == a.localDeviceID() {
@@ -213,8 +148,6 @@ func (a *App) remoteChatLinkForHost(hostID string) *remoteChatLink {
 	return a.remoteChats[hostID]
 }
 
-// remoteChatLink returns the active chat's live link; nil when the active
-// chat is not remote, has no pairing record, or the link is not watching it.
 func (a *App) remoteChatLink() *remoteChatLink {
 	c := a.active()
 	if c == nil || !a.chatIsRemote(c) {
@@ -227,10 +160,6 @@ func (a *App) remoteChatLink() *remoteChatLink {
 	return l
 }
 
-// syncRemoteChatLink keeps the per-host links in step with the active chat.
-// It is idempotent: an existing host link is reused, the active chat becomes
-// its watch, and every other link releases its watch without losing its
-// connection. It must run on the UI loop.
 func (a *App) syncRemoteChatLink() {
 	if a.remoteChats == nil {
 		a.remoteChats = make(map[string]*remoteChatLink)
@@ -239,15 +168,14 @@ func (a *App) syncRemoteChatLink() {
 		a.stopRemoteChatLinks()
 		return
 	}
-	// A host that lost its pairing record loses its link too.
+
 	for hostID, l := range a.remoteChats {
 		if _, ok := a.remoteHosts.registry.get(hostID); !ok {
 			delete(a.remoteChats, hostID)
 			l.close()
 		}
 	}
-	// Every paired host owns a connection for as long as it stays paired,
-	// even while no chat on it is active.
+
 	for _, record := range a.remoteHosts.registry.list() {
 		if a.remoteChats[record.HostID] == nil {
 			a.remoteChats[record.HostID] = a.newRemoteChatLink(record)
@@ -264,7 +192,7 @@ func (a *App) syncRemoteChatLink() {
 			active.watch(c.meta.ID)
 		}
 	}
-	// Hosts without the active chat stay connected but watch nothing.
+
 	for _, l := range a.remoteChats {
 		if l != active {
 			l.unwatch()
@@ -272,8 +200,6 @@ func (a *App) syncRemoteChatLink() {
 	}
 }
 
-// closeRemoteChatLink closes and forgets one host's link. A re-pairing uses
-// it so the new secret never rides the old connection.
 func (a *App) closeRemoteChatLink(hostID string) {
 	hostID = strings.TrimSpace(hostID)
 	l := a.remoteChats[hostID]
@@ -284,8 +210,6 @@ func (a *App) closeRemoteChatLink(hostID string) {
 	l.close()
 }
 
-// stopRemoteChatLinks closes every host link. The app calls it on stop; a
-// host that stays paired keeps its link across chat switches.
 func (a *App) stopRemoteChatLinks() {
 	for hostID, l := range a.remoteChats {
 		delete(a.remoteChats, hostID)
@@ -293,12 +217,6 @@ func (a *App) stopRemoteChatLinks() {
 	}
 }
 
-// watch points the link at chatID. It must run on the UI loop. The
-// background loop reuses the open connection: chat.close for the old watch,
-// then chat.open for this one, with no dial and no connecting state. While a
-// dial is in flight the request waits for that connection. The projection is
-// only reset when the loop actually changes the wire watch, so switching away
-// and back before the loop notices keeps the still-live snapshot.
 func (l *remoteChatLink) watch(chatID string) {
 	if l == nil || l.closed || chatID == "" || l.chatID == chatID {
 		return
@@ -309,8 +227,6 @@ func (l *remoteChatLink) watch(chatID string) {
 	l.wakeWatch()
 }
 
-// unwatch releases the current chat but keeps the connection alive, so a
-// later return to this host never redials.
 func (l *remoteChatLink) unwatch() {
 	if l == nil || l.closed || l.chatID == "" {
 		return
@@ -320,7 +236,6 @@ func (l *remoteChatLink) unwatch() {
 	l.wakeWatch()
 }
 
-// resetProjection forgets the chat this connection last pushed.
 func (l *remoteChatLink) resetProjection() {
 	l.projectedChatID = ""
 	l.version = 0
@@ -328,9 +243,6 @@ func (l *remoteChatLink) resetProjection() {
 	l.snapshot = remote.ChatSnapshot{}
 }
 
-// postWatchReset clears the projection once the loop actually closes or
-// opens a watch. It runs on the UI loop, after the reset's place in the
-// event order, so the new watch's first event always lands on a clean slate.
 func (l *remoteChatLink) postWatchReset(gen int) {
 	l.app.submit(func() {
 		if l.closed || gen != l.gen {
@@ -351,8 +263,6 @@ func (l *remoteChatLink) resetRemoteChatCommands() {
 	st.inflight = false
 }
 
-// wakeWatch tells the connection loop that the desired watch changed. A
-// pending wake already carries the newest value, so one is enough.
 func (l *remoteChatLink) wakeWatch() {
 	if l == nil || l.watchWake == nil {
 		return
@@ -363,8 +273,6 @@ func (l *remoteChatLink) wakeWatch() {
 	}
 }
 
-// desiredChat is the chat the connection should watch, safe from any
-// goroutine.
 func (l *remoteChatLink) desiredChat() string {
 	if p := l.desired.Load(); p != nil {
 		return *p
@@ -372,9 +280,6 @@ func (l *remoteChatLink) desiredChat() string {
 	return ""
 }
 
-// close ends the link. It must run on the UI loop. The connection itself is
-// owned by the background loop, which sends a best-effort chat.close and
-// closes the client after ctx is canceled.
 func (l *remoteChatLink) close() {
 	if l == nil || l.closed {
 		return
@@ -390,12 +295,6 @@ func (l *remoteChatLink) close() {
 	l.cancel()
 }
 
-// onEvent registers fn for every pushed event on this link's current
-// connection: "chat" after its projection merged, and every other event
-// untouched. It must run on the UI loop, like the rest of the link's
-// visible state. The returned stop is idempotent; calling it after the
-// link closed is harmless. A closed link and an event from a replaced
-// connection generation deliver nothing.
 func (l *remoteChatLink) onEvent(fn func(remote.Event)) (stop func()) {
 	if l == nil || fn == nil {
 		return func() {}
@@ -414,11 +313,6 @@ func (l *remoteChatLink) onEvent(fn func(remote.Event)) (stop func()) {
 	}
 }
 
-// SubscribeFrames registers fn for the host's pushed screen frames. It is the
-// host.FrameSource seam: an open terminal attachment subscribes before it asks
-// for an attach, and the connection's reader goroutine calls fn with the
-// event's name and raw payload, so the frames reach the terminal's queue
-// without a trip through the UI loop. The returned stop is idempotent.
 func (l *remoteChatLink) SubscribeFrames(fn func(name string, data []byte)) (stop func()) {
 	if l == nil || fn == nil {
 		return func() {}
@@ -438,10 +332,6 @@ func (l *remoteChatLink) SubscribeFrames(fn func(name string, data []byte)) (sto
 	}
 }
 
-// deliverFrames hands one pushed screen frame to the open attachments. It runs
-// on the connection's reader goroutine, before the event reaches the UI loop,
-// because a frame is a delta of the one before and a queued wait would only
-// add latency to the terminal.
 func (l *remoteChatLink) deliverFrames(ev remote.Event) {
 	if l == nil || (ev.Name != "shell.frame" && ev.Name != "terminal.frame") {
 		return
@@ -457,8 +347,6 @@ func (l *remoteChatLink) deliverFrames(ev remote.Event) {
 	}
 }
 
-// ChatID is the chat this link currently watches; empty when the host has no
-// active chat.
 func (l *remoteChatLink) ChatID() string {
 	if l == nil {
 		return ""
@@ -466,7 +354,6 @@ func (l *remoteChatLink) ChatID() string {
 	return l.chatID
 }
 
-// State is the link's connection state.
 func (l *remoteChatLink) State() remoteChatState {
 	if l == nil {
 		return remoteChatOffline
@@ -474,9 +361,6 @@ func (l *remoteChatLink) State() remoteChatState {
 	return l.state
 }
 
-// Caps is the host interface contract the peer announced in hello. A host
-// that predates the field reports version zero, which every panel reads as
-// "older than this build requires".
 func (l *remoteChatLink) Caps() host.Caps {
 	if l == nil {
 		return host.Caps{}
@@ -484,15 +368,10 @@ func (l *remoteChatLink) Caps() host.Caps {
 	return host.Caps{Version: int(l.hostAPI.Load()), Domains: l.hostDomains.Load()}
 }
 
-// HelloSeen reports that the current connection's hello event arrived,
-// separating "no contract yet" from an old host's omitted host_api.
 func (l *remoteChatLink) HelloSeen() bool {
 	return l != nil && l.hostHello.Load()
 }
 
-// LastError is the most recent dial, open or transport failure, kept until a
-// connection actually opens. It is the text the UI names when the host is
-// offline.
 func (l *remoteChatLink) LastError() string {
 	if l == nil {
 		return ""
@@ -500,7 +379,6 @@ func (l *remoteChatLink) LastError() string {
 	return l.lastErr
 }
 
-// Snapshot is the newest chat projection the host pushed.
 func (l *remoteChatLink) Snapshot() remote.ChatSnapshot {
 	if l == nil {
 		return remote.ChatSnapshot{}
@@ -508,9 +386,6 @@ func (l *remoteChatLink) Snapshot() remote.ChatSnapshot {
 	return l.snapshot
 }
 
-// Call sends one request over the live connection. It is safe for concurrent
-// callers and fails with errRemoteChatOffline once the link has no
-// connection.
 func (l *remoteChatLink) Call(ctx context.Context, method string, params, result any) error {
 	if l == nil {
 		return errRemoteChatOffline
@@ -522,19 +397,14 @@ func (l *remoteChatLink) Call(ctx context.Context, method string, params, result
 	return client.Call(ctx, method, params, result)
 }
 
-// SupportsChatBlobImages reports that the connected host advertised blob_id
-// attachments on chat.send. Unknown or older hosts keep the inline path.
 func (l *remoteChatLink) SupportsChatBlobImages() bool {
 	return l != nil && l.chatBlobImages.Load()
 }
 
-// SupportsChatAttachments reports that the host accepts generic file blob
-// references through chat.send's attachments field.
 func (l *remoteChatLink) SupportsChatAttachments() bool {
 	return l != nil && l.chatAttachments.Load()
 }
 
-// PutBlob uploads one content-addressed attachment over this live connection.
 func (l *remoteChatLink) PutBlob(ctx context.Context, id string, data []byte) error {
 	if l == nil {
 		return errRemoteChatOffline
@@ -546,9 +416,6 @@ func (l *remoteChatLink) PutBlob(ctx context.Context, id string, data []byte) er
 	return hostcore.PutBlobChunks(ctx, client, id, data)
 }
 
-// remoteChatClientConfig is the dial config for the live chat link. It is the
-// whole single-connection pairing config plus this link's longer request
-// budget; the fallback path dials it as it is.
 func remoteChatClientConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
 	cfg, err := remoteDialConfig(record, dialTimeout)
 	if err != nil {
@@ -558,13 +425,6 @@ func remoteChatClientConfig(record remoteHostRecord, dialTimeout time.Duration) 
 	return cfg, nil
 }
 
-// openClient opens this link's logical connection. When the host has a sync
-// worker, the link opens a second logical connection on that worker's one
-// transport — even before the worker's first handshake finishes, because the
-// worker publishes the transport before it dials. The two connections of one
-// host then cost one relay slot (and, direct, one QUIC connection), while each
-// keeps its own handshake, request budget (120s here, 10s for sync) and event
-// channel. Only a host with no worker at all gets a connection of its own.
 func (l *remoteChatLink) openClient(ctx context.Context, cfg remote.ClientConfig) (core.PairedClient, error) {
 	if l.mgr == nil {
 		return remote.Dial(ctx, cfg)
@@ -578,11 +438,6 @@ func (l *remoteChatLink) openClient(ctx context.Context, cfg remote.ClientConfig
 	return l.mgr.Config().Dial(ctx, cfg)
 }
 
-// run is the host link's connection loop: dial with backoff, then keep the
-// connection while the active chat changes. A reconnect opens whatever chat
-// is wanted at that moment, so the watch follows the person without a second
-// dial. A successful connection resets the ladder, exactly like the sync
-// worker.
 func (l *remoteChatLink) run(ctx context.Context) {
 	cfg := l.mgr.Config()
 	backoff := cfg.InitialBackoff
@@ -592,11 +447,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		// The first dial starts in connecting, never in offline: the person
-		// who just switched to the chat is waiting for it. A retry after a
-		// failure keeps the offline state and its error until a connection
-		// actually opens, so the panels do not flip back and forth between
-		// 离线 and 连接中 every backoff step.
+
 		if !failed {
 			l.postState(remoteChatConnecting, "")
 		}
@@ -627,10 +478,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 		failed = false
 		gen++
 		l.postOpen(client, gen)
-		// The chat.open resume parameters need the hello's sync_epoch. It is
-		// the first frame the host sends, so a fresh open normally has it; the
-		// wait only happens when there is a cached version worth resuming and
-		// a host that never sends hello still gets a plain full-snapshot open.
+
 		if desired := l.desiredChat(); desired != "" && l.resumeHaveVersion(desired) != 0 {
 			l.awaitHello(ctx, client)
 		}
@@ -651,15 +499,12 @@ func (l *remoteChatLink) run(ctx context.Context) {
 		cause := l.serve(ctx, client, gen, &opened)
 		l.swapClientIf(client, nil)
 		if ctx.Err() != nil {
-			// The link is closing: tell the host this chat is no longer
-			// watched before dropping the connection.
+
 			l.closeWatch(client, &opened)
 			_ = client.Close()
 			return
 		}
-		// The connection ended. Name the transport error when there is one;
-		// a clean close carries no error and the UI falls back to the sync
-		// worker's last error.
+
 		_ = client.Close()
 		failed = true
 		l.postState(remoteChatOffline, cause)
@@ -670,11 +515,6 @@ func (l *remoteChatLink) run(ctx context.Context) {
 	}
 }
 
-// serve forwards pushed events to the UI loop and applies watch changes on
-// the open connection. Events are queued with their connection generation so
-// a late event from a replaced connection cannot touch the projection. The
-// returned string is the transport cause for a failed connection, empty for
-// an intentional close or a link that is shutting down.
 func (l *remoteChatLink) serve(ctx context.Context, client core.PairedClient, gen int, opened *string) string {
 	events := client.Events()
 	for {
@@ -700,24 +540,13 @@ func (l *remoteChatLink) serve(ctx context.Context, client core.PairedClient, ge
 				}
 				return ""
 			}
-			// Screen frames feed the terminal attachments directly, in
-			// arrival order; the UI loop still sees every event.
+
 			l.deliverFrames(ev)
 			l.app.submit(func() { l.handleEvent(gen, ev) })
 		}
 	}
 }
 
-// syncWatch makes the open connection watch the latest desired chat: it
-// sends chat.close for the previous watch when there was one, then chat.open
-// for the newest target. It never dials. The loop re-reads the target after
-// every call, so a switch made while a call is in flight lands on the same
-// connection in order.
-//
-// chat.open carries the last projection version this app applied for the
-// chat, plus the host process epoch. The host may answer with a delta built
-// from that version; the ack this link sends after applying tells the host
-// when a delta went missing.
 func isRemoteUnknownChatError(err error) bool {
 	var protocolErr *remote.ProtocolError
 	return errors.As(err, &protocolErr) && protocolErr.Code == "unknown_chat"
@@ -740,8 +569,7 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client core.PairedClient
 				return err
 			}
 			*opened = ""
-			// The host may have been pushing until this call; those rows
-			// stop being a live claim now.
+
 			l.postWatchReset(gen)
 			continue
 		}
@@ -759,10 +587,7 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client core.PairedClient
 		err := client.Call(openCtx, "chat.open", params, nil)
 		cancel()
 		if err != nil {
-			// A chat missing on the host (e.g. a newly created local draft or
-			// a chat deleted on the host) is not a transport failure: keep the
-			// host link online instead of tearing down the connection in a
-			// reconnect loop.
+
 			if isRemoteUnknownChatError(err) {
 				if l.desiredChat() != desired {
 					continue
@@ -772,15 +597,11 @@ func (l *remoteChatLink) syncWatch(ctx context.Context, client core.PairedClient
 			return err
 		}
 		*opened = desired
-		// A chat's version numbering is its own; the new watch starts a
-		// fresh projection before its first pushed event lands.
+
 		l.postWatchReset(gen)
 	}
 }
 
-// awaitHello waits for the host's hello event, which carries the process
-// epoch chat.open echoes. The wait is bounded: a missing hello means the
-// connection is already broken, and the caller still opens without resume.
 func (l *remoteChatLink) awaitHello(ctx context.Context, client core.PairedClient) {
 	if client == nil {
 		return
@@ -803,9 +624,6 @@ func (l *remoteChatLink) awaitHello(ctx context.Context, client core.PairedClien
 	}
 }
 
-// resumeHaveVersion is the version chat.open may resume from. A cold start
-// holds the cached version but not the rows it names; resuming from it makes
-// the host answer with a delta that lands on an empty thread.
 func (l *remoteChatLink) resumeHaveVersion(chatID string) uint64 {
 	if !l.chatRowsLoaded(chatID) {
 		return 0
@@ -813,8 +631,6 @@ func (l *remoteChatLink) resumeHaveVersion(chatID string) uint64 {
 	return l.resumeVersion(chatID)
 }
 
-// noteChatRows records whether this app already holds a chat's projection
-// rows in memory. It runs on the UI loop; the connection loop reads it.
 func (l *remoteChatLink) noteChatRows(chatID string, loaded bool) {
 	if l == nil || chatID == "" {
 		return
@@ -836,8 +652,6 @@ func (l *remoteChatLink) chatRowsLoaded(chatID string) bool {
 	return l.loadedRows[chatID]
 }
 
-// chatHasProjectionRows reports whether a conversation's rows came from a
-// projection. Local runs and notices do not count: no version describes them.
 func (a *App) chatHasProjectionRows(chatID string) bool {
 	c := a.chatByID(chatID)
 	if c == nil {
@@ -851,10 +665,6 @@ func (a *App) chatHasProjectionRows(chatID string) bool {
 	return false
 }
 
-// resumeVersion is the projection version this app applied for chatID in
-// this process. It is read from the connection loop while the UI loop
-// applies events. A cold start has no cursor and asks for the full
-// projection; document history is complete regardless via sync.
 func (l *remoteChatLink) resumeVersion(chatID string) uint64 {
 	if l == nil || chatID == "" {
 		return 0
@@ -865,9 +675,6 @@ func (l *remoteChatLink) resumeVersion(chatID string) uint64 {
 	return version
 }
 
-// recordAppliedVersion sets the in-memory resume cursor. A newer connection
-// can legitimately number from a smaller version (a restarted host), so the
-// last applied projection wins rather than the largest number seen.
 func (l *remoteChatLink) recordAppliedVersion(chatID string, version uint64) {
 	if l == nil || chatID == "" || version == 0 {
 		return
@@ -880,9 +687,6 @@ func (l *remoteChatLink) recordAppliedVersion(chatID string, version uint64) {
 	l.appliedMu.Unlock()
 }
 
-// acknowledgeChat tells the host which projection this app holds. It is a
-// best-effort background call: a lost ack only means the next chat.open
-// resumes from the older persisted version, which still answers correctly.
 func (l *remoteChatLink) acknowledgeChat(chatID string, version uint64) {
 	if l == nil || l.closed || chatID == "" || l.state != remoteChatOnline || l.ackUnsupported.Load() {
 		return
@@ -901,17 +705,12 @@ func (l *remoteChatLink) acknowledgeChat(chatID string, version uint64) {
 		var protocolErr *remote.ProtocolError
 		if errors.As(err, &protocolErr) && protocolErr.Code == "bad_request" &&
 			strings.Contains(protocolErr.Message, "unknown method") {
-			// A host that predates chat.ack keeps the old resume rules; the
-			// next connection may be an upgraded host, so the flag resets
-			// with it.
+
 			l.ackUnsupported.Store(true)
 		}
 	}()
 }
 
-// closeWatch tells the host this connection no longer watches a chat. It is
-// best-effort: the connection is going away, and the host drops the watch
-// with it.
 func (l *remoteChatLink) closeWatch(client core.PairedClient, opened *string) {
 	if client == nil || opened == nil || *opened == "" {
 		return
@@ -922,11 +721,6 @@ func (l *remoteChatLink) closeWatch(client core.PairedClient, opened *string) {
 	*opened = ""
 }
 
-// postOpen installs a fresh connection on the UI loop. The version guard
-// restarts with the connection: a restarted host numbers its projection
-// from its own document, not from what this desktop last saw. The old
-// snapshot is dropped too: until the new connection pushes a projection, the
-// runs it names may have died with the host.
 func (l *remoteChatLink) postOpen(client core.PairedClient, gen int) {
 	l.app.submit(func() {
 		if l.closed || gen < l.gen {
@@ -947,37 +741,24 @@ func (l *remoteChatLink) postOpen(client core.PairedClient, gen int) {
 		if l.record.Local && l.app.settingsOpen {
 			l.app.refreshLocalMobile()
 		}
-		// A chip choice made while the host was offline waits for this
-		// connection. Retry it now, before the next reconcile tick.
+
 		l.app.flushRemoteChatPermissionModes()
-		// If this app's document store is the local-host proxy, the
-		// lists read at startup failed while this link was offline;
-		// re-read them now that the local host answers (no-op for
-		// every other host and for non-proxy stores).
+
 		l.app.loadLocalHostDocsOnOpen(l.record.HostID)
 	})
 }
 
-// projected reports that the current connection has delivered a projection
-// for the chat this link now watches. Before that — or while a switch is on
-// the wire — the snapshot and the chat's live rows belong to another chat or
-// an older connection and are not claims about the host's runs.
 func (l *remoteChatLink) projected() bool {
 	return l != nil && l.hasVersion && l.chatID != "" && l.projectedChatID == l.chatID
 }
 
-// postState moves the link's visible state and its last error, unless it has
-// closed meanwhile. An empty err keeps the previous error, so a connecting
-// attempt can still say what failed last time; postOpen clears it.
 func (l *remoteChatLink) postState(state remoteChatState, errText string) {
 	l.app.submit(func() {
 		if l.closed {
 			return
 		}
 		if state != remoteChatOnline {
-			// The host list describes the connection that delivered it.
-			// Leaving online drops it, so a dead link cannot spin a row from
-			// a running summary it saw before the drop.
+
 			l.hostChats = nil
 		}
 		l.state = state
@@ -987,7 +768,6 @@ func (l *remoteChatLink) postState(state remoteChatState, errText string) {
 	})
 }
 
-// wait sleeps for d and reports false when the link is closing.
 func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -999,13 +779,6 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// handleEvent applies one pushed event for the connection that delivered it.
-// The generation guard keeps an event from a replaced connection out of the
-// chat projection, the host chat list and the fan-out; a chat event is routed
-// by its ChatID and ignored unless this link is currently watching that chat,
-// so a late event from the previous watch can never touch the active
-// projection. The host chat list outlives chat switches within the
-// connection: it names every chat on the host, not just the watched one.
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	if l == nil || l.closed || gen != l.gen {
 		return
@@ -1075,12 +848,7 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 		}
 		l.app.refreshProjects()
 	case "docs.changed":
-		// The local host broadcasts this when a document in its library
-		// changed (peer sync, bound-host execution, or a write from
-		// another surface). Route it through the same refresh the
-		// local document hook uses: a chat doc refreshes its open
-		// projection, the workspace doc refreshes both lists. The
-		// legacy chat/chat.delta snapshots keep flowing beside it.
+
 		var payload struct {
 			DocID      string `json:"doc_id"`
 			DocumentID string `json:"document_id"`
@@ -1100,9 +868,7 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 		if docID == "" {
 			docID = payload.Doc
 		}
-		// A change that arrived from elsewhere can move host bindings
-		// the proxy cached for its synchronous draw-path accessors;
-		// drop them so the next accessor re-reads through the link.
+
 		if store, ok := l.app.localDocs.(*localHostDocStore); ok {
 			store.InvalidateBindingCaches()
 		}
@@ -1141,20 +907,12 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	l.dispatchEvent(ev)
 }
 
-// applyRemoteChatSettings merges the host's live settings projection into the
-// watched chat. The event carries the host sidecar's real acknowledgement
-// state, so it is what settles a model or effort spinner after the
-// chat.set_model / chat.set_effort response only said "pending". A late event
-// for another watch, chat or host is ignored. It never persists or resends:
-// writes still belong to the chip actions and the permission retry loop.
 func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.ChatSettings) {
 	if l == nil || chatID == "" || chatID != l.chatID {
 		return
 	}
 	c := l.app.chatByID(chatID)
-	// chatHostID resolves a row that carries no host id to the local host,
-	// which is what a chat opened in this window reads as before its first
-	// send materializes it on the host.
+
 	if c == nil || l.app.chatHostID(c) != l.record.HostID {
 		return
 	}
@@ -1162,11 +920,6 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 	l.app.mirrorActive(c)
 }
 
-// applyChatSettingsProjection copies the host's settings projection onto one
-// remote chat. The engine line is read back too: the host owns the switch, so
-// the chip shows the engine the host reports, never the last click. It also
-// remembers the catalog under its host and engine, which is what a chat
-// opened in this window shows until the host answers for that chat.
 func (a *App) applyChatSettingsProjection(c *chatState, settings remote.ChatSettings) {
 	oldEngine := chatEngineID(c.meta)
 	if settings.Engine != "" {
@@ -1192,7 +945,7 @@ func (a *App) applyChatSettingsProjection(c *chatState, settings remote.ChatSett
 		}
 		models = append(models, claude.ModelInfo{Value: choice.Value, DisplayName: name})
 	}
-	// Keep the keyboard highlight on the same model as rows move.
+
 	if s := &c.composer; s.modelOpen {
 		offset := 0
 		if c.hasDefaultModelRow() {
@@ -1224,11 +977,6 @@ func (a *App) applyChatSettingsProjection(c *chatState, settings remote.ChatSett
 	}
 }
 
-// applySettingsModel copies the host's model report onto one chat. The
-// effective model is what the engine runs, so it wins even while a switch is
-// pending and even when the selection is "default": the chip names the model
-// the next turn uses instead of a word that hides it. A host that reports no
-// effective model keeps the old rule, where only a settled switch counts.
 func applySettingsModel(c *chatState, settings remote.ChatSettings) {
 	c.modelPending, c.modelError = settings.ModelPending, settings.ModelError
 	switch {
@@ -1239,9 +987,6 @@ func applySettingsModel(c *chatState, settings remote.ChatSettings) {
 	}
 }
 
-// engineCatalog is what one host last reported about one engine's models.
-// It is a memory, not a claim: the host's answer for the chat itself always
-// replaces it.
 type engineCatalog struct {
 	models       []claude.ModelInfo
 	efforts      []string
@@ -1249,10 +994,6 @@ type engineCatalog struct {
 	defaultName  string
 }
 
-// rememberEngineCatalog keeps the catalog a host reported for a chat's engine,
-// keyed by host and engine. A chat opened in this window has no host row yet,
-// so the host cannot answer for it, and this is what the composer shows there
-// instead of "Default".
 func (a *App) rememberEngineCatalog(c *chatState, settings remote.ChatSettings) {
 	if a == nil || c == nil || !settings.ModelsLoaded || settings.DefaultModel == "" {
 		return
@@ -1281,8 +1022,7 @@ func (a *App) rememberEngineCatalog(c *chatState, settings remote.ChatSettings) 
 		a.engineCatalogs = map[string]engineCatalog{}
 	}
 	a.engineCatalogs[a.engineCatalogKey(c)] = entry
-	// A chat opened before this report -- a brand-new one the host has no row
-	// for -- is still waiting for exactly this.
+
 	if active := a.active(); active != nil && len(active.items) == 0 {
 		a.adoptEngineCatalog(active)
 	}
@@ -1295,10 +1035,6 @@ func (a *App) engineCatalogKey(c *chatState) string {
 	return a.chatHostID(c) + "|" + string(chatEngineID(c.meta))
 }
 
-// adoptEngineCatalog is what lets a brand-new chat name the model it runs
-// before its first message: the host has no row for this chat yet, so it has
-// said nothing, and the last catalog it reported for the same engine stands
-// in. The host's own answer replaces it the moment one arrives.
 func (a *App) adoptEngineCatalog(c *chatState) {
 	if a == nil || c == nil || c.modelsLoaded || !a.chatIsRemote(c) {
 		return
@@ -1315,8 +1051,6 @@ func (a *App) adoptEngineCatalog(c *chatState) {
 	}
 }
 
-// The host publishes the updated catalog via chat.settings, independently
-// of slash command discovery and any turn currently streaming.
 func (a *App) refreshChatModels(c *chatState, retry bool) {
 	engine := chatEngineID(c.meta)
 	l, why := a.liveChatLink(c)
@@ -1467,10 +1201,6 @@ func applyRemoteChatCommands(l *remoteChatLink, chatID string, result remote.Cha
 	l.app.mirrorActive(c)
 }
 
-// applyHostChats installs the host chat list the frame names. Every clear of
-// the list is a claim too: an empty frame or one that omits a chat means the
-// host reports no running turn there, so replacing the map is the whole
-// update.
 func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
 	if l == nil {
 		return
@@ -1510,11 +1240,6 @@ func (a *App) remoteChatUnread(c *chatState) bool {
 	return ok && summary.Unread
 }
 
-// remoteChatHibernated reports a chat with no engine process resident: it
-// was reclaimed for being idle, exited, or never started on this host. The
-// next turn starts it again. The row draws only its resting state quieter
-// for it, so a chat that still has something to say stays loud. A host that
-// predates the field never says so, and an offline link says nothing at all.
 func (a *App) remoteChatHibernated(c *chatState) bool {
 	if c == nil || chatArchived(c) {
 		return false
@@ -1567,7 +1292,7 @@ func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSu
 	reply := current.ReplyAttention
 	newReply := reply != nil && reply.ItemID != "" && reply.Summary != "" &&
 		(previous.ReplyAttention == nil || previous.ReplyAttention.ItemID != reply.ItemID)
-	// Older hosts only signal replies explicitly marked ready for review.
+
 	completed := current.CompletedTurnID != "" && current.CompletedTurnID != previous.CompletedTurnID
 	if current.CompletedTurnID == "" {
 		completed = newReply && reply.Kind == core.ChatReplyReview
@@ -1602,8 +1327,6 @@ func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSu
 	}
 }
 
-// dispatchEvent delivers one event to a snapshot of the subscribers, so a
-// handler that unsubscribes itself during the call is safe.
 func (l *remoteChatLink) dispatchEvent(ev remote.Event) {
 	if l == nil || len(l.subs) == 0 {
 		return
@@ -1617,18 +1340,6 @@ func (l *remoteChatLink) dispatchEvent(ev remote.Event) {
 	}
 }
 
-// applyChatData merges one chat projection into the chat the event names.
-// Items replace rows with the same document id in place and append new ones
-// in payload order, the same rule the iPhone uses. An older version never
-// overwrites a newer row. A complete snapshot drops the live rows it no
-// longer names; a truncated one keeps persisted rows outside the window,
-// while dropping ephemeral stream rows it no longer names. An event for a
-// chat this link is not watching is ignored: a link never shows or applies
-// another chat's projection.
-// applyObserved stores the host-decided checkout this chat's agent most
-// recently wrote in. It rides the same chat/chat.delta projections as the
-// items, ahead of the version fence, so a delta carrying only an observed
-// move still lands; a stale rev never overwrites a newer one.
 func (l *remoteChatLink) applyObserved(chatID, repo, worktree string, rev uint64) {
 	if l == nil || chatID == "" || chatID != l.chatID {
 		return
@@ -1679,11 +1390,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	var retiredStreamAssistants []ChatItem
 	for _, row := range c.items {
 		key := liveRowKey(row)
-		// A row this link never installed can still belong to the projection:
-		// it may have come back from the cache after a restart, and a
-		// complete snapshot that does not name it means it left the thread.
-		// An ephemeral stream row lives only in the host's live turn tail,
-		// so even a truncated snapshot that stops naming it retires it.
+
 		if !incoming[key] && (isEphemeralStreamRow(row) || (!truncated && (rows[key] || chatProjectionRow(row)))) {
 			if isEphemeralStreamRow(row) && row.Kind == ChatAssistant {
 				retiredStreamAssistants = append(retiredStreamAssistants, row)
@@ -1793,12 +1500,6 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	}
 }
 
-// applyChatDeltaData merges one incremental projection. A delta is only valid
-// on top of the exact version it names: when the link holds a different one
-// (an event was missed, or a reconnect resumed from an older cache), the
-// delta is dropped and chat.ack reports the version the app actually holds,
-// which makes the host answer with a full snapshot. A reset delta carries the
-// whole window and replaces the thread instead.
 func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version uint64, upsert []remote.ChatItem, remove []string, reset bool) {
 	if l == nil || chatID == "" || chatID != l.chatID {
 		return
@@ -1818,26 +1519,18 @@ func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version 
 		l.noteChatRows(chatID, true)
 	}
 	if baseVersion != base {
-		// Do not merge a delta onto a projection it was not built for. The
-		// ack is the repair request: the host sees a version behind its send
-		// watermark and pushes the stored full projection.
+
 		l.acknowledgeChat(chatID, base)
 		return
 	}
 	if !l.hasVersion && !l.chatRowsLoaded(chatID) {
-		// The rows this delta extends were never loaded (a restart before the
-		// cache replay ran). Merging it would leave the delta as the whole
-		// conversation, and persisting that would drop the rest for good.
+
 		l.acknowledgeChat(chatID, 0)
 		return
 	}
 	l.mergeChatDelta(chatID, version, upsert, remove)
 }
 
-// mergeChatDelta applies upserts and removals to the visible rows without
-// assuming the delta carries the whole window, so it also works on a
-// projection restored from the cache. Existing rows keep their place, new
-// rows append in payload order, and removed rows leave the projection.
 func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []remote.ChatItem, remove []string) {
 	wasProjected := l.hasVersion
 	if l.liveRows == nil {
@@ -1877,9 +1570,7 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 	c := l.app.chatByID(chatID)
 	base := l.snapshot.Items
 	if !wasProjected && len(base) == 0 {
-		// A reconnect can resume with a delta instead of a full snapshot.
-		// Rebuild the status-relevant wire projection from the cached rows so
-		// running-state and run detection still see the whole thread.
+
 		base = resumeSnapshotBase(c)
 	}
 	l.snapshot = remote.ChatSnapshot{
@@ -1945,10 +1636,6 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 	}
 }
 
-// resumeSnapshotBase rebuilds the status-relevant wire projection behind a
-// cached chat. It exists only so the first delta after a reconnect starts
-// from the whole thread: the working indicator and run lookup read the wire
-// snapshot, and a delta alone names just the rows that changed.
 func resumeSnapshotBase(c *chatState) []remote.ChatItem {
 	if c == nil || len(c.items) == 0 {
 		return nil
@@ -1975,10 +1662,6 @@ func resumeSnapshotBase(c *chatState) []remote.ChatItem {
 	return items
 }
 
-// mergeChatDeltaItems folds a delta into a wire projection: upserts replace
-// by ID, new IDs append in payload order, and removals drop IDs. The visible
-// rows merge independently; the projection is what running-state and run
-// lookup read.
 func mergeChatDeltaItems(prev, upsert []remote.ChatItem, remove []string) []remote.ChatItem {
 	out := make([]remote.ChatItem, 0, len(prev)+len(upsert))
 	index := make(map[string]int, len(prev)+len(upsert))
@@ -2010,9 +1693,6 @@ func mergeChatDeltaItems(prev, upsert []remote.ChatItem, remove []string) []remo
 	return kept
 }
 
-// remoteRow projects one wire item into a chat row. The wire id is the row's
-// chat-document id when it is 16 hex; keeping it in DocID lets a document
-// refresh prefer this live row over its older document copy.
 func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 	row := ChatItem{
 		ID:              item.ID,
@@ -2062,23 +1742,12 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 	return row
 }
 
-// isEphemeralStreamRow reports an in-flight reply row the host streams under
-// an engine id (as:…) before it has a document id. Such a row lives only in
-// the host's live turn tail and never in document history, so any host
-// snapshot — complete or truncated — that stops naming it means it has
-// retired.
 func isEphemeralStreamRow(row ChatItem) bool {
 	return row.DocID == "" && core.IsStreamReplyID(row.ID)
 }
 
-// chatProjectionRow reports a row the host's chat projection owns, so a
-// complete snapshot that stopped naming it really means it left the thread.
-// A document row, a live row and a streamed reply are all projection rows; a
-// run card, a notice, a typed-but-unsent message and a transcript replay are
-// this app's own, and a snapshot says nothing about them.
 func chatProjectionRow(row ChatItem) bool {
-	// A document-layer row and an unsent message are this app's own reads and
-	// writes; the host's projection says nothing about either.
+
 	if strings.HasPrefix(row.ID, docRowPrefix) || strings.HasPrefix(row.DocID, outboxItemPrefix) {
 		return false
 	}
@@ -2088,7 +1757,6 @@ func chatProjectionRow(row ChatItem) bool {
 	return isEphemeralStreamRow(row)
 }
 
-// liveRowKey identifies one row across the live and document projections.
 func liveRowKey(row ChatItem) string {
 	if row.DocID != "" {
 		return row.DocID
@@ -2096,9 +1764,6 @@ func liveRowKey(row ChatItem) string {
 	return row.ID
 }
 
-// mergeLiveRow keeps the in-memory parts of a row that the wire cannot carry:
-// the draft of an unanswered question card, its settled answers, attached
-// picture bytes and the row's timestamp.
 func mergeLiveRow(old, row ChatItem) ChatItem {
 	if row.Time.IsZero() {
 		row.Time = old.Time
@@ -2116,10 +1781,7 @@ func mergeLiveRow(old, row ChatItem) ChatItem {
 		row.ToolInput = old.ToolInput
 	}
 	if row.Kind == ChatTool && old.Kind == ChatTool {
-		// Tool files describe the call, not the visible detail text. A live
-		// projection truncates long commands (and the wire carries no Files),
-		// so requiring equal ToolDetail used to drop the document's observed
-		// files for every long Bash edit on the next refresh.
+
 		if len(row.Files) == 0 || (len(old.Files) > 0 && hasObservedChatFiles(old.Files) && !hasObservedChatFiles(row.Files)) {
 			row.Files = old.Files
 		}
@@ -2141,7 +1803,6 @@ func mergeLiveRow(old, row ChatItem) ChatItem {
 	return row
 }
 
-// remoteChatQuestionsForApp projects wire questions into the UI's card shape.
 func remoteChatQuestionsForApp(questions []remote.ChatQuestion) []ChatQuestion {
 	if len(questions) == 0 {
 		return nil
@@ -2165,7 +1826,6 @@ func remoteChatQuestionsForApp(questions []remote.ChatQuestion) []ChatQuestion {
 	return out
 }
 
-// remoteChatAnswersCopy copies a settled card's answers.
 func remoteChatAnswersCopy(answers map[string]string) map[string]string {
 	if len(answers) == 0 {
 		return nil
@@ -2241,23 +1901,15 @@ func hasObservedChatFiles(refs []chatFileRef) bool {
 	return false
 }
 
-// remoteChatHealth is the one status every surface of a remote chat draws:
-// the header indicator, the inspector's host panels, the Terminal and
-// Computer tabs, the Shell entry and the person's-row state. It joins the
-// chat's own live link with the host's sync worker so two panels can never
-// disagree about the same conversation.
 type remoteChatHealth struct {
 	State remoteChatState
-	// Err is the last dial, open or transport error, empty while the link
-	// has opened at least once since the last failure.
+
 	Err string
 }
 
 func (h remoteChatHealth) Online() bool     { return h.State == remoteChatOnline }
 func (h remoteChatHealth) Connecting() bool { return h.State == remoteChatConnecting }
 
-// Word is the short phrase the surfaces print. A host that is only being
-// contacted is connecting, never offline.
 func (h remoteChatHealth) Word() string {
 	switch h.State {
 	case remoteChatOnline:
@@ -2269,8 +1921,6 @@ func (h remoteChatHealth) Word() string {
 	}
 }
 
-// Tip is the tooltip behind Word. A real failure carries its error text; a
-// connecting attempt may still name the failure that preceded it.
 func (h remoteChatHealth) Tip() string {
 	switch h.State {
 	case remoteChatOnline:
@@ -2288,8 +1938,6 @@ func (h remoteChatHealth) Tip() string {
 	}
 }
 
-// remoteChatHealthInput is everything the one status rule may read, so the
-// rule itself stays pure and testable without a connection.
 type remoteChatHealthInput struct {
 	haveLink      bool
 	linkState     remoteChatState
@@ -2299,18 +1947,6 @@ type remoteChatHealthInput struct {
 	syncErr       string
 }
 
-// remoteChatHealthFor derives the chat's status from its own link first and
-// the host's sync worker second:
-//
-//   - an open link is online, even while the sync worker is between sessions;
-//   - a link that is dialing or opening is connecting;
-//   - a link that failed is offline with its own error. A sync worker that
-//     still looks connected never overrides that: it can sit on a dead
-//     connection until its next reconcile;
-//   - before a link exists, a connected sync worker means the host answers
-//     and the link is being established, so the chat is connecting;
-//   - offline is reserved for a host nothing can reach, and carries the last
-//     error when either half has one.
 func remoteChatHealthFor(in remoteChatHealthInput) remoteChatHealth {
 	switch {
 	case in.haveLink && in.linkState == remoteChatOnline:
@@ -2318,17 +1954,14 @@ func remoteChatHealthFor(in remoteChatHealthInput) remoteChatHealth {
 	case in.haveLink && in.linkState == remoteChatConnecting:
 		return remoteChatHealth{State: remoteChatConnecting, Err: in.linkErr}
 	case in.haveLink:
-		// The link is the authority once it exists: its dial or transport
-		// failed. A sync connection that still looks open cannot undo that —
-		// it may be waiting hours for its next reconcile.
+
 		errText := in.linkErr
 		if errText == "" {
 			errText = in.syncErr
 		}
 		return remoteChatHealth{State: remoteChatOffline, Err: errText}
 	case in.syncConnected:
-		// No link for this chat yet, but the host answers: the link is
-		// being established.
+
 		return remoteChatHealth{State: remoteChatConnecting, Err: in.syncErr}
 	}
 	errText := in.syncErr
@@ -2338,8 +1971,6 @@ func remoteChatHealthFor(in remoteChatHealthInput) remoteChatHealth {
 	return remoteChatHealth{State: remoteChatOffline, Err: errText}
 }
 
-// remoteChatHealthForChat gathers one chat's inputs on the UI thread. A local
-// chat has no remote half and is always online.
 func (a *App) remoteChatHealthForChat(c *chatState) remoteChatHealth {
 	if !a.chatIsRemote(c) {
 		return remoteChatHealth{State: remoteChatOnline}
@@ -2358,28 +1989,10 @@ func (a *App) remoteChatHealthForChat(c *chatState) remoteChatHealth {
 	return remoteChatHealthFor(in)
 }
 
-// remoteChatHealth is the active chat's status.
 func (a *App) remoteChatHealth() remoteChatHealth {
 	return a.remoteChatHealthForChat(a.active())
 }
 
-// remoteChatWorking reports whether the chat is executing a turn on its host.
-// Two sources feed it:
-//
-//   - the chat the link watches and has projected: one of the person's rows
-//     running there is the signal. A queued or blob-bound row is waiting, not
-//     running, so it is not busy yet.
-//   - the host chat list: the host projects only the watched chat, so a
-//     background chat has no snapshot. The list is also the only evidence for
-//     a turn the host started from this client's own chat.send: the host
-//     appended that row itself and only document-queued items carry a row
-//     exec state.
-//
-// An offline or connecting link makes no claim about the host at all — its
-// projection and its summaries are history, and the status surfaces say
-// offline instead. A local chat is never working. The sidebar and the header
-// both read this one signal, so they cannot disagree while a remote turn
-// runs.
 func (a *App) remoteChatWorking(c *chatState) bool {
 	if !a.chatIsRemote(c) {
 		return false
@@ -2405,14 +2018,10 @@ func (a *App) remoteChatWorking(c *chatState) bool {
 	return summary.Status == "running"
 }
 
-// trimHostError shortens a sync worker's last error for a tooltip.
 func trimHostError(errText string) string {
 	return truncateUTF8(strings.TrimSpace(errText), 2048)
 }
 
-// appendRemoteNotice adds a local-only notice row to a remote chat. The chat
-// document belongs to its host: a failed local action must not write its own
-// explanation into the shared conversation.
 func (a *App) appendRemoteNotice(c *chatState, text string, isErr bool) {
 	if c == nil {
 		return
@@ -2433,7 +2042,6 @@ func (a *App) appendRemoteNotice(c *chatState, text string, isErr bool) {
 	a.mirrorActive(c)
 }
 
-// latestRunID is the newest run the host's projection names.
 func (l *remoteChatLink) latestRunID() string {
 	if l == nil {
 		return ""
@@ -2447,10 +2055,6 @@ func (l *remoteChatLink) latestRunID() string {
 	return ""
 }
 
-// interruptRemoteChatTurn asks the host to interrupt the chat's current turn
-// in the sidecar that owns it; the host keeps every worker it started, just
-// like the local stop control. No run id is involved: only the host can stop
-// its own chat turn, and its projection already says whether one is running.
 func (a *App) interruptRemoteChatTurn(c *chatState) {
 	link := a.remoteChatLink()
 	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline || !link.projected() {

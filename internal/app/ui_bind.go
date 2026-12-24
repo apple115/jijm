@@ -2,9 +2,6 @@ package app
 
 import "github.com/egoist/mygo/ui"
 
-// uiBinding keeps a widget's signal and the app's field in step: the widget
-// writes the signal, the app writes the field, and the window's frame loop
-// hands either change to the other side.
 type uiBinding[T comparable] struct {
 	ptr  *T
 	sig  *ui.Signal[T]
@@ -31,8 +28,6 @@ type uiBindings struct {
 	ticking bool
 }
 
-// startBindingTick keeps bridged widget values in step with the app's
-// fields for as long as the window making the first binding lives.
 func (a *App) startBindingTick() {
 	if a.binds.ticking {
 		return
@@ -88,8 +83,6 @@ type foldState struct {
 	kind toolFoldKind
 }
 
-// foldSignal is the open state of the transcript fold key owns, kept in
-// the app's map.
 func (a *App) foldSignal(key string, kind toolFoldKind) *ui.Signal[bool] {
 	if a.folds == nil {
 		a.folds = make(map[string]*foldState)
@@ -118,8 +111,6 @@ func (a *App) syncFolds() {
 	}
 }
 
-// inWindow reports whether a window's view, handler or effect is running, so
-// that a binding made there may register a frame loop.
 func inWindow() (ok bool) {
 	defer func() {
 		if recover() != nil {

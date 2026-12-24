@@ -79,7 +79,6 @@ func TestWatchReportsWorktreeAndRefChanges(t *testing.T) {
 		t.Fatalf("ordinary file write marked refs: %+v", c)
 	}
 
-	// A loose ref write is a metadata (refs) change.
 	if err := os.MkdirAll(filepath.Join(roots.Common, "refs", "heads"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -15,20 +15,17 @@ import (
 )
 
 const (
-	// githubCommandTimeout is one gh or git command's budget.
 	githubCommandTimeout = 15 * time.Second
-	// githubLoadTimeout leaves room for the five commands a snapshot runs,
-	// each capped by githubCommandTimeout.
+
 	githubLoadTimeout = 90 * time.Second
-	// githubCacheTTL keeps a loaded repository on screen across tab visits.
+
 	githubCacheTTL = 60 * time.Second
-	// githubRecentLimit bounds the persisted recent list.
+
 	githubRecentLimit = 6
-	// githubIssueLabelLimit keeps one row readable at 380px.
+
 	githubIssueLabelLimit = 3
 )
 
-// githubTab is the segmented control's selection.
 type githubTab uint8
 
 const (
@@ -37,7 +34,6 @@ const (
 	githubTabIssues
 )
 
-// githubErrorKind is a fatal panel state; section errors stay in data.
 type githubErrorKind uint8
 
 const (
@@ -47,18 +43,13 @@ const (
 	githubErrGeneric
 )
 
-// githubRequest names one repository read. key is what the cache stores.
 type githubRequest struct {
 	seq int
 	key string
-	// hostTarget names the remote chat and link a host read follows, so a
-	// reply lands only for the target it was sent to. It is zero for a local
-	// read.
+
 	hostTarget remotePanelTarget
 }
 
-// githubData is one complete GitHub read. Section errors are independent;
-// errKind is fatal and replaces the body with an actionable state.
 type githubData struct {
 	login        string
 	pr           *githubpkg.PullRequest
@@ -75,21 +66,17 @@ type githubData struct {
 	errKind      githubErrorKind
 	errText      string
 	ghErr        string
-	// remoteHost names the host a remote read came from; empty for a local
-	// read. The fatal states use it so their copy never points at this Mac.
+
 	remoteHost string
 	loadedAt   time.Time
 	key        string
 }
 
-// githubCacheEntry is one repository's cached snapshot.
 type githubCacheEntry struct {
 	at   time.Time
 	data githubData
 }
 
-// githubPanelState is the inspector's GitHub tab. It lives on the UI
-// thread; background reads arrive through submit.
 type githubPanelState struct {
 	seq     int
 	req     githubRequest
@@ -116,18 +103,13 @@ type githubPanelState struct {
 
 	selected githubpkg.Repo
 	chatID   string
-	// preferred is the repository this chat chose, kept even while the
-	// repos scan has not resolved it yet.
+
 	preferred string
 	recent    []string
 	ghErr     string
 
-	// remote is the loader bookkeeping for a chat bound to another host. It
-	// is unused for a local chat, whose reads keep the fields above.
 	remote remoteGitHubPanel
 
-	// runner is a test seam; production leaves it nil and uses
-	// github.ExecRunner.
 	runner githubpkg.Runner
 }
 
@@ -147,8 +129,6 @@ func githubRequestKey(path string, remote githubpkg.Remote, branch string) strin
 	return filepath.Clean(path) + "\x00" + remote.String() + "\x00" + branch
 }
 
-// githubRelativeTime is the compact age the rows show. Older than a week
-// becomes a date, so the column never grows a second line for time.
 func githubRelativeTime(when, now time.Time) string {
 	if when.IsZero() {
 		return ""
@@ -267,8 +247,6 @@ func (a *App) githubRepoByPath(path string) (githubpkg.Repo, bool) {
 	return githubpkg.Repo{}, false
 }
 
-// selectGitHubRepo switches the whole panel to one scanned checkout and
-// remembers it for this chat and in the recent list.
 func (a *App) selectGitHubRepo(path string) {
 	repo, ok := a.githubRepoByPath(path)
 	if !ok {
@@ -282,8 +260,7 @@ func (a *App) selectGitHubRepo(path string) {
 	a.github.repoQuery = ""
 	a.github.chatID = a.activeChatID
 	if a.remoteGitHubActive() {
-		// A host path is one chat's in-memory choice: it is not this
-		// machine's recent list and never reaches settings.
+
 		if changed {
 			a.github.data = githubData{}
 			a.github.checksOpen = true
@@ -297,14 +274,13 @@ func (a *App) selectGitHubRepo(path string) {
 		a.github.checksOpen = true
 	}
 	if previous != "" && !samePath(previous, repo.Path) {
-		// The repo the person was just looking at stays one click away.
+
 		a.github.recent = prependGitHubRecent(a.github.recent, previous)
 	}
 	a.rememberGitHubRepo(repo.Path)
 	a.loadGitHub(false)
 }
 
-// prependGitHubRecent moves path to the front of one recent list.
 func prependGitHubRecent(recent []string, path string) []string {
 	if path == "" {
 		return recent
@@ -349,8 +325,7 @@ func (a *App) githubBindChat() {
 	chatID := a.activeChatID
 	remote := a.remoteGitHubActive()
 	if a.github.chatID == chatID {
-		// A remote chat is bound once its target is known; a local chat
-		// keeps the repository it resolved from settings.
+
 		if remote && a.github.remote.known {
 			return
 		}
@@ -359,23 +334,20 @@ func (a *App) githubBindChat() {
 		}
 	}
 	if a.github.chatID != chatID {
-		// A read for the previous chat must not land in this one.
+
 		a.github.seq++
 		a.github.reposSeq++
 	}
 	a.github.chatID = chatID
 	if remote {
-		// Host paths are in-memory only: this chat's recent list and
-		// repository choice belong to the host, not to this machine.
+
 		a.github.remote = remoteGitHubPanel{}
 		a.resetRemoteGitHubData()
 		a.github.recent = nil
 		a.github.preferred = ""
 		return
 	}
-	// A host's repository list and selection belong to that chat. Leaving
-	// them in place would let a local scan resolve a host path, and a later
-	// local selection would persist it into this machine's settings.
+
 	hadRemote := a.github.remote.known || a.github.remote.started ||
 		a.github.data.remoteHost != ""
 	a.github.remote = remoteGitHubPanel{}
@@ -389,7 +361,7 @@ func (a *App) githubBindChat() {
 		a.github.reposErr = ""
 	}
 	if a.github.data.remoteHost != "" {
-		// A host's answer must not stay on screen for a local chat.
+
 		a.github.data = githubData{}
 	}
 	a.github.recent = append([]string(nil), a.cfg.GitHubRecent...)
@@ -403,9 +375,6 @@ func (a *App) githubBindChat() {
 	a.githubChooseDefaultRepo()
 }
 
-// githubChooseDefaultRepo resolves the first useful repository: the
-// active project's checkout, then a recent GitHub repo, then any GitHub
-// repo, then the active project even without a remote, then any checkout.
 func (a *App) githubChooseDefaultRepo() {
 	if a.github.selected.Path != "" {
 		return
@@ -475,12 +444,10 @@ func (a *App) githubOtherRepos() []githubpkg.Repo {
 	return repos
 }
 
-// ensureGitHubLoaded is the tab activation. It binds the selected repo to
-// the active chat, scans the repos folder on first use, then reads.
 func (a *App) ensureGitHubLoaded() {
 	a.githubBindChat()
 	if a.remoteGitHubActive() {
-		// A remote chat reads its own host; nothing here scans this Mac.
+
 		a.syncRemoteGitHubPanel()
 		return
 	}
@@ -496,8 +463,6 @@ func (a *App) ensureGitHubLoaded() {
 	}
 }
 
-// ensureGitHubRepos loads the repository list the switcher shows: the host's
-// list for a remote chat, this machine's scan otherwise.
 func (a *App) ensureGitHubRepos() {
 	if a.remoteGitHubActive() {
 		a.loadRemoteGitHub()
@@ -522,8 +487,7 @@ func (a *App) loadGitHubRepos() {
 	root := a.githubReposDir()
 	a.github.reposLoading = true
 	a.github.reposErr = ""
-	// Discovery only needs git: a missing gh must not hide the local
-	// repositories the picker and All repos view list.
+
 	client := a.githubGitClient()
 	a.github.reposBusy = true
 	a.github.reposPending = false
@@ -621,9 +585,7 @@ func (a *App) loadGitHub(force bool) {
 		return
 	}
 	key := source.key
-	// A local snapshot is cached for a tab visit. A host read is not: its
-	// link and its selection are live state, and a reconnect must show the
-	// host's current answer.
+
 	if !source.remote && !force {
 		if entry, ok := a.github.cache[key]; ok && githubCacheFresh(entry, time.Now()) {
 			a.github.data = entry.data
@@ -648,8 +610,6 @@ func (a *App) loadGitHub(force bool) {
 	a.startGitHubLoad(source, req)
 }
 
-// startGitHubLoad runs one snapshot through the target's host. It never holds
-// a ui.Element; the result comes back as plain data through submit.
 func (a *App) startGitHubLoad(source githubSource, req githubRequest) {
 	if a.github.busy {
 		return
@@ -672,9 +632,6 @@ func (a *App) startGitHubLoad(source githubSource, req githubRequest) {
 	}()
 }
 
-// applyGitHubResult installs data only for the newest request and only while
-// the target it was read for is still current, so a repo switch, another chat
-// or a dropped link drops the reply.
 func (a *App) applyGitHubResult(req githubRequest, source githubSource, res host.GitHubSnapshotResult, data githubData) {
 	if req.seq != a.github.seq {
 		return
@@ -686,16 +643,14 @@ func (a *App) applyGitHubResult(req githubRequest, source githubSource, res host
 			return
 		}
 	}
-	// A freshly arrived PR opens its checks, as the artboard shows. A
-	// refresh keeps the person's collapsed state.
+
 	if a.github.data.pr == nil && data.pr != nil {
 		a.github.checksOpen = true
 	}
 	a.github.loading = false
 	a.github.data = data
 	if source.remote && res.Repo.Path != "" {
-		// The host inspected the checkout it actually read; its name, remote
-		// and branch are authoritative over discovery.
+
 		a.github.selected = githubRepoFromHost(res.Repo)
 		a.installRemoteGitHubRepo(a.github.selected)
 	}
@@ -716,8 +671,7 @@ func (a *App) refreshGitHub() {
 		return
 	}
 	if a.remoteGitHubActive() {
-		// Read the host's list and snapshot again. The sequence bump drops
-		// any reply already in flight for the previous epoch.
+
 		a.github.seq++
 		a.github.remote.reposLoaded = false
 		a.github.remote.reposBusy = false
@@ -806,9 +760,6 @@ func githubRepoSubtitle(repo githubpkg.Repo) string {
 	return branch + i18n.T(" · no remote", " · 无 remote")
 }
 
-// githubPullRequestQuiet is the design's centered empty page: the branch is
-// pushed and no PR is open. Unpushed, detached and failed states keep their
-// own cards because they still ask for an action.
 func (a *App) githubPullRequestQuiet() bool {
 	d := a.github.data
 	if a.github.tab != githubTabPullRequests || d.pr != nil || d.prErr != "" {
@@ -840,7 +791,6 @@ func githubCheckNames(checks []githubpkg.Check) string {
 	return strings.Join(names, "、")
 }
 
-// remoteGitHubHostLabel names the host the GitHub tab reads.
 func (a *App) remoteGitHubHostLabel() string {
 	if name := strings.TrimSpace(a.github.remote.target.host); name != "" {
 		return name

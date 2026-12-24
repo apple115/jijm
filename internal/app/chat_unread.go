@@ -28,10 +28,6 @@ func (a *App) setChatUnread(id string, unread bool) {
 	queueSettings(func(s *settingsState) { s.UnreadChats = next })
 }
 
-// markChatUnread marks a local host-owned chat unread when a turn finishes.
-// A chat hanging open in the foreground still gets its update mark so an
-// unattended window never swallows unread state; only an explicit user
-// interaction clears it.
 func (a *App) markChatUnread(id string) {
 	c := a.chatByID(id)
 	if c == nil || chatArchived(c) || a.chatIsRemote(c) {
@@ -40,11 +36,6 @@ func (a *App) markChatUnread(id string) {
 	a.setChatUnread(id, true)
 }
 
-// clearChatUnread marks a chat read. While the Activity inbox is open the
-// mark is deferred (see setWorkbenchActivity): the person is still looking
-// at that list, and clearing the unread flag there would move the row out
-// from under them. flushActivityPendingRead applies the deferred marks
-// when the inbox closes.
 func (a *App) clearChatUnread(id string) {
 	if id == "" {
 		return

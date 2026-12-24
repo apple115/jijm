@@ -14,12 +14,10 @@ type ChatListState struct {
 	LastExecError  string
 	Items          []core.ChatItem
 	Working        bool
-	// ExecRunning is the durable running marker from the chat's items: the
-	// executing host set it, so it holds even where this host has no live
-	// session for the chat (remote-bound, or just after a restart).
+
 	ExecRunning bool
 	TurnRunning bool
-	// Hibernated marks a chat with no engine process resident.
+
 	Hibernated      bool
 	PendingApproval bool
 	PendingQuestion bool

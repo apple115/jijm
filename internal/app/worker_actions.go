@@ -10,14 +10,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// The run card's controls are the person's explicit actions on a worker:
-// send a message, interrupt a turn, kill, remove a finished terminal, or
-// open its terminal. Nothing here approves a worker's own permission
-// question: a blocked program stays blocked until the person reads it and
-// answers (docs/architecture.md 5.3, 9.4).
-
-// workerAPI is the hc surface the run card's controls use. *hc.Client
-// implements it; a test installs a fake through App.hcWorker.
 type workerAPI interface {
 	Send(ctx context.Context, address, text string, force bool) (hc.SendResult, error)
 	Keys(ctx context.Context, address string, keys ...string) (hc.KeysResult, error)
@@ -28,10 +20,6 @@ type workerAPI interface {
 	ListByLabels(ctx context.Context, labels map[string]string) (hc.ListResult, error)
 }
 
-// workerSendState is the card's inline composer. runID is the one run it
-// sends to, so an empty runID means it is closed. text is persistent so the
-// TextArea edits the same value across frames; seq invalidates a reply from
-// a composer the person already closed or pointed at another run.
 type workerSendState struct {
 	seq      int
 	runID    string
@@ -41,20 +29,16 @@ type workerSendState struct {
 	busy     bool
 }
 
-// workerConfirmState is the one kill/rm awaiting confirmation.
 type workerConfirmState struct {
 	runID string
-	kind  string // kill / rm
+	kind  string
 }
 
-// workerLine is an action's outcome for one run. isErr says the text is a
-// failure and must stay visible until another action replaces it.
 type workerLine struct {
 	text  string
 	isErr bool
 }
 
-// workerState is the run card's control state. It lives on the UI thread.
 type workerState struct {
 	send    workerSendState
 	busy    map[string]bool
@@ -62,8 +46,6 @@ type workerState struct {
 	confirm workerConfirmState
 }
 
-// workerRPC returns the hc client the controls call, or nil when hc is
-// absent. The test seam wins over a.hc.
 func (a *App) workerRPC() workerAPI {
 	if a.hcWorker != nil {
 		return a.hcWorker
@@ -78,7 +60,6 @@ func (a *App) workerBusy(id string) bool {
 	return a.worker.busy[id]
 }
 
-// beginWorkerAction guards one in-flight call per run.
 func (a *App) beginWorkerAction(id string) bool {
 	if a.worker.busy == nil {
 		a.worker.busy = make(map[string]bool)
@@ -110,17 +91,12 @@ func (a *App) workerLine(id string) (workerLine, bool) {
 	return line, ok
 }
 
-// workerUnavailable reports a missing hc instead of leaving the click
-// without an answer.
 func (a *App) workerUnavailable(id string) {
 	text := i18n.T("hc not connected", "hc 未连接")
 	a.setWorkerLine(id, text, true)
 	a.notify(text, true)
 }
 
-// openWorkerSend points the card's composer at one run. The card opens with
-// it: the composer lives under the card's own controls, so a collapsed card
-// would hide the field the person is about to type in.
 func (a *App) openWorkerSend(r Run) {
 	s := &a.worker.send
 	s.seq++
@@ -137,10 +113,6 @@ func (a *App) openWorkerSend(r Run) {
 	*open = true
 }
 
-// cancelWorkerSend puts the composer away and drops what was typed. It does
-// not clear the in-flight lock: the Send RPC is still outstanding, so kill/
-// rm/interrupt must stay refused until it answers. The seq bump discards the
-// reply from the composer the person already closed.
 func (a *App) cancelWorkerSend() {
 	s := &a.worker.send
 	s.seq++
@@ -150,9 +122,6 @@ func (a *App) cancelWorkerSend() {
 	s.err = ""
 }
 
-// sendWorkerMessage sends the composer's text with force=false. A blocked
-// program is never forced: hc's refusal is shown exactly as it came. The
-// send takes the run's busy lock so no other control races it.
 func (a *App) sendWorkerMessage() {
 	s := &a.worker.send
 	if s.runID == "" || s.busy {
@@ -183,12 +152,10 @@ func (a *App) sendWorkerMessage() {
 }
 
 func (a *App) finishWorkerSend(seq int, runID, address string, err error) {
-	// The lock is released as soon as the RPC answers, even when the
-	// popup was closed with Escape while it was outstanding.
+
 	a.endWorkerAction(runID)
 	if err != nil {
-		// The text is hc's own words, not a translation: a blocked reply
-		// must stay readable and actionable.
+
 		msg := err.Error()
 		a.setWorkerLine(runID, msg, true)
 		a.notify(i18n.T("Send failed: ", "发送失败：")+msg, true)
@@ -214,8 +181,6 @@ func (a *App) finishWorkerSend(seq int, runID, address string, err error) {
 	a.readLater(address, 0)
 }
 
-// interruptRun stops a run's current turn (terminal.interrupt, not a
-// kill) and reports hc's outcome.
 func (a *App) interruptRun(r Run) {
 	if r.State != "live" {
 		return
@@ -255,10 +220,6 @@ func (a *App) finishInterruptRun(runID, address string, result hc.InterruptResul
 	a.reconcileRuns()
 }
 
-// pressRunKeys types named keys into one run's terminal, as a person at
-// the keyboard would. It returns why the press could not be scheduled;
-// the desktop buttons ignore the value because workerUnavailable already
-// reports the missing hc.
 func (a *App) pressRunKeys(r Run, keys ...string) error {
 	if r.State != "live" {
 		return remote.ErrUnknownRun
@@ -294,7 +255,6 @@ func (a *App) finishRunKeys(runID, address string, err error) {
 	a.reconcileRuns()
 }
 
-// requestRunKill opens the kill confirmation for a live run.
 func (a *App) requestRunKill(r Run) {
 	if r.State != "live" || a.workerBusy(r.ID) {
 		return
@@ -302,8 +262,6 @@ func (a *App) requestRunKill(r Run) {
 	a.worker.confirm = workerConfirmState{runID: r.ID, kind: "kill"}
 }
 
-// requestRunRm opens the remove confirmation. A live run cannot be
-// removed; the card disables the button and says why.
 func (a *App) requestRunRm(r Run) {
 	if r.State == "live" || a.workerBusy(r.ID) {
 		return
@@ -315,7 +273,6 @@ func (a *App) cancelRunConfirm() {
 	a.worker.confirm = workerConfirmState{}
 }
 
-// confirmRunAction runs the kill/rm the person confirmed.
 func (a *App) confirmRunAction() {
 	c := a.worker.confirm
 	a.worker.confirm = workerConfirmState{}
@@ -334,12 +291,9 @@ func (a *App) confirmRunAction() {
 	}
 }
 
-// killRun ends a live run's program (terminal.kill). It is only reachable
-// through the confirmation.
 func (a *App) killRun(r Run) {
 	if r.State != "live" {
-		// The run left live between the confirmation and the click; say
-		// so instead of dropping the click silently.
+
 		text := i18n.T("Worker no longer running", "worker 已不在运行")
 		a.setWorkerLine(r.ID, text, false)
 		a.notify(text, false)
@@ -381,12 +335,9 @@ func (a *App) finishKillRun(runID, address string, term hc.Terminal, err error) 
 	a.reconcileRuns()
 }
 
-// rmRun removes a finished terminal (terminal.rm). It is only reachable
-// through the confirmation, and never for a live run.
 func (a *App) rmRun(r Run) {
 	if r.State == "live" {
-		// The run came back live between the confirmation and the click;
-		// it cannot be removed while it is running.
+
 		text := i18n.T("Worker is still running; stop it before removing", "worker 仍在运行，先结束再移除")
 		a.setWorkerLine(r.ID, text, true)
 		a.notify(text, true)
@@ -427,9 +378,6 @@ func (a *App) openRunTerminal(r Run) {
 	a.openChatTerminalDock()
 }
 
-// reconcileRuns is the run list refresh: terminal.list replaces the
-// projection, exactly as the 30s reconcile does. Every control calls it
-// once so a card never shows an outcome hc has already left behind.
 func (a *App) reconcileRuns() {
 	ops := a.workerRPC()
 	if ops == nil {
@@ -444,16 +392,11 @@ func (a *App) reconcileRuns() {
 				a.notify(i18n.T("Failed to refresh run list: ", "刷新 run 列表失败：")+err.Error(), true)
 				return
 			}
-			// The client that answered may have been replaced by a
-			// reconnect, and an event may have moved the projection past
-			// this list while the call was in flight. Either way the
-			// newer state wins and this snapshot is dropped.
+
 			if a.workerRPC() != ops || result.Seq < a.state.Seq {
 				return
 			}
-			// This is a run-list refresh after a control, not a
-			// reconnection: the documents and the notification seed stay
-			// as they are.
+
 			a.applySnapshot(hc.Snapshot{
 				Seq:       result.Seq,
 				Terminals: result.Terminals,

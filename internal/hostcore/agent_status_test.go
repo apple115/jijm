@@ -63,7 +63,6 @@ func TestRuntimeAgentStatusClaudeLoopsAndExpiry(t *testing.T) {
 		t.Fatal("expected active keep-alive while CronCreate loop is active")
 	}
 
-	// ScheduleWakeup adds a one-shot entry that expires after delay + 30s grace.
 	st.onEvent("claude", engine.Event{
 		Kind:     engine.ToolStart,
 		ToolID:   "call-2",
@@ -82,7 +81,6 @@ func TestRuntimeAgentStatusClaudeLoopsAndExpiry(t *testing.T) {
 		t.Fatalf("expected expired wakeup to be pruned, got %+v", loops)
 	}
 
-	// CronDelete removes the cron loop.
 	st.onEvent("claude", engine.Event{
 		Kind:     engine.ToolStart,
 		ToolID:   "call-3",
@@ -133,7 +131,6 @@ func TestRuntimeAgentStatusAgyScheduleAndSubagents(t *testing.T) {
 		t.Fatal("expected AGY loop removed after manage_task kill")
 	}
 
-	// A background subagent is a task, not a fourth kind.
 	st.onEvent("agy", engine.Event{
 		Kind:     engine.ToolStart,
 		ToolID:   "sub-1",
@@ -176,7 +173,6 @@ func TestRuntimeAgentStatusTodosAndNewTurnPrune(t *testing.T) {
 	var st runtimeAgentStatus
 	base := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 
-	// Codex update_plan
 	if !st.onEvent("codex", engine.Event{
 		Kind:     engine.ToolStart,
 		ToolID:   "codex-plan:1",
@@ -191,7 +187,6 @@ func TestRuntimeAgentStatusTodosAndNewTurnPrune(t *testing.T) {
 		t.Fatalf("unexpected codex todos: %+v", todos)
 	}
 
-	// Complete all todos via TodoWrite, then verify onNewUserTurn clears them.
 	st.onEvent("claude", engine.Event{
 		Kind:     engine.ToolStart,
 		ToolID:   "todo-2",
@@ -206,8 +201,6 @@ func TestRuntimeAgentStatusTodosAndNewTurnPrune(t *testing.T) {
 	}
 }
 
-// A background command: the tool call returns immediately with the engine's
-// task id, and the engine reports the ending much later in a task update.
 func TestRuntimeAgentStatusBackgroundCommandLifecycle(t *testing.T) {
 	var st runtimeAgentStatus
 	base := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
@@ -241,7 +234,7 @@ func TestRuntimeAgentStatusBackgroundCommandLifecycle(t *testing.T) {
 	if !st.hasActiveKeepAlive(base) {
 		t.Fatal("a running background task must keep the session alive")
 	}
-	// The chip reads running work first.
+
 	if snap.Activities[0].ID != "b81x3gxp3" {
 		t.Fatalf("running work must lead the list: %+v", snap.Activities)
 	}
@@ -268,8 +261,6 @@ func TestRuntimeAgentStatusBackgroundCommandLifecycle(t *testing.T) {
 		t.Fatal("a finished task no longer keeps the session alive")
 	}
 
-	// A finished task belongs to the turn that started it: the next user
-	// question clears it, a running one survives.
 	if !st.onNewUserTurn() {
 		t.Fatal("the finished task was not dropped on the new turn")
 	}
@@ -300,7 +291,6 @@ func TestRuntimeAgentStatusMonitorAndCancel(t *testing.T) {
 		t.Fatalf("monitor not projected: %+v", task)
 	}
 
-	// TaskStop: the engine's own confirmation ends it.
 	st.onEvent("claude", engine.Event{
 		Kind:     engine.ToolStart,
 		ToolID:   "call-stop",
@@ -315,8 +305,6 @@ func TestRuntimeAgentStatusMonitorAndCancel(t *testing.T) {
 	}
 }
 
-// A foreground command that finishes inside its own turn starts no activity,
-// and one that failed starts none either.
 func TestRuntimeAgentStatusForegroundBashStaysOut(t *testing.T) {
 	var st runtimeAgentStatus
 	base := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
@@ -339,7 +327,6 @@ func TestRuntimeAgentStatusForegroundBashStaysOut(t *testing.T) {
 	}
 }
 
-// A task notification for a task this chat never started is not rendered.
 func TestRuntimeAgentStatusUnknownTaskUpdateIsIgnored(t *testing.T) {
 	var st runtimeAgentStatus
 	if st.onEvent("claude", engine.Event{Kind: engine.TaskUpdate, TaskID: "nope", Status: engine.Completed}, time.Now()) {
@@ -399,9 +386,6 @@ func TestMergeActivitiesPutsRunningTogether(t *testing.T) {
 	}
 }
 
-// The real Claude Code tool result carries the cron id, human schedule and
-// maxAgeMs in tool_use_result, and a plain-text sentence in content. Both
-// shapes must land on the same loop and expire with Claude's 30-day lifetime.
 func TestRuntimeAgentStatusRealCronCreateShape(t *testing.T) {
 	base := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	for _, structured := range []json.RawMessage{
@@ -440,8 +424,6 @@ func TestRuntimeAgentStatusRealCronCreateShape(t *testing.T) {
 	}
 }
 
-// Claude Code rounds a wakeup to the next wall-clock minute and reports the
-// exact scheduledFor. A delay-only expiry drops the loop before that fire.
 func TestRuntimeAgentStatusWakeupUsesScheduledForAndStops(t *testing.T) {
 	var st runtimeAgentStatus
 	base := time.Date(2026, 12, 21, 0, 0, 1, 0, time.UTC)
@@ -457,7 +439,7 @@ func TestRuntimeAgentStatusWakeupUsesScheduledForAndStops(t *testing.T) {
 		Status:     engine.Completed,
 		Structured: json.RawMessage(`{"scheduledFor":1797822420000,"clampedDelaySeconds":60,"wasClamped":false}`),
 	}, base)
-	// The real fire is at base+119s; the old delay+30s grace expired at +90s.
+
 	if loops := onlyKind(st.snapshot("chat-1", base.Add(110*time.Second)).Activities, remote.ChatActivityLoop); len(loops) != 1 {
 		t.Fatalf("wakeup was pruned before scheduledFor: %+v", loops)
 	}
@@ -465,7 +447,6 @@ func TestRuntimeAgentStatusWakeupUsesScheduledForAndStops(t *testing.T) {
 		t.Fatal("wakeup did not keep the session alive until scheduledFor")
 	}
 
-	// ScheduleWakeup with stop:true is Claude's normal way to end /loop.
 	st.onEvent("claude", engine.Event{
 		Kind:     engine.ToolStart,
 		ToolID:   "call_stop",

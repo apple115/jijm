@@ -11,8 +11,7 @@ import (
 )
 
 func (a *App) chatFileDiffView() {
-	// The sections are native DiffStates, cached by request so selection and
-	// scroll survive while the view lasts; a new request re-makes them.
+
 	seq := sel(a, func() int {
 		if a.files.data.diff == nil || a.files.req.diff == nil {
 			return 0
@@ -66,8 +65,6 @@ func (a *App) chatFileDiffView() {
 	})
 }
 
-// chatDiffSections lays the request's patch out as native diff sections: the
-// patch's own text, the one file's diff, or the workspace's diff.
 func chatDiffSections(req filesRequest, data *chatFileDiffData) []gitDiffSection {
 	if !req.diff.workspace && strings.HasPrefix(req.diff.patch, "*** Begin Patch\n") {
 		return []gitDiffSection{{raw: req.diff.patch}}

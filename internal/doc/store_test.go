@@ -75,7 +75,6 @@ func TestStoreSnapshotOpsAndCompaction(t *testing.T) {
 			t.Fatalf("loaded vv = %+v, want a:2", loaded.VV)
 		}
 
-		// A partial last line is ignored.
 		opsPath := filepath.Join(dir, "workspace.ops.jsonl")
 		info, err := os.Stat(opsPath)
 		if err != nil {
@@ -99,7 +98,6 @@ func TestStoreSnapshotOpsAndCompaction(t *testing.T) {
 			t.Fatalf("name after partial tail = %q, want one", got)
 		}
 
-		// A corrupt middle line is an error.
 		bad := mustJSON(t, op1) + "\n{bad}\n" + mustJSON(t, op2) + "\n"
 		if err := os.WriteFile(opsPath, []byte(bad), 0600); err != nil {
 			t.Fatal(err)
@@ -172,7 +170,6 @@ func TestStoreSnapshotOpsAndCompaction(t *testing.T) {
 			t.Fatalf("text after partial tail = %q, want empty", got)
 		}
 
-		// Compaction writes the snapshot, clears ops, and replay is idempotent.
 		if err := s.CompactChat(c); err != nil {
 			t.Fatal(err)
 		}
@@ -376,11 +373,6 @@ func TestStoreCompactPreservesPending(t *testing.T) {
 	})
 }
 
-// TestStoreCompactionKeepsBackupCurrent covers the recovery window compaction
-// opens: the truncated log keeps only pending ops, so the snapshot is the only
-// copy of every applied op. A corrupt primary must fall back to a backup that
-// is at least as new as that snapshot, or the writes between the previous and
-// the compacted snapshot vanish.
 func TestStoreCompactionKeepsBackupCurrent(t *testing.T) {
 	t.Run("workspace", func(t *testing.T) {
 		dir := t.TempDir()
@@ -635,8 +627,6 @@ func TestStoreFallsBackToBackup(t *testing.T) {
 	}
 }
 
-// TestStoreWorkspaceSnapshotRestoresRowIDs checks the snapshot file path: a
-// workspace loaded from disk must carry its map keys as the row ids.
 func TestStoreWorkspaceSnapshotRestoresRowIDs(t *testing.T) {
 	s, err := OpenStore(t.TempDir())
 	if err != nil {

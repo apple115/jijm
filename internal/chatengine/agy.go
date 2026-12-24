@@ -76,7 +76,6 @@ type agySession struct {
 	optionSets     map[int][]agyPermissionOption
 }
 
-// Models uses agy's tab-separated catalog, without creating an ACP session.
 func (e AgyEngine) Models(ctx context.Context, cwd string) ([]Model, error) {
 	path := e.Path
 	if path == "" {
@@ -698,8 +697,7 @@ func (s *agySession) handleUpdate(raw json.RawMessage) {
 		}
 		s.emit(Event{Kind: ToolEnd, TurnID: turnID, ToolID: u.ToolCallID, Status: endStatus, Data: agyToolOutput(u.Content, u.RawOutput)})
 	default:
-		// Thinking chunks and other ACP session updates (e.g. agent_thought_chunk)
-		// mean the turn is actively progressing even before text or tools appear.
+
 		s.emitTurnHeartbeat(turnID)
 	}
 }

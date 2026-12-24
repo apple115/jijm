@@ -8,8 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The transcript's scroll bar marks every user turn: hovering a mark shows
-// that turn's prompt and clicking it scrolls the transcript to the turn.
 func TestChatTurnMarksHoverAndJump(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -39,12 +37,12 @@ func TestChatTurnMarksHoverAndJump(t *testing.T) {
 	if !ok {
 		t.Fatal("no chat messages")
 	}
-	// The list starts at the end; earlier turns are out of view.
+
 	first := "第 02 轮：请帮我检查"
 	if tt.HasText(first) {
 		t.Fatal("turn 02 should be above the visible transcript before jumping")
 	}
-	// Move along the bar near its edge until a turn mark's preview shows.
+
 	var markY float32
 	found := false
 	for y := rect.Y + 12; y < rect.Y+rect.H-8; y += 2 {
@@ -62,7 +60,7 @@ func TestChatTurnMarksHoverAndJump(t *testing.T) {
 	if !tt.HasText("第 02 轮：请帮我检查") {
 		t.Fatalf("hover preview did not show turn 02's prompt: %q", tt.Texts())
 	}
-	// Clicking the mark jumps the transcript to that turn.
+
 	tt.ClickAt(ui.Point{X: rect.X + rect.W - 4, Y: markY})
 	tt.Frame()
 	tt.Advance(time.Second)

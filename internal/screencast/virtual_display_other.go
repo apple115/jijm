@@ -20,6 +20,4 @@ func VirtualDisplayHelper(args []string, stdin io.Reader, stdout, stderr io.Writ
 	return 2
 }
 
-// VirtualDisplayUsable reports whether a running virtual display helper can
-// still be reused; non-macOS builds never create one.
 func VirtualDisplayUsable(VirtualDisplay) bool { return false }

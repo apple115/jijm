@@ -8,9 +8,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestRemoteGitPanelLoadsHostStatus is the slice's Git contract: an online
-// link's git.status fills the existing panel data with the host's branch,
-// entries, stat and log, and never touches a local path.
 func TestRemoteGitPanelLoadsHostStatus(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitStatus(remote.GitStatusResult{
@@ -71,9 +68,6 @@ func TestRemoteGitPanelLoadsHostStatus(t *testing.T) {
 	}
 }
 
-// TestRemoteGitPanelShowsSelectedPatch covers the diff half: selecting a
-// status entry asks the host for that entry's patch and installs it in the
-// existing inline viewer.
 func TestRemoteGitPanelShowsSelectedPatch(t *testing.T) {
 	const patch = "diff --git a/src/app.go b/src/app.go\n" +
 		"--- a/src/app.go\n" +
@@ -126,9 +120,6 @@ func TestRemoteGitPanelShowsSelectedPatch(t *testing.T) {
 	}
 }
 
-// TestRemoteGitPanelDiscoversRepositories covers the container project: one
-// git.repos per online target fills the existing selector, the first
-// repository becomes the default, and the status read is retargeted to it.
 func TestRemoteGitPanelDiscoversRepositories(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -171,7 +162,6 @@ func TestRemoteGitPanelDiscoversRepositories(t *testing.T) {
 		t.Fatalf("git.repos calls = %+v, want one discovery for the project", repos)
 	}
 
-	// Further frames keep the same discovery; only a reconnect re-reads it.
 	f.ui.do(t, func() {
 		f.app.syncRemotePanels()
 		f.app.syncRemotePanels()
@@ -181,8 +171,6 @@ func TestRemoteGitPanelDiscoversRepositories(t *testing.T) {
 	}
 }
 
-// TestRemoteGitPanelRepositoryDefaultRoot prefers the project root when the
-// project is itself one of the discovered repositories.
 func TestRemoteGitPanelRepositoryDefaultRoot(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -211,9 +199,6 @@ func TestRemoteGitPanelRepositoryDefaultRoot(t *testing.T) {
 	}
 }
 
-// TestRemoteGitPanelSelectionRetargets pins switching: choosing another
-// repository reads its status, and a selected file's patch is read from that
-// same repository.
 func TestRemoteGitPanelSelectionRetargets(t *testing.T) {
 	const patch = "diff --git a/src/app.go b/src/app.go\n--- a/src/app.go\n+++ b/src/app.go\n@@ -1 +1 @@\n-old\n+new\n"
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
@@ -256,9 +241,6 @@ func TestRemoteGitPanelSelectionRetargets(t *testing.T) {
 	})
 }
 
-// TestRemoteGitPanelOfflineClearsRepositories follows the panel's link
-// rules: a dropped link clears the discovered list and its selection, and a
-// returning link discovers and reads once more.
 func TestRemoteGitPanelOfflineClearsRepositories(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -307,9 +289,6 @@ func TestRemoteGitPanelOfflineClearsRepositories(t *testing.T) {
 	}
 }
 
-// TestRemoteGitPanelIgnoresRepositoriesAboveRoot covers an old or stray host
-// that names a repository above the project: the panel must not select it,
-// so the status read keeps the project path.
 func TestRemoteGitPanelIgnoresRepositoriesAboveRoot(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -341,9 +320,6 @@ func TestRemoteGitPanelIgnoresRepositoriesAboveRoot(t *testing.T) {
 	}
 }
 
-// TestRemoteGitPanelCloseReopenDiscoversAgain covers the panel's close path:
-// reopening during the same online epoch must rediscover, not trust a
-// repository list the close already cleared.
 func TestRemoteGitPanelCloseReopenDiscoversAgain(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -360,8 +336,8 @@ func TestRemoteGitPanelCloseReopenDiscoversAgain(t *testing.T) {
 		return len(a.git.repositories.paths) == 2 && a.git.data.Status.Branch == "main"
 	})
 
-	f.ui.do(t, func() { f.app.toggleGitPanel() }) // close
-	f.ui.do(t, func() { f.app.toggleGitPanel() }) // reopen
+	f.ui.do(t, func() { f.app.toggleGitPanel() })
+	f.ui.do(t, func() { f.app.toggleGitPanel() })
 	f.waitGit("the repository list after reopening", func(a *App) bool {
 		return len(a.git.repositories.paths) == 2
 	})
@@ -374,9 +350,6 @@ func TestRemoteGitPanelCloseReopenDiscoversAgain(t *testing.T) {
 	})
 }
 
-// TestRemoteGitPanelCloseDuringDiscoveryRecovers covers closing the panel
-// while git.repos is still in flight: the late reply must release the busy
-// flag and let the reopened panel discover again.
 func TestRemoteGitPanelCloseDuringDiscoveryRecovers(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -394,8 +367,8 @@ func TestRemoteGitPanelCloseDuringDiscoveryRecovers(t *testing.T) {
 		return len(f.backend.reposRequests()) == 1
 	})
 
-	f.ui.do(t, func() { f.app.toggleGitPanel() }) // close mid-flight
-	f.ui.do(t, func() { f.app.toggleGitPanel() }) // reopen
+	f.ui.do(t, func() { f.app.toggleGitPanel() })
+	f.ui.do(t, func() { f.app.toggleGitPanel() })
 	release()
 
 	f.waitGit("the repository list after the late reply", func(a *App) bool {
@@ -406,9 +379,6 @@ func TestRemoteGitPanelCloseDuringDiscoveryRecovers(t *testing.T) {
 	})
 }
 
-// TestRemoteGitPanelRefreshRediscovers makes the header refresh an explicit
-// way to recover from a failed or timed-out discovery, as the local panel's
-// refresh rescans the machine.
 func TestRemoteGitPanelRefreshRediscovers(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -434,8 +404,6 @@ func TestRemoteGitPanelRefreshRediscovers(t *testing.T) {
 	})
 }
 
-// TestRemoteGitPanelDropsReplyFromAnotherChat pins the reload rule: a reply
-// that belongs to the chat the panel left never reaches the new chat's data.
 func TestRemoteGitPanelDropsReplyFromAnotherChat(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitStatus(remote.GitStatusResult{Branch: "stale"})
@@ -446,19 +414,18 @@ func TestRemoteGitPanelDropsReplyFromAnotherChat(t *testing.T) {
 		f.app.git.open, f.app.inspector.tab = true, inspectorGit
 		f.app.loadGit()
 	})
-	// Wait for the request to reach the host before the panel moves on.
+
 	waitFor(t, "the held git.status", 10*time.Second, func() bool {
 		return len(f.backend.statusRequests()) == 1
 	})
 
-	// The person leaves the remote chat for a local one.
 	f.ui.do(t, func() {
 		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
 			ID: "localchat", Title: "local", HostID: f.clientSvc.DeviceID(),
 		}})
 		f.app.selectChat("localchat")
 	})
-	// The stale reply arrives after the switch.
+
 	release()
 
 	deadline := time.Now().Add(500 * time.Millisecond)

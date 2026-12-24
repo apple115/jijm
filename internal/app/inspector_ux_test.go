@@ -6,7 +6,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// A refresh of the same Git target keeps the data already on screen.
 func TestGitRefreshKeepsPreviousData(t *testing.T) {
 	a := gitWideFixture()
 	a.hc = &hc.Client{}

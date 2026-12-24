@@ -8,13 +8,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The right column is one inspector with icon tabs. Git keeps its own
-// state and bindings (git_panel.go); Terminal attaches the selected run's
-// live stream (terminal_panel.go); Files adds a read-only browser for the
-// selected run or project (files_panel.go); Memory shows the selected project's
-// Claude Code memory read-only (project_memory_panel.go); GitHub shows a
-// local checkout's pull request, Actions and issue snapshot
-// (github_panel.go). The personal Shell has its own popup.
 type inspectorTab uint8
 
 const (
@@ -23,36 +16,24 @@ const (
 	inspectorFiles
 	inspectorMemory
 	inspectorGitHub
-	// inspectorBoard is the bot page's project board. It sits last so
-	// Cmd+1 through Cmd+5 keep their tabs; only the bot chat's card shows
-	// it in the strip.
+
 	inspectorBoard
 	inspectorSSHResources
-	// inspectorAgentChanges is this conversation's own change journal:
-	// what the Agent wrote and edited here, with whole-file context. It
-	// is not a Git tab and sits last so Cmd+1..5 keep their tabs.
+
 	inspectorAgentChanges
 )
 
-// inspectorState is the tab the inspector shows. Whether it is open stays on
-// gitPanelState.open, because that is also the Git load's lifetime.
 type inspectorState struct {
 	tab        inspectorTab
 	toolsWidth *ui.Signal[float32]
 }
 
-// chatPanelState is one chat's inspector column. remembered is false until
-// the chat has been visited and left, so a chat entered for the first time
-// can inherit the project's Git/Files/Memory panel instead.
 type chatPanelState struct {
 	open       bool
 	tab        inspectorTab
 	remembered bool
 }
 
-// inspectorHostLocalTab reports whether a tab reads this machine's project,
-// files or a worker's terminal. Memory and GitHub are local or account-level
-// UI state and stay available while a remote chat is active.
 func inspectorHostLocalTab(tab inspectorTab) bool {
 	switch tab {
 	case inspectorGit, inspectorTerminal, inspectorFiles:
@@ -61,8 +42,6 @@ func inspectorHostLocalTab(tab inspectorTab) bool {
 	return false
 }
 
-// inspectorRemoteReadyTab reports whether tab has a panel that reads the
-// chat's host over the live link: Git, Terminal and Files all do.
 func inspectorRemoteReadyTab(tab inspectorTab) bool {
 	switch tab {
 	case inspectorGit, inspectorTerminal, inspectorFiles:
@@ -71,10 +50,6 @@ func inspectorRemoteReadyTab(tab inspectorTab) bool {
 	return false
 }
 
-// inspectorHostUnavailableFor decides whether tab must decline for chat. A
-// remote chat's host-bound tabs are unavailable and name the host; only the
-// chat's own status may admit them. The pure form takes that status so the
-// view and its tests share one rule.
 func inspectorHostUnavailableFor(chat *chatState, tab inspectorTab, localHostID string, health remoteChatHealth) (host string, online bool, blocked bool) {
 	if chat == nil || !inspectorHostLocalTab(tab) {
 		return "", true, false
@@ -89,15 +64,12 @@ func inspectorHostUnavailableFor(chat *chatState, tab inspectorTab, localHostID 
 	}
 	online = health.Online()
 	if online && inspectorRemoteReadyTab(tab) {
-		// The tab's remote panel asks the host through the same link.
+
 		return host, true, false
 	}
 	return host, online, true
 }
 
-// inspectorHostUnavailableForActive applies the rule to the active chat with
-// the one remote-chat status. A connecting host keeps its tabs closed and
-// says so; only an offline host reads 离线.
 func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool, bool) {
 	c := a.active()
 	host, online, blocked := inspectorHostUnavailableFor(c, tab, a.localDeviceID(), a.remoteChatHealth())
@@ -109,12 +81,6 @@ func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool,
 	return host, online, blocked
 }
 
-// syncHostPanelsForActive refreshes the inspector's host-bound panels. A
-// remote chat has no local project or worker to read; any local stream still
-// attached is stopped and the panels read the chat's own host over the link.
-// The inspector can draw the host-unavailable state instead of those panels,
-// so their link bookkeeping runs here as well: a dropped link still clears
-// the host's data and a returning one still reloads it once.
 func (a *App) syncHostPanelsForActive() {
 	a.syncRemoteChatLink()
 	if a.chatIsRemote(a.active()) {
@@ -156,13 +122,6 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	}
 }
 
-// applyChatPanel binds the inspector to the chat that just became active. A
-// chat left before remembers its own open state and tab. The bot page opens
-// on its board the first time it is entered; another chat entered for the
-// first time inherits the panel only when it shares the leaving chat's
-// project and that chat was showing Git, Files or Memory. Anything else
-// starts closed, so one chat's Terminal or Browser does not follow another,
-// and a board never follows a chat that has no board.
 func (a *App) applyChatPanel(c *chatState, prev *chatState) {
 	if c == nil {
 		return
@@ -207,10 +166,6 @@ func (a *App) refreshInspectorBinding() {
 	}
 }
 
-// followProjectPanel keeps a Git/Files/Memory column open across an
-// explicit project change. Those tabs belong to the project, so the new
-// project's target replaces the old one; a chat entered on its own still
-// follows applyChatPanel's first-entry rule.
 func (a *App) followProjectPanel(wasOpen bool, tab inspectorTab) {
 	if !wasOpen || (tab != inspectorGit && tab != inspectorFiles && tab != inspectorMemory) {
 		return
@@ -221,13 +176,10 @@ func (a *App) followProjectPanel(wasOpen bool, tab inspectorTab) {
 
 const inspectorWideWidth float32 = 480
 
-// inspectorWidth is the width of the workbench page a panel draws in.
 func (a *App) inspectorWidth() float32 {
 	return a.chatPaneWidth()
 }
 
-// inspectorWide is shared by every tab: a wide column gets a page's
-// two-column layout.
 func (a *App) inspectorWide() bool {
 	return a.inspectorWidth() >= inspectorWideWidth
 }

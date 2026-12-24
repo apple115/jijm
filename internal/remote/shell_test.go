@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// The shell methods make fakeBackend a full Backend again. They are here
-// rather than in server_test.go so the personal-shell coverage stays in one
-// file.
 func (b *fakeBackend) ShellState() ShellStatusResult {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -146,7 +143,6 @@ func TestServerShellWatchPushesOnlyChanges(t *testing.T) {
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 	client.readEvent(t, "hello", 2*time.Second)
 
-	// Consume the connection's first resync so later ticks are quiet.
 	srv.Publish()
 	client.readEvent(t, "chats", 2*time.Second)
 	client.readEvent(t, "runs", 2*time.Second)
@@ -315,8 +311,6 @@ func TestServerShellInputKeysRequireLiveShell(t *testing.T) {
 	}
 }
 
-// shellFrameBackend is a fakeBackend that also streams its shell as VT frames,
-// the way the app does once it can mirror its own emulator.
 type shellFrameBackend struct {
 	*fakeBackend
 	attachArgs []shellAttachCall
@@ -328,7 +322,6 @@ type shellFrameBackend struct {
 	detaches   []string
 }
 
-// shellAttachCall is one shell.attach the server passed to the backend.
 type shellAttachCall struct {
 	ID         string
 	Cols, Rows int
@@ -376,7 +369,6 @@ func (b *shellFrameBackend) ShellDetach(id string) {
 	b.detaches = append(b.detaches, id)
 }
 
-// queueFrame makes the next Publish push data as one frame of the shell.
 func (b *shellFrameBackend) queueFrame(data []byte, cols, rows int) {
 	b.mu.Lock()
 	b.frames = append(b.frames, append([]byte(nil), data...))
@@ -393,9 +385,6 @@ func (b *shellFrameBackend) streamState() (attach []shellAttachCall, raw [][]byt
 		append([]string(nil), b.detaches...)
 }
 
-// TestServerShellAttachStreamsFrames: shell.attach starts an attachment whose
-// frames arrive as shell.frame events, split at the wire budget but read as one
-// stream, and shell.raw, shell.resize and shell.detach reach the host.
 func TestServerShellAttachStreamsFrames(t *testing.T) {
 	oldFrame, oldPush := shellFrameInterval, shellPushInterval
 	shellFrameInterval, shellPushInterval = time.Millisecond, time.Millisecond
@@ -426,8 +415,6 @@ func TestServerShellAttachStreamsFrames(t *testing.T) {
 		t.Fatalf("attach calls = %+v", attaches)
 	}
 
-	// A frame over the wire budget arrives as consecutive events whose bytes
-	// the client's terminal reads as one stream.
 	big := bytes.Repeat([]byte("x"), MaxShellFrameBytes+10)
 	backend.queueFrame(big, 90, 30)
 	time.Sleep(2 * time.Millisecond)
@@ -453,8 +440,6 @@ func TestServerShellAttachStreamsFrames(t *testing.T) {
 		t.Fatalf("frame size = %dx%d, want 90x30", cols, rows)
 	}
 
-	// Attached, the host is not asked for its text: a text change pushes
-	// nothing at all, and only the state still travels.
 	_, _, readsBefore := backend.shellCounts()
 	backend.setShellText("$ changed\n")
 	time.Sleep(2 * time.Millisecond)
@@ -501,8 +486,6 @@ func TestServerShellAttachStreamsFrames(t *testing.T) {
 	}
 }
 
-// TestServerShellAttachDetachesOnClose: a connection that goes away frees the
-// mirror it attached, without the client sending shell.detach.
 func TestServerShellAttachDetachesOnClose(t *testing.T) {
 	old := shellFrameInterval
 	shellFrameInterval = time.Millisecond
@@ -533,8 +516,6 @@ func TestServerShellAttachDetachesOnClose(t *testing.T) {
 	t.Fatal("a closed connection left its shell mirror attached")
 }
 
-// TestServerShellAttachRejectsBadSize: a size outside the protocol bounds, or
-// half of one, is refused rather than resizing the host's screen.
 func TestServerShellAttachRejectsBadSize(t *testing.T) {
 	backend := &shellFrameBackend{fakeBackend: newFakeBackend()}
 	srv, device, certPEM := newTestServerWith(t, backend)
@@ -556,9 +537,6 @@ func TestServerShellAttachRejectsBadSize(t *testing.T) {
 	}
 }
 
-// TestServerShellStreamUnsupportedWithoutBackend: a host whose backend does not
-// stream its shell answers every shell stream method with unsupported, which is
-// what a client older than this stream sees as "keep the text projection".
 func TestServerShellStreamUnsupportedWithoutBackend(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// The fixture is a verbatim notification from a Claude Code session: a
-// background command that finished. Parse and translate it through the same
-// path a chat's stream takes.
 const taskNotificationFixture = `<task-notification>
 <task-id>b81x3gxp3</task-id>
 <tool-use-id>call_00_tmx3kea3op5gdo9hs8qg4894</tool-use-id>

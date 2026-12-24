@@ -12,8 +12,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// motionTunerState remembers the floating tuning panel across frames: the
-// selected kind, speed switch, per-row slider signals and replay generation.
 type motionTunerState struct {
 	open       bool
 	ctx        *ui.Context
@@ -58,9 +56,6 @@ type motionToastState struct {
 	ctx *ui.Context
 }
 
-// installMotionToasts replaces the default toaster once per window context
-// with one that gives every toast the edge spring and lets the stack shift
-// on the same spring.
 func (a *App) installMotionToasts(c *ui.Context) {
 	if a.toast.ctx == c {
 		return
@@ -102,8 +97,6 @@ func (a *App) installMotionToasts(c *ui.Context) {
 	})
 }
 
-// overlayRecede reports whether the page behind should step back for a
-// dialog or preview that is open over it.
 func (a *App) overlayRecede() bool {
 	if a.commandPalette.open || a.imagePreview.open || a.diagramModal.open ||
 		a.renameDialog.open || a.newBotDialog.open || a.botProjectsDialog.open ||
@@ -121,8 +114,6 @@ func (a *App) overlayRecede() bool {
 	return false
 }
 
-// settingsDeveloper is the Developer settings page: the switch that reveals
-// the floating motion tuning panel.
 func (a *App) settingsDeveloper() {
 	t := ui.Current().Theme()
 	dev := ui.NewSignal(a.cfg.DeveloperMode)
@@ -143,7 +134,6 @@ func (a *App) settingsDeveloper() {
 	})
 }
 
-// tunerRow describes one slider in the tuning panel.
 type tunerRow struct {
 	key   string
 	label string
@@ -445,7 +435,7 @@ func (a *App) motionTunerCurve() {
 			if peak > ymax {
 				ymax = peak * 1.06
 			}
-			// baseline at 1
+
 			var base ui.Path
 			base.MoveTo(r.X+pad, r.Y+pad+h-float32(1/ymax)*h)
 			base.LineTo(r.X+pad+w, r.Y+pad+h-float32(1/ymax)*h)

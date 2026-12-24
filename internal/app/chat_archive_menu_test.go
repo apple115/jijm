@@ -7,8 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// menuChatsFixture is an App with the given conversations loaded, their
-// recency fixed so "the newest chat" does not depend on the clock.
 func menuChatsFixture(t *testing.T, titles ...string) (*App, []*chatState) {
 	t.Helper()
 	a := New("")
@@ -29,8 +27,6 @@ func hasMenuItem(labels []string, want string) bool {
 	return false
 }
 
-// TestBotChatIsNotOfferedArchive keeps the bot's own conversation out of the
-// ordinary row menu: it draws as a bot entry, and that menu offers no 归档.
 func TestBotChatIsNotOfferedArchive(t *testing.T) {
 	a := New("")
 	project := Project{
@@ -56,8 +52,7 @@ func TestBotChatIsNotOfferedArchive(t *testing.T) {
 		t.Fatalf("the bot chat drew as an ordinary chat row: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("bot row Bot"); !ok {
-		// A narrow window keeps the rail out; the bar's bot picker is the
-		// one way to the same row.
+
 		if err := tt.Click("compact bots"); err != nil {
 			t.Fatal(err)
 		}
@@ -71,9 +66,6 @@ func TestBotChatIsNotOfferedArchive(t *testing.T) {
 	}
 }
 
-// TestRunningWorkerArchiveMenuShowsStatusAndStaysClickable is the busy-chat
-// menu rule: "worker 运行中" still shows beside 归档, but the entry is not
-// disabled and clicking it archives the chat.
 func TestRunningWorkerArchiveMenuShowsStatusAndStaysClickable(t *testing.T) {
 	a, chats := chatArchiveShotFixture(t)
 	busy := chats[1]

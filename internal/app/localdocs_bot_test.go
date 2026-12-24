@@ -9,8 +9,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// botRoundTripProject is the project row these tests store: one project with
-// its bot record, including every field the record carries.
 func botRoundTripProject() Project {
 	return Project{
 		ID: "1a2b3c4d", Name: "jijm", Path: "/Users/pm/jijm", Created: 1762764000,
@@ -29,8 +27,6 @@ func botRoundTripProject() Project {
 	}
 }
 
-// botRoundTripChats is the chat list these tests store: one person's chat, the
-// project's bot chat and a work chat the bot opened from it.
 func botRoundTripChats() []Chat {
 	return []Chat{
 		{ID: "0a1b2c3d", Title: "chat 1", ProjectID: "1a2b3c4d",
@@ -43,9 +39,6 @@ func botRoundTripChats() []Chat {
 	}
 }
 
-// checkBotChatsAndRecord is the read side of the round trip: the bot chat and
-// its record come back with the fields they were written with, through
-// LoadChats / LoadProjects against the production document service.
 func checkBotChatsAndRecord(t *testing.T, ctx context.Context, svc *localDocsService, phase string) {
 	t.Helper()
 	projects, _, err := LoadProjects(ctx, svc)
@@ -87,10 +80,6 @@ func checkBotChatsAndRecord(t *testing.T, ctx context.Context, svc *localDocsSer
 	}
 }
 
-// TestUpdateProjectBotAfterCompactedSnapshotRenames is the regression test for
-// the rename empty-id bug: the snapshot JSON keeps row ids only as map keys, so
-// a workspace reloaded from a compacted snapshot must still write the project
-// id into the rename op.
 func TestUpdateProjectBotAfterCompactedSnapshotRenames(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -104,8 +93,7 @@ func TestUpdateProjectBotAfterCompactedSnapshotRenames(t *testing.T) {
 	if _, err := SaveProjects(ctx, svc, []Project{project}, version, projects); err != nil {
 		t.Fatalf("SaveProjects: %v", err)
 	}
-	// The compaction writes a snapshot whose rows carry no id field; reopening
-	// must restore each row's id from its map key.
+
 	compactLocalDocForTest(t, svc, "workspace")
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -141,11 +129,6 @@ func TestUpdateProjectBotAfterCompactedSnapshotRenames(t *testing.T) {
 	}
 }
 
-// TestLocalDocsBotChatAndRecordRoundTrip stores a bot chat and its Bot record
-// through the production document path (SaveProjects / SaveChats against the
-// local docs service), then reads them back both from the live projection and
-// after a close and reopen. Before the projection carried the fields, the bot
-// chat came back as an ordinary chat and the record was dropped.
 func TestLocalDocsBotChatAndRecordRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -173,9 +156,6 @@ func TestLocalDocsBotChatAndRecordRoundTrip(t *testing.T) {
 	checkBotChatsAndRecord(t, ctx, mustOpenLocalDocs(t, dir), "reopened")
 }
 
-// TestLocalDocsLegacyDocWithoutBotFields loads workspace rows written before
-// chats had a role and projects had a bot: they read as a user chat with no bot
-// and an empty parent, and writing the unchanged list back adds no op.
 func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -223,8 +203,6 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 		t.Fatalf("projects = %+v, want one project with no bot record", projects)
 	}
 
-	// A list read from a legacy document and written back is unchanged: no
-	// bot field is invented and no op is appended.
 	before := len(readWorkspaceOpsFile(t, dir))
 	if _, err := SaveChats(ctx, svc, chats, chatVersion, chats); err != nil {
 		t.Fatalf("SaveChats: %v", err)
@@ -236,7 +214,6 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 		t.Fatalf("rewriting a legacy list appended %d op(s)", after-before)
 	}
 
-	// The same rows still read as a user chat with no bot after a reopen.
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -257,9 +234,6 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 	}
 }
 
-// TestEnsureProjectBotChatCreatesBothRecordsOnce covers the create path: a
-// project with no bot record gets one (the v1 default) and its bot chat in the
-// same call, both are persisted, and a second call creates and writes nothing.
 func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -320,7 +294,6 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 		t.Fatalf("stored chats = %+v", chats)
 	}
 
-	// A second call returns the same pair and writes neither document.
 	again, createdAgain, err := a.EnsureProjectBotChat(projectID)
 	if err != nil {
 		t.Fatalf("second EnsureProjectBotChat: %v", err)
@@ -346,8 +319,6 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 		t.Fatalf("second call changed the bot record: %+v", storedProjects[0].Bot)
 	}
 
-	// The loaded project row carries the record, so a later project save
-	// writes the same value instead of dropping it.
 	if got, ok := projectBot(a.projects[0]); !ok || !sameBotRecord(&got, &bot) {
 		t.Fatalf("loaded project row bot = %+v", a.projects[0].Bot)
 	}

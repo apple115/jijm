@@ -12,10 +12,6 @@ const (
 	workbenchPeekCloseDelay = 220 * time.Millisecond
 )
 
-// workbenchPeekState is the collapsed rail's hover drawer. The pointer must
-// rest on the toggle for 120 ms before the drawer slides out; moving into the
-// drawer keeps it, leaving closes it after 220 ms. Collapsing through the
-// toggle suppresses the hover that would otherwise pop it straight back.
 type workbenchPeekState struct {
 	open          bool
 	drawerHovered bool
@@ -43,8 +39,6 @@ func (p *workbenchPeekState) reset() {
 	*p = workbenchPeekState{}
 }
 
-// retractPeek slides the drawer away but keeps it mounted for the slide, so
-// an open settings page can carry its nav while it leaves.
 func (a *App) retractPeek() {
 	p := &a.peek
 	p.stopTimers()
@@ -73,9 +67,6 @@ func (a *App) retractPeek() {
 	a.publishUI()
 }
 
-// peekToggleHover is the sidebar toggle's hover: resting on it opens the
-// drawer after the delay, leaving it closes the drawer unless the pointer
-// went into it.
 func (a *App) peekToggleHover(in bool) {
 	c := ui.Current()
 	p := &a.peek
@@ -113,8 +104,6 @@ func (a *App) peekToggleHover(in bool) {
 	}
 }
 
-// peekDrawerHover keeps the open drawer while the pointer is in it and
-// closes it once the pointer leaves both it and the toggle.
 func (a *App) peekDrawerHover(in bool) {
 	p := &a.peek
 	p.drawerHovered = in
@@ -145,8 +134,6 @@ func (a *App) schedulePeekClose() {
 	})
 }
 
-// retractWorkbenchPeek retracts an open drawer; it reports whether one was
-// open for Escape to consume.
 func (a *App) retractWorkbenchPeek() bool {
 	if !a.peek.open {
 		return false

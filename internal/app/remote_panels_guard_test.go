@@ -11,16 +11,10 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestRemoteGitPanelWaitsForOnlineAndReloadsOnce pins the link rules: a
-// panel opened while the link is still connecting issues no host read and
-// shows no data, a link that comes online reads once, and a link that drops
-// and returns clears the claim and reads once more — never on a timer.
 func TestRemoteGitPanelWaitsForOnlineAndReloadsOnce(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitStatus(remote.GitStatusResult{Branch: "host-main"})
 
-	// Opening the panel while the link is still connecting must not reach
-	// the host, and nothing may claim to be the host's data yet.
 	f.ui.do(t, func() {
 		f.app.syncRemoteChatLink()
 		f.app.git.open = true
@@ -40,7 +34,6 @@ func TestRemoteGitPanelWaitsForOnlineAndReloadsOnce(t *testing.T) {
 		t.Fatalf("connecting panel shows loading=%v branch=%q loaded=%v, want empty", loading, branch, loaded)
 	}
 
-	// The link comes online: one read fills the panel.
 	f.waitOnline()
 	f.ui.do(t, func() { f.app.syncRemotePanels() })
 	f.waitGit("the host's status after the link came online", func(a *App) bool {
@@ -50,7 +43,6 @@ func TestRemoteGitPanelWaitsForOnlineAndReloadsOnce(t *testing.T) {
 		t.Fatalf("git.status after connecting = %d calls, want one", len(calls))
 	}
 
-	// The link drops: the host's rows leave instead of reading as live.
 	f.ui.do(t, func() {
 		f.app.remoteChatLink().state = remoteChatOffline
 		f.app.syncRemotePanels()
@@ -63,7 +55,6 @@ func TestRemoteGitPanelWaitsForOnlineAndReloadsOnce(t *testing.T) {
 		t.Fatalf("git.status while offline = %d calls, want the earlier one only", len(calls))
 	}
 
-	// The link returns: exactly one reload, even across two frames.
 	f.ui.do(t, func() {
 		f.app.remoteChatLink().state = remoteChatOnline
 		f.app.syncRemotePanels()
@@ -77,8 +68,6 @@ func TestRemoteGitPanelWaitsForOnlineAndReloadsOnce(t *testing.T) {
 	}
 }
 
-// TestRemoteFilesPanelWaitsForOnlineAndReloadsOnce is the Files half of the
-// same link rules.
 func TestRemoteFilesPanelWaitsForOnlineAndReloadsOnce(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
@@ -138,11 +127,6 @@ func TestRemoteFilesPanelWaitsForOnlineAndReloadsOnce(t *testing.T) {
 	}
 }
 
-// TestRemoteGitPanelFollowsLinkThroughFrameLifecycle pins the production
-// path. While the link is offline the inspector draws the host-unavailable
-// state and returns before the Git view, so the panel's own sync never runs;
-// only the frame lifecycle can see the drop. It must clear the host's rows
-// then, and read once more when the host returns.
 func TestRemoteGitPanelFollowsLinkThroughFrameLifecycle(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitStatus(remote.GitStatusResult{Branch: "host-before"})
@@ -159,8 +143,6 @@ func TestRemoteGitPanelFollowsLinkThroughFrameLifecycle(t *testing.T) {
 		t.Fatalf("git.status after the first lifecycle = %d calls, want one", len(calls))
 	}
 
-	// The link drops while the Git view cannot draw. The lifecycle must
-	// still drop the host's rows so nothing claims to be live.
 	f.ui.do(t, func() {
 		f.app.remoteChatLink().state = remoteChatOffline
 		f.app.syncHostPanelsForActive()
@@ -178,7 +160,6 @@ func TestRemoteGitPanelFollowsLinkThroughFrameLifecycle(t *testing.T) {
 		t.Fatalf("git.status while offline = %d calls, want the earlier one only", len(calls))
 	}
 
-	// The host comes back with a new commit: exactly one read, new rows.
 	f.backend.setGitStatus(remote.GitStatusResult{Branch: "host-after"})
 	f.ui.do(t, func() {
 		f.app.remoteChatLink().state = remoteChatOnline
@@ -193,9 +174,6 @@ func TestRemoteGitPanelFollowsLinkThroughFrameLifecycle(t *testing.T) {
 	}
 }
 
-// TestRemoteFilesPanelFollowsLinkThroughFrameLifecycle is the Files half:
-// the listing must leave while the link is offline and come back once, even
-// though the Files view never draws under the inspector's offline state.
 func TestRemoteFilesPanelFollowsLinkThroughFrameLifecycle(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
@@ -247,9 +225,6 @@ func TestRemoteFilesPanelFollowsLinkThroughFrameLifecycle(t *testing.T) {
 	}
 }
 
-// TestLocalChatKeepsLocalPanels guards the other direction: with a live
-// remote link in the app, a local chat's Git and Files still read through
-// the machine client and never touch the host's link RPCs.
 func TestLocalChatKeepsLocalPanels(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitStatus(remote.GitStatusResult{Branch: "host-main"})
@@ -295,13 +270,10 @@ func TestLocalChatKeepsLocalPanels(t *testing.T) {
 	}
 }
 
-// remoteCommitForGuard builds a log row the read-only probe can select.
 func remoteCommitForGuard(hash string) git.Commit {
 	return git.Commit{Hash: hash, Short: hash[:4], Subject: "probe"}
 }
 
-// remoteGuardExec answers the git commands a local panel would run and
-// counts every machine call, so a refusal and a run are distinguishable.
 type remoteGuardExec struct {
 	mu   sync.Mutex
 	n    int
@@ -333,8 +305,6 @@ func (e *remoteGuardExec) calls() int {
 	return e.n
 }
 
-// remoteGuardFiles is the local Files client stand-in: it answers the
-// machine RPCs and counts them.
 type remoteGuardFiles struct {
 	mu sync.Mutex
 	n  int

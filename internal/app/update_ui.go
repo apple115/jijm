@@ -61,7 +61,6 @@ func (a *App) updateAvailable() bool {
 	return st.available != "" || st.installing || st.installed || st.installFailed != ""
 }
 
-// updateHintTip is the sidebar hint's one line for the update's state.
 func updateHintTip(st *updateCheckState) string {
 	tip := i18n.Tf("New version %s available · Click to update", "发现新版本 %s · 点击更新", st.available)
 	switch {
@@ -129,8 +128,6 @@ func (a *App) sidebarUpdateHint() ui.Element {
 	return b
 }
 
-// updateStatusSignature names everything the status row shows, so the row
-// remounts as the check, the download and the result move.
 func updateStatusSignature(st *updateCheckState) string {
 	return fmt.Sprintf("%t|%t|%t|%s|%s|%d|%t|%s",
 		st.checking, st.failed, st.upToDate, st.available, st.err,

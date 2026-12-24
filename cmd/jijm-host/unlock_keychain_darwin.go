@@ -51,8 +51,7 @@ func saveUnlockPassword(password string) error {
 	account := screenUnlockKeychainAccount()
 	cmd := exec.Command("/usr/bin/security", "add-generic-password",
 		"-U", "-A", "-a", account, "-s", screenUnlockKeychainService, "-w")
-	// With -w last, security reads the password twice from stdin instead of
-	// exposing it in the process arguments.
+
 	cmd.Stdin = strings.NewReader(password + "\n" + password + "\n")
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard

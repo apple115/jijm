@@ -12,21 +12,17 @@ import (
 	"unicode"
 )
 
-// readFile is a thin indirection so tests can reason about I/O errors if
-// needed.
 func readFile(path string) ([]byte, error) { return os.ReadFile(path) }
 
 func statFile(path string) (os.FileInfo, error) { return os.Stat(path) }
 
 func isNotExist(err error) bool { return errors.Is(err, os.ErrNotExist) }
 
-// entryDir is one entries directory together with the scope it belongs to.
 type entryDir struct {
 	dir       string
 	scope     Scope
 	projectID string
-	// botID is empty for global memory and for the primary bot's legacy
-	// projects/<id>/entries directory.
+
 	botID string
 }
 
@@ -71,8 +67,7 @@ func (s *Store) entriesDirs() ([]entryDir, error) {
 				botID:     pref.Name(),
 			})
 		}
-		// The bots/ subtree is one level below a project, never a project of
-		// its own. Each valid child directory is one bot's entry tree.
+
 		bots, err := os.ReadDir(s.projectDir(projectID, ""))
 		if err != nil {
 			if isNotExist(err) {
@@ -111,8 +106,6 @@ func (s *Store) entriesDirs() ([]entryDir, error) {
 	return dirs, nil
 }
 
-// readEntriesDir loads every entries/*.md file in dir. Unreadable files are an
-// error; files that parse into nothing useful are skipped.
 func readEntriesDir(dir entryDir) ([]Entry, error) {
 	items, err := os.ReadDir(dir.dir)
 	if err != nil {
@@ -149,9 +142,6 @@ func sortEntries(entries []Entry) {
 	})
 }
 
-// loadEntries returns every entry in one scope (or in every scope when scope is
-// empty). Project entries are included per project, so a project read never
-// touches another project's memory.
 func (s *Store) loadEntries(scope Scope, projectID, botID string) ([]Entry, error) {
 	if s.rows != nil && scope != ScopeGlobal {
 		return s.workspaceEntries(scope, projectID, botID)
@@ -198,9 +188,6 @@ func (s *Store) loadEntries(scope Scope, projectID, botID string) ([]Entry, erro
 	}
 }
 
-// ListEntries returns every entry of one bot's scope, including inactive
-// versions, in chronological order. An empty scope lists global memory and
-// every project's every bot; global ignores both ids.
 func (s *Store) ListEntries(scope Scope, projectID, botID string) ([]Entry, error) {
 	entries, err := s.loadEntries(scope, projectID, botID)
 	if err != nil {
@@ -210,9 +197,6 @@ func (s *Store) ListEntries(scope Scope, projectID, botID string) ([]Entry, erro
 	return entries, nil
 }
 
-// Current returns the current view: only entries that have not been superseded
-// or expired, ordered by time. Old versions stay readable through GetEntry and
-// History.
 func (s *Store) Current(scope Scope, projectID, botID string) ([]Entry, error) {
 	entries, err := s.ListEntries(scope, projectID, botID)
 	if err != nil {
@@ -227,7 +211,6 @@ func (s *Store) Current(scope Scope, projectID, botID string) ([]Entry, error) {
 	return out, nil
 }
 
-// findEntry locates an entry by id across all scopes and returns its path.
 func (s *Store) findEntry(id string) (Entry, string, error) {
 	if err := validateID("id", id); err != nil {
 		return Entry{}, "", err
@@ -268,15 +251,11 @@ func (s *Store) findEntry(id string) (Entry, string, error) {
 	return Entry{}, "", fmt.Errorf("memory: entry %q: %w", id, ErrNotFound)
 }
 
-// GetEntry reads one entry by id, active or not.
 func (s *Store) GetEntry(id string) (Entry, error) {
 	e, _, err := s.findEntry(id)
 	return e, err
 }
 
-// WriteEntry stores an entry as it is given: no dedupe, no supersede. It fills
-// in the id and timestamps when they are missing. Callers that accept a memory
-// from the model should use Remember instead.
 func (s *Store) WriteEntry(e Entry) (Entry, error) {
 	now := s.clock()
 	e.normalize(now)
@@ -340,8 +319,6 @@ func (s *Store) WriteEntry(e Entry) (Entry, error) {
 	return e, nil
 }
 
-// idTaken is the id generator's collision check: a tombstoned id and an id
-// that already exists anywhere in the tree must not be reused.
 func (s *Store) idTaken(id string) (bool, error) {
 	exists, err := s.tombstoneExists(id)
 	if err != nil || exists {
@@ -355,7 +332,6 @@ func (s *Store) idTaken(id string) (bool, error) {
 	return false, nil
 }
 
-// describeScope names a scope for error messages.
 func describeScope(scope Scope, projectID, botID string) string {
 	switch scope {
 	case ScopeProject:
@@ -372,11 +348,6 @@ func describeScope(scope Scope, projectID, botID string) string {
 	}
 }
 
-// Remember is the write path for explicit memories and for extraction
-// candidates the user approved. It dedupes by scope plus kind: when a current
-// entry of the same scope and kind is semantically close, that entry is updated
-// in place (id and created stay, updated moves, tags merge) instead of adding a
-// near-duplicate. Everything else is appended as a new version-shaped entry.
 func (s *Store) Remember(e Entry) (RememberResult, error) {
 	now := s.clock()
 	e.normalize(now)
@@ -425,20 +396,13 @@ func (s *Store) Remember(e Entry) (RememberResult, error) {
 	return RememberResult{Entry: written, Created: true}, nil
 }
 
-// RememberResult tells the caller whether Remember wrote a new entry or folded
-// the memory into an existing one.
 type RememberResult struct {
 	Entry   Entry
 	Created bool
 }
 
-// dedupeThreshold is the token-overlap (Jaccard) similarity at which two
-// entries of the same scope and kind count as the same memory.
 const dedupeThreshold = 0.6
 
-// Supersede marks oldID as no longer current and points it at newID. Nothing is
-// edited in place: the old version keeps its body and source, gains valid_to
-// and superseded_by, and stays readable.
 func (s *Store) Supersede(oldID, newID string) error {
 	oldID = strings.TrimSpace(oldID)
 	newID = strings.TrimSpace(newID)
@@ -477,15 +441,10 @@ func (s *Store) Supersede(oldID, newID string) error {
 	return err
 }
 
-// Delete removes an entry and records a tombstone so a later tidy-up pass (or a
-// stale Remember) cannot resurrect it. The tombstone keeps the metadata a
-// human needs to understand what was removed; the entry body is not copied
-// into it.
 func (s *Store) Delete(id string) error {
 	return s.deleteEntry(id, "")
 }
 
-// DeleteWithReason is Delete plus a note in the tombstone describing why.
 func (s *Store) DeleteWithReason(id, reason string) error {
 	return s.deleteEntry(id, reason)
 }
@@ -521,13 +480,11 @@ func (s *Store) deleteEntry(id, reason string) error {
 	return nil
 }
 
-// Tombstone is the on-disk record of a deletion.
 type Tombstone struct {
 	ID        string `json:"id"`
 	Scope     Scope  `json:"scope,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
-	// BotID names the bot whose memory the deletion came from. Empty is the
-	// primary bot and is also how a pre-multi-bot tombstone reads.
+
 	BotID     string    `json:"bot_id,omitempty"`
 	Kind      Kind      `json:"kind,omitempty"`
 	Source    string    `json:"source,omitempty"`
@@ -549,7 +506,6 @@ func (s *Store) tombstoneExists(id string) (bool, error) {
 	return false, fmt.Errorf("memory: stat tombstone for %s: %w", id, err)
 }
 
-// IsTombstoned reports whether id was deleted.
 func (s *Store) IsTombstoned(id string) (bool, error) {
 	if err := validateID("id", id); err != nil {
 		return false, err
@@ -557,8 +513,6 @@ func (s *Store) IsTombstoned(id string) (bool, error) {
 	return s.tombstoneExists(id)
 }
 
-// Tombstones lists deletion records, newest first. Malformed files are skipped:
-// a tombstone is a guard rail, not a source of truth.
 func (s *Store) Tombstones() ([]Tombstone, error) {
 	if s.rows != nil {
 		var out []Tombstone
@@ -599,9 +553,6 @@ func (s *Store) Tombstones() ([]Tombstone, error) {
 	return out, nil
 }
 
-// History returns the supersede chain an entry belongs to, oldest first. The
-// current view drops old versions; History is how "since when is this no longer
-// true" is answered.
 func (s *Store) History(id string) ([]Entry, error) {
 	if _, err := s.GetEntry(id); err != nil {
 		return nil, err
@@ -614,7 +565,7 @@ func (s *Store) History(id string) ([]Entry, error) {
 	for _, e := range all {
 		byID[e.ID] = e
 	}
-	// Walk back to the oldest version.
+
 	oldest := id
 	backSeen := map[string]bool{id: true}
 	for {
@@ -632,7 +583,7 @@ func (s *Store) History(id string) ([]Entry, error) {
 		backSeen[pred] = true
 		oldest = pred
 	}
-	// Walk forward through superseded_by, guarding against a hand-edited cycle.
+
 	var chain []Entry
 	forwardSeen := map[string]bool{}
 	for current := oldest; current != "" && !forwardSeen[current]; {
@@ -648,30 +599,24 @@ func (s *Store) History(id string) ([]Entry, error) {
 	return chain, nil
 }
 
-// SearchOptions filters curated memory. It is the on-demand path: facts and
-// decisions reach the context only because something asked for them.
 type SearchOptions struct {
-	// Scope restricts to global or project memory. Empty searches both.
 	Scope Scope
-	// ProjectID selects the project when Scope is ScopeProject.
+
 	ProjectID string
-	// BotID selects the bot inside that project. Empty or the project id is
-	// the primary; ScopeGlobal ignores both ids.
+
 	BotID string
-	// Query is a whitespace-separated keyword list; every token must match.
+
 	Query string
-	// Kinds optionally restricts to specific kinds.
+
 	Kinds []Kind
-	// Limit caps the result count. Zero uses 20.
+
 	Limit int
-	// IncludeInactive also returns superseded and expired entries.
+
 	IncludeInactive bool
 }
 
 const defaultSearchLimit = 20
 
-// Search matches curated entries by keyword over body, tags, source and id.
-// Results are ordered by match count and then recency.
 func (s *Store) Search(opts SearchOptions) ([]Entry, error) {
 	scope := opts.Scope
 	if scope != "" && scope != ScopeGlobal && scope != ScopeProject && scope != ScopeProjectShared && scope != ScopeBot {
@@ -737,15 +682,11 @@ func (s *Store) Search(opts SearchOptions) ([]Entry, error) {
 	return out, nil
 }
 
-// syncIndex regenerates index.md for one scope.
 func (s *Store) syncIndex(scope Scope, projectID, botID string) error {
 	_, err := s.RebuildIndex(scope, projectID, botID)
 	return err
 }
 
-// RebuildIndex writes index.md (one line per entry, oldest first) and returns
-// the content. index.md is a view, never a source: deleting it costs nothing
-// because the entries are the truth.
 func (s *Store) RebuildIndex(scope Scope, projectID, botID string) (string, error) {
 	entries, err := s.ListEntries(scope, projectID, botID)
 	if err != nil {
@@ -796,19 +737,10 @@ func renderIndex(scope Scope, projectID, botID string, entries []Entry) string {
 	return b.String()
 }
 
-// --- similarity ------------------------------------------------------------
-
 func comparableText(e Entry) string {
 	return strings.Join(append([]string{e.Body}, e.Tags...), "\n")
 }
 
-// Tokenize lowercases text into a token set. Latin words are tokens; CJK text
-// is split into runes and rune bigrams so a Chinese sentence still matches a
-// close variant instead of only matching itself.
-//
-// It is exported because it is the one tokenizer this program has: the memory
-// search, the duplicate check and the project-bot's history search all match
-// Chinese mid-sentence the same way, and a second copy would drift.
 func Tokenize(text string) map[string]bool {
 	out := map[string]bool{}
 	var word []rune
@@ -851,25 +783,22 @@ func Tokenize(text string) map[string]bool {
 	return out
 }
 
-// IsCJK reports whether r belongs to a script written without spaces. Runs of
-// these characters are tokenized into characters and character pairs.
 func IsCJK(r rune) bool {
 	switch {
-	case r >= 0x3400 && r <= 0x4DBF: // ext A
+	case r >= 0x3400 && r <= 0x4DBF:
 		return true
-	case r >= 0x4E00 && r <= 0x9FFF: // unified
+	case r >= 0x4E00 && r <= 0x9FFF:
 		return true
-	case r >= 0xF900 && r <= 0xFAFF: // compatibility
+	case r >= 0xF900 && r <= 0xFAFF:
 		return true
-	case r >= 0x3040 && r <= 0x30FF: // kana
+	case r >= 0x3040 && r <= 0x30FF:
 		return true
-	case r >= 0xAC00 && r <= 0xD7AF: // hangul
+	case r >= 0xAC00 && r <= 0xD7AF:
 		return true
 	}
 	return false
 }
 
-// similarity is the Jaccard overlap of two token sets.
 func similarity(a, b string) float64 {
 	setA := Tokenize(a)
 	setB := Tokenize(b)

@@ -15,12 +15,9 @@ import (
 	"jijm/internal/hc"
 )
 
-// fakeHC speaks the hc line protocol for the launch path: terminal.run
-// reports a missing template then accepts a direct command, and get/send
-// answer readiness and the first message.
 type fakeHC struct {
 	calls chan string
-	// argvs carries each terminal.run argv when a test sets it.
+
 	argvs chan []string
 }
 
@@ -97,7 +94,6 @@ func (f *fakeHC) respondError(conn net.Conn, id uint64, message string) {
 	_, _ = conn.Write(append(line, '\n'))
 }
 
-// fakeOrch records what the chat sends to the orchestrator.
 type fakeOrch struct {
 	turns      chan string
 	images     chan []claude.Image
@@ -136,8 +132,6 @@ func TestLaunchTriesTemplateThenDirectAgent(t *testing.T) {
 	client.Start(ctx)
 	defer client.Close()
 
-	// launch is called on the UI thread, which only runs once the
-	// connection is up; wait for the same precondition here.
 	readyBy := time.Now().Add(2 * time.Second)
 	for {
 		callCtx, callCancel := context.WithTimeout(ctx, 200*time.Millisecond)
@@ -159,8 +153,6 @@ func TestLaunchTriesTemplateThenDirectAgent(t *testing.T) {
 		runID: "0123456789abcdef",
 	})
 
-	// The template is tried, then the direct agent, then readiness, then
-	// the first message.
 	counts := map[string]int{}
 	deadline := time.After(3 * time.Second)
 	for counts["terminal.send"] == 0 {
@@ -176,7 +168,6 @@ func TestLaunchTriesTemplateThenDirectAgent(t *testing.T) {
 	}
 }
 
-// startFakeHC starts an hc client over transport and waits until it answers.
 func startFakeHC(t *testing.T, transport hc.Transport) *hc.Client {
 	t.Helper()
 	client := hc.New(hc.Options{

@@ -24,8 +24,6 @@ const (
 	MaxRelationLimitations = 256
 )
 
-// Graph describes declarations in captured source, not resolved dependencies or
-// calls. Old and new file nodes are separate even when their paths are identical.
 type Graph struct {
 	SnapshotID  string               `json:"snapshotID"`
 	Nodes       []RelationNode       `json:"nodes"`
@@ -38,7 +36,7 @@ type RelationNode struct {
 	ID     string `json:"id"`
 	Label  string `json:"label"`
 	FileID string `json:"fileID,omitempty"`
-	Kind   string `json:"kind"` // file / module; module labels are literal specifiers
+	Kind   string `json:"kind"`
 	Side   Side   `json:"side,omitempty"`
 }
 
@@ -46,8 +44,8 @@ type Relation struct {
 	ID          string   `json:"id"`
 	From        string   `json:"from"`
 	To          string   `json:"to"`
-	Kind        string   `json:"kind"`  // imports; never calls or AI inference
-	Basis       string   `json:"basis"` // static-import / static-export-from
+	Kind        string   `json:"kind"`
+	Basis       string   `json:"basis"`
 	EvidenceIDs []string `json:"evidenceIDs"`
 }
 
@@ -73,10 +71,6 @@ type relationBuilder struct {
 	unreported int
 }
 
-// ExtractRelations never reads the filesystem. Only complete, hash-checked
-// versions can produce edges; incomplete or unsupported versions keep file nodes.
-// Parsing limits are independent of PatchComplete: full captured source may be
-// available even when the display patch was truncated.
 func ExtractRelations(snapshot *ReviewSnapshot) Graph {
 	b := relationBuilder{
 		snapshot: snapshot,
@@ -104,7 +98,7 @@ func ExtractRelations(snapshot *ReviewSnapshot) Graph {
 	for _, file := range files {
 		counts[file.ID]++
 	}
-	// Duplicate IDs beyond the display limit must not alias a represented file.
+
 	for _, file := range snapshot.Files[len(files):] {
 		if _, ok := counts[file.ID]; ok {
 			counts[file.ID]++
@@ -147,7 +141,7 @@ func relationLabel(text string) string {
 }
 
 func (b *relationBuilder) version(file File, side Side, v Version) {
-	if v.Path == "" { // Absent side of an addition/deletion, not an omitted version.
+	if v.Path == "" {
 		return
 	}
 	from := "file:" + Hash(b.graph.SnapshotID+"\x00"+file.ID+"\x00"+string(side))
@@ -229,7 +223,7 @@ func (b *relationBuilder) addImport(fileID string, side Side, from, language str
 	}
 	key := language + "\x00" + item.module
 	if strings.HasPrefix(item.module, ".") {
-		key += "\x00" + from // Relative names in different files/versions are not resolved to the same target.
+		key += "\x00" + from
 	}
 	to := "module:" + Hash(b.graph.SnapshotID+"\x00"+key)
 	id := "import:" + Hash(from+"\x00"+to+"\x00"+item.basis)
@@ -286,7 +280,7 @@ func relationGoImports(v Version) ([]relationImport, error) {
 		}) {
 			return nil, fmt.Errorf("Go import path contains unsupported characters")
 		}
-		// Ignore //line directives: evidence must reference physical snapshot lines.
+
 		imports = append(imports, relationImport{module: module, basis: "static-import", start: fset.PositionFor(spec.Pos(), false).Line, end: fset.PositionFor(spec.End()-1, false).Line})
 	}
 	return imports, nil

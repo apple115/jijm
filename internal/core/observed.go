@@ -5,11 +5,6 @@ import (
 	"strings"
 )
 
-// ToolPathCandidates walks one tool call's raw JSON input for path-like
-// fields, patch file directives and shell command words. Inputs differ
-// across Claude Code, Codex, pi and agy; reading the raw JSON keeps the
-// host's observed-checkout detection independent of which engine's tool
-// name carried the path.
 func ToolPathCandidates(raw json.RawMessage) []string {
 	if len(raw) == 0 {
 		return nil
@@ -49,9 +44,7 @@ func ToolPathCandidates(raw json.RawMessage) []string {
 						for _, word := range shellWords(s) {
 							add(word)
 						}
-						// Scripts inside `python -c "..."` or a heredoc are
-						// one quoted shell word, so also scan the raw command
-						// text for path-like runs.
+
 						for _, token := range scriptPaths(s) {
 							add(token)
 						}
@@ -70,9 +63,6 @@ func ToolPathCandidates(raw json.RawMessage) []string {
 	return out
 }
 
-// scriptPaths pulls path-like runs out of a command body, including paths
-// inside Python/JS code passed to `python -c`, heredocs, or nested
-// `bash -lc "..."` strings where shell word splitting leaves one blob.
 func scriptPaths(cmd string) []string {
 	var out []string
 	var b strings.Builder
@@ -101,8 +91,6 @@ func scriptPaths(cmd string) []string {
 	return out
 }
 
-// shellWords splits a shell command into rough words, keeping quoted
-// spans together so a worktree path with spaces resolves.
 func shellWords(cmd string) []string {
 	var words []string
 	var b strings.Builder

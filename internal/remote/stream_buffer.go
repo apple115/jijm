@@ -63,7 +63,6 @@ func (s *streamBuffer) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
-// bufferIncoming returns false if the stream's receive buffer would overflow.
 func (s *streamBuffer) bufferIncoming(p []byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -86,7 +85,6 @@ func (s *streamBuffer) closeRead() {
 	s.signalLocked()
 }
 
-// signalLocked wakes all readers waiting on the current notification.
 func (s *streamBuffer) signalLocked() {
 	if s.notify != nil {
 		close(s.notify)

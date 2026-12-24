@@ -17,7 +17,6 @@ func (e nativeEngine) Capabilities() Capabilities {
 	return Capabilities{Images: true, ModelCatalog: e.id == Codex || e.id == Pi, Permissions: true}
 }
 
-// DiscoverModels reads the engine's current catalog without starting a chat turn.
 func DiscoverModels(ctx context.Context, id ID, cwd string) ([]Model, error) {
 	var models []model.ChatModel
 	var err error

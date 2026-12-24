@@ -18,8 +18,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// localGitHost is the host a local target reads through. execOverride makes
-// it the runner a test injects; a nil client means Git has nothing to read.
 func (a *App) localGitHost() *host.LocalHost {
 	exec := a.gitExec()
 	if exec == nil {
@@ -28,10 +26,6 @@ func (a *App) localGitHost() *host.LocalHost {
 	return host.NewLocalHost("local", hcGitRunner{exec: exec, timeout: gitExecTimeout}, nil, host.Caps{}).WithGitRepoFactory(appGitRepoFactory)
 }
 
-// Host is the same local implementation the host process registers on the
-// wire, for every domain. Its resolver posts a project lookup to the UI
-// thread, so the server can call it from a connection goroutine; Files reads
-// this host's own disk, because a server has no machine.exec caller of its own.
 func (a *App) Host() host.Host {
 	return a.serverHost()
 }
@@ -65,11 +59,6 @@ func (a *App) resolveHostGitTarget(ctx context.Context, ref host.ProjectRef) (ho
 	return a.serverHost().ResolveTarget(ctx, ref)
 }
 
-// hostServesProject reports whether this device is the host a project's row
-// is bound to. Every device's document layer carries every workspace
-// project, so a project bound to another host is not one this host may serve
-// -- its path need not even exist here. A row with no binding predates the
-// field and belongs to this host.
 func (a *App) hostServesProject(projectID string) bool {
 	if a.localDocs == nil {
 		return true
@@ -78,16 +67,10 @@ func (a *App) hostServesProject(projectID string) bool {
 	return binding == "" || binding == a.localDocs.DeviceID()
 }
 
-// remoteHost is one remote panel target's host, with the capabilities that
-// host announced in hello. Every panel's remote source uses it, so a panel
-// never builds a host of its own.
 func (a *App) remoteHost(target remotePanelTarget) host.Host {
 	return host.NewRemoteHost(target.host, target.link, target.link.Caps())
 }
 
-// gitReadSource is the one place a Git read chooses its host: a remote
-// chat's machine, or this machine for a local target. Both answer the same
-// interface, so the loader below has no local/remote branch.
 func (a *App) gitReadSource(runID, on, cwd, repo string) (host.Git, host.ProjectRef, bool) {
 	if a.chatIsRemote(a.active()) {
 		target, ok := a.remoteGitPanelTarget()
@@ -112,7 +95,6 @@ func (a *App) gitReadSource(runID, on, cwd, repo string) (host.Git, host.Project
 	}, true
 }
 
-// gitProjectID names the project a target follows, empty for a bare run.
 func gitProjectID(runID string) string {
 	if id, ok := strings.CutPrefix(runID, "project:"); ok {
 		return id
@@ -120,9 +102,6 @@ func gitProjectID(runID string) string {
 	return ""
 }
 
-// gitTargetCurrent reports whether the panel still points at the target a
-// request names. A remote reply is stale when its chat, project or link is
-// gone, even if no newer load bumped the panel's seq yet.
 func (a *App) gitTargetCurrent(runID string) bool {
 	if !strings.HasPrefix(runID, "remote:") {
 		return true
@@ -131,10 +110,6 @@ func (a *App) gitTargetCurrent(runID string) bool {
 	return ok && target.link.State() == remoteChatOnline && remoteGitRunID(target) == runID
 }
 
-// gitCanWrite is the capability gate every write entry point asks. The local
-// host writes; a remote host writes when its hello announced the write
-// version, so an older host keeps its read-only badge and none of its rows
-// offer an action that would fail.
 func (a *App) gitCanWrite() bool {
 	if !a.chatIsRemote(a.active()) {
 		return true
@@ -146,9 +121,6 @@ func (a *App) gitCanWrite() bool {
 	return a.remoteHost(target).Git().CanWrite()
 }
 
-// gitWriteTarget is the target one write runs on. A local panel uses the
-// same target its reads follow; a remote panel's write names the request its
-// repository discovery installed, which carries the host's repository root.
 func (a *App) gitWriteTarget() (gitRequest, bool) {
 	if !a.chatIsRemote(a.active()) {
 		return a.gitTarget()
@@ -175,9 +147,6 @@ func (a *App) gitCanReview() bool {
 	return ok
 }
 
-// runRemoteGitWrite sends one write to the active remote host and returns
-// the text a failure shows: the wire's error, or git's own refusal as the
-// host reported it. An empty string means the write succeeded.
 func (a *App) runRemoteGitWrite(ctx context.Context, target gitRequest, op host.WriteOp) string {
 	panel, ok := a.remoteGitPanelTarget()
 	if !ok || panel.link.State() != remoteChatOnline {
@@ -194,7 +163,6 @@ func (a *App) runRemoteGitWrite(ctx context.Context, target gitRequest, op host.
 	return res.Error
 }
 
-// gitHostOnline reports that the active remote chat's link is live.
 func (a *App) gitHostOnline() bool {
 	if !a.chatIsRemote(a.active()) {
 		return false
@@ -203,8 +171,6 @@ func (a *App) gitHostOnline() bool {
 	return l != nil && l.State() == remoteChatOnline
 }
 
-// remoteHostCaps is the active remote host's advertised capabilities, and
-// whether its hello event has arrived.
 func (a *App) remoteHostCaps() (host.Caps, bool) {
 	if !a.chatIsRemote(a.active()) {
 		return host.Caps{}, false
@@ -216,28 +182,20 @@ func (a *App) remoteHostCaps() (host.Caps, bool) {
 	return l.Caps(), l.HelloSeen()
 }
 
-// remoteGitCaps is the Git panel's name for the shared capability read.
 func (a *App) remoteGitCaps() (host.Caps, bool) { return a.remoteHostCaps() }
 
-// hostNeedsUpgrade reports the one upgrade prompt a remote panel shows when
-// the host interface is older than this build requires.
 func (a *App) hostNeedsUpgrade() bool {
 	caps, seen := a.remoteHostCaps()
 	return seen && a.gitHostOnline() && caps.Outdated()
 }
 
-// hostMissingDomain reports a same-version host that does not serve one
-// domain, which disables that panel as a whole instead of probing every
-// method.
 func (a *App) hostMissingDomain(domain uint32) bool {
 	caps, seen := a.remoteHostCaps()
 	return seen && a.gitHostOnline() && !caps.Has(domain)
 }
 
-// gitHostNeedsUpgrade is the Git panel's name for the shared upgrade gate.
 func (a *App) gitHostNeedsUpgrade() bool { return a.hostNeedsUpgrade() }
 
-// gitHostMissingDomain is the Git panel's name for the shared domain gate.
 func (a *App) gitHostMissingDomain() bool { return a.hostMissingDomain(host.DomainGit) }
 
 type chatFileWorkspaceDiff struct {
@@ -345,10 +303,6 @@ func chatDiffTextCounts(text string) (added, deleted int) {
 	return added, deleted
 }
 
-// fetchGitHost reads the five sections in order through the host, so one
-// command or RPC is in flight at a time. The first error wins and keeps git's
-// stderr text; the other sections still load. Worktrees and Branches are best
-// effort: a missing or unsupported read only hides its selector.
 func fetchGitHost(ctx context.Context, g host.Git, ref host.ProjectRef, repo string, logLimit int) gitData {
 	var data gitData
 	if status, err := g.Status(ctx, ref, repo, logLimit); err != nil {
@@ -365,8 +319,7 @@ func fetchGitHost(ctx context.Context, g host.Git, ref host.ProjectRef, repo str
 				Email:   commit.Email,
 				Parents: commit.Parents,
 				Refs:    commit.Refs,
-				// The wire carries Unix milliseconds; the panel's commits are
-				// Unix seconds.
+
 				Time: commit.TimeMS / 1000,
 			})
 		}
@@ -382,7 +335,6 @@ func fetchGitHost(ctx context.Context, g host.Git, ref host.ProjectRef, repo str
 	return data
 }
 
-// gitStatusFromHost maps a host status result into the panel's status.
 func gitStatusFromHost(res host.StatusResult) git.Status {
 	return git.Status{
 		Branch:       res.Branch,
@@ -399,13 +351,10 @@ func gitStatusFromHost(res host.StatusResult) git.Status {
 	}
 }
 
-// gitDiffFromHost maps one host text block into the panel's diff.
 func gitDiffFromHost(text host.Text) git.Diff {
 	return text
 }
 
-// gitFileDiffFromHost maps one host file diff into the panel's diff. The
-// wire's error text is kept as the patch's failure, like git's stderr.
 func gitFileDiffFromHost(res host.FileDiffResult, entry git.Entry, err error) (git.FileDiff, string) {
 	if err != nil {
 		return git.FileDiff{}, err.Error()
@@ -424,7 +373,6 @@ func gitFileDiffFromHost(res host.FileDiffResult, entry git.Entry, err error) (g
 	}, res.Error
 }
 
-// gitCommitDiffFromHost maps one host commit patch into the panel's diff.
 func gitCommitDiffFromHost(res host.DiffResult, err error) (git.Diff, string) {
 	if err != nil {
 		return git.Diff{}, err.Error()
@@ -922,8 +870,6 @@ func writeReviewHunks(b *strings.Builder, edits []reviewLineEdit) {
 	}
 }
 
-// appGitRepoFactory builds the host's working-tree reader for a target
-// on this machine (the desktop composition root).
 func appGitRepoFactory(runner host.GitRunner, on, cwd string, contextLines int) host.GitRepo {
 	repo := git.New(runner, on, cwd)
 	repo.ContextLines = contextLines

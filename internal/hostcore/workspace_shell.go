@@ -8,18 +8,13 @@ import (
 	"strings"
 )
 
-// workspaceWriteScope is the set of files a shell command is actually
-// writing. Targets are repo-relative slash paths; a target ending in "/"
-// names a directory tree. unknown is set only when a recognized write call
-// exists but its target cannot be resolved statically; such a claim may only
-// be used as the sole-writer fallback, never as an exact target.
 type workspaceWriteScope struct {
 	targets []string
 	unknown bool
 }
 
 type workspaceShellState struct {
-	cwd      string // repo-relative, "." for root
+	cwd      string
 	cwdKnown bool
 	vars     map[string]string
 	scope    workspaceWriteScope
@@ -53,11 +48,6 @@ var (
 	reShellVar   = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`)
 )
 
-// workspaceShellWriteScope extracts the files a shell command writes. It is
-// deliberately conservative: read-only inspection commands (sed -n, rg,
-// grep, git diff, cat without redirect, test runs) produce no targets, and
-// heredoc payloads are only parsed for Python/Node interpreters with string
-// literals masked so fixture paths inside test source cannot become claims.
 func workspaceShellWriteScope(command, root string) workspaceWriteScope {
 	return workspaceShellWriteScopeInCwd(command, root, "")
 }
@@ -114,9 +104,6 @@ func processShellScript(command string, st *workspaceShellState, root string, de
 	}
 }
 
-// unwrapShellInvocation unwraps a top-level `bash -c ...`, `sh -c ...`, or
-// `/bin/zsh -lc "..."` wrapper whose quoted command body may span multiple
-// lines (including adjacent quoted segments like `"..."'...'`).
 func unwrapShellInvocation(command string) (string, bool) {
 	s := strings.TrimSpace(strings.ReplaceAll(command, "\r\n", "\n"))
 	if s == "" {
@@ -146,7 +133,7 @@ func unwrapShellInvocation(command string) (string, bool) {
 					pos++
 					continue
 				}
-				// double quote
+
 				if c == '\\' && pos+1 < len(s) {
 					next := s[pos+1]
 					if next == '"' || next == '\\' || next == '$' || next == '`' || next == '\n' {
@@ -269,8 +256,7 @@ func processShellLine(line string, st *workspaceShellState, root string, depth i
 }
 
 func gitWorktreeFiles(args []string) ([]string, bool) {
-	// git checkout -- paths / git restore [--worktree] paths.
-	// Branch checkout without paths changes the whole worktree.
+
 	afterDash := false
 	var files []string
 	hasStaged := false
@@ -314,8 +300,7 @@ func processShellSegment(segment string, st *workspaceShellState, root string, d
 	if len(words) == 0 {
 		return
 	}
-	// Pull redirection targets out and remove them from command arguments.
-	// Targets are only added once cwd is known to be inside the workspace.
+
 	var args []string
 	var redirects []string
 	for i := 0; i < len(words); i++ {
@@ -344,7 +329,7 @@ func processShellSegment(segment string, st *workspaceShellState, root string, d
 	if len(args) == 0 {
 		return
 	}
-	// Leading environment assignments, and export VAR=...
+
 	for len(args) > 0 && isEnvAssignment(args[0]) {
 		key, val, _ := strings.Cut(args[0], "=")
 		st.vars[key] = st.expand(val)
@@ -372,8 +357,7 @@ func processShellSegment(segment string, st *workspaceShellState, root string, d
 		return
 	}
 	if !st.cwdKnown {
-		// A script that changed into /tmp or an unknown directory is outside
-		// the monitored workspace until an absolute in-workspace cd returns.
+
 		return
 	}
 	for _, target := range redirects {
@@ -387,7 +371,7 @@ func processShellSegment(segment string, st *workspaceShellState, root string, d
 		st.addTarget(target, false, root)
 	}
 	base := args[0]
-	// Ignore wrappers like sudo/env/command/time before the real command.
+
 	for _, wrapper := range []string{"sudo", "env", "command", "time", "nohup"} {
 		if cmd == wrapper && len(args) > 1 {
 			args = args[1:]
@@ -701,7 +685,7 @@ func (st *workspaceShellState) addTarget(raw string, dir bool, root string) {
 		return
 	}
 	dir = dir || strings.HasSuffix(raw, "/")
-	// Preserve wildcard tokens as a glob claim instead of cleaning them.
+
 	if strings.ContainsAny(raw, "*?[") {
 		abs, ok := st.absolute(filepath.Dir(raw), root)
 		if !ok {
@@ -791,15 +775,15 @@ func sedFileArgs(args []string) []string {
 			continue
 		}
 		if strings.HasPrefix(a, "-") {
-			// -i may carry the backup suffix inline: -i.bak.
+
 			continue
 		}
 		if a == "" {
-			// BSD sed spells "no backup suffix" as an empty argument after -i.
+
 			continue
 		}
 		if !hasScriptExpr && len(files) == 0 {
-			// First positional is the sed script expression.
+
 			hasScriptExpr = true
 			continue
 		}
@@ -922,9 +906,6 @@ func firstIndex(args []string, wants ...string) int {
 	return -1
 }
 
-// workspaceShellSegments splits one shell line on ; | && || and background &
-// while respecting quotes. Redirection forms like >&2 and &>file stay in the
-// same segment.
 func workspaceShellSegments(line string) []string {
 	var out []string
 	start := 0
@@ -958,7 +939,7 @@ func workspaceShellSegments(line string) []string {
 					start = i + 1
 					continue
 				}
-				// Keep redirections (>&2, 2>&1, &>file) in the segment.
+
 				if i+1 < len(line) && (line[i+1] == '>' || (line[i+1] >= '0' && line[i+1] <= '9')) {
 					continue
 				}
@@ -980,9 +961,6 @@ func workspaceShellSegments(line string) []string {
 	return out
 }
 
-// workspaceShellWords tokenizes a shell segment, removing quotes and turning
-// output redirections into standalone ">" / ">>" / ">|" tokens. Heredoc
-// introducers (<<EOF) are skipped; the heredoc body is handled separately.
 func workspaceShellWords(s string) []string {
 	var out []string
 	var cur strings.Builder
@@ -1053,7 +1031,7 @@ func workspaceShellWords(s string) []string {
 				for i < len(s) && s[i] == ' ' {
 					i++
 				}
-				// Skip the delimiter word.
+
 				for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != ';' && s[i] != '|' {
 					i++
 				}
@@ -1083,9 +1061,6 @@ func allDigits(s string) bool {
 	return true
 }
 
-// workspaceMaskStrings replaces Python string contents and comments with
-// spaces while preserving length and the quote delimiters, so call positions
-// can be found in the masked text and their arguments read from the original.
 func workspaceMaskPython(script string) string {
 	b := []byte(script)
 	out := make([]byte, len(b))
@@ -1383,8 +1358,7 @@ func workspaceScanPythonScript(script string, st *workspaceShellState, root stri
 		}
 		for _, stmt := range workspaceCodeStatements(olLine, mlLine) {
 			ol, ml := stmt[0], stmt[1]
-			// Ordered variable tracking: a script may edit several files by
-			// reassigning p before each open(p, 'w').
+
 			handledAssign := false
 			if m := rePyForList.FindStringSubmatch(ml); m != nil {
 				if idx := strings.Index(ml, "["); idx >= 0 {
@@ -1447,7 +1421,7 @@ func workspaceScanPythonScript(script string, st *workspaceShellState, root stri
 					handles[m[1]] = true
 				}
 			}
-			// open(...) calls. Skip receiver methods like Image.open.
+
 			for _, loc := range rePyOpenCall.FindAllStringIndex(ml, -1) {
 				if loc[0] > 0 {
 					prev := loc[0] - 1
@@ -1487,8 +1461,7 @@ func workspaceScanPythonScript(script string, st *workspaceShellState, root stri
 					writeTarget(fileExpr, false)
 				}
 				if handledAssign {
-					// open(p, 'w') alone has no file receiver; the handle is
-					// captured by the assignment check above when present.
+
 				}
 			}
 			for _, loc := range rePyWriteMeth.FindAllStringSubmatchIndex(ml, -1) {

@@ -12,9 +12,6 @@ import (
 	"jijm/internal/platform"
 )
 
-// hostPermissionGuideExecutable is the bundled jijm-host app whose TCC
-// identity owns Screen Recording and Accessibility. It is the executable
-// that shows permissionflow's drag panel for the same app macOS lists.
 func hostPermissionGuideExecutable() string {
 	if resources, err := mygo.App.Path(mygo.PathResources); err == nil {
 		path := filepath.Join(resources, "jijm-host.app", "Contents", "MacOS", "jijm-host")
@@ -28,9 +25,6 @@ func hostPermissionGuideExecutable() string {
 	return ""
 }
 
-// openHostPermissionGuide opens System Settings with the jijm-host app card
-// to drag into the permission list. The helper is detached because it keeps
-// its own small native event loop until the permission is granted.
 func (a *App) openHostPermissionGuide(permission string) {
 	exe := hostPermissionGuideExecutable()
 	if exe == "" {

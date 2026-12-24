@@ -6,11 +6,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// The resume cursor lives only in memory now: a cold start holds no
-// cursor and must ask for the full projection (a delta built on rows
-// the thread never loaded would replace the conversation with the
-// delta alone). Once rows load and a version applies, later opens in
-// the same process resume from it.
 func TestRemoteChatColdStartAsksForTheFullProjection(t *testing.T) {
 	a := New("")
 	chat := newChatState("restored", "p1")
@@ -30,9 +25,6 @@ func TestRemoteChatColdStartAsksForTheFullProjection(t *testing.T) {
 	}
 }
 
-// A delta is built on the rows its base version names. Applied to a thread
-// that never loaded them, it replaces the conversation with the delta alone
-// and persists that; the host then answers later opens from the loss.
 func TestRemoteChatDeltaWaitsForTheThreadItBuildsOn(t *testing.T) {
 	a := New("")
 	chat := newChatState("restored", "p1")
@@ -49,15 +41,11 @@ func TestRemoteChatDeltaWaitsForTheThreadItBuildsOn(t *testing.T) {
 	}
 }
 
-// The host serves only a window of the thread. A window merged onto a cold
-// thread must keep the cached rows outside it, or every restart would trim
-// the conversation to the host's last 200 rows.
 func TestRemoteChatWindowKeepsCachedHistory(t *testing.T) {
 	a := New("")
 	chat := newChatState("restored", "p1")
 	chat.meta.ID = "c1"
-	// The thread already holds the document rows loaded at open; a
-	// truncated live window must not trim rows outside it.
+
 	chat.items = []ChatItem{{ID: remoteRowPrefix + "old", DocID: "old", Kind: ChatUser, Text: "from yesterday"}}
 	chat.touchItems()
 	a.chats = []*chatState{chat}
@@ -69,8 +57,6 @@ func TestRemoteChatWindowKeepsCachedHistory(t *testing.T) {
 	}
 }
 
-// The cache repair drops the versions a cold start cannot trust while it
-// keeps the rows, so the next open asks for the full projection once.
 func TestRemoteChatWindowReplacesHydratedRows(t *testing.T) {
 	a := New("")
 	chat := newChatState("restored", "p1")
@@ -84,7 +70,3 @@ func TestRemoteChatWindowReplacesHydratedRows(t *testing.T) {
 		t.Fatalf("thread = %+v, want one row for a document both sides name", chat.items)
 	}
 }
-
-// The v2 repair drops stale ephemeral stream rows (as:…, empty DocID) and
-// resets cached chat versions once so older polluted caches heal on open,
-// while leaving persisted rows, outbox rows, and subsequent versions intact.

@@ -57,7 +57,6 @@ func TestVVReaderAvoidsSnapshotOnHelloPlanDeltaPullAndPush(t *testing.T) {
 	clientRaw := newFakeStore()
 	hostRaw := newFakeStore()
 
-	// Seed 5 identical docs on both sides.
 	for _, id := range []string{"workspace", "chat-a", "chat-b", "chat-c", "chat-d"} {
 		op := vvTestOp(t, id, "host", 1, 100)
 		if err := hostRaw.Apply(id, []doc.Op{op}); err != nil {
@@ -67,7 +66,7 @@ func TestVVReaderAvoidsSnapshotOnHelloPlanDeltaPullAndPush(t *testing.T) {
 			t.Fatalf("client apply %s: %v", id, err)
 		}
 	}
-	// Client adds one new op to chat-d.
+
 	clientOp := vvTestOp(t, "chat-d", "client", 1, 200)
 	if err := clientRaw.Apply("chat-d", []doc.Op{clientOp}); err != nil {
 		t.Fatalf("client apply chat-d: %v", err)
@@ -79,7 +78,6 @@ func TestVVReaderAvoidsSnapshotOnHelloPlanDeltaPullAndPush(t *testing.T) {
 	clientEngine := localsync.New(clientStore, "ws-1", "client")
 	hostEngine := localsync.New(hostStore, "ws-1", "host")
 
-	// 1. Hello on client should use VV(), never Snapshot().
 	helloMsg, err := clientEngine.HelloMessage()
 	if err != nil {
 		t.Fatalf("HelloMessage: %v", err)
@@ -91,7 +89,6 @@ func TestVVReaderAvoidsSnapshotOnHelloPlanDeltaPullAndPush(t *testing.T) {
 		t.Fatalf("client HelloMessage did not call VV()")
 	}
 
-	// 2. Plan on host should use VV(), never Snapshot(), and skip OpsSince for unchanged docs.
 	replies, err := hostEngine.Handle(helloMsg)
 	if err != nil {
 		t.Fatalf("host Handle(hello): %v", err)
@@ -106,7 +103,6 @@ func TestVVReaderAvoidsSnapshotOnHelloPlanDeltaPullAndPush(t *testing.T) {
 		t.Fatalf("host buildPlan called OpsSince %d times for unchanged/ahead-peer docs, want 0", hostStore.opsSinceCalls)
 	}
 
-	// 3. Push on host should apply and ack using VV(), never Snapshot().
 	pushMsg, err := localsync.NewMessage(localsync.TypePush, localsync.Push{
 		Doc: "chat-d",
 		Ops: []doc.Op{clientOp},
@@ -125,7 +121,6 @@ func TestVVReaderAvoidsSnapshotOnHelloPlanDeltaPullAndPush(t *testing.T) {
 		t.Fatalf("host handlePush called Snapshot %d times, want 0", hostStore.snapshotCalls)
 	}
 
-	// 4. Delta pull on host (when op log covers requester VV) should also avoid Snapshot().
 	hostOp := vvTestOp(t, "chat-d", "host", 2, 300)
 	if err := hostRaw.Apply("chat-d", []doc.Op{hostOp}); err != nil {
 		t.Fatalf("host apply chat-d op 2: %v", err)

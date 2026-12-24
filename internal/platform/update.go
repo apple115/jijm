@@ -9,12 +9,7 @@ import (
 	"net/url"
 )
 
-// UpdateSource fetches signed update manifests and archives over HTTPS. It
-// implements mygo's UpdateSource without importing the GUI framework, so the
-// wiring stays in the delivery shell.
 type UpdateSource struct {
-	// ManifestURL is the rolling manifest that update checks read instead of
-	// resolving releases through the rate-limited GitHub API.
 	ManifestURL string
 }
 
@@ -26,9 +21,6 @@ func (s UpdateSource) Open(ctx context.Context, rawURL string) (io.ReadCloser, e
 	return fetchUpdateFile(ctx, rawURL)
 }
 
-// updateClient follows GitHub's redirect to its release-assets host but
-// refuses to leave HTTPS. The updater's archive signature still protects the
-// download itself.
 var updateClient = &http.Client{CheckRedirect: updateRedirect}
 
 func updateRedirect(req *http.Request, via []*http.Request) error {

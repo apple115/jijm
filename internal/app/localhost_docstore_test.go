@@ -15,8 +15,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// fakeDocCaller records every RPC and answers from canned payloads, so
-// the proxy contract is tested without a host process.
 type fakeDocCall struct {
 	Method string
 	Params map[string]any
@@ -51,7 +49,6 @@ func (f *fakeDocCaller) bindingHost() string {
 	return "0123456789abcdef"
 }
 
-// chatDocJSON marshals one chat document for the fake's docs.get.
 func chatDocJSON(t *testing.T, chatID string, items map[string]*doc.Item) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(doc.ChatDoc{Schema: 1, ChatID: chatID, Items: items})
@@ -227,14 +224,11 @@ func nestedMap(t *testing.T, m map[string]any, key string) map[string]any {
 	return v
 }
 
-// TestLocalHostDocStoreWriteRPCs asserts every write method's RPC name
-// and parameter shape against the recording fake.
 func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 	fake := &fakeDocCaller{moved: []string{"91dd6eaf", "abcdef01"}}
 	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
 	ctx := context.Background()
 
-	// AppendChatItem -> chat.doc_append, doc_id returned.
 	docID, err := store.AppendChatItem("chat1", core.ChatItem{
 		ID: "msg:1", Kind: core.ChatUser, Text: "hello",
 		Time:   time.UnixMilli(1234),
@@ -247,8 +241,7 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 	if call.Params["chat_id"] != "chat1" {
 		t.Fatalf("append chat_id = %v", call.Params)
 	}
-	// The host decodes the item as a core.ChatItem, so it travels with
-	// Go field names and inline blob bytes (base64 "AQID" for {1,2,3}).
+
 	item := nestedMap(t, call.Params, "item")
 	if item["Kind"] != "user" || item["Text"] != "hello" {
 		t.Fatalf("append item = %+v", item)
@@ -261,7 +254,6 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 		t.Fatalf("append image = %+v", images[0])
 	}
 
-	// CreateChatRow -> chat.doc_create_row.
 	if err := store.CreateChatRow(core.Chat{ID: "91dd6eaf", Title: "T", HostID: "0123456789abcdef"}); err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +262,6 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 		t.Fatalf("create_row chat = %+v", chat)
 	}
 
-	// SetChatItemText / Fields.
 	if err := store.SetChatItemText("chat1", "aaaaaaaaaaaaaaaa", "edited"); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +277,6 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 		t.Fatalf("set_fields params = %+v", call.Params)
 	}
 
-	// RetryChatItem -> chat.doc_retry, attempt returned.
 	attempt, err := store.RetryChatItem("chat1", "aaaaaaaaaaaaaaaa")
 	if err != nil || attempt != 3 {
 		t.Fatalf("RetryChatItem = %d, %v", attempt, err)
@@ -296,7 +286,6 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 		t.Fatalf("retry params = %+v", call.Params)
 	}
 
-	// UpsertProject carries host_id on the wire shape.
 	if err := store.UpsertProject(core.Project{ID: "1a2b3c4d", Name: "Work", HostID: "fedcba9876543210"}); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +294,6 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 		t.Fatalf("upsert_project project = %+v", project)
 	}
 
-	// Rebinds.
 	if err := store.RebindChatHost("chat1", "host2"); err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +310,6 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 		t.Fatalf("rebind_project params = %+v", call.Params)
 	}
 
-	// DocSet -> docs.set with the typed value marshaled; version returned.
 	version, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{Chats: []core.Chat{{ID: "91dd6eaf"}}}, 7)
 	if err != nil || version != 8 {
 		t.Fatalf("DocSet = %d, %v", version, err)
@@ -337,9 +324,6 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 	}
 }
 
-// TestLocalHostDocStoreDocGetSetPassthrough covers docs.get value
-// passthrough and version-conflict errors reaching the caller intact
-// enough for core.IsVersionConflict (the SaveChats merge predicate).
 func TestLocalHostDocStoreDocGetSetPassthrough(t *testing.T) {
 	fake := &fakeDocCaller{}
 	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
@@ -351,18 +335,17 @@ func TestLocalHostDocStoreDocGetSetPassthrough(t *testing.T) {
 	}
 	oneCall(t, fake, "docs.get")
 
-	// Sentinel conflict: returned so errors.Is still finds it.
 	conflict := fmt.Errorf("%w: jijm.chats is at 9, write carried 7", core.ErrVersionConflict)
 	fake.errByMethod = map[string]error{"docs.set": conflict}
 	if _, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{}, 7); !errors.Is(err, core.ErrVersionConflict) || !core.IsVersionConflict(err) {
 		t.Fatalf("DocSet sentinel conflict = %v", err)
 	}
-	// Protocol-error conflict: the wire code carries the predicate.
+
 	fake.errByMethod = map[string]error{"docs.set": &remote.ProtocolError{Code: "version_conflict", Message: "stale write"}}
 	if _, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{}, 7); !core.IsVersionConflict(err) {
 		t.Fatalf("DocSet protocol conflict = %v, want IsVersionConflict", err)
 	}
-	// Any other error also passes through, never swallowed.
+
 	boom := errors.New("link down")
 	fake.errByMethod = map[string]error{"docs.set": boom}
 	if _, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{}, 7); !errors.Is(err, boom) {
@@ -370,7 +353,6 @@ func TestLocalHostDocStoreDocGetSetPassthrough(t *testing.T) {
 	}
 }
 
-// TestLocalHostDocStoreReads covers the list/meta/title/binding RPCs.
 func TestLocalHostDocStoreReads(t *testing.T) {
 	fake := &fakeDocCaller{}
 	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
@@ -413,7 +395,7 @@ func TestLocalHostDocStoreReads(t *testing.T) {
 		t.Fatalf("HostName = %q", got)
 	}
 	oneCall(t, fake, "host.doc_name")
-	// The local host's own name stays empty without an RPC.
+
 	before := fake.count("host.doc_name")
 	if got := store.HostName(testLocalEndpoint().HostID); got != "" {
 		t.Fatalf("local HostName = %q, want empty", got)
@@ -426,11 +408,6 @@ func TestLocalHostDocStoreReads(t *testing.T) {
 	}
 }
 
-// TestLocalHostDocStoreLoadChatItemsViaDocsGet serves one chat document
-// through docs.get ("chat-"+id) and checks the conversion: HLC order,
-// a reply grouped under its user turn even with an earlier HLC, chunk
-// text materialization, tool fields, and blob placeholders. An unknown
-// chat is empty, not an error.
 func TestLocalHostDocStoreLoadChatItemsViaDocsGet(t *testing.T) {
 	fake := &fakeDocCaller{chatDocValue: chatDocJSON(t, "91dd6eaf", map[string]*doc.Item{
 		"aaaaaaaaaaaaaaaa": {
@@ -502,9 +479,8 @@ func TestLocalHostDocStoreLoadChatItemsViaDocsGet(t *testing.T) {
 	}
 }
 
-// TestLocalHostDocStoreBlobRange pages blob.get to the requested length.
 func TestLocalHostDocStoreBlobRange(t *testing.T) {
-	data := []byte(strings.Repeat("ab", remote.MaxBlobGetBytes/2+50)) // one page + 100 bytes
+	data := []byte(strings.Repeat("ab", remote.MaxBlobGetBytes/2+50))
 	fake := &fakeDocCaller{blobData: data}
 	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
 	const blobID = "0123456789abcdef0123456789abcdef"
@@ -532,10 +508,6 @@ func TestLocalHostDocStoreBlobRange(t *testing.T) {
 	}
 }
 
-// TestGUIOpenerProxyWithAndWithoutEndpoint covers both opener branches:
-// endpoint known -> proxy service over a non-nil projection; no
-// endpoint anywhere -> proxy with an absent endpoint (never the
-// projection as service).
 func TestGUIOpenerProxyWithAndWithoutEndpoint(t *testing.T) {
 	t.Run("endpoint known", func(t *testing.T) {
 		ep := writeLocalEndpointForTest(t, "fedcba9876543210")
@@ -566,8 +538,7 @@ func TestGUIOpenerProxyWithAndWithoutEndpoint(t *testing.T) {
 		if opened.err != nil {
 			t.Fatal(opened.err)
 		}
-		// No endpoint anywhere: the service is still the proxy (with an
-		// absent endpoint), never a locally opened store.
+
 		store, ok := opened.service.(*localHostDocStore)
 		if !ok {
 			t.Fatalf("service = %T, want *localHostDocStore proxy", opened.service)
@@ -578,9 +549,6 @@ func TestGUIOpenerProxyWithAndWithoutEndpoint(t *testing.T) {
 	})
 }
 
-// TestDocsChangedEventRefreshesChatDoc drives a docs.changed event
-// through handleEvent and asserts the proxy's docs.get chat-document
-// read happens and the open chat's rows refresh.
 func TestDocsChangedEventRefreshesChatDoc(t *testing.T) {
 	fake := &fakeDocCaller{chatDocValue: chatDocJSON(t, "91dd6eaf", map[string]*doc.Item{
 		"0000000000000001": {Kind: "user", Author: "dev1", HLC: doc.HLC{MS: 100}, CreatedMS: 1000,
@@ -611,7 +579,7 @@ func TestDocsChangedEventRefreshesChatDoc(t *testing.T) {
 		}
 		return false
 	})
-	// Give the apply step on the UI loop a moment, then read on it.
+
 	time.Sleep(100 * time.Millisecond)
 	ui.do(t, func() {
 		c := a.chatByID("91dd6eaf")
@@ -624,9 +592,6 @@ func TestDocsChangedEventRefreshesChatDoc(t *testing.T) {
 	})
 }
 
-// TestLoadLocalHostDocsOnOpenTrigger covers the postOpen hook: a proxy
-// store for this host re-reads both lists (docs.get for chats and for
-// projects); a different host, or a non-proxy store, triggers nothing.
 func TestLoadLocalHostDocsOnOpenTrigger(t *testing.T) {
 	fake := &fakeDocCaller{}
 	a := New("")
@@ -635,7 +600,6 @@ func TestLoadLocalHostDocsOnOpenTrigger(t *testing.T) {
 	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
 	ui.do(t, func() { a.localDocs = store })
 
-	// A different host coming online must not trigger local reads.
 	ui.do(t, func() { a.loadLocalHostDocsOnOpen("fedcba9876543210") })
 	time.Sleep(50 * time.Millisecond)
 	if fake.count("docs.get") != 0 {
@@ -657,8 +621,6 @@ func TestLoadLocalHostDocsOnOpenTrigger(t *testing.T) {
 	}
 }
 
-// TestLocalHostDocStoreLazyCallerOffline: with no link resolved, every
-// RPC surfaces errRemoteChatOffline instead of a fabricated result.
 func TestLocalHostDocStoreLazyCallerOffline(t *testing.T) {
 	a := New("")
 	store := newLocalHostDocStore(lazyLocalHostDocCaller{app: a, hostID: testLocalEndpoint().HostID}, testLocalEndpoint(), "/tmp/gui-cache")
@@ -673,10 +635,6 @@ func TestLocalHostDocStoreLazyCallerOffline(t *testing.T) {
 	}
 }
 
-// TestLocalHostBindingCachesInvalidateOnDocsChanged populates the
-// proxy's binding cache, fires the docs.changed path, and asserts the
-// next accessor re-RPCs and returns the new binding; a direct
-// InvalidateBindingCaches does the same.
 func TestLocalHostBindingCachesInvalidateOnDocsChanged(t *testing.T) {
 	fake := &fakeDocCaller{}
 	a := New("")
@@ -691,7 +649,7 @@ func TestLocalHostBindingCachesInvalidateOnDocsChanged(t *testing.T) {
 	if n := fake.count("chat.doc_host_binding"); n != 1 {
 		t.Fatalf("binding RPCs = %d, want 1", n)
 	}
-	// Served from cache: no second RPC.
+
 	if hostID, _ := store.ChatHostBinding("1a2b3c4d"); hostID != "0123456789abcdef" {
 		t.Fatalf("cached ChatHostBinding = %q", hostID)
 	}
@@ -724,9 +682,6 @@ func TestLocalHostBindingCachesInvalidateOnDocsChanged(t *testing.T) {
 	}
 }
 
-// TestPostOpenReloadsListsThroughLocalHostProxy drives the real
-// postOpen hook: when the local host link for the proxy's endpoint
-// comes online, both lists are re-read through docs.get.
 func TestPostOpenReloadsListsThroughLocalHostProxy(t *testing.T) {
 	fake := &fakeDocCaller{}
 	a := New("")

@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// startRelayForServer connects a real host Relay to the fake Worker and serves
-// every virtual device stream through srv.
 func startRelayForServer(t *testing.T, srv *Server) *httptest.Server {
 	t.Helper()
 	do, relaySrv := newFakeRelayDO(t)
@@ -29,8 +27,6 @@ func startRelayForServer(t *testing.T, srv *Server) *httptest.Server {
 	return relaySrv
 }
 
-// rawEchoRelayServe echoes every received chunk unchanged, so a client can
-// prove the relay carries a byte stream in both directions.
 func rawEchoRelayServe(stream streamConn, _ string, closeFn func()) {
 	defer closeFn()
 	buf := make([]byte, 16<<10)
@@ -47,8 +43,6 @@ func rawEchoRelayServe(stream streamConn, _ string, closeFn func()) {
 	}
 }
 
-// startRelayEchoHost starts a relay host that echoes its virtual streams and
-// returns the Worker URL plus the fake DO (for device accounting).
 func startRelayEchoHost(t *testing.T) (*httptest.Server, *fakeRelayDO) {
 	t.Helper()
 	do, relaySrv := newFakeRelayDO(t)
@@ -74,9 +68,6 @@ func dialRelayStreamForTest(t *testing.T, cfg RelayClientConfig) StreamConn {
 	return stream
 }
 
-// TestRelayClientReachesServerThroughRelay is the end-to-end proof: a real
-// Server behind a real Relay is reached by a Client whose only working
-// candidate is the relay device socket. The direct candidate fails first.
 func TestRelayClientReachesServerThroughRelay(t *testing.T) {
 	device, err := NewDevice("remote host")
 	if err != nil {
@@ -146,8 +137,6 @@ func TestRelayClientReachesServerThroughRelay(t *testing.T) {
 	})
 }
 
-// TestRelayClientDialerRejectsBadConfig proves the dialer validates before it
-// opens a socket, like the phone's canonical relay and room rules.
 func TestRelayClientDialerRejectsBadConfig(t *testing.T) {
 	cases := map[string]RelayClientConfig{
 		"no url":           {Room: relayTestRoom},
@@ -177,8 +166,6 @@ func TestRelayClientDialerRejectsBadConfig(t *testing.T) {
 	}
 }
 
-// TestRelayClientDeviceURL pins the URL shape the phone builds: wss everywhere,
-// ws only for the loopback fixture, and any Worker base path preserved.
 func TestRelayClientDeviceURL(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -210,8 +197,6 @@ func TestRelayClientDeviceURL(t *testing.T) {
 	}
 }
 
-// TestRelayClientCloseUnblocksReadAndStopsPump closes a live device stream and
-// requires both the blocked reader and the read pump to finish promptly.
 func TestRelayClientCloseUnblocksReadAndStopsPump(t *testing.T) {
 	relaySrv, do := startRelayEchoHost(t)
 	stream := dialRelayStreamForTest(t, RelayClientConfig{URL: relaySrv.URL, Room: relayTestRoom})
@@ -254,8 +239,6 @@ func TestRelayClientCloseUnblocksReadAndStopsPump(t *testing.T) {
 	})
 }
 
-// TestRelayClientCarriesFramesLargerThan64KiB writes a payload spanning many
-// WebSocket messages and reads the same bytes back through the relay.
 func TestRelayClientCarriesFramesLargerThan64KiB(t *testing.T) {
 	relaySrv, _ := startRelayEchoHost(t)
 	stream := dialRelayStreamForTest(t, RelayClientConfig{URL: relaySrv.URL, Room: relayTestRoom})
@@ -279,9 +262,6 @@ func TestRelayClientCarriesFramesLargerThan64KiB(t *testing.T) {
 	}
 }
 
-// TestRelayClientPingKeepsIdleStreamOpen keeps the ping interval tiny and lets
-// several pings elapse with no application traffic. A broken keepalive would
-// time out and close the stream before the echo below.
 func TestRelayClientPingKeepsIdleStreamOpen(t *testing.T) {
 	oldTimeout := relayClientPingTimeout
 	relayClientPingTimeout = 50 * time.Millisecond

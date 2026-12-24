@@ -45,8 +45,6 @@ func (b *BotReadBackend) scope(projectID, botID string) (string, string, error) 
 	return projectID, botID, nil
 }
 
-// botByKeyFold resolves one record of a project by its Key, ignoring case:
-// the host's name for core.FindBot.
 func botByKeyFold(project core.Project, key string) (core.Bot, bool) {
 	return core.FindBot(project, key)
 }

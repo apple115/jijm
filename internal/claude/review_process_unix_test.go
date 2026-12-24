@@ -16,8 +16,7 @@ import (
 func TestReviewCancelReapsSidecarChild(t *testing.T) {
 	request, _ := reviewFixture(t)
 	marker := filepath.Join(t.TempDir(), "child-pid")
-	// The child ignores TERM and holds stdout open; killing only the sidecar
-	// would leave both the child and the Go reader hanging.
+
 	body := "IFS= read -r input\n/bin/sh -c 'trap \"\" TERM; while :; do sleep 10; done' &\nprintf '%s' $! > " + shellQuote(marker) + ".tmp && mv " + shellQuote(marker) + ".tmp " + shellQuote(marker) + "\nwait\n"
 	job := startFakeReview(t, request, body, 4*time.Second)
 	waitReviewMarker(t, marker)

@@ -29,8 +29,6 @@ func writeLocalEndpointForTest(t *testing.T, workspaceID string) remote.LocalEnd
 	return ep
 }
 
-// TestGUIOpensLocalHostDocProxy is the §7 desktop switch: with a local
-// host endpoint known, a.localDocs is the local-host doc proxy.
 func TestGUIOpensLocalHostDocProxy(t *testing.T) {
 	ep := writeLocalEndpointForTest(t, "fedcba9876543210")
 	cacheDir := filepath.Join(t.TempDir(), "gui-cache")
@@ -109,9 +107,7 @@ func TestGUIKeepsLocalChatTargetWhenHostIsOffline(t *testing.T) {
 	if err := b.openLocalDocuments(); err != nil {
 		t.Fatal(err)
 	}
-	// The cached endpoint still resolves this machine's host, so b's
-	// document service is the proxy and a new chat binds to the local
-	// host in memory even though no link answers doc RPCs yet.
+
 	if _, ok := b.localDocs.(*localHostDocStore); !ok {
 		t.Fatalf("localDocs = %T, want *localHostDocStore from the cached endpoint", b.localDocs)
 	}
@@ -198,9 +194,7 @@ func TestGUIEmptyDocsDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) {
 	if chat.meta.HostID != ep.HostID {
 		t.Fatalf("first message binding = %q, want %q", chat.meta.HostID, ep.HostID)
 	}
-	// The send rides chat.doc_append to the local host; with the
-	// endpoint's socket unreachable the writes sit in the durable
-	// local write queue for replay instead.
+
 	entries := readQueueEntries(t, a.localWriteQueue())
 	if len(entries) == 0 {
 		t.Fatal("offline send left nothing in the durable local write queue")

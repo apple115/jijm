@@ -8,16 +8,10 @@ import (
 )
 
 const (
-	// SyncZstdMinBytes skips compression for tiny sync payloads where zstd
-	// framing and base64 overhead outweigh any savings.
 	SyncZstdMinBytes = model.SyncZstdMinBytes
 
-	// SyncZstdMaxCompressedBytes bounds a single compressed sync payload so its
-	// base64 encoding (~683 KiB) always fits comfortably under MaxFrameSize (1 MiB).
 	SyncZstdMaxCompressedBytes = model.SyncZstdMaxCompressedBytes
 
-	// SyncZstdMaxDecompressedBytes caps the decompressed JSON size of one sync
-	// RPC payload so a malformed or hostile compressed frame cannot exhaust memory.
 	SyncZstdMaxDecompressedBytes = model.SyncZstdMaxDecompressedBytes
 )
 

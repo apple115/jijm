@@ -7,10 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestRemoteChatHealthRule pins the one status rule every remote-chat surface
-// asks: the chat's own link is the authority once it exists, the sync worker
-// only answers while there is no link yet, and a failure always carries its
-// error.
 func TestRemoteChatHealthRule(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -67,8 +63,6 @@ func TestRemoteChatHealthRule(t *testing.T) {
 	}
 }
 
-// remoteStatusFixture is a host-bound chat with a link whose state the test
-// sets directly, so every surface can be rendered without a host.
 func remoteStatusFixture(t *testing.T) (*App, *chatState, *remoteChatLink) {
 	t.Helper()
 	settingsFile(t)
@@ -89,7 +83,6 @@ func remoteStatusFixture(t *testing.T) (*App, *chatState, *remoteChatLink) {
 	return a, c, l
 }
 
-// remoteSurfaceTexts draws one surface and returns everything it showed.
 func remoteSurfaceTexts(draw func()) string {
 	tt := ui.NewTester(draw, float32(900), float32(700))
 	tt.Frame()

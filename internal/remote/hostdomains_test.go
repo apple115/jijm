@@ -13,8 +13,6 @@ import (
 	"jijm/internal/host"
 )
 
-// domainsHostRunner answers the gh and git commands one GitHub snapshot runs,
-// so the server test needs no real gh.
 type domainsHostRunner struct{}
 
 func (domainsHostRunner) Run(_ context.Context, _ string, argv []string) (githubpkg.Result, error) {
@@ -37,8 +35,6 @@ func (domainsHostRunner) Run(_ context.Context, _ string, argv []string) (github
 	return githubpkg.Result{Code: 1, Stderr: "unexpected " + line}, nil
 }
 
-// domainsTestBackend is the live-link fixture plus a LocalHost that serves
-// every domain the host interface has, the way the desktop App does.
 type domainsTestBackend struct {
 	*fakeBackend
 	local *host.LocalHost
@@ -46,9 +42,6 @@ type domainsTestBackend struct {
 
 func (b *domainsTestBackend) Host() host.Host { return b.local }
 
-// TestServerServesHostDomains covers the one method table for Files and
-// GitHub: every read the RemoteHost can ask for is registered and answers from
-// LocalHost, with the wire's own result shapes.
 func TestServerServesHostDomains(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
@@ -102,8 +95,6 @@ func TestServerServesHostDomains(t *testing.T) {
 		t.Fatal("the read carried no revision, so the wire cannot save")
 	}
 
-	// The host's own write: the revision checked by the read is the one the
-	// save must present, and the file changes on the host's disk.
 	resp = client.request(t, "files.save", map[string]any{
 		"project_id": "proj-1", "path": "README.md", "text": "# saved\n", "revision": read.Revision,
 	})
@@ -137,8 +128,6 @@ func TestServerServesHostDomains(t *testing.T) {
 		t.Fatalf("escaping files.save = %+v, want bad_request", escape)
 	}
 
-	// A directory answers the wire's file_not_regular code, which the client
-	// turns into a listing instead of an error.
 	resp = client.request(t, "files.read", map[string]any{"project_id": "proj-1", "path": "src"})
 	if resp.OK || resp.Error == nil || resp.Error.Code != ErrorCodeFileNotRegular {
 		t.Fatalf("directory read = %+v, want %s", resp, ErrorCodeFileNotRegular)
@@ -171,12 +160,8 @@ func TestServerServesHostDomains(t *testing.T) {
 	}
 }
 
-// noFilesBackend is a fixture that predates host-side Files reads; the method
-// must answer unsupported instead of reading this machine.
 type noFilesBackend struct{ Backend }
 
-// TestFilesUnsupportedWithoutHostOrFixture keeps the fixture contract: a
-// backend with neither a host nor FilesBackend answers unsupported.
 func TestFilesUnsupportedWithoutHostOrFixture(t *testing.T) {
 	fake := newFakeBackend()
 	srv, device, certPEM := newTestServerWith(t, noFilesBackend{fake})
@@ -189,8 +174,6 @@ func TestFilesUnsupportedWithoutHostOrFixture(t *testing.T) {
 	}
 }
 
-// TestHostDomainsRespectProjectBoundary keeps the server-side boundary for the
-// new domains: a path that escapes the project never reaches the filesystem.
 func TestHostDomainsRespectProjectBoundary(t *testing.T) {
 	root := t.TempDir()
 	local := host.NewLocalHost("test", nil, func(context.Context, host.ProjectRef) (host.Target, error) {

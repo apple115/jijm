@@ -10,16 +10,12 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// chatTurnMark is one turn on the transcript's scroll bar: its row in the
-// transcript list, the chat it belongs to and the user prompt preview
-// shown while hovered.
 type chatTurnMark struct {
 	row    int
 	chatID string
 	text   string
 }
 
-// chatTurnMarkHover is the mark the pointer rests on, for the preview card.
 type chatTurnMarkHover struct {
 	On     bool
 	ChatID string
@@ -27,8 +23,6 @@ type chatTurnMarkHover struct {
 	Anchor ui.Rect
 }
 
-// chatTurnPreview makes a user turn's prompt a short single-line snippet
-// for the scroll bar's hover preview.
 func chatTurnPreview(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
 	if text == "" {
@@ -41,10 +35,6 @@ func chatTurnPreview(text string) string {
 	return string([]rune(text)[:maxRunes]) + "…"
 }
 
-// bindChatTurnMarks puts a mark on the transcript scroll bar for each user
-// turn of chatID, keeps them in step as rows arrive or change, and wires
-// hover previews and click-to-jump. Marks read each row's live offset, so
-// they follow the virtual list as rows measure and grow.
 func (a *App) bindChatTurnMarks(list *ui.ListElement[chatListRow, string], chatID string) {
 	ui.Effect(func() {
 		rows := a.chatRows.Get()
@@ -97,8 +87,6 @@ func (a *App) bindChatTurnMarks(list *ui.ListElement[chatListRow, string], chatI
 	})
 }
 
-// chatTurnMarkPreview draws the prompt preview beside the scroll bar while
-// a turn mark is hovered.
 func (a *App) chatTurnMarkPreview() {
 	current := func() chatTurnMarkHover {
 		return chatTurnMarkHover{

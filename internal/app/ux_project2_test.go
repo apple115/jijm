@@ -14,9 +14,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// uxProject2Dialog is the project page with hc present but disconnected:
-// validation runs without a server, and the create action stays enabled
-// until a field says otherwise.
 func uxProject2Dialog(t *testing.T) *App {
 	t.Helper()
 	a := New("")
@@ -49,7 +46,6 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 		t.Fatal("the disabled action has no reason beside it")
 	}
 
-	// A duplicate name is refused under the field, not by a toast.
 	a.projectForm.Path = "/srv/app"
 	a.projectForm.Name = "jijm"
 	a.projectPathEdit.createNameTouched = true
@@ -61,14 +57,12 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 		t.Fatal("a duplicate name left create enabled")
 	}
 
-	// A unique name and an absolute path make it usable again.
 	a.projectForm.Name = "fresh"
 	tt.Frame()
 	if info, _ := tt.AccessNamed("create project"); info.Disabled {
 		t.Fatalf("a valid form stayed disabled: %q", tt.Texts())
 	}
 
-	// A relative path is field-level, not a toast.
 	a.projectForm.Path = "relative/dir"
 	tt.Frame()
 	if !tt.HasText("Path must be absolute") {
@@ -170,7 +164,6 @@ func TestUxProject2PathPickerRecentsAndMachineStatus(t *testing.T) {
 		t.Fatalf("machineSummary(local) = %q", got)
 	}
 
-	// Confirming a directory remembers it for the next open.
 	a.pathPicker = pathPickerState{
 		open:  true,
 		field: pathPickerNewWorkerCwd,
@@ -299,7 +292,6 @@ func TestUxProject2SettingsBrowseUsesTheSharedPicker(t *testing.T) {
 	}
 }
 
-// contrastRatio is WCAG's sRGB contrast for two opaque colors.
 func contrastRatio(a, b style.Color) float64 {
 	lum := func(c style.Color) float64 {
 		channel := func(v uint8) float64 {

@@ -12,30 +12,14 @@ import (
 )
 
 const (
-	// projectMemoryTimeout bounds each of the two machine.exec calls that
-	// locate and read a remote project's Claude Code memory.
 	projectMemoryTimeout = 5 * time.Second
-	// projectMemoryMaxBytes is the total stdout budget of the read. The
-	// script enforces it too; the Go side re-checks so a misbehaving remote
-	// head cannot grow the system prompt without bound.
+
 	projectMemoryMaxBytes = 64 * 1024
 )
 
-// projectMemoryResolveLine asks a remote shell where Claude Code keeps its
-// config and what the physical project path is. The project path is never
-// interpolated here; it travels as ExecSpec.Cwd. pwd -P is what the CLI
-// encodes: a project reached through a symlink is stored under the resolved
-// path.
 const projectMemoryResolveLine = `printf 'JIJM_CONFIG=%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 printf 'JIJM_PHYSICAL=%s\n' "$(pwd -P)"`
 
-// projectMemoryScript reads the memory directory named by
-// JIJM_PROJECT_MEMORY_DIR. The directory arrives through ExecSpec.Env and is
-// never interpolated into this line. MEMORY.md is the index and comes first;
-// the other *.md entries follow in filename order ($LC_ALL=C). Each file is
-// cut at 16 KiB, the whole output at 64 KiB, and every cut is annotated.
-// Exit 3 means the directory does not exist, exit 4 that it cannot be
-// entered; any other nonzero exit is a read failure.
 const projectMemoryScript = `dir=${JIJM_PROJECT_MEMORY_DIR:-}
 [ -d "$dir" ] || exit 3
 cd "$dir" 2>/dev/null || exit 4
@@ -81,18 +65,6 @@ if [ "$omitted" = 1 ]; then
 fi
 `
 
-// readRemoteProjectMemory reads the Claude Code project memory a remote
-// project keeps on its own machine and turns it into the Project memory
-// section of the supervisor prompt. The sidecar always runs locally, so the
-// SDK reads only the local project's memory; without this, the remote
-// project's notes would never reach the orchestrator.
-//
-// It is a read-only snapshot taken at sidecar start. Nothing is written
-// back: a memory update from this chat belongs to the local project. The
-// function never returns an error. A missing hc, a transport failure, a
-// timeout, a missing directory or a truncated read all become a readable
-// prompt note; none of them may keep the sidecar from starting. A local
-// project returns "" without running anything.
 func readRemoteProjectMemory(ctx context.Context, exec execCaller, p Project) string {
 	machine := strings.TrimSpace(p.Machine)
 	path := strings.TrimSpace(p.Path)
@@ -170,8 +142,6 @@ func readRemoteProjectMemory(ctx context.Context, exec execCaller, p Project) st
 	return heading + content + "\n" + footer
 }
 
-// projectMemoryHeading opens the memory section. When the directory is not
-// known yet (a failed lookup), the machine alone names the source.
 func projectMemoryHeading(machine, memoryDir string) string {
 	where := machine
 	if memoryDir != "" {
@@ -181,9 +151,6 @@ func projectMemoryHeading(machine, memoryDir string) string {
 		" on sidecar start; read-only snapshot):\n"
 }
 
-// resolveRemoteProjectMemoryPaths runs the one lookup that answers the
-// config directory and the physical project path. Each line is a fixed
-// JIJM_ prefix so unrelated shell noise cannot be mistaken for an answer.
 func resolveRemoteProjectMemoryPaths(ctx context.Context, exec execCaller, machine, path string) (string, string, error) {
 	lookupCtx, cancel := context.WithTimeout(ctx, projectMemoryTimeout)
 	defer cancel()
@@ -211,9 +178,6 @@ func resolveRemoteProjectMemoryPaths(ctx context.Context, exec execCaller, machi
 	return parseProjectMemoryPaths(result.Stdout)
 }
 
-// parseProjectMemoryPaths reads the two fixed lines of
-// projectMemoryResolveLine. A missing or empty answer is an error: guessing
-// ~/.claude or the lexical path could read another project's memory.
 func parseProjectMemoryPaths(stdout string) (string, string, error) {
 	var configDir, physical string
 	for _, line := range strings.Split(stdout, "\n") {

@@ -15,17 +15,12 @@ import (
 	"jijm/internal/remote"
 )
 
-// init wires the concrete sync-store factory into hostcore, whose
-// paired-host sync needs localstore-backed stores. The desktop app
-// is a composition root for that package.
 func init() {
 	hostcore.SetSyncStoreFactory(syncStoreFactoryAdapter{})
 	hostcore.SetTransportFactory(transportFactoryAdapter{})
 	hostcore.SetServerFactory(serverFactoryAdapter{})
 }
 
-// syncStoreFactoryAdapter is the production core.SyncStoreFactory
-// over the internal/localstore constructors.
 type syncStoreFactoryAdapter struct{}
 
 func (syncStoreFactoryAdapter) NewSyncStore(docs core.DocService, boundOnly bool) core.SyncStore {
@@ -40,9 +35,6 @@ type remoteHostRecord = hostcore.HostRecord
 type RemoteHostState = hostcore.PairedHostState
 type remoteHostManagerConfig = hostcore.PairedHostManagerConfig
 
-// remoteHostRegistry is the desktop's compatibility view of the shared
-// hosts.json registry. It owns no state: every call reaches the manager's
-// registry.
 type remoteHostRegistry struct {
 	inner *hostcore.HostRegistry
 }
@@ -60,8 +52,6 @@ func (r *remoteHostRegistry) touch(hostID string, atMS int64) error {
 	return r.inner.Touch(hostID, atMS)
 }
 
-// remoteHostManager is the App's thin lifecycle facade over the shared
-// paired-host manager and the live chat links.
 type remoteHostManager struct {
 	*hostcore.PairedHostManager
 	registry  *remoteHostRegistry
@@ -301,8 +291,6 @@ func (m *remoteHostManager) directTunnelTransport(hostID string) remote.Transpor
 	return transport
 }
 
-// hostTunnelDirect reports whether a host can be reached without the relay.
-// A client-side preview mirror only works on such a host.
 func (m *remoteHostManager) hostTunnelDirect(hostID string) bool {
 	if m.PairedHostManager != nil {
 		return m.HostTunnelDirect(hostID)
@@ -372,13 +360,8 @@ func isProductionDial(fn func(context.Context, core.ClientConfig) (core.PairedCl
 	return hostcore.IsProductionDial(fn)
 }
 
-// The App surface for the settings UI. Each call runs on the app state loop,
-// like MobileState, so it sees the manager and the document service at one
-// consistent point.
-
 var errRemoteHostsUnavailable = errors.New("远端 host 管理不可用：本地文档没有打开")
 
-// RemoteHosts lists every paired host and its live state.
 func (a *App) RemoteHosts() []RemoteHostState {
 	var states []RemoteHostState
 	a.onStateLoop(func() {
@@ -389,7 +372,6 @@ func (a *App) RemoteHosts() []RemoteHostState {
 	return states
 }
 
-// AddRemoteHost pairs one host from its jijm://pair link.
 func (a *App) AddRemoteHost(uri string) (RemoteHostState, error) {
 	var state RemoteHostState
 	var err error
@@ -404,16 +386,13 @@ func (a *App) AddRemoteHost(uri string) (RemoteHostState, error) {
 			return
 		}
 		state = a.remoteHosts.stateFor(rec.HostID)
-		// Re-pairing replaces the secret, so a link dialed with the old one
-		// must not survive. The active chat may already be bound to this
-		// host: sync dials the fresh record and watches its chat.
+
 		a.closeRemoteChatLink(rec.HostID)
 		a.syncRemoteChatLink()
 	})
 	return state, err
 }
 
-// RemoveRemoteHost forgets one host and closes its session.
 func (a *App) RemoveRemoteHost(hostID string) error {
 	var err error
 	a.onStateLoop(func() {
@@ -423,15 +402,13 @@ func (a *App) RemoveRemoteHost(hostID string) error {
 		}
 		err = a.remoteHosts.removeHost(hostID)
 		if err == nil {
-			// A lost record closes and forgets that host's link.
+
 			a.syncRemoteChatLink()
 		}
 	})
 	return err
 }
 
-// RemoteHostSyncNow runs a session with one host immediately instead of
-// waiting for the 30 s reconcile.
 func (a *App) RemoteHostSyncNow(hostID string) error {
 	var err error
 	a.onStateLoop(func() {
@@ -444,13 +421,8 @@ func (a *App) RemoteHostSyncNow(hostID string) error {
 	return err
 }
 
-// remoteHostsPath returns hosts.json's location: an explicit JIJM_HOSTS,
-// else next to mobile.json in the config directory.
 func remoteHostsPath() string { return hostcore.HostsPath() }
 
-// startRemoteHosts opens the registry and starts the managers after the
-// document layer is open. Without local documents there is nothing to sync
-// and no manager is created.
 func (a *App) startRemoteHosts() {
 	if a.localDocs == nil || a.remoteHosts != nil {
 		return
@@ -461,12 +433,7 @@ func (a *App) startRemoteHosts() {
 			a.notify("登记本机 host 失败："+err.Error(), true)
 		}
 	}
-	// The phone holds its own document library, so in mobile mode the
-	// manager gets the real service and every paired host runs a sync
-	// session against it (spec 2026-12-24 §7, step 2). The desktop stays
-	// cacheOnly with a nil service: its manager manages connections and
-	// chat links only, and switching the desktop to its local document
-	// channel is a separate step.
+
 	var svc *localstore.Service
 	if a.mobileMode {
 		svc = a.localStore()
@@ -476,20 +443,17 @@ func (a *App) startRemoteHosts() {
 			a.submit(func() { a.notify(text, isErr) })
 		},
 	})
-	// A corrupt file has already produced its one notice; the manager stays
-	// usable so a new pairing can replace it.
+
 	_ = mgr.start(a.runCtx)
 	a.remoteHosts = mgr
 	a.installRemoteHostsDocHook()
 	if !a.mobileMode && a.localHostEndpoint == nil && a.runCtx != nil {
 		go a.watchLocalHost(a.runCtx, mgr)
 	}
-	// A restored active chat bound to a paired host opens its live link
-	// now, without waiting for the person to switch away and back.
+
 	a.syncRemoteChatLink()
 }
 
-// stopRemoteHosts ends every client session before the documents close.
 func (a *App) stopRemoteHosts() {
 	if a.remoteHosts == nil {
 		return
@@ -498,11 +462,6 @@ func (a *App) stopRemoteHosts() {
 	a.remoteHosts = nil
 }
 
-// installRemoteHostsDocHook chains the manager after the app's projection
-// refresh. The document service holds one callback and both consumers need
-// every write: the app to refresh open views, the manager to push local
-// changes to remote hosts. The desktop's cacheOnly manager has no document
-// session to push to, so its hook stays exactly the view refresh.
 func (a *App) installRemoteHostsDocHook() {
 	svc := a.localDocs
 	if svc == nil || a.remoteHosts == nil {
@@ -518,8 +477,6 @@ func (a *App) installRemoteHostsDocHook() {
 	svc.SetDocumentChangeHook(a.onLocalDocumentChanged)
 }
 
-// transportFactoryAdapter is the production hostcore transport
-// factory over the internal/remote transports.
 type transportFactoryAdapter struct{}
 
 func (transportFactoryAdapter) Dial(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
@@ -566,8 +523,6 @@ func pairedHostDialUnused(spec core.DialSpec) remote.PairedHostDial {
 	}
 }
 
-// serverFactoryAdapter is the production hostcore server factory
-// over the internal/remote servers.
 type serverFactoryAdapter struct{}
 
 func (serverFactoryAdapter) NewServer(cfg core.RemoteConfig, backend core.Backend, post func(func()), sshLogs model.SSHLogsPort) hostcore.Server {

@@ -9,10 +9,8 @@ import (
 	"jijm/internal/remote"
 )
 
-// remoteHostTestID is a paired host id that is not this device's id.
 const remoteHostTestID = "aaaaaaaaaaaaaaaa"
 
-// writeTestProjects installs one project list in the workspace document.
 func writeTestProjects(t *testing.T, svc *localDocsService, projects []Project) {
 	t.Helper()
 	_, err := svc.DocSet(context.Background(), ProjectsDoc,
@@ -22,8 +20,6 @@ func writeTestProjects(t *testing.T, svc *localDocsService, projects []Project) 
 	}
 }
 
-// writeTestHost adds one host row to the workspace document so a chat
-// projection can resolve its display name.
 func writeTestHost(t *testing.T, svc *localDocsService, hostID, name string) {
 	t.Helper()
 	err := svc.AppendWorkspaceOp("host.upsert", localHostUpsert{
@@ -34,7 +30,6 @@ func writeTestHost(t *testing.T, svc *localDocsService, hostID, name string) {
 	}
 }
 
-// workspaceChatOpFor returns the last chat.upsert op naming id.
 func workspaceChatOpFor(t *testing.T, dir, id string) (localChatUpsert, bool) {
 	t.Helper()
 	ops := readWorkspaceOpsFile(t, dir)
@@ -150,18 +145,12 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 		writeTestProjects(t, svc, []Project{{
 			ID: "12345678", Name: "proj", Machine: "VPS", Path: "/srv/proj",
 		}})
-		// A named Machine is where the path lives; the project's jijm host
-		// is still this machine, discovered from the host's endpoint file, so
-		// its chats belong here.
+
 		wantHost := "b91f9e60736d1ecd"
 		a := New("")
 		a.localDocs = svc
 		a.localHostEndpoint = &remote.LocalEndpoint{HostID: wantHost}
-		// This subtest binds a chat to the local host, so a run context would
-		// spawn a sidecar startup goroutine the binding assertions do not
-		// need — and that goroutine would still be reading the startSidecar
-		// seam when the next test swaps it (race detector: write at the seam
-		// vs. read in startChatOrchestrator).
+
 		a.chatsLoaded = false
 
 		a.newChatWithHost("12345678", remoteHostTestID)
@@ -172,9 +161,7 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 		if c.meta.HostID != wantHost {
 			t.Fatalf("chat HostID = %q, want the project host %q", c.meta.HostID, wantHost)
 		}
-		// The workspace row's own binding is the store's decision (a project
-		// with no binding goes to the store's default host), so this subtest
-		// checks the chat the shell hands to it.
+
 	})
 }
 
@@ -218,17 +205,12 @@ func TestNewChatWithSelectedProjectBindsProjectHostWithoutPicker(t *testing.T) {
 	}
 }
 
-// TestChatDocWriteWritesHostBindingFirst covers a chat that reached the list
-// through an implicit path: the workspace row, host binding included, must
-// exist before its first chat document item, or a sync session can route
-// the document before the binding it routes by.
 func TestChatDocWriteWritesHostBindingFirst(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
 	a := New("")
 	a.localDocs = svc
-	// An unfinished document read: saveChats only marks the list dirty, so
-	// the item write is the first thing that can persist this chat.
+
 	a.chatsLoaded = false
 	c := a.freshChatState("chat 1", "")
 	c.meta.HostID = remoteHostTestID
@@ -251,9 +233,6 @@ func TestChatDocWriteWritesHostBindingFirst(t *testing.T) {
 	}
 }
 
-// TestAsyncDeleteBindsDefaultToProjectHost covers the fresh default chat an
-// async delete creates when the list empties: it must inherit the project's
-// host, not start as an unbound local chat.
 func TestAsyncDeleteBindsDefaultToProjectHost(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -266,7 +245,7 @@ func TestAsyncDeleteBindsDefaultToProjectHost(t *testing.T) {
 	a.localDocs = svc
 	a.localHostEndpoint = &remote.LocalEndpoint{HostID: wantHost}
 	a.selectedProjectID = "12345678"
-	a.deleteDwell = 0 // the test drives no tick
+	a.deleteDwell = 0
 	c := a.freshChatState("chat 1", "12345678")
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
@@ -314,13 +293,11 @@ func TestNewChatHostOptionsOrderAndState(t *testing.T) {
 		}
 	}
 
-	// No remembered/default host: the local host leads.
 	got = chatHostOptions("", localID, states)
 	if !got[0].Local || got[0].HostID != localID {
 		t.Fatalf("local-first default = %+v", got[0])
 	}
 
-	// An unnamed host falls back to its id and keeps its offline state.
 	got = chatHostOptions("", localID, []RemoteHostState{{HostID: vpsID, Connected: false}})
 	last := got[len(got)-1]
 	if last.Name != vpsID || last.Online {
@@ -336,7 +313,6 @@ func TestInspectorDeclinesHostTabsForRemoteChat(t *testing.T) {
 	offline := remoteChatHealth{State: remoteChatOffline, Err: "dial: connection refused"}
 	connecting := remoteChatHealth{State: remoteChatConnecting}
 
-	// Git, Terminal and Files live on the chat's host.
 	for _, tab := range []inspectorTab{inspectorGit, inspectorTerminal, inspectorFiles} {
 		if !inspectorHostLocalTab(tab) {
 			t.Fatalf("tab %d should be host-bound", tab)
@@ -346,7 +322,7 @@ func TestInspectorDeclinesHostTabsForRemoteChat(t *testing.T) {
 			t.Fatalf("offline tab %d = host %q online %v blocked %v", tab, host, isOnline, blocked)
 		}
 		if host, isOnline, blocked := inspectorHostUnavailableFor(remote, tab, localID, connecting); !blocked || isOnline || host != "VPS" {
-			// A connecting host declines its tabs without claiming 离线.
+
 			t.Fatalf("connecting tab %d = host %q online %v blocked %v", tab, host, isOnline, blocked)
 		}
 		if host, isOnline, blocked := inspectorHostUnavailableFor(remote, tab, localID, online); blocked || !isOnline || host != "VPS" {
@@ -356,7 +332,7 @@ func TestInspectorDeclinesHostTabsForRemoteChat(t *testing.T) {
 			t.Fatalf("local chat blocked tab %d", tab)
 		}
 	}
-	// Memory and GitHub stay local/account UI state.
+
 	for _, tab := range []inspectorTab{inspectorMemory, inspectorGitHub} {
 		if inspectorHostLocalTab(tab) {
 			t.Fatalf("tab %d should not be host-bound", tab)
@@ -390,12 +366,11 @@ func TestRemoteChatUserRowExecState(t *testing.T) {
 		}
 	}
 
-	// A failed row exposes the host's error in its tooltip.
 	_, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "error", ExecError: "blob_missing"}, online)
 	if !strings.Contains(tip, "blob_missing") {
 		t.Fatalf("error tip = %q", tip)
 	}
-	// An offline host outranks a waiting state but not a recorded result.
+
 	if label, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "queued"}, offline); label != "等待 host" ||
 		!strings.Contains(tip, "connection refused") {
 		t.Fatalf("offline queued = %q tip %q", label, tip)
@@ -403,21 +378,17 @@ func TestRemoteChatUserRowExecState(t *testing.T) {
 	if label, _ := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "done"}, offline); label != "完成" {
 		t.Fatalf("offline done = %q", label)
 	}
-	// A connecting host waits without claiming 离线.
+
 	if label, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "queued"}, connecting); label != "Connecting" ||
 		strings.Contains(tip, "Offline") {
 		t.Fatalf("connecting queued = %q tip %q", label, tip)
 	}
-	// Only person's rows carry execution state.
+
 	if label, _ := chatUserExecLabel(ChatItem{Kind: ChatAssistant, ExecState: "running"}, online); label != "" {
 		t.Fatalf("assistant row = %q", label)
 	}
 }
 
-// TestRemoteChatSendWritesUserItemWithoutSidecar covers what a send on a
-// remote chat does on this machine: the person's row goes into the chat
-// document straight away and the title follows the first message, while the
-// row itself waits for the host to claim it.
 func TestRemoteChatSendWritesUserItemWithoutSidecar(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)

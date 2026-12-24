@@ -18,7 +18,7 @@ func relationJSImports(text string) ([]relationImport, []string, error) {
 			at++
 			continue
 		}
-		// Directive prologues such as "use client" are opaque strings.
+
 		if tokens[at].kind == 's' {
 			next, ok := relationJSEnd(tokens, at+1)
 			if !ok || tokens[at].text[0] == '`' {
@@ -79,7 +79,7 @@ func relationJSDeclaration(tokens []relationToken, at int) (string, int, string,
 		module, ok := relationJSModule(tokens[at])
 		return module, at + 1, basis, ok
 	}
-	// "type" can also be an ordinary default binding: import type from "x".
+
 	if tokens[at].text == "type" && at+1 < len(tokens) && tokens[at+1].text != "from" && tokens[at+1].text != "," {
 		at++
 	}
@@ -126,8 +126,7 @@ func relationJSBindings(tokens []relationToken, at int, export bool) (int, bool)
 		if tokens[at].text == "type" && at+1 < len(tokens) && tokens[at+1].kind == 'i' && tokens[at+1].text != "as" {
 			at++
 		}
-		// The first name is a ModuleExportName, so reserved words are valid
-		// before an alias; without an alias an import also binds it locally.
+
 		if at >= len(tokens) || tokens[at].kind != 'i' {
 			return at, false
 		}

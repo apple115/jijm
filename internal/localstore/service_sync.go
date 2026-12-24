@@ -15,40 +15,18 @@ import (
 	"jijm/internal/localsync"
 )
 
-// ErrSyncSnapshotStale is returned by SyncImportSnapshot when the snapshot's
-// version vector does not cover the local one. The caller must push its local
-// ops first and pull a fresh snapshot (spec 8.3); the document is untouched.
-// It wraps doc.ErrSnapshotNotCovered so the sync engine can turn the race
-// between its coverage check and the import into a rejection Ack.
 var ErrSyncSnapshotStale = fmt.Errorf("app: sync snapshot does not cover the local version vector: %w", doc.ErrSnapshotNotCovered)
 
-// ErrSyncUnknownDocument is returned when a sync document id is neither the
-// workspace document nor a chat document, or when a chat document has no live
-// workspace row. An unknown chat is out of sync scope and is never loaded or
-// written.
 var ErrSyncUnknownDocument = errors.New("app: sync document is not \"workspace\" or \"chat-<id>\"")
 
-// ErrSyncDeletedDocument is returned when a sync document's workspace row is
-// tombstoned. The chat document is history the person asked to delete; sync
-// must not read it or recreate it. It wraps localsync.ErrDocDeleted so the
-// engine acknowledges the peer instead of failing the session.
 var ErrSyncDeletedDocument = fmt.Errorf("app: sync document is deleted: %w", localsync.ErrDocDeleted)
 
-// SyncWorkspaceDoc is the workspace document's sync id. Chat documents are
-// addressed as "chat-" + chat id.
-// SyncWorkspaceDoc is defined in internal/model; aliased here.
 const SyncWorkspaceDoc = model.SyncWorkspaceDoc
 
-// syncChatMetaLocked requires a live workspace row before a sync operation may
-// touch a chat document. A chat id without a row is unknown; a tombstoned row
-// is deleted. Both are out of sync scope: the document must not be loaded,
-// snapshotted, announced or written.
 func (s *Service) syncChatMetaLocked(chatID string) error {
 	meta := s.workspace.Chats[chatID]
 	if meta == nil {
-		// Also ErrDocNotFound: the document is absent from this store's sync
-		// scope, so a planner may request it from a peer. Writes still check
-		// the row, which the peer's workspace carries first.
+
 		return fmt.Errorf("%w: %w: chat %s has no workspace row",
 			ErrSyncUnknownDocument, localsync.ErrDocNotFound, chatID)
 	}
@@ -58,8 +36,6 @@ func (s *Service) syncChatMetaLocked(chatID string) error {
 	return nil
 }
 
-// syncChatID splits a chat document id and rejects names the store would
-// refuse anyway, so an unknown id is reported as ErrSyncUnknownDocument.
 func SyncChatID(docID string) (string, bool) {
 	id, ok := strings.CutPrefix(docID, "chat-")
 	if !ok || id == "" || id == "." || id == ".." ||
@@ -69,11 +45,8 @@ func SyncChatID(docID string) (string, bool) {
 	return id, true
 }
 
-// SyncBlobRef is defined in internal/model; aliased here.
 type SyncBlobRef = model.SyncBlobRef
 
-// SyncChatBlobRefs returns every attachment reference in one chat document
-// directly from the in-memory ChatDoc without marshaling or unmarshaling JSON.
 func (s *Service) SyncChatBlobRefs(docID string) ([]SyncBlobRef, doc.VV, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -121,8 +94,6 @@ func (s *Service) SyncChatBlobRefs(docID string) ([]SyncBlobRef, doc.VV, error) 
 	return refs, cloneSyncVV(chat.VV), nil
 }
 
-// SyncVV returns the version vector of one document without marshaling its
-// snapshot payload or loading an indexed cold chat from disk.
 func (s *Service) SyncVV(docID string) (doc.VV, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -154,10 +125,6 @@ func (s *Service) SyncVV(docID string) (doc.VV, error) {
 	return cloneSyncVV(chat.VV), nil
 }
 
-// SyncSnapshot returns the complete materialized state of one document as the
-// JSON of doc.Workspace.Snapshot or doc.ChatDoc.Snapshot, plus its version
-// vector. The vector is a copy: callers may compare or send it without
-// touching the live document.
 func (s *Service) SyncSnapshot(docID string) (json.RawMessage, doc.VV, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -191,10 +158,6 @@ func (s *Service) SyncSnapshot(docID string) (json.RawMessage, doc.VV, error) {
 	return raw, cloneSyncVV(snapshot.VV), nil
 }
 
-// SyncOpsSince returns the log ops a peer at vv has not seen, ordered by
-// (device, seq). complete is false when a peer still needs an applied op that
-// compaction already dropped: the caller must send a snapshot instead. Ops
-// still waiting on a sequence gap stay in the log and are included.
 func (s *Service) SyncOpsSince(docID string, vv doc.VV) ([]doc.Op, bool, error) {
 	if s.writer != nil && s.writer.HasAnyPending() {
 		_ = s.writer.Flush(context.Background())
@@ -241,10 +204,6 @@ func (s *Service) SyncOpsSince(docID string, vv doc.VV) ([]doc.Op, bool, error) 
 	return ops, complete, nil
 }
 
-// selectSyncOps picks the ops above peerVV and proves continuity per device.
-// Every sequence from peerVV+1 through the local vv must still be in the log:
-// compaction drops runs from the front, and a failed append can leave a hole
-// above peerVV+1, either of which makes a delta insufficient.
 func selectSyncOps(logOps []doc.Op, localVV, peerVV doc.VV) ([]doc.Op, bool) {
 	ordered := append([]doc.Op(nil), logOps...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -271,13 +230,10 @@ func selectSyncOps(logOps []doc.Op, localVV, peerVV doc.VV) ([]doc.Op, bool) {
 
 	for device, local := range localVV {
 		if peerVV[device] >= local {
-			// The peer already has every applied op this device produced.
+
 			continue
 		}
-		// Every applied sequence the peer lacks must still be in the log, not
-		// only the next one. An op that applied but whose append failed leaves
-		// a hole; checking peerVV+1 alone would call that log complete and the
-		// peer would silently skip the missing op.
+
 		for seq := peerVV[device] + 1; seq <= local; seq++ {
 			if !present[device][seq] {
 				return selected, false
@@ -287,13 +243,6 @@ func selectSyncOps(logOps []doc.Op, localVV, peerVV doc.VV) ([]doc.Op, bool) {
 	return selected, true
 }
 
-// SyncApply applies remote ops idempotently. Duplicates (seq at or below the
-// local vv) and ops already buffered on a gap are skipped, so replaying a
-// batch is safe. Ops are applied before they are appended: an op the core
-// rejects must never reach the log where it would poison the next load. A gap
-// op is validated on an empty document first because the core buffers it
-// without decoding its payload. A batch whose timestamps run more than
-// MaxClockSkew ahead of this host is refused whole, before any op applies.
 func (s *Service) SyncApply(docID string, ops []doc.Op) error {
 	s.mu.Lock()
 	if s.closed {
@@ -332,10 +281,7 @@ func (s *Service) syncApplyWorkspaceLocked(ops []doc.Op) ([]string, error) {
 	if len(ops) == 0 {
 		return nil, nil
 	}
-	// Remote ops change the project and chat projections as soon as they
-	// apply. Move both CAS tokens first, as ImportWorkspaceOps does, so a list
-	// captured before the batch fails and merges instead of replacing (or
-	// tombstoning) rows this batch brought in.
+
 	s.revisions[core.ProjectsDoc]++
 	s.revisions[core.ChatsDoc]++
 
@@ -448,8 +394,6 @@ type syncOpKey struct {
 	seq    uint64
 }
 
-// checkSyncOp rejects an op that cannot belong to the named document before
-// the duplicate check can mistake a malformed envelope for an old op.
 func checkSyncOp(op doc.Op, docID string) error {
 	if op.Doc != docID {
 		return fmt.Errorf("got op for document %q", op.Doc)
@@ -466,10 +410,6 @@ func checkSyncOp(op doc.Op, docID string) error {
 	return nil
 }
 
-// validateSyncWorkspaceOp applies an op to an empty document with its own
-// sequence forced contiguous. The core's gap buffer does not decode payloads,
-// so this is what catches an unsupported type or malformed payload before it
-// is written to the log.
 func validateSyncWorkspaceOp(op doc.Op) error {
 	if op.Seq == 0 {
 		return errors.New("doc: sequence must be positive")
@@ -488,12 +428,6 @@ func validateSyncChatOp(chatID string, op doc.Op) error {
 	return scratch.Apply(op)
 }
 
-// SyncImportSnapshot replaces a document with a peer's complete snapshot. The
-// snapshot is accepted only when its schema, document id and workspace id
-// match and its vv covers the local one; otherwise the document is untouched.
-// The applied op log is cleared because the snapshot already contains those
-// ops. Ops still waiting on a sequence gap are not covered by the snapshot
-// and are replayed into the imported state so they stay in the log.
 func (s *Service) SyncImportSnapshot(docID string, data json.RawMessage) error {
 	_, err := s.syncImportSnapshot(docID, data, false)
 	return err
@@ -527,8 +461,7 @@ func (s *Service) syncImportSnapshot(docID string, data json.RawMessage, merge b
 		err = fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
 	}
 	s.mu.Unlock()
-	// A snapshot may carry tombstones applied just before a later failure;
-	// stop those chats' turns outside the lock either way (spec 8.3/9).
+
 	s.notifyChatPruned(pruned)
 	if err != nil {
 		return nil, err
@@ -556,11 +489,7 @@ func (s *Service) syncImportWorkspaceLocked(data json.RawMessage, merge bool) ([
 			ErrSyncSnapshotStale, snapshot.VV, s.workspace.VV)
 	}
 	doc.NormalizeWorkspace(&snapshot)
-	// The coverage check proves the peer saw every op, not that it could
-	// store every field: a replica whose schema predates a field (the iOS doc
-	// core, an older host build) keeps the field's stamp but drops its value
-	// on its snapshot round trip. Merge the local state by stamps instead of
-	// letting that snapshot erase a value the stamps say is current.
+
 	snapshot.OverlayLocalState(s.workspace)
 	for _, op := range s.workspace.PendingOps() {
 		if err := snapshot.Apply(op); err != nil {
@@ -580,13 +509,9 @@ func (s *Service) syncImportWorkspaceLocked(data json.RawMessage, merge bool) ([
 	s.workspaceBytes = localOpsBytes(pending)
 	s.revisions[core.ProjectsDoc]++
 	s.revisions[core.ChatsDoc]++
-	// The imported projection may not carry this host's row. Clear the touch
-	// window so the next sync re-asserts it instead of trusting a write that
-	// predates the replacement.
+
 	s.lastHostTouchMS = 0
-	// The imported snapshot may carry chat.delete tombstones. Apply the same
-	// pruning a local chat-list write does so the deleted documents and their
-	// logs do not outlive the workspace row.
+
 	return s.pruneDeletedChatsLocked(), cloneSyncVV(snapshot.VV), nil
 }
 
@@ -626,8 +551,7 @@ func (s *Service) syncImportChatLocked(chatID string, data json.RawMessage, merg
 	pending := snapshot.PendingOps()
 	s.chatOps[chatID] = len(pending)
 	s.chatBytes[chatID] = localOpsBytes(pending)
-	// Register through the shared path so the imported document is touched
-	// and the resident set is evicted back to the limit (design 5.4).
+
 	s.registerChatDocLocked(chatID, &snapshot)
 	s.invalidateChatItemsLocked(chatID)
 	if s.index != nil {

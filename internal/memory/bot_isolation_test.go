@@ -8,17 +8,11 @@ import (
 	"testing"
 )
 
-// botTestProject and botTestBot are the two-level key the per-bot memory
-// layout is built on. The bot id deliberately differs from the project id so a
-// test cannot pass by treating one as the other.
 const (
 	botTestProject = "p1"
 	botTestBot     = "a1b2c3d4"
 )
 
-// TestBotProjectMemoryIsIsolated is the core isolation rule: two bots of one
-// project read and write separate entry trees, the global scope stays shared,
-// and the primary keeps the legacy project path.
 func TestBotProjectMemoryIsIsolated(t *testing.T) {
 	s := openStore(t)
 
@@ -66,8 +60,6 @@ func TestBotProjectMemoryIsIsolated(t *testing.T) {
 		t.Fatalf("second bot entries = %v, want only %s", ids, second.ID)
 	}
 
-	// An unscoped read still sees every bot, and each row carries its owner
-	// so a caller can tell them apart.
 	all, err := s.ListEntries("", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -80,8 +72,6 @@ func TestBotProjectMemoryIsIsolated(t *testing.T) {
 		t.Fatalf("unscoped owners = %v", owners)
 	}
 
-	// The core of one bot folds in the shared global behavior plus only that
-	// bot's project behavior.
 	secondCore, err := s.Core(ScopeProject, botTestProject, botTestBot)
 	if err != nil {
 		t.Fatal(err)
@@ -109,8 +99,6 @@ func entryIDs(entries []Entry) []string {
 	return out
 }
 
-// TestBotGoalsAreIsolated pins goals to (project_id, bot_id): file, query and
-// tombstone all follow the bot that owns them.
 func TestBotGoalsAreIsolated(t *testing.T) {
 	s := openStore(t)
 
@@ -181,10 +169,6 @@ func TestBotGoalsAreIsolated(t *testing.T) {
 	}
 }
 
-// TestLegacyProjectMemoryBelongsToPrimary simulates a store written before
-// per-bot layout: files at projects/<id>/ and pending/<id>.jsonl, with no
-// bot_id in the records. The primary reads them; a new bot starts empty and
-// nothing is moved or copied.
 func TestLegacyProjectMemoryBelongsToPrimary(t *testing.T) {
 	s := openStore(t)
 	projectDir := filepath.Join(s.Root(), "projects", botTestProject)
@@ -228,8 +212,6 @@ func TestLegacyProjectMemoryBelongsToPrimary(t *testing.T) {
 		t.Fatalf("primary pending = %+v, %v", pending, err)
 	}
 
-	// A new bot reads empty: the legacy files stay primary's, and no bot
-	// directory is created by a read.
 	if entries, err := s.ListEntries(ScopeProject, botTestProject, botTestBot); err != nil || len(entries) != 0 {
 		t.Fatalf("new bot entries = %+v, %v", entries, err)
 	}
@@ -244,8 +226,6 @@ func TestLegacyProjectMemoryBelongsToPrimary(t *testing.T) {
 	}
 }
 
-// TestPendingIsPerBot pins the pending JSONL path: primary keeps
-// pending/<project>.jsonl, a new bot gets pending/<project>/bots/<bot>.jsonl.
 func TestPendingIsPerBot(t *testing.T) {
 	s := openStore(t)
 	if err := s.AppendPending(botTestProject, "", Candidate{
@@ -275,9 +255,6 @@ func TestPendingIsPerBot(t *testing.T) {
 	}
 }
 
-// TestEntriesDirsScansBotEntriesButNeverBotsAsProject pins the directory walk:
-// projects/<id>/entries and projects/<id>/bots/<bot>/entries are both read,
-// and the "bots" container is never mistaken for a project id.
 func TestEntriesDirsScansBotEntriesButNeverBotsAsProject(t *testing.T) {
 	s := openStore(t)
 	primary := mustWrite(t, s, Entry{
@@ -288,8 +265,7 @@ func TestEntriesDirsScansBotEntriesButNeverBotsAsProject(t *testing.T) {
 		Scope: ScopeProject, ProjectID: botTestProject, BotID: botTestBot,
 		Kind: KindNote, Source: "chat/second turn 1", Body: "second",
 	})
-	// A project whose id is literally "bots" is still a project: the nested
-	// scan must not confuse the two levels.
+
 	proj := mustWrite(t, s, Entry{
 		Scope: ScopeProject, ProjectID: "bots", Kind: KindNote,
 		Source: "chat/bots turn 1", Body: "project named bots",
@@ -324,9 +300,6 @@ func TestEntriesDirsScansBotEntriesButNeverBotsAsProject(t *testing.T) {
 	}
 }
 
-// TestSearchScopeProjectMatchesBot pins SearchOptions.BotID: a project search
-// stays inside (ProjectID, BotID), while a global search ignores both fields
-// and keeps sharing the user's memory across projects.
 func TestSearchScopeProjectMatchesBot(t *testing.T) {
 	s := openStore(t)
 	mustWrite(t, s, Entry{Scope: ScopeProject, ProjectID: botTestProject, Kind: KindNote,
@@ -361,13 +334,9 @@ func TestSearchScopeProjectMatchesBot(t *testing.T) {
 	}
 }
 
-// TestPrimaryWritesEmptyBotID pins the on-disk compatibility rule: the primary
-// stores an empty bot_id (so old readers see the old shape), a new bot stores
-// its id, and a record with no bot_id reads as the primary's.
 func TestPrimaryWritesEmptyBotID(t *testing.T) {
 	s := openStore(t)
-	// An explicit project id is the primary's key too; it normalizes to the
-	// empty value before anything is written.
+
 	primary := mustWrite(t, s, Entry{
 		Scope: ScopeProject, ProjectID: botTestProject, BotID: botTestProject,
 		Kind: KindNote, Source: "chat/primary turn 1", Body: "primary",
@@ -389,8 +358,6 @@ func TestPrimaryWritesEmptyBotID(t *testing.T) {
 	}
 }
 
-// TestEnsureBotLayoutLeavesPrimaryUntouched pins the write path: creating a new
-// bot's memory creates only that bot's directory, never the primary's files.
 func TestEnsureBotLayoutLeavesPrimaryUntouched(t *testing.T) {
 	s := openStore(t)
 	if _, err := s.SaveGoal(Goal{
@@ -412,9 +379,6 @@ func TestEnsureBotLayoutLeavesPrimaryUntouched(t *testing.T) {
 	}
 }
 
-// TestDeleteGoalRecordsBotTombstoneAndAddProgressStaysInBot pins the remaining
-// goal mutators: progress and status changes go to the bot's own goals.md and
-// a deletion tombstone names the bot.
 func TestDeleteGoalRecordsBotTombstoneAndAddProgressStaysInBot(t *testing.T) {
 	s := openStore(t)
 	second, err := s.SaveGoal(Goal{
@@ -456,7 +420,6 @@ func TestDeleteGoalRecordsBotTombstoneAndAddProgressStaysInBot(t *testing.T) {
 func TestProjectSharedMemoryVisibleToAllBotsInProjectOnly(t *testing.T) {
 	s := openStore(t)
 
-	// Shared project convention written by one bot.
 	mustWrite(t, s, Entry{
 		Scope:     ScopeProjectShared,
 		ProjectID: botTestProject,
@@ -464,7 +427,7 @@ func TestProjectSharedMemoryVisibleToAllBotsInProjectOnly(t *testing.T) {
 		Source:    "chat/primary turn 1",
 		Body:      "Shared convention: always run go test before releasing.",
 	})
-	// Private entry owned only by primary bot.
+
 	mustWrite(t, s, Entry{
 		Scope:     ScopeProject,
 		ProjectID: botTestProject,
@@ -473,7 +436,7 @@ func TestProjectSharedMemoryVisibleToAllBotsInProjectOnly(t *testing.T) {
 		Source:    "chat/primary turn 2",
 		Body:      "Primary-only private note.",
 	})
-	// Private entry owned only by second bot.
+
 	mustWrite(t, s, Entry{
 		Scope:     ScopeProject,
 		ProjectID: botTestProject,

@@ -10,9 +10,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// slidingHighlightAnimation is a critically damped spring: the highlight
-// arrives quickly without overshooting, and retargeting mid-flight keeps its
-// velocity, so rapid clicks glide from where the highlight currently is.
 var slidingHighlightAnimation = ui.Animation{
 	Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
 }
@@ -22,9 +19,6 @@ type slidingHighlightRow struct {
 	gen uint64
 }
 
-// slidingListHighlight is the single moving selection background of one
-// list. Rows register themselves while the list rebuilds; after layout it
-// glides to the active row instead of each row toggling its own highlight.
 type slidingListHighlight struct {
 	id        string
 	theme     *ui.Theme
@@ -57,8 +51,6 @@ func newSlidingListHighlight(id string, t *ui.Theme, activeKey func() string) *s
 	return h
 }
 
-// begin starts a rebuilt list: only rows registered after this belong to
-// the new build.
 func (h *slidingListHighlight) begin() {
 	clear(h.rows)
 	h.gen++
@@ -71,7 +63,6 @@ func (h *slidingListHighlight) register(key string, el ui.Element) {
 	h.rows[key] = slidingHighlightRow{el: el, gen: h.gen}
 }
 
-// unregister drops a row that left the list.
 func (h *slidingListHighlight) unregister(key string, el ui.Element) {
 	if row, ok := h.rows[key]; ok && row.el == el {
 		delete(h.rows, key)
@@ -105,8 +96,7 @@ func (h *slidingListHighlight) sync() {
 		key = h.activeKey()
 	}
 	if row, ok := h.rows[key]; ok && row.gen == h.gen && h.container.Bounds().W > 0 {
-		// Bounds is where the row shows: the pill covers the shown row while
-		// it slides, rather than jumping ahead to where it will settle.
+
 		c := h.container.Bounds()
 		r := row.el.Bounds()
 		if r.W > 0 && r.H > 0 && c.H > 0 {
@@ -114,10 +104,7 @@ func (h *slidingListHighlight) sync() {
 			return
 		}
 	}
-	// The active row is not in the list (its project folded, a filter
-	// excludes it): fade out rather than keep the old rectangle, which
-	// after the reflow sits on whatever row moved into its place. When
-	// the row returns, moveTo places the pill on it directly.
+
 	if h.visible {
 		h.visible = false
 		h.opacity.Set(0)

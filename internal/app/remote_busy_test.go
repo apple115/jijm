@@ -7,9 +7,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// remoteExecEventData is one pushed projection whose person row carries
-// execState. A projection always replaces the whole window, so a terminal
-// state is delivered as a fresh event with a higher version.
 func remoteExecEventData(t *testing.T, chatID string, version uint64, execState string) json.RawMessage {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
@@ -25,7 +22,6 @@ func remoteExecEventData(t *testing.T, chatID string, version uint64, execState 
 	return data
 }
 
-// pushRemoteExec delivers one host projection through the link's event path.
 func pushRemoteExec(t *testing.T, l *remoteChatLink, version uint64, execState string) {
 	t.Helper()
 	l.handleEvent(l.gen, remote.Event{
@@ -33,9 +29,6 @@ func pushRemoteExec(t *testing.T, l *remoteChatLink, version uint64, execState s
 	})
 }
 
-// TestRemoteChatWorkingFollowsTheProjection pins the one busy signal: only a
-// running item makes the chat work, a queued or blob-bound row is still
-// waiting, and a terminal state clears the signal as the next event lands.
 func TestRemoteChatWorkingFollowsTheProjection(t *testing.T) {
 	a, _, l := remoteStatusFixture(t)
 	l.state = remoteChatOnline
@@ -60,8 +53,6 @@ func TestRemoteChatWorkingFollowsTheProjection(t *testing.T) {
 		}
 	}
 
-	// A failed or still-dialing link outranks a projection left over from the
-	// connection that died: its rows are history, not claims about the host.
 	pushRemoteExec(t, l, 7, "running")
 	l.state = remoteChatOffline
 	if a.remoteChatWorking(a.active()) {
@@ -73,17 +64,12 @@ func TestRemoteChatWorkingFollowsTheProjection(t *testing.T) {
 	}
 	l.state = remoteChatOnline
 
-	// A chat bound to no host has no projection to read, whatever the link
-	// says about the chat it watches.
 	local := &chatState{meta: Chat{ID: "abcdef91", Title: "local"}}
 	if a.remoteChatWorking(local) {
 		t.Fatal("a chat without a host was read as a remote working chat")
 	}
 }
 
-// TestRemoteChatWorkingPrefersTheHostTurnFlag checks the stop signal: the
-// host's own-turn flag wins over the folded status (which also counts worker
-// activity), and a host that predates the field falls back to status.
 func TestRemoteChatWorkingPrefersTheHostTurnFlag(t *testing.T) {
 	a, _, l := remoteStatusFixture(t)
 	l.state = remoteChatOnline

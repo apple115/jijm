@@ -14,15 +14,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// --- bot lifecycle ---------------------------------------------------------
-//
-// CreateBot, UpdateBot, RenameBotByID and DeleteBot are the internal entry
-// points the bot management UI (and, in P2, the remote protocol) uses. Each
-// one keeps the project row and the bot's chat in step: a failed second write
-// rolls the first back, so there is no half-created or half-deleted bot.
-
-// BotPatch is one bot update. A nil field is left alone, so a caller only
-// names what it changes.
 type BotPatch struct {
 	Name           *string
 	Instructions   *string
@@ -33,28 +24,16 @@ type BotPatch struct {
 	Skills         *[]string
 }
 
-// ErrBotPrimaryUndeletable means the caller tried to delete the project's
-// primary bot: its key is the project id, and the old chats and work chats all
-// point at it.
 var ErrBotPrimaryUndeletable = errors.New("app: the primary bot cannot be deleted")
 
-// newBotIDFunc generates a new bot id. It is a variable so a test can force a
-// collision; production always uses newChatID (8 lowercase hex).
 var newBotIDFunc = newChatID
 
-// createBotChat ensures a new bot's chat. It is a variable so a test can make
-// the chat half fail and check that CreateBot rolls the record back.
 var createBotChat = func(a *App, projectID, botID string) (Chat, bool, error) {
 	return a.EnsureBotChat(projectID, botID)
 }
 
-// isBotIDShape reports whether id has the new-bot shape: 8 lowercase hex, the
-// same shape a chat id has.
 func isBotIDShape(id string) bool { return validChatID(id) }
 
-// newBotRecordID picks a new bot id: 8 lowercase hex, unique in the project's
-// list, different from the project id, and not already used by a runtime or
-// memory directory a deleted bot may have left behind.
 func newBotRecordID(projectID string, bots []Bot) (string, error) {
 	used := make(map[string]bool, len(bots))
 	for _, bot := range bots {
@@ -73,8 +52,7 @@ func newBotRecordID(projectID string, bots []Bot) (string, error) {
 			return "", err
 		}
 		if _, err := os.Stat(root); err == nil {
-			// Reusing a deleted bot's directory would read its audit files
-			// as this bot's state.
+
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", err
@@ -85,8 +63,7 @@ func newBotRecordID(projectID string, bots []Bot) (string, error) {
 		}
 		memoryDir := filepath.Join(memoryRoot, "projects", projectID, "bots", id)
 		if _, err := os.Stat(memoryDir); err == nil {
-			// Reusing a deleted bot's memory tree would read its goals,
-			// entries and pending candidates as this bot's state.
+
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", err
@@ -96,14 +73,10 @@ func newBotRecordID(projectID string, bots []Bot) (string, error) {
 	return "", errors.New("app: could not generate a unique bot id")
 }
 
-// defaultBotNameForCount is the default name of the next bot: the current
-// count plus one, never below two (the primary is "Bot").
 func defaultBotNameForCount(count int) string {
 	return fmt.Sprintf("%s %d", BotDefaultName, max(count+1, 2))
 }
 
-// applyBotPatch returns the record with the patch applied. The identity fields
-// are the caller's responsibility: an update never moves a bot's Key.
 func applyBotPatch(record Bot, patch BotPatch) Bot {
 	out := record.Clone()
 	if patch.Name != nil {
@@ -130,11 +103,6 @@ func applyBotPatch(record Bot, patch BotPatch) Bot {
 	return out
 }
 
-// writeProjectBots writes a project's whole bot list. It loads the current
-// row, writes the list through the ordinary project save (so a concurrent
-// create on another instance merges rather than being overwritten), and
-// returns the list the document actually holds. The legacy Bot alias is
-// cleared by the write.
 func (a *App) writeProjectBots(ctx context.Context, projectID string, bots []Bot) ([]Bot, error) {
 	projectID = strings.TrimSpace(projectID)
 	normalized, _ := normalizeProjectBots(projectID, cloneBotList(bots), nil)
@@ -175,8 +143,6 @@ func (a *App) writeProjectBots(ctx context.Context, projectID string, bots []Bot
 	return written, nil
 }
 
-// validateBotName applies the rename rule: whitespace collapsed, non-empty,
-// at most botNameMaxRunes runes.
 func validateBotName(name string) (string, error) {
 	name = cleanName(name)
 	if name == "" {
@@ -189,10 +155,6 @@ func validateBotName(name string) (string, error) {
 	return name, nil
 }
 
-// CreateBot creates one bot in a project and its bot chat. The name defaults
-// to Bot N (N = current count + 1, at least 2); duplicate names are allowed,
-// because a name is not an identity. The record is written first and the chat
-// second: a chat that cannot be created rolls the saved list back.
 func (a *App) CreateBot(projectID, name string) (Bot, Chat, error) {
 	return a.CreateBotWithOptions(projectID, name, "", "")
 }
@@ -251,8 +213,7 @@ func (a *App) CreateBotWithOptions(projectID, name, instructions, model string) 
 	}
 	chat, _, err := createBotChat(a, projectID, stored.Key())
 	if err != nil {
-		// The list is on disk but the chat is not; put the list back so a
-		// failed create leaves no record without its conversation.
+
 		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), readTimeout)
 		if restored, restoreErr := a.writeProjectBots(restoreCtx, projectID, bots); restoreErr == nil {
 			a.adoptProjectBots(projectID, restored)
@@ -263,10 +224,6 @@ func (a *App) CreateBotWithOptions(projectID, name, instructions, model string) 
 	return stored, chat, nil
 }
 
-// UpdateBot applies a patch to one bot. The identity and creation time are the
-// stored ones, and a record that does not validate is refused before anything
-// is written. It does not touch the bot chat's title: RenameBotByID is the
-// path that keeps both names in step.
 func (a *App) UpdateBot(projectID, botID string, patch BotPatch) (Bot, error) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -301,9 +258,6 @@ func (a *App) UpdateBot(projectID, botID string, patch BotPatch) (Bot, error) {
 	return updated, nil
 }
 
-// RenameBotByID renames one bot by its id. The record is written first and the
-// bot chat title second; a title that cannot be written puts the old name back
-// so the two never disagree. It is the entry point the desktop uses.
 func (a *App) RenameBotByID(projectID, botID, name string) (remote.BotRenameResult, error) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -366,16 +320,6 @@ func (a *App) RenameBotByID(projectID, botID, name string) (remote.BotRenameResu
 	return remote.BotRenameResult{ChatID: chatID, Name: updated.Name}, nil
 }
 
-// DeleteBot removes one bot from its project. It is not a hard delete: the
-// bot's own chat and every work chat it created are archived through the
-// explicit delete path, then the record is removed. The bot's goals, memory
-// and runtime files stay on disk, unread by any UI, and the other bots and the
-// person's chats are untouched.
-//
-// The order is deliberate: archive (and persist), then remove the record. A
-// failed archive leaves the record; a failed record write restores the
-// archive flags. The primary bot cannot be deleted, because the old chats and
-// work chats all point at its key.
 func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -438,10 +382,7 @@ func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 		}
 		return nil, err
 	}
-	// The save merges rather than replaces: a concurrent remote edit can keep
-	// this bot (the remote copy wins). Adopting that list would report a
-	// delete that did not happen while its chats stay archived, so restore
-	// them and fail instead.
+
 	for _, bot := range written {
 		if normalizeChatRef(bot.Key()) != botID {
 			continue
@@ -461,8 +402,6 @@ func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 	return ids, nil
 }
 
-// botMemoryStore opens the memory store the bot reads. Opening is idempotent
-// and never overwrites user files; it is the same store every bot tool uses.
 func (a *App) botMemoryStore() (*memory.Store, error) {
 	root, err := BotMemoryRoot()
 	if err != nil {

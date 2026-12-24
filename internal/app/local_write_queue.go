@@ -14,32 +14,6 @@ import (
 	"jijm/internal/core"
 )
 
-// Durable local write queue (desktop GUI).
-//
-// When the local host process is unreachable, a.localDocs is a proxy
-// whose RPCs fail, and a chat write that only lived in memory was lost
-// on restart. persistChatItem therefore appends the failed write to a
-// local append-only JSONL file (fsync per entry) and reports success
-// with the preassigned document id; a background loop replays the file
-// through a.localDocs in order once the host answers. The queue is
-// deliberately standalone: it does not reuse the projection store, so
-// it survives that store's retirement.
-//
-// Replay safety: an entry leaves the file only after its apply call
-// succeeds, so a crash between apply and dequeue replays the entry.
-// That replay is safe against the host document service
-// (internal/localstore): CreateChatRow is a no-op when the row exists,
-// and AppendChatItem with a preset DocID re-emits ops the document
-// core dedups by item id (item.add), (device, seq) (item.text) and
-// blob id (item.blob), with LWW fields/exec carrying the same values.
-// The projection fallback's AppendChatItem is NOT idempotent (it
-// appends unconditionally and ignores DocID), but queue entries only
-// arise when the proxy RPC fails, so the replay target in practice is
-// the host service.
-//
-// Out of scope: SetChatItemText/SetChatItemFields during an outage are
-// not queued here. Delete/archive already have durable pending queues
-// in the projection layer.
 const localWriteQueueFile = "local-write-queue.jsonl"
 
 const (
@@ -48,8 +22,6 @@ const (
 	localWriteOpRemoveChat     = "remove_chat"
 )
 
-// localWriteQueueEntry is one queued write. Chat carries the row for
-// create_chat_row; Item (with its preassigned DocID) for append_chat_item.
 type localWriteQueueEntry struct {
 	Op         string        `json:"op"`
 	ChatID     string        `json:"chat_id"`
@@ -58,16 +30,10 @@ type localWriteQueueEntry struct {
 	QueuedAtMS int64         `json:"queued_at_ms"`
 }
 
-// localWriteQueue is the JSONL file plus the mutex serializing its
-// readers and writers within this process.
 type localWriteQueue struct {
 	dir string
 	mu  sync.Mutex
 
-	// inbox hands append batches to the writer goroutine, which owns
-	// every fsync: enqueue (called on the UI thread) marshals and
-	// waits for the writer's ack, so entries are durable before it
-	// returns without the UI thread ever calling Sync itself.
 	inbox      chan localWriteBatch
 	writerOnce sync.Once
 }
@@ -79,12 +45,9 @@ type localWriteBatch struct {
 
 func (q *localWriteQueue) path() string { return filepath.Join(q.dir, localWriteQueueFile) }
 
-// Per-App queue instances and replay guards. App lives in app.go, which
-// this queue must not grow fields in, so both ride package-level maps
-// keyed by the App pointer (one App per process in practice).
 var (
-	localWriteQueues      sync.Map // *App -> *localWriteQueue
-	localWriteQueueStarts sync.Map // *App -> struct{}
+	localWriteQueues      sync.Map
+	localWriteQueueStarts sync.Map
 )
 
 func (a *App) localWriteQueue() *localWriteQueue {
@@ -103,10 +66,6 @@ func (a *App) localWriteQueue() *localWriteQueue {
 	return actual.(*localWriteQueue)
 }
 
-// enqueue appends entries durably: the writer goroutine writes and
-// fsyncs each line before acking, so a crash can at worst leave a
-// torn final line, which loading preserves verbatim instead of
-// applying (see snapshot).
 func (q *localWriteQueue) enqueue(entries ...localWriteQueueEntry) error {
 	lines := make([][]byte, 0, len(entries))
 	for _, entry := range entries {
@@ -125,8 +84,6 @@ func (q *localWriteQueue) enqueue(entries ...localWriteQueueEntry) error {
 	return <-batch.ack
 }
 
-// runWriter is the queue's only appender: it writes each batch and
-// fsyncs per line, acking the result to the waiting enqueue caller.
 func (q *localWriteQueue) runWriter() {
 	for batch := range q.inbox {
 		batch.ack <- q.appendLines(batch.lines)
@@ -161,10 +118,6 @@ type queuedLine struct {
 	raw   string
 }
 
-// snapshot parses the queue file. The first unparseable line (a torn
-// tail from a crash mid-append) and everything after it come back as
-// raw tail lines: never applied, never silently dropped — rewrites
-// carry them along verbatim.
 func (q *localWriteQueue) snapshot() ([]queuedLine, []string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -214,8 +167,6 @@ func (q *localWriteQueue) isEmptyLocked() bool {
 	return err == nil && len(entries) == 0 && len(tail) == 0
 }
 
-// dequeueRaw removes the first occurrence of raw from the file. It runs
-// only after the entry's apply succeeded.
 func (q *localWriteQueue) dequeueRaw(raw string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -232,9 +183,6 @@ func (q *localWriteQueue) dequeueRaw(raw string) {
 	_ = q.rewriteLocked(lines)
 }
 
-// rewriteLocked replaces the queue file with lines: a synced temp file
-// renamed over the original, so a crash leaves either the old or the
-// new queue, never a half-written one. An empty queue removes the file.
 func (q *localWriteQueue) rewriteLocked(lines []string) error {
 	path := q.path()
 	if len(lines) == 0 {
@@ -288,10 +236,6 @@ func applyLocalWriteEntry(store localDocsAPI, entry localWriteQueueEntry) error 
 	}
 }
 
-// flush applies queued entries in file order through store, removing
-// each entry only after its apply succeeds. It reports whether the
-// queue drained. Entries appended while a flush runs are picked up by
-// the caller's next pass (the snapshot is taken up front).
 func (q *localWriteQueue) flush(store localDocsAPI) bool {
 	entries, tail, err := q.snapshot()
 	if err != nil {
@@ -314,12 +258,6 @@ func (q *localWriteQueue) flush(store localDocsAPI) bool {
 	return q.isEmptyLocked()
 }
 
-// enqueueFailedChatWrites durably queues the writes persistChatItem
-// just saw fail: the chat row first when includeCreateRow is set, then
-// the item append. It reports false when queueing is impossible (no
-// queue directory, empty chat id, or a disk error); the caller then
-// keeps the old notify-and-drop behavior rather than claiming success
-// for a row that exists nowhere durable.
 func (a *App) enqueueFailedChatWrites(c *chatState, item ChatItem, includeCreateRow bool) bool {
 	if a == nil || c == nil || c.meta.ID == "" {
 		return false
@@ -341,8 +279,7 @@ func (a *App) enqueueFailedChatWrites(c *chatState, item ChatItem, includeCreate
 	entries = append(entries, localWriteQueueEntry{
 		Op:     localWriteOpAppendChatItem,
 		ChatID: c.meta.ID,
-		// GUI-memory fields (image Source, question draft) never reach
-		// the file; the document write would clear them anyway.
+
 		Item:       localHostDocAppendItem(item),
 		QueuedAtMS: now,
 	})
@@ -353,9 +290,6 @@ func (a *App) enqueueFailedChatWrites(c *chatState, item ChatItem, includeCreate
 	return true
 }
 
-// enqueueLocalWriteOp durably queues one write for replay once the
-// local host answers again. It reports false when queueing is
-// impossible (no queue directory or a disk error).
 func (a *App) enqueueLocalWriteOp(entry localWriteQueueEntry) bool {
 	if a == nil {
 		return false
@@ -374,8 +308,6 @@ func (a *App) enqueueLocalWriteOp(entry localWriteQueueEntry) bool {
 	return true
 }
 
-// flushLocalWriteQueueOnce makes one synchronous replay pass and
-// reports whether the queue drained.
 func (a *App) flushLocalWriteQueueOnce() bool {
 	q := a.localWriteQueue()
 	if q == nil {
@@ -384,10 +316,6 @@ func (a *App) flushLocalWriteQueueOnce() bool {
 	return q.flush(a.localDocs)
 }
 
-// startLocalWriteQueueReplay launches the background replay loop the
-// first time it is called for this App; later calls are no-ops while
-// the loop runs. The loop re-arms after draining because a new outage
-// write enqueues and calls this again.
 func (a *App) startLocalWriteQueueReplay() {
 	if a == nil || a.localWriteQueue() == nil {
 		return
@@ -403,10 +331,7 @@ func (a *App) runLocalWriteQueueReplay() {
 	backoff := 500 * time.Millisecond
 	for {
 		if q.flush(a.localDocs) {
-			// Close the enqueue race: under q.mu, either the append
-			// already landed (isEmptyLocked sees it and the loop
-			// continues) or it lands after the guard is deleted,
-			// and its startLocalWriteQueueReplay spawns a fresh loop.
+
 			q.mu.Lock()
 			empty := q.isEmptyLocked()
 			if empty {

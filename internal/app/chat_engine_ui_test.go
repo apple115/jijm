@@ -6,9 +6,6 @@ import (
 	"jijm/internal/chatengine"
 )
 
-// TestChatHostRebindResetsEngineToClaude keeps the row honest: the host
-// executes Claude, so a chat that moves there cannot keep an agy label and
-// a native agy session it will never use.
 func TestChatHostRebindResetsEngineToClaude(t *testing.T) {
 	settingsFile(t)
 	a := New("")

@@ -10,14 +10,8 @@ import (
 	"jijm/internal/remote"
 )
 
-// workProjects is the project list without standalone bots' storage homes.
 func (a *App) workProjects() []Project { return core.WorkProjects(a.projects) }
 
-// createStandaloneBot creates a bot whose storage home is its own BotHome
-// project: a chat and memory namespace with no directory. Work projects are
-// assigned to it afterwards, and each keeps its own files, chats and memory.
-// The home row and the bot's chat are written in order; a chat that cannot be
-// created removes the row again, so no half-created bot is left behind.
 func (a *App) createStandaloneBot(name, instructions, model string) (Bot, Chat, error) {
 	home, err := core.NewBotHome(cleanName(name), instructions, model, time.Now())
 	if err != nil {
@@ -50,8 +44,6 @@ func (a *App) createStandaloneBot(name, instructions, model string) (Bot, Chat, 
 	return bot, chat, nil
 }
 
-// deleteStandaloneBotLocal is the local-store counterpart of bot.delete for
-// direct docStore tests without a paired host connection.
 func (a *App) deleteStandaloneBotLocal(homeID, botID string) (remote.BotDeleteResult, error) {
 	homeID = strings.TrimSpace(homeID)
 	botID = normalizeChatRef(botID)
@@ -149,8 +141,6 @@ func (a *App) deleteStandaloneBotLocal(homeID, botID string) (remote.BotDeleteRe
 	return result, nil
 }
 
-// removeProjectRow rolls a failed standalone create back. The projects document
-// is the only thing the create wrote before the chat failed.
 func (a *App) removeProjectRow(projectID string) {
 	_, _ = a.writeProjectList(func(projects []Project) ([]Project, error) {
 		out := make([]Project, 0, len(projects))
@@ -163,9 +153,6 @@ func (a *App) removeProjectRow(projectID string) {
 	})
 }
 
-// assignBotOwner moves one work project under a bot, or clears the assignment
-// when both ids are empty so the project's own primary bot owns it again. The
-// project's bot list is untouched: existing bots stay collaborators.
 func (a *App) assignBotOwner(projectID, homeID, botID string) error {
 	projectID = strings.TrimSpace(projectID)
 	homeID = strings.TrimSpace(homeID)
@@ -198,10 +185,6 @@ func (a *App) assignBotOwner(projectID, homeID, botID string) error {
 	return err
 }
 
-// writeProjectList reads the documented project list, applies one change and
-// writes it back, then installs the written list. It is the synchronous
-// counterpart of saveProjectsList for a create or an ownership change whose
-// caller reads the result immediately.
 func (a *App) writeProjectList(change func([]Project) ([]Project, error)) ([]Project, error) {
 	if a.projectSaving {
 		return nil, fmt.Errorf("app: a project save is already running")
@@ -233,7 +216,6 @@ func (a *App) writeProjectList(change func([]Project) ([]Project, error)) ([]Pro
 	return result.Items, nil
 }
 
-// projectInList finds one row in a project list.
 func projectInList(projects []Project, id string) (Project, bool) {
 	id = strings.TrimSpace(id)
 	for _, project := range projects {
@@ -244,8 +226,6 @@ func projectInList(projects []Project, id string) (Project, bool) {
 	return Project{}, false
 }
 
-// projectOwnerName is what a project's current owner is called in the manager:
-// the owning bot's name, or the implicit primary's default.
 func (a *App) projectOwnerName(project Project) string {
 	homeID, botID := core.ProjectOwner(project)
 	if homeID == "" || botID == "" {
@@ -262,7 +242,6 @@ func (a *App) projectOwnerName(project Project) string {
 	return botID
 }
 
-// managedBot resolves the bot a manager dialog is about.
 func (a *App) managedBot(homeID, botID string) (Project, Bot, bool) {
 	home, ok := a.projectByID(strings.TrimSpace(homeID))
 	if !ok {
@@ -275,8 +254,6 @@ func (a *App) managedBot(homeID, botID string) (Project, Bot, bool) {
 	return home, bot, true
 }
 
-// projectPrimaryBotName names the project's own primary bot. It is the
-// collaborator an assignment never removes.
 func projectPrimaryBotName(project Project) string {
 	if bot, ok := botByKey(project, normalizeChatRef(project.ID)); ok {
 		return botEntryName(bot, nil)
@@ -284,8 +261,6 @@ func projectPrimaryBotName(project Project) string {
 	return BotDefaultName
 }
 
-// botIsProjectMember reports whether the bot is one of this project's own
-// bots, which keeps its access to the project whatever the owner is.
 func botIsProjectMember(project Project, homeID, botID string) bool {
 	if strings.TrimSpace(project.ID) != strings.TrimSpace(homeID) {
 		return false

@@ -6,13 +6,11 @@ import (
 	"strings"
 )
 
-// LineEdit is one line-level edit produced by Myers diff.
 type LineEdit struct {
-	Kind byte // ' ', '+' or '-'
+	Kind byte
 	Text string
 }
 
-// PatchHunk is one hunk parsed from a unified diff or apply_patch body.
 type PatchHunk struct {
 	OldStart int
 	OldLines int
@@ -22,8 +20,6 @@ type PatchHunk struct {
 	Lines    []string
 }
 
-// SplitLines splits text into lines without a spurious trailing empty line for
-// a single trailing newline.
 func SplitLines(text string) []string {
 	if text == "" {
 		return nil
@@ -31,7 +27,6 @@ func SplitLines(text string) []string {
 	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 }
 
-// JoinLines joins lines back into newline-terminated text.
 func JoinLines(lines []string) string {
 	if len(lines) == 0 {
 		return ""
@@ -39,8 +34,6 @@ func JoinLines(lines []string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// LineEdits computes line-level edits from a to b using Myers diff, falling
-// back to whole-replacement above line or edit-distance caps.
 func LineEdits(a, b []string) []LineEdit {
 	const maxLines = 20000
 	const maxDistance = 1500
@@ -126,11 +119,9 @@ func wholeReplacement(a, b []string) []LineEdit {
 	return edits
 }
 
-// LineDiffCounts counts added and deleted lines between oldText and newText.
 func LineDiffCounts(oldText, newText string) (added, deleted int) {
 	oldLines, newLines := SplitLines(oldText), SplitLines(newText)
-	// A created or deleted file is all insertions or all deletions; Myers would
-	// still copy one map per edit distance step to rediscover that.
+
 	if len(oldLines) == 0 {
 		return len(newLines), 0
 	}
@@ -158,8 +149,6 @@ func LineDiffCounts(oldText, newText string) (added, deleted int) {
 	return added, deleted
 }
 
-// UnifiedPatch builds a unified diff patch with 3 lines of context between
-// oldText and newText, along with its added and deleted line counts.
 func UnifiedPatch(path, oldText, newText string) (patch string, added, deleted int) {
 	edits := LineEdits(SplitLines(oldText), SplitLines(newText))
 	for _, e := range edits {
@@ -232,9 +221,6 @@ func writeUnifiedHunks(out *strings.Builder, edits []LineEdit, contextLines int)
 	}
 }
 
-// ParsePatchHunks parses numbered unified diff hunks (preserving 0 line
-// numbers), context-anchored apply_patch headers (`@@ func foo()`), bare `@@`
-// headers, and `*** Add File:` bodies that omit `@@`.
 func ParsePatchHunks(patch string) []PatchHunk {
 	normalized := strings.ReplaceAll(patch, "\r\n", "\n")
 	lines := strings.Split(strings.TrimSuffix(normalized, "\n"), "\n")
@@ -304,8 +290,6 @@ func ParsePatchHunks(patch string) []PatchHunk {
 	return hunks
 }
 
-// parsePatchRange parses a `-start[,count]` or `+start[,count]` hunk range,
-// preserving 0 (for `@@ -0,0 +1,N @@` and `@@ -1,N +0,0 @@`).
 func parsePatchRange(s string) (start, lines int, ok bool) {
 	if len(s) < 2 {
 		return 0, 0, false
@@ -327,7 +311,6 @@ func parsePatchRange(s string) (start, lines int, ok bool) {
 	return n, lines, true
 }
 
-// CountPatchLines counts added and deleted lines across all hunks in patch.
 func CountPatchLines(patch string) (added, deleted int) {
 	for _, h := range ParsePatchHunks(patch) {
 		for _, line := range h.Lines {
@@ -342,8 +325,6 @@ func CountPatchLines(patch string) (added, deleted int) {
 	return added, deleted
 }
 
-// CountFileEditLines totals line changes across a list of ChatFileEdit ops.
-// A write counts only its additions because overwritten bytes are not in the op.
 func CountFileEditLines(ops []ChatFileEdit) (added, deleted int) {
 	for _, op := range ops {
 		switch op.Kind {

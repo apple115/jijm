@@ -19,9 +19,6 @@ func waitOptions(t *testing.T, started <-chan claude.Options) claude.Options {
 	}
 }
 
-// The same gate at helper level: only a path that lives on this machine may
-// be the sidecar cwd. A project whose HostID is this device is local, one
-// bound to another paired host is not, and a legacy hc machine row is not.
 func TestChatSidecarCwdOnlyUsesAPathOnThisDevice(t *testing.T) {
 	const localID = "bbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
@@ -44,7 +41,6 @@ func TestChatSidecarCwdOnlyUsesAPathOnThisDevice(t *testing.T) {
 	}
 }
 
-// gatedOrch reports every Interrupt and blocks one until release.
 type gatedOrch struct {
 	started chan struct{}
 	release chan struct{}
@@ -62,7 +58,6 @@ func (g *gatedOrch) Interrupt(ctx context.Context) error {
 func (g *gatedOrch) Close() error                  { return nil }
 func (g *gatedOrch) Events() <-chan claude.Message { return nil }
 
-// countingOrch reports interrupts and turns without blocking.
 type countingOrch struct {
 	interrupts chan struct{}
 	turns      chan string
@@ -91,7 +86,6 @@ func waitTurn(t *testing.T, turns <-chan string, want string) {
 	}
 }
 
-// queuedFrame is one input-queue depth report from the sidecar.
 func queuedFrame(n int) claude.Message {
 	depth := n
 	return claude.Message{Type: "queued", Queued: &depth}

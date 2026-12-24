@@ -16,16 +16,12 @@ func (a *App) chooseComposerPermission(chat *chatState, value string) {
 	a.setChatPermissionMode(chat, value)
 }
 
-// composerPermissionSnapshot is what the permission palette draws.
 type composerPermissionSnapshot struct {
 	cursor  int
 	reveal  bool
 	current string
 }
 
-// composerPermissionView is the permission chip and its palette. The label is
-// the person's choice, not a claim that the SDK applied it: a pending write
-// shows a spinner, and pending or error state stays in the tooltip.
 func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 	c := ui.Current()
 	if chat == nil {
@@ -99,8 +95,7 @@ func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 					row := ui.ButtonBase().Key("permission " + value).KeepFocus().Style(rowStyle...).
 						Label("chat permission " + value).Tooltip(permissionModeDescription(value))
 					row.Children(func() {
-						// The label alone is jargon; the description under it says
-						// what the mode actually changes before it is chosen.
+
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(jui.SpaceTight)).Children(func() {
 							ui.Text(permissionModeName(value)).Style(style.FontSize(textSize(textInterface, 0)))
 							ui.Text(permissionModeDescription(value)).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.
@@ -123,8 +118,6 @@ func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 	})
 }
 
-// permissionMessage is the in-chat approval card: no modal, no persistent
-// rule, one decision for this call.
 func (a *App) permissionMessage(item ChatItem) {
 	if len(item.Questions) > 0 {
 		a.questionMessage(item)
@@ -159,9 +152,7 @@ func (a *App) permissionMessage(item ChatItem) {
 			})
 			ui.Text(item.ToolName).Style(style.FontSize(textSize(textCode, 0)), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			if item.ToolDetail != "" {
-				// The whole input is what gets approved. Six lines fit a real
-				// command without turning the card into a wall; the tooltip
-				// and selection carry the rest.
+
 				ui.Text(item.ToolDetail).Style(style.FontSize(textSize(textCode, 0)), style.Font("monospace"), style.TextColor(style.Palette.Text), style.MaxLines(6)).Selectable().Label("permission input").Tooltip(item.ToolDetail)
 			}
 			if item.PermissionNote != "" {

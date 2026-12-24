@@ -11,8 +11,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// seedExecBoundDevice pins a service directory to one device id before it
-// opens, the same 16-hex file loadOrCreateDeviceID reads.
 func seedExecBoundDevice(t *testing.T, dir, deviceID string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, localDocsDeviceFile), []byte(deviceID), 0o600); err != nil {
@@ -20,9 +18,6 @@ func seedExecBoundDevice(t *testing.T, dir, deviceID string) {
 	}
 }
 
-// seedExecBoundWorkspaceID gives a fresh directory the workspace identity a
-// paired device would already hold, so the snapshot handshake is accepted
-// as the same workspace (mirrors the app syncstore tests).
 func seedExecBoundWorkspaceID(t *testing.T, dir, workspaceID string) {
 	t.Helper()
 	store, err := doc.OpenStore(dir)
@@ -41,9 +36,6 @@ func flushExecBound(t *testing.T, svc *Service) {
 	}
 }
 
-// openExecBoundPair opens two services with fixed device ids sharing one
-// workspace identity: a is the client device that authors messages, b is
-// the host the chat is bound to.
 func openExecBoundPair(t *testing.T) (a, b *Service, idA, idB string) {
 	t.Helper()
 	idA, idB = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
@@ -68,7 +60,6 @@ func openExecBoundPair(t *testing.T) (a, b *Service, idA, idB string) {
 	return a, b, idA, idB
 }
 
-// syncSnapshotTo pushes one document snapshot from src to dst.
 func syncSnapshotTo(t *testing.T, src, dst *Service, docID string) doc.VV {
 	t.Helper()
 	flushExecBound(t, src)
@@ -83,7 +74,6 @@ func syncSnapshotTo(t *testing.T, src, dst *Service, docID string) doc.VV {
 	return vv
 }
 
-// syncDeltaTo pushes the ops src has since vv to dst.
 func syncDeltaTo(t *testing.T, src, dst *Service, docID string, vv doc.VV) {
 	t.Helper()
 	flushExecBound(t, src)
@@ -100,10 +90,6 @@ func syncDeltaTo(t *testing.T, src, dst *Service, docID string, vv doc.VV) {
 	flushExecBound(t, dst)
 }
 
-// TestChatExecBoundOnlyOnBoundHost is the cross-device claim contract: a
-// chat bound to host b, with a user item authored on device a and synced to
-// both libraries, is runnable only on b. Device a must never see it as a
-// candidate, must not be able to claim it, and b claims it exactly once.
 func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 	a, b, _, idB := openExecBoundPair(t)
 	const chatID = "5a6d2c91"
@@ -125,9 +111,6 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 		t.Fatalf("AppendChatItem 1 on A: %v", err)
 	}
 
-	// First-sync handshake: B's own workspace ops go to A first, then A's
-	// workspace and chat snapshots land on B (the way the sync engine's
-	// first session delivers them).
 	flushExecBound(t, b)
 	bOps, complete, err := b.SyncOpsSince(SyncWorkspaceDoc, doc.VV{})
 	if err != nil || !complete {
@@ -139,13 +122,10 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 	syncSnapshotTo(t, a, b, SyncWorkspaceDoc)
 	chatVV := syncSnapshotTo(t, a, b, "chat-"+chatID)
 
-	// The binding itself must survive the sync: B reads HostID=b, not the
-	// empty legacy value that would make every device "bound".
 	if meta, ok := b.ChatMeta(chatID); !ok || meta.HostID != idB {
 		t.Fatalf("B chat row after sync = %+v ok=%v, want HostID %q", meta, ok, idB)
 	}
 
-	// A second item arrives by incremental delta, the steady-state path.
 	item2, err := a.AppendChatItem(chatID, core.ChatItem{
 		Kind: core.ChatUser, Text: "run me on B (delta)", ExecState: "queued",
 		Time: time.UnixMilli(1762764003000),
@@ -155,8 +135,6 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 	}
 	syncDeltaTo(t, a, b, "chat-"+chatID, chatVV)
 
-	// The authoring device does not own the chat: no candidates, not
-	// bound, and the startup scan list excludes it.
 	aItems, aBound, err := a.ChatExecCandidates(chatID)
 	if err != nil {
 		t.Fatalf("A ChatExecCandidates: %v", err)
@@ -173,7 +151,6 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 		t.Fatalf("A ClaimChatExec = ok=%v err=%v, want false/nil", ok, err)
 	}
 
-	// The bound host sees both items as runnable candidates.
 	bItems, bBound, err := b.ChatExecCandidates(chatID)
 	if err != nil {
 		t.Fatalf("B ChatExecCandidates: %v", err)
@@ -198,8 +175,6 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 		t.Fatalf("B ExecChatIDs lacks its bound chat %s", chatID)
 	}
 
-	// B claims exactly once; a second claim (or a claim from A) does not
-	// start another turn for the same item.
 	if _, _, ok, err := b.ClaimChatExec(chatID, item1, 1); err != nil || !ok {
 		t.Fatalf("B ClaimChatExec = ok=%v err=%v, want true/nil", ok, err)
 	}
@@ -209,8 +184,7 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 	if _, _, ok, err := a.ClaimChatExec(chatID, item1, 1); err != nil || ok {
 		t.Fatalf("A ClaimChatExec after B claim = ok=%v err=%v, want false/nil", ok, err)
 	}
-	// After the claim the item is running on B, so it leaves B's candidates
-	// and A still sees nothing.
+
 	bItems, bBound, err = b.ChatExecCandidates(chatID)
 	if err != nil {
 		t.Fatalf("B ChatExecCandidates after claim: %v", err)
@@ -220,12 +194,6 @@ func TestChatExecBoundOnlyOnBoundHost(t *testing.T) {
 	}
 }
 
-// TestChatExecOwnAuthoredQueuedDeposit is the desktop doc-channel
-// contract: the GUI deposits its sends into the bound host's own store,
-// which stamps the author with the host's device id, so the author alone
-// cannot distinguish a deposit from history. The explicit queued exec
-// state stamped in the append batch is what makes the deposit runnable;
-// an own-authored row without it stays history and is never claimed.
 func TestChatExecOwnAuthoredQueuedDeposit(t *testing.T) {
 	_, b, _, idB := openExecBoundPair(t)
 	const chatID = "5a6d2c92"
@@ -264,8 +232,7 @@ func TestChatExecOwnAuthoredQueuedDeposit(t *testing.T) {
 	if _, _, ok, err := b.ClaimChatExec(chatID, depositID, 1); err != nil || !ok {
 		t.Fatalf("B claim deposit = ok=%v err=%v, want true/nil", ok, err)
 	}
-	// Claimed rows leave the runnable set: ChatExecItem (the blob-wait
-	// re-read) reports ok=false, while the persisted state is running.
+
 	if _, ok, err := b.ChatExecItem(chatID, depositID); err != nil || ok {
 		t.Fatalf("B ChatExecItem(deposit after claim) ok=%v err=%v, want false/nil", ok, err)
 	}
@@ -274,9 +241,6 @@ func TestChatExecOwnAuthoredQueuedDeposit(t *testing.T) {
 	}
 }
 
-// TestChatIndexHasPendingExecForQueuedOwnAuthored pins the cold-chat gate:
-// an explicitly queued own-authored deposit must read as pending for its
-// own host, while the same row unqueued (history) must not.
 func TestChatIndexHasPendingExecForQueuedOwnAuthored(t *testing.T) {
 	const deviceID = "bbbbbbbbbbbbbbbb"
 	chat := doc.NewChatDoc("5a6d2c92")
@@ -299,11 +263,6 @@ func TestChatIndexHasPendingExecForQueuedOwnAuthored(t *testing.T) {
 	}
 }
 
-// TestChatExecUnstampedDepositNeverClaimed pins the single sending
-// semantics: there is no author-based admission path. A user row that
-// arrives by sync without an explicit queued exec state — whatever its
-// author — is history to the bound host's executor and is never claimed;
-// senders stamp queued at deposit time (see TestChatExecOwnAuthoredQueuedDeposit).
 func TestChatExecUnstampedDepositNeverClaimed(t *testing.T) {
 	a, b, _, idB := openExecBoundPair(t)
 	const chatID = "5a6d2c93"

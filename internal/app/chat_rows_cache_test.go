@@ -7,9 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestChatRowsMemoReusesOneBuildPerChange proves the frame pass reads the
-// conversation once per change: a second call with nothing changed reuses
-// the same slices, and an item change rebuilds them.
 func TestChatRowsMemoReusesOneBuildPerChange(t *testing.T) {
 	c := newChatState("chat 1", "")
 	c.items = randomChatItems(5, 400)
@@ -36,7 +33,6 @@ func TestChatRowsMemoReusesOneBuildPerChange(t *testing.T) {
 		t.Fatal("rows or keys were rebuilt between frames")
 	}
 
-	// A change the row renderer reads must invalidate the memo.
 	c.touchItems()
 	visits = 0
 	third, _ := c.rowsAndKeys()
@@ -48,8 +44,6 @@ func TestChatRowsMemoReusesOneBuildPerChange(t *testing.T) {
 	}
 }
 
-// TestChatRowsMemoInvalidatesOnReplay primes an empty chat's memo, then
-// installs a replayed transcript and checks the rows follow it.
 func TestChatRowsMemoInvalidatesOnReplay(t *testing.T) {
 	a := New("")
 	c := loadedChats(a, "chat 1")[0]
@@ -78,9 +72,6 @@ func TestChatRowsMemoInvalidatesOnReplay(t *testing.T) {
 	}
 }
 
-// TestChatRowsMemoFollowsActiveChatAfterDelete switches the conversation by
-// deleting the active chat: the frame must draw the neighbour's rows, not
-// the removed chat's cached ones.
 func TestChatRowsMemoFollowsActiveChatAfterDelete(t *testing.T) {
 	a := New("")
 	chats := loadedChats(a, "chat 1", "chat 2")
@@ -106,9 +97,6 @@ func TestChatRowsMemoFollowsActiveChatAfterDelete(t *testing.T) {
 	}
 }
 
-// TestChatRowsMemoSurvivesGroupToggle covers state the rows do not own:
-// opening and closing a folded group changes the frame between items, so
-// the cached rows and keys must stay as they are while the drawing changes.
 func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 	a := New("")
 	c := loadedChats(a, "chat 1")[0]
@@ -119,7 +107,6 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 	c.touchItems()
 	a.loadActiveMirror(c)
 
-	// Prime the memo, then count what later frames read.
 	rows, keys := a.activeChatRowsAndKeys()
 	var visits int
 	rowItemVisit = func(int) { visits++ }
@@ -161,9 +148,6 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 	}
 }
 
-// TestSyncChatsKeepsMemoForRunDataOnly proves an hc event that only
-// changes a run's fields does not invalidate the chat's rows: the run card
-// reads the live run when it draws, so its item did not change.
 func TestSyncChatsKeepsMemoForRunDataOnly(t *testing.T) {
 	a := New("")
 	c := loadedChats(a, "chat 1")[0]
@@ -185,7 +169,6 @@ func TestSyncChatsKeepsMemoForRunDataOnly(t *testing.T) {
 		t.Fatal("a run-only update invalidated the rows")
 	}
 
-	// A new run routed to the chat does add a card, so it must invalidate.
 	a.runs = append(a.runs, Run{ID: "r2", ChatID: c.meta.ID, State: "live"})
 	a.syncChats()
 	if c.itemsRev == rev {

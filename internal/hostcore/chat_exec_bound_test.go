@@ -12,8 +12,6 @@ import (
 	"jijm/internal/localstore"
 )
 
-// seedBoundRuntimeDevice pins one service directory to a fixed device id
-// before it opens (the device file localstore reads on open).
 func seedBoundRuntimeDevice(t *testing.T, dir, deviceID string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, localstore.DeviceFile), []byte(deviceID), 0o600); err != nil {
@@ -21,8 +19,6 @@ func seedBoundRuntimeDevice(t *testing.T, dir, deviceID string) {
 	}
 }
 
-// seedBoundRuntimeWorkspace gives a fresh directory an existing workspace
-// identity so the two services below accept each other's snapshots.
 func seedBoundRuntimeWorkspace(t *testing.T, dir, workspaceID string) {
 	t.Helper()
 	store, err := doc.OpenStore(dir)
@@ -51,7 +47,6 @@ func flushBoundRuntime(t *testing.T, svc *localstore.Service) {
 	}
 }
 
-// syncBoundRuntimeDoc copies one document from src to dst by snapshot.
 func syncBoundRuntimeDoc(t *testing.T, src, dst *localstore.Service, docID string) {
 	t.Helper()
 	flushBoundRuntime(t, src)
@@ -65,11 +60,6 @@ func syncBoundRuntimeDoc(t *testing.T, src, dst *localstore.Service, docID strin
 	flushBoundRuntime(t, dst)
 }
 
-// TestChatExecBoundOnlyBoundRuntimeRuns is the runtime half of the
-// cross-device claim contract: the same synced item sits in both
-// libraries, but only the bound host's ChatRuntime may start a turn for
-// it. The other device's runtime sees the document change, pumps, and
-// must start nothing.
 func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 	const (
 		idA    = "aaaaaaaaaaaaaaaa"
@@ -99,8 +89,7 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppendChatItem on A: %v", err)
 	}
-	// First-sync handshake: B's own workspace ops to A, then A's workspace
-	// and chat snapshots to B, so both libraries hold the item.
+
 	flushBoundRuntime(t, svcB)
 	bOps, complete, err := svcB.SyncOpsSince(localstore.SyncWorkspaceDoc, doc.VV{})
 	if err != nil || !complete {
@@ -139,8 +128,6 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 		})
 	}
 
-	// The non-bound device starts and receives the document change: its
-	// pump must not reach the engine at all.
 	rtA := newRuntime(svcA)
 	loop.do(t, rtA.Start)
 	defer loop.do(t, rtA.Stop)
@@ -155,7 +142,6 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 		t.Fatalf("A exec state = %q exists=%v err=%v, want untouched", state, exists, err)
 	}
 
-	// The bound host's runtime claims the item and runs exactly one turn.
 	rtB := newRuntime(svcB)
 	loop.do(t, rtB.Start)
 	defer loop.do(t, rtB.Stop)
@@ -177,18 +163,12 @@ func TestChatExecBoundOnlyBoundRuntimeRuns(t *testing.T) {
 	if len(texts) != 1 || texts[0] != text {
 		t.Fatalf("engine turns = %v, want [%q]", texts, text)
 	}
-	// The non-bound library still shows no execution of its own.
+
 	if state, exists, err := svcA.ChatItemExec(chatID, itemID); err != nil || exists && (state == "running" || state == "done") {
 		t.Fatalf("A exec state after B ran = %q exists=%v err=%v, want untouched (no local claim)", state, exists, err)
 	}
 }
 
-// TestChatExecDocChannelDepositRunsOnBoundHost is the desktop send path:
-// the GUI deposits its message through the chat doc channel into the
-// bound host's own store, which stamps the author with the host's device
-// id. The channel's queued mark is the only thing distinguishing that
-// deposit from history, and the bound runtime must claim it and run
-// exactly one turn — before the fix it was silently never a candidate.
 func TestChatExecDocChannelDepositRunsOnBoundHost(t *testing.T) {
 	const (
 		idB    = "bbbbbbbbbbbbbbbb"
@@ -239,7 +219,7 @@ func TestChatExecDocChannelDepositRunsOnBoundHost(t *testing.T) {
 	if depErr != nil {
 		t.Fatalf("AppendChatDocItem: %v", depErr)
 	}
-	// The composition root's document-change hook delivers this pump.
+
 	loop.do(t, func() { rtB.DocumentsChanged("chat-" + chatID) })
 
 	waitRuntime(t, loop, "channel deposit turn done", func() bool {

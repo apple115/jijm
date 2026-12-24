@@ -17,9 +17,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// remoteChatTestFixture is one desktop client paired with a loopback host:
-// the manager runs (so a pairing record exists), the active chat is bound to
-// the host, and the test drives the link's lifecycle through the UI loop.
 type remoteChatTestFixture struct {
 	t         *testing.T
 	app       *App
@@ -32,20 +29,15 @@ type remoteChatTestFixture struct {
 	chatID    string
 	hostID    string
 	cancel    context.CancelFunc
-	// dials counts every manager dial, sync worker and link alike. Hold the
-	// next one with holdNextDial to switch chats while a link is dialing.
+
 	dials *atomic.Int64
 	mu    sync.Mutex
 	gate  chan struct{}
 	began chan struct{}
-	// configs records every dial config the manager handed to its dial seam,
-	// so a test can tell the live link's budget from the sync worker's.
+
 	configs []remote.ClientConfig
 }
 
-// newRemoteChatTestFixture starts a host on addr and pairs one client with
-// it. addr is "127.0.0.1:0" unless the test restarts the host on the same
-// port.
 func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture {
 	t.Helper()
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
@@ -118,20 +110,16 @@ func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture 
 	return f
 }
 
-// link reads the app's current link on the UI loop.
 func (f *remoteChatTestFixture) link() *remoteChatLink {
 	var l *remoteChatLink
 	f.ui.do(f.t, func() { l = f.app.remoteChatLink() })
 	return l
 }
 
-// dialCount is how many dials the manager (sync workers and links) made.
 func (f *remoteChatTestFixture) dialCount() int64 {
 	return f.dials.Load()
 }
 
-// holdNextDial blocks the next dial until release runs and signals when that
-// dial has started.
 func (f *remoteChatTestFixture) holdNextDial() (began <-chan struct{}, release func()) {
 	f.mu.Lock()
 	gate := make(chan struct{})
@@ -141,17 +129,12 @@ func (f *remoteChatTestFixture) holdNextDial() (began <-chan struct{}, release f
 	return beganCh, func() { close(gate) }
 }
 
-// dialConfigs copies the configs the manager dialled with.
 func (f *remoteChatTestFixture) dialConfigs() []remote.ClientConfig {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]remote.ClientConfig(nil), f.configs...)
 }
 
-// TestRemoteChatLinkRequestTimeoutCoversHostReads pins the live link's own
-// request budget: a github.snapshot may legitimately run for
-// githubLoadTimeout, so the 10s client default would abort a slow-but-valid
-// host read while the host keeps working. The sync worker keeps that default.
 func TestRemoteChatLinkRequestTimeoutCoversHostReads(t *testing.T) {
 	if remoteChatRequestTimeout <= githubLoadTimeout {
 		t.Fatalf("remoteChatRequestTimeout = %v, want more than githubLoadTimeout = %v",
@@ -186,8 +169,6 @@ func TestRemoteChatLinkRequestTimeoutCoversHostReads(t *testing.T) {
 	}
 }
 
-// addSecondHost starts one more loopback host in the fixture's workspace and
-// pairs it, so a test can switch the active chat between hosts.
 func (f *remoteChatTestFixture) addSecondHost(t *testing.T) (string, *remoteHostTestBackend) {
 	t.Helper()
 	svc := mustOpenLocalDocs(t, t.TempDir())
@@ -222,7 +203,6 @@ func (f *remoteChatTestFixture) addSecondHost(t *testing.T) (string, *remoteHost
 	return record.HostID, backend
 }
 
-// waitChatText waits for one row text in one chat's projection.
 func (f *remoteChatTestFixture) waitChatText(chatID, text string) {
 	f.t.Helper()
 	waitFor(f.t, "the live row "+text+" in "+chatID, 10*time.Second, func() bool {
@@ -243,7 +223,6 @@ func (f *remoteChatTestFixture) waitChatText(chatID, text string) {
 	})
 }
 
-// activeItems copies the active chat's projection on the UI loop.
 func (f *remoteChatTestFixture) activeItems() []ChatItem {
 	var items []ChatItem
 	f.ui.do(f.t, func() {
@@ -254,7 +233,6 @@ func (f *remoteChatTestFixture) activeItems() []ChatItem {
 	return items
 }
 
-// items copies the active chat's projection on the UI loop.
 func (f *remoteChatTestFixture) items() []ChatItem {
 	var items []ChatItem
 	f.ui.do(f.t, func() {
@@ -265,7 +243,6 @@ func (f *remoteChatTestFixture) items() []ChatItem {
 	return items
 }
 
-// linkState reads one link's state on the UI loop, where it lives.
 func (f *remoteChatTestFixture) linkState(l *remoteChatLink) remoteChatState {
 	var state remoteChatState
 	f.ui.do(f.t, func() {
@@ -276,7 +253,6 @@ func (f *remoteChatTestFixture) linkState(l *remoteChatLink) remoteChatState {
 	return state
 }
 
-// waitOnline waits for the active chat's link to reach online.
 func (f *remoteChatTestFixture) waitOnline() *remoteChatLink {
 	f.t.Helper()
 	var online *remoteChatLink
@@ -298,7 +274,6 @@ func (f *remoteChatTestFixture) waitOnline() *remoteChatLink {
 	return online
 }
 
-// waitPermission waits for a permission card with one id in the projection.
 func (f *remoteChatTestFixture) waitPermission(permissionID int) ChatItem {
 	f.t.Helper()
 	var found ChatItem
@@ -314,13 +289,11 @@ func (f *remoteChatTestFixture) waitPermission(permissionID int) ChatItem {
 	return found
 }
 
-// waitText waits for one row text in the fixture chat's projection.
 func (f *remoteChatTestFixture) waitText(text string) {
 	f.t.Helper()
 	f.waitChatText(f.chatID, text)
 }
 
-// permissionCard returns a copy of one card on the UI loop.
 func (f *remoteChatTestFixture) permissionCard(permissionID int) (ChatItem, bool) {
 	var found ChatItem
 	var ok bool
@@ -339,9 +312,6 @@ func (f *remoteChatTestFixture) permissionCard(permissionID int) (ChatItem, bool
 	return found, ok
 }
 
-// TestRemoteChatLinkOpensLiveChat is the slice's opening contract: an active
-// chat bound to a paired host dials the host, opens that chat, and installs
-// the snapshot's approval card in the projection with its permission id.
 func TestRemoteChatLinkOpensLiveChat(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
@@ -381,9 +351,6 @@ func TestRemoteChatLinkOpensLiveChat(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLiveApprovalResolve covers the approval path: allow sends
-// approval.resolve with the chat id, permission id and allow=true, and the
-// card settles immediately.
 func TestRemoteChatLiveApprovalResolve(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
@@ -420,8 +387,6 @@ func TestRemoteChatLiveApprovalResolve(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLiveApprovalFailureKeepsCardPending covers the failure half:
-// the card returns to pending and a notice explains the failure.
 func TestRemoteChatLiveApprovalFailureKeepsCardPending(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
@@ -460,8 +425,6 @@ func TestRemoteChatLiveApprovalFailureKeepsCardPending(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLiveQuestionAnswer covers chat.answer_question: the person's
-// draft answers travel to the host keyed by question text.
 func TestRemoteChatLiveQuestionAnswer(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
@@ -504,9 +467,6 @@ func TestRemoteChatLiveQuestionAnswer(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLiveInterrupt covers chat.interrupt: stopping a remote chat
-// interrupts the host's running chat turn, without touching a local sidecar,
-// and leaves the run cards (the host's workers) alone.
 func TestRemoteChatLiveInterrupt(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	const runID = "0123456789abcdef"
@@ -541,9 +501,6 @@ func TestRemoteChatLiveInterrupt(t *testing.T) {
 	}
 }
 
-// TestRemoteChatComposerStopReady pins the stop control's remote answer: the
-// host turn can be interrupted only while the link is online and has
-// delivered this chat's projection, and an offline link says why.
 func TestRemoteChatComposerStopReady(t *testing.T) {
 	a, c, l := remoteStatusFixture(t)
 	l.state = remoteChatOffline
@@ -564,10 +521,6 @@ func TestRemoteChatComposerStopReady(t *testing.T) {
 	}
 }
 
-// TestRemoteChatComposerDrawsStop draws the composer for a remote chat whose
-// host reports a running row: the same stop control as a local turn, and
-// clicking it reaches the host. A local chat with no sidecar still has no
-// control to draw.
 func TestRemoteChatComposerDrawsStop(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
@@ -604,8 +557,6 @@ func TestRemoteChatComposerDrawsStop(t *testing.T) {
 		t.Fatalf("chat.interrupt = %q, want %q", got, f.chatID)
 	}
 
-	// A chat with no live host link has nothing to stop, so it draws no
-	// control at all instead of a dead one.
 	_, _, localTT := composerFixture(t)
 	localTT.Frame()
 	if _, ok := localTT.Find("stop"); ok {
@@ -613,9 +564,6 @@ func TestRemoteChatComposerDrawsStop(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLocalChatNeverOpensLink is the guard test: a local chat
-// never watches anything, while the paired host still keeps the idle
-// connection requirement 1 asks for.
 func TestRemoteChatLocalChatNeverOpensLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() {
@@ -646,9 +594,6 @@ func TestRemoteChatLocalChatNeverOpensLink(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLiveReconnectsAfterHostRestart covers the outage: the link
-// reads offline, the last live rows stay visible without claiming live
-// status, and the host's return re-opens the chat and delivers fresh data.
 func TestRemoteChatLiveReconnectsAfterHostRestart(t *testing.T) {
 	addr := reserveUDPAddr(t)
 	f := newRemoteChatTestFixture(t, addr)
@@ -679,7 +624,7 @@ func TestRemoteChatLiveReconnectsAfterHostRestart(t *testing.T) {
 	if !blocked || online {
 		t.Fatalf("inspector online=%v blocked=%v, want the unavailable state while offline", online, blocked)
 	}
-	// The last live rows survive the outage; only the live claim is dropped.
+
 	found := false
 	for _, item := range f.items() {
 		if item.Text == "first" {
@@ -697,9 +642,7 @@ func TestRemoteChatLiveReconnectsAfterHostRestart(t *testing.T) {
 			{ID: "7777777777777777", Kind: "assistant", Text: "back online"},
 		},
 	})
-	// The listener's socket is released by quic-go's read loop, which can
-	// finish a moment after Stop returns; retry the bind instead of racing
-	// it.
+
 	restartDeadline := time.Now().Add(3 * time.Second)
 	for {
 		err := f.server.Start()
@@ -725,9 +668,6 @@ func TestRemoteChatLiveReconnectsAfterHostRestart(t *testing.T) {
 	}
 }
 
-// TestRemoteChatReconnectReopensWatchAndResetsProjection covers a transport
-// drop: the reconnected link opens the active chat's watch again and claims
-// no projection until the host pushes the new connection's snapshot.
 func TestRemoteChatReconnectReopensWatchAndResetsProjection(t *testing.T) {
 	addr := reserveUDPAddr(t)
 	f := newRemoteChatTestFixture(t, addr)
@@ -766,8 +706,6 @@ func TestRemoteChatReconnectReopensWatchAndResetsProjection(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// The connection is open and chat.open is in flight: the new connection
-	// must claim no projection yet.
 	f.waitOnline()
 	var version uint64
 	var projected bool
@@ -785,10 +723,6 @@ func TestRemoteChatReconnectReopensWatchAndResetsProjection(t *testing.T) {
 	})
 }
 
-// TestRemoteChatSwitchReusesHostConnection covers switching between two chats
-// on one host: the link and its connection are reused, the host hears
-// chat.open for the new chat (with chat.close first, so the projection never
-// crosses), and switching back dials nothing and never shows connecting.
 func TestRemoteChatSwitchReusesHostConnection(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	const otherID = "abcdef22"
@@ -840,8 +774,6 @@ func TestRemoteChatSwitchReusesHostConnection(t *testing.T) {
 		}
 	}
 
-	// Switching back reuses everything: same link, same connection, no dial,
-	// and no connecting state on the way.
 	f.ui.do(t, func() { f.app.selectChat(f.chatID) })
 	waitFor(t, "chat.open for the first chat again", 10*time.Second, func() bool {
 		opens := f.backend.chatOpens()
@@ -857,10 +789,6 @@ func TestRemoteChatSwitchReusesHostConnection(t *testing.T) {
 	}
 }
 
-// TestRemoteChatProjectionBelongsToItsWatch covers the projection identity
-// during a switch: the previous chat's snapshot never reads as the new
-// chat's, and a switch reversed before the wire changes keeps the still-live
-// snapshot instead of waiting for a push the host will never send.
 func TestRemoteChatProjectionBelongsToItsWatch(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
@@ -883,9 +811,6 @@ func TestRemoteChatProjectionBelongsToItsWatch(t *testing.T) {
 	})
 }
 
-// TestRemoteChatSwitchWhileDialingWaitsForOpen covers the dialing window: a
-// chat switch made before the link connects does not start a second dial,
-// and the connection opens only the newest chat.
 func TestRemoteChatSwitchWhileDialingWaitsForOpen(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	const otherID = "abcdef23"
@@ -902,7 +827,7 @@ func TestRemoteChatSwitchWhileDialingWaitsForOpen(t *testing.T) {
 			ID: otherID, Title: "other", HostID: f.hostID, Host: "host",
 		}})
 	})
-	// The sync worker's own dial must not be the one this test holds.
+
 	waitFor(t, "the host sync session", 10*time.Second, func() bool {
 		return f.manager.stateFor(f.hostID).Connected
 	})
@@ -931,9 +856,6 @@ func TestRemoteChatSwitchWhileDialingWaitsForOpen(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSwitchBetweenHostsKeepsBothLinks covers two hosts: each keeps
-// its own link and connection while the other chat is active, and each host
-// only ever hears about its own chat.
 func TestRemoteChatSwitchBetweenHostsKeepsBothLinks(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	hostB, backendB := f.addSecondHost(t)
@@ -1013,9 +935,6 @@ func TestRemoteChatSwitchBetweenHostsKeepsBothLinks(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSwitchToLocalKeepsHostConnected covers leaving for a local
-// chat: the host link releases its watch but keeps the connection, so
-// returning needs no dial and never shows connecting.
 func TestRemoteChatSwitchToLocalKeepsHostConnected(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	const localID = "abcdef99"
@@ -1064,8 +983,6 @@ func TestRemoteChatSwitchToLocalKeepsHostConnected(t *testing.T) {
 	}
 }
 
-// TestRemoteChatHostRemovalClosesLink covers host removal: the link closes
-// off-screen and is forgotten, so no future switch can reuse it.
 func TestRemoteChatHostRemovalClosesLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -1088,8 +1005,6 @@ func TestRemoteChatHostRemovalClosesLink(t *testing.T) {
 	}
 }
 
-// TestRemoteChatStopClosesAllLinks covers app shutdown: every host link, not
-// only the active chat's, is closed and forgotten.
 func TestRemoteChatStopClosesAllLinks(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	hostB, backendB := f.addSecondHost(t)
@@ -1130,10 +1045,6 @@ func TestRemoteChatStopClosesAllLinks(t *testing.T) {
 	}
 }
 
-// TestRemoteChatStaleWatchEventNeverTouchesTheActiveProjection covers the
-// switch window: a late push queued for the previously watched chat names a
-// real chat on the same host, and the link must drop it rather than merge it
-// into the active chat.
 func TestRemoteChatStaleWatchEventNeverTouchesTheActiveProjection(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	const otherID = "abcdef24"
@@ -1171,10 +1082,6 @@ func TestRemoteChatStaleWatchEventNeverTouchesTheActiveProjection(t *testing.T) 
 	}
 }
 
-// TestRemoteChatIgnoresOtherChatsAndStaleEvents pins the projection rules:
-// events for another chat id do nothing, an older version never overwrites a
-// newer row, document rows keep their place, and a full event drops live rows
-// it no longer carries while a truncated event keeps them.
 func TestRemoteChatIgnoresOtherChatsAndStaleEvents(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -1215,7 +1122,6 @@ func TestRemoteChatIgnoresOtherChatsAndStaleEvents(t *testing.T) {
 		t.Fatalf("updated row = %+v, want a live row that keeps the document id", items[1])
 	}
 
-	// An older event must not resurrect the row's previous text.
 	f.ui.do(t, func() {
 		link.applyChatData(f.chatID, 4, []remote.ChatItem{
 			{ID: "bbbbbbbbbbbbbbbb", Kind: "assistant", Text: "stale"},
@@ -1225,7 +1131,6 @@ func TestRemoteChatIgnoresOtherChatsAndStaleEvents(t *testing.T) {
 		t.Fatalf("row text after a stale event = %q, want the newer text", got)
 	}
 
-	// A truncated window cannot say what left, so the extra row stays.
 	f.ui.do(t, func() {
 		link.applyChatData(f.chatID, 6, []remote.ChatItem{
 			{ID: "bbbbbbbbbbbbbbbb", Kind: "assistant", Text: "newest"},
@@ -1235,7 +1140,6 @@ func TestRemoteChatIgnoresOtherChatsAndStaleEvents(t *testing.T) {
 		t.Fatalf("truncated event dropped rows: %+v", f.items())
 	}
 
-	// A complete snapshot is authoritative for live rows it no longer names.
 	f.ui.do(t, func() {
 		link.applyChatData(f.chatID, 7, []remote.ChatItem{
 			{ID: "bbbbbbbbbbbbbbbb", Kind: "assistant", Text: "newest"},
@@ -1247,10 +1151,6 @@ func TestRemoteChatIgnoresOtherChatsAndStaleEvents(t *testing.T) {
 	}
 }
 
-// TestRemoteChatPermissionModeReachesTheHostLiveLink covers the chip on a
-// chat bound to a host: the choice is persisted and sent as
-// chat.set_permission over the live link, so the host can apply it to its
-// running sidecar instead of waiting for a document reconcile.
 func TestRemoteChatPermissionModeReachesTheHostLiveLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -1282,9 +1182,6 @@ func TestRemoteChatPermissionModeReachesTheHostLiveLink(t *testing.T) {
 	})
 }
 
-// TestRemoteChatPermissionSwitchCreatesTheUnknownChat covers a permission
-// choice sent before the chat reached its host: the switch materializes the
-// chat and retries instead of surfacing unknown_chat.
 func TestRemoteChatPermissionSwitchCreatesTheUnknownChat(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setUnknownChat(f.chatID, true)
@@ -1310,10 +1207,6 @@ func TestRemoteChatPermissionSwitchCreatesTheUnknownChat(t *testing.T) {
 	})
 }
 
-// TestRemoteChatUnknownChatKeepsHostOnline verifies that chat.open returning
-// unknown_chat (e.g. a newly created local draft or a chat deleted on the
-// host) does not tear down the host connection or set LastError. When the host
-// later announces the chat in a "chats" event, the link opens it.
 func TestRemoteChatUnknownChatKeepsHostOnline(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setUnknownChat(f.chatID, true)
@@ -1340,8 +1233,6 @@ func TestRemoteChatUnknownChatKeepsHostOnline(t *testing.T) {
 		t.Fatal("projected() = true after unknown_chat, want false")
 	}
 
-	// Once the host has the chat and publishes the chat list, the same
-	// connection opens it without redialing.
 	f.backend.setUnknownChat(f.chatID, false)
 	f.backend.setSnapshot(remote.Snapshot{
 		Chats: []remote.ChatSummary{{ID: f.chatID}},
@@ -1353,10 +1244,6 @@ func TestRemoteChatUnknownChatKeepsHostOnline(t *testing.T) {
 	}
 }
 
-// reserveUDPAddr picks a free loopback UDP address for a server that a test
-// stops and restarts on the same port. It scans below the ephemeral range:
-// a client's dial socket must never be handed the port the restarted server
-// is about to bind.
 func reserveUDPAddr(t *testing.T) string {
 	t.Helper()
 	for port := 20000; port < 24000; port++ {

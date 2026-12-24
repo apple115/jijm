@@ -16,7 +16,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// fakeExecClient records the machine.exec call and returns one result.
 type fakeExecClient struct {
 	spec  hc.ExecSpec
 	calls int
@@ -81,7 +80,6 @@ func TestHCGitRunnerKeepsError(t *testing.T) {
 	}
 }
 
-// fakeGitRunner answers git layers by subcommand.
 type fakeGitRunner struct {
 	fn func(argv []string) git.Result
 }
@@ -172,7 +170,6 @@ func TestSelectGitEntrySwitchesFileAndDropsStalePatch(t *testing.T) {
 		t.Error("switching files kept the old patch")
 	}
 
-	// The first file's reply arrives after the switch: drop it.
 	a.applyGitDiffResult(first, git.FileDiff{
 		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
 	}, "")
@@ -197,7 +194,7 @@ func TestGitDiffErrorThenRetry(t *testing.T) {
 		t.Fatalf("err = %q", a.git.diffErr)
 	}
 
-	a.loadGitDiff() // retry
+	a.loadGitDiff()
 	retried := a.git.diffSeq
 	if retried == failed || a.git.diffErr != "" {
 		t.Fatalf("retry seq = %d err = %q", retried, a.git.diffErr)
@@ -295,7 +292,6 @@ func TestSelectGitCommitLoadsPatchAndDropsStaleFileResult(t *testing.T) {
 		t.Errorf("diffReq = %+v", a.git.diffReq)
 	}
 
-	// The file's reply arrives after the commit was chosen: drop it.
 	a.applyGitDiffResult(fileSeq, git.FileDiff{
 		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
 	}, "")
@@ -358,7 +354,7 @@ func TestGitCommitErrorThenRetry(t *testing.T) {
 		t.Fatalf("err = %q", a.git.diffErr)
 	}
 
-	a.loadGitDiff() // retry, which follows the commit selection
+	a.loadGitDiff()
 	retried := a.git.diffSeq
 	if retried == failed || a.git.diffErr != "" {
 		t.Fatalf("retry seq = %d err = %q", retried, a.git.diffErr)
@@ -442,8 +438,7 @@ new mode 100755
 }
 
 func TestGitTruncatedDiffKeepsCompleteHunks(t *testing.T) {
-	// The first file is complete; the cut reaches the second inside its
-	// first hunk, whose header counts more lines than arrived.
+
 	truncated := appDiffPatch + `diff --git a/b.txt b/b.txt
 --- a/b.txt
 +++ b/b.txt
@@ -468,7 +463,7 @@ func TestGitTruncatedDiffKeepsCompleteHunks(t *testing.T) {
 }
 
 func TestGitTruncatedDiffWithoutParsableHunkKeepsRawText(t *testing.T) {
-	// Nothing parses: the cut left the first hunk short.
+
 	text := `diff --git a/a.go b/a.go
 --- a/a.go
 +++ b/a.go
@@ -730,8 +725,6 @@ func TestCommitTimeTipNamesAuthorAndAbsoluteTime(t *testing.T) {
 	}
 }
 
-// gitSwitchExec answers the panel's reads and records the one git switch,
-// so a test can see the machine and directory the command ran in.
 type gitSwitchExec struct {
 	mu      sync.Mutex
 	last    hc.ExecSpec
@@ -969,8 +962,7 @@ func TestGitBranchHeaderAndCheckmarkStayConsistent(t *testing.T) {
 	if _, ok := tt.Find("git branch option main"); !ok {
 		t.Fatal("missing main option")
 	}
-	// If the branch list disagrees with Status.Branch, the header branch must
-	// still be the one checked and non-current rows must still offer delete.
+
 	if _, ok := tt.Find("delete branch main"); ok {
 		t.Fatal("current header branch main must not show delete action")
 	}
@@ -1003,7 +995,6 @@ func TestWorkbenchHistoryTabLoadsFirstCommitDiffAndKeepsSelection(t *testing.T) 
 		t.Fatalf("diffReq.commit = %q, want first commit", a.git.diffReq.commit)
 	}
 
-	// Clicking the already selected commit in split view must not clear it.
 	if err := tt.Click("commit 1111111111111111111111111111111111111111"); err != nil {
 		t.Fatalf("click selected commit: %v", err)
 	}
@@ -1020,7 +1011,6 @@ func TestWorkbenchHistoryTabLoadsFirstCommitDiffAndKeepsSelection(t *testing.T) 
 		t.Fatalf("second commit not selected: %+v commit %q", a.git.selectedCommit, a.git.diffReq.commit)
 	}
 
-	// Switching back to Changes reloads the active file diff instead of keeping commit diff.
 	if err := tt.Click("git tab changes"); err != nil {
 		t.Fatalf("click changes tab: %v", err)
 	}
@@ -1071,9 +1061,6 @@ func TestWorkbenchHistoryLoadMoreStopsAtMax(t *testing.T) {
 	}
 }
 
-// makeCommits builds n distinct commits, newest first.
-
-// makeCommits builds n distinct commits, newest first.
 func makeCommits(n int) []git.Commit {
 	commits := make([]git.Commit, n)
 	for i := range commits {

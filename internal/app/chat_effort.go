@@ -30,10 +30,6 @@ func (a *App) chatEffortChoices(c *chatState) []string {
 	return effortChoices
 }
 
-// Effort is session-scoped: no settings files or sidecar restarts are needed.
-// The choice is persisted first, then the chat's session applies it. Local
-// writes are ordered off the UI thread and only a matching SDK
-// acknowledgement clears pending; a remote chat sends chat.set_effort.
 func (a *App) setChatEffort(c *chatState, value string) {
 	if c == nil || !slices.Contains(a.chatEffortChoices(c), value) {
 		return

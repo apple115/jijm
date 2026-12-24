@@ -5,14 +5,12 @@ import (
 	"testing"
 )
 
-// TestValidName pins the rules hc enforces on terminal.run names: length,
-// character set, the first character, and the address shape it refuses.
 func TestValidName(t *testing.T) {
 	cases := []struct {
 		name  string
 		valid bool
 	}{
-		// Accepted by hc.
+
 		{"a", true},
 		{"9", true},
 		{"terminal-1", true},
@@ -24,11 +22,9 @@ func TestValidName(t *testing.T) {
 		{"t1a", true},
 		{strings.Repeat("a", MaxNameLen), true},
 
-		// Length.
 		{"", false},
 		{strings.Repeat("a", MaxNameLen+1), false},
 
-		// Character set and first character.
 		{"Terminal", false},
 		{"terminal 1", false},
 		{"终端 1", false},
@@ -36,7 +32,6 @@ func TestValidName(t *testing.T) {
 		{"-terminal", false},
 		{"_terminal", false},
 
-		// Address shapes: hc refuses these as names.
 		{"t7", false},
 		{"t1", false},
 		{"t10", false},

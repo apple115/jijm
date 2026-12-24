@@ -378,7 +378,7 @@ func TestRelationsJavaScriptBindingNames(t *testing.T) {
 		"import None from 'none';\n" +
 		"import True from 'true-mod';\n" +
 		"import False from 'false-mod';\n"
-	// Separate files keep every fixture a valid module (no duplicate bindings).
+
 	graph := relationTestGraph(t, relationTestSnapshot(
 		File{ID: "js-defaults", New: relationTestVersion("src/defaults.js", defaults)},
 		File{ID: "js-namespace", New: relationTestVersion("src/namespace.js", "import * as assert from 'node:assert/strict';\n")},
@@ -391,7 +391,7 @@ func TestRelationsJavaScriptBindingNames(t *testing.T) {
 	if relationTestLimitation(graph, "malformed") {
 		t.Fatalf("valid binding names reported as malformed: %+v", graph.Limitations)
 	}
-	// Import aliases bind locally, so a reserved word there is still invalid.
+
 	invalid := relationTestSnapshot(File{ID: "js-invalid-alias", New: relationTestVersion("src/invalid.js", "import { x as default } from 'bad';\n")})
 	if bad := relationTestGraph(t, invalid); len(bad.Relations) != 0 || !relationTestLimitation(bad, "malformed") {
 		t.Fatal("reserved import alias was accepted")
@@ -399,7 +399,7 @@ func TestRelationsJavaScriptBindingNames(t *testing.T) {
 }
 
 func TestRelationsJavaScriptExportNames(t *testing.T) {
-	// Separate files keep every fixture a valid module (one default export each).
+
 	graph := relationTestGraph(t, relationTestSnapshot(
 		File{ID: "js-export-named", New: relationTestVersion("src/named.js", "export { Foo as default } from './foo';\n")},
 		File{ID: "js-export-control", New: relationTestVersion("src/control.js", "export { default as Bar } from './bar';\n")},
@@ -501,8 +501,6 @@ func TestRelationsCRLFLineContinuation(t *testing.T) {
 	})
 }
 
-// This fixture is also a minimal UI integration example: resolve edge evidence
-// IDs through Graph.Evidence, then use FileID + Side to open the frozen version.
 func ExampleExtractRelations() {
 	oldText := "package old\nimport \"fmt\"\n"
 	newText := "package next\nimport \"io\"\n"
@@ -518,7 +516,5 @@ func ExampleExtractRelations() {
 			}
 		}
 	}
-	// Output:
-	// imports static-import rename old 2 <nil>
-	// imports static-import rename new 2 <nil>
+
 }

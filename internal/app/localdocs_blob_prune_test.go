@@ -13,8 +13,6 @@ func blobFilePath(svc *localDocsService, id string) string {
 	return filepath.Join(svc.Dir(), "blobs", id)
 }
 
-// TestPruneOrphanBlobsRemovesUnreferenced covers the basic sweep: bytes no
-// live chat document names are garbage and their budget comes back.
 func TestPruneOrphanBlobsRemovesUnreferenced(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	data := []byte("an uploaded picture that never became a row")
@@ -34,9 +32,6 @@ func TestPruneOrphanBlobsRemovesUnreferenced(t *testing.T) {
 	}
 }
 
-// TestPruneOrphanBlobsKeepsReferencedAndDeduplicates covers a blob named by
-// two items: one reference is enough, and the duplicate never becomes a
-// second chance to delete.
 func TestPruneOrphanBlobsKeepsReferencedAndDeduplicates(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	data := []byte("a picture used twice")
@@ -62,9 +57,6 @@ func TestPruneOrphanBlobsKeepsReferencedAndDeduplicates(t *testing.T) {
 	}
 }
 
-// TestPruneOrphanBlobsPrunesDeletedChatBlobs covers the delete trigger: the
-// workspace tombstone removes the document, the sweep then removes the bytes
-// the document used to name.
 func TestPruneOrphanBlobsPrunesDeletedChatBlobs(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	chatID := "aaaaaaaa"
@@ -79,8 +71,7 @@ func TestPruneOrphanBlobsPrunesDeletedChatBlobs(t *testing.T) {
 		t.Fatalf("AppendChatItem: %v", err)
 	}
 	id := blobstore.ID(data)
-	// The delete sweep uses the production grace window. Age the file past it
-	// so the trigger, not just an explicit hard sweep, is what is tested.
+
 	old := time.Now().Add(-2 * blobOrphanGrace)
 	if err := os.Chtimes(blobFilePath(svc, id), old, old); err != nil {
 		t.Fatalf("Chtimes: %v", err)
@@ -94,9 +85,6 @@ func TestPruneOrphanBlobsPrunesDeletedChatBlobs(t *testing.T) {
 	}
 }
 
-// TestPruneOrphanBlobsKeepsRunningAndWaitingBlobs covers the in-use states:
-// a row the host is executing and a row parked in waiting_blob both keep
-// their bytes, even when nothing else references them.
 func TestPruneOrphanBlobsKeepsRunningAndWaitingBlobs(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	chatID := "aaaaaaaa"
@@ -136,8 +124,6 @@ func TestPruneOrphanBlobsKeepsRunningAndWaitingBlobs(t *testing.T) {
 	}
 }
 
-// TestPruneOrphanBlobsKeepsInFlightWrites covers the window between blob.put
-// and the item.blob op: the marker, not only the file age, protects the bytes.
 func TestPruneOrphanBlobsKeepsInFlightWrites(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	id, err := svc.PutBlob([]byte("a picture whose row is still in flight"))
@@ -157,8 +143,6 @@ func TestPruneOrphanBlobsKeepsInFlightWrites(t *testing.T) {
 	}
 }
 
-// TestPruneOrphanBlobsToleratesMissingFile covers a blob that disappeared
-// outside the store (or lost a delete race): the sweep reports no error.
 func TestPruneOrphanBlobsToleratesMissingFile(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	id, err := svc.PutBlob([]byte("already gone"))
@@ -177,9 +161,6 @@ func TestPruneOrphanBlobsToleratesMissingFile(t *testing.T) {
 	}
 }
 
-// TestPruneOrphanBlobsRefusesAnUnknownReferenceSet covers a live document
-// that cannot be read: without its references the sweep must not delete
-// anything, or a corrupt chat could lose its pictures to a later repair.
 func TestPruneOrphanBlobsRefusesAnUnknownReferenceSet(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	id, err := svc.PutBlob([]byte("an orphan beside an unreadable chat"))

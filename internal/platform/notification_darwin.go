@@ -11,7 +11,6 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// PlayCompletionSound starts the short system chime without requesting banner permission.
 func PlayCompletionSound() bool {
 	var playing bool
 	withNotificationPool(func() {
@@ -21,9 +20,6 @@ func PlayCompletionSound() bool {
 	return playing
 }
 
-// NotificationAuthorization queries (and optionally requests) macOS
-// UNUserNotificationCenter authorization without replacing mygo's click
-// delegate. The framework is already loaded by mygo before a window exists.
 func NotificationAuthorization(ctx context.Context, request bool) (NotificationAuth, error) {
 	access, err := readNativeNotificationAuthorization(ctx)
 	if err != nil || !request || access != NotificationNotDetermined {
@@ -47,7 +43,7 @@ func NotificationAuthorization(ctx context.Context, request bool) (NotificationA
 		})
 		nativeNotificationCenter().Send(objc.RegisterName("requestAuthorizationWithOptions:completionHandler:"),
 			uintptr(1<<0|1<<1|1<<2), uintptr(block))
-		block.Release() // the system retains the asynchronous block
+		block.Release()
 	})
 	select {
 	case err := <-answer:
@@ -101,12 +97,12 @@ func notificationAccessFromNative(status uint64, banners bool) NotificationAuth 
 		return NotificationNotDetermined
 	case 1:
 		return NotificationDenied
-	case 2, 4: // authorized / ephemeral
+	case 2, 4:
 		if banners {
 			return NotificationAuthorized
 		}
 		return NotificationQuiet
-	case 3: // provisional
+	case 3:
 		return NotificationQuiet
 	default:
 		return NotificationUnknown

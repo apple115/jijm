@@ -15,8 +15,6 @@ import (
 	"jijm/internal/host"
 )
 
-// This fake executes only the Files helper, only against a test temp directory.
-// It never connects to hc or a remote host.
 type filesTempRPC struct{ root string }
 
 func (f filesTempRPC) FileRead(context.Context, string, string) (string, error) {
@@ -142,8 +140,6 @@ func TestFilesHelperBoundariesAndSearch(t *testing.T) {
 	}
 }
 
-// One query must serve both expectations: a file whose name matches and a
-// file whose contents match come back from the same search.
 func TestFilesSearchMatchesNamesAndContentsTogether(t *testing.T) {
 	client, target, _ := filesTempFixture(t)
 	ctx := context.Background()
@@ -247,7 +243,7 @@ func TestFilesSaveCapturesOriginalMachineAndPath(t *testing.T) {
 		if op.Path != "/srv/workspace/main.go" || op.Text != "edited" || op.Revision != "rev-1" {
 			t.Fatalf("save request %+v", op)
 		}
-		// Prevent a new listing goroutine; the fake only answers the save.
+
 		a.files.rpc = nil
 		fn()
 		if a.files.req.target.On != "other" {

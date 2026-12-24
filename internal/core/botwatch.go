@@ -11,13 +11,10 @@ import (
 	"time"
 )
 
-// BotWatchLimit is how many chats one bot may watch at once.
 const BotWatchLimit = 8
 
 const botWatchFileName = "watches.json"
 
-// BotWatch is one registered chat. ProjectID and BotID are kept so a shared
-// runtime directory can never make one bot claim another's watch.
 type BotWatch struct {
 	ChatID    string    `json:"chat_id"`
 	ProjectID string    `json:"project_id"`
@@ -29,8 +26,6 @@ type botWatchFile struct {
 	Watches []BotWatch `json:"watches"`
 }
 
-// BotWatchResult is what chat_watch returns: whether the chat is now watched,
-// whether this call added it, and how full the registry is.
 type BotWatchResult struct {
 	ChatID   string `json:"chat_id"`
 	Watching bool   `json:"watching"`
@@ -39,12 +34,8 @@ type BotWatchResult struct {
 	Limit    int    `json:"limit"`
 }
 
-// BotWatchPath is the registry path inside one bot runtime root.
 func BotWatchPath(root string) string { return filepath.Join(root, botWatchFileName) }
 
-// LoadBotWatches reads the registry. A missing file is empty, and a corrupt
-// one is treated as empty so a hand edit cannot stop the bot from watching
-// anything at all.
 func LoadBotWatches(root string) ([]BotWatch, error) {
 	data, err := os.ReadFile(BotWatchPath(root))
 	if err != nil {
@@ -73,7 +64,6 @@ func LoadBotWatches(root string) ([]BotWatch, error) {
 	return out, nil
 }
 
-// WriteBotWatches writes the registry atomically.
 func WriteBotWatches(root string, watches []BotWatch) error {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return fmt.Errorf("app: create bot runtime directory: %w", err)
@@ -117,10 +107,6 @@ func WriteBotWatches(root string, watches []BotWatch) error {
 
 var botWatchMu sync.Mutex
 
-// RegisterBotWatch adds chatID to one bot's registry. It is idempotent per
-// chat: a second registration reports Watching with Added=false and writes
-// nothing. The cap is checked only for a new chat, so an existing watch never
-// fails because other watches filled the registry.
 func RegisterBotWatch(root, projectID, botID, chatID string, now time.Time, limit int) (BotWatchResult, error) {
 	root = strings.TrimSpace(root)
 	projectID = strings.TrimSpace(projectID)
@@ -206,9 +192,6 @@ func CountBotWatches(watches []BotWatch, projectID, botID string) int {
 	return n
 }
 
-// NormalizeChatRef trims a chat reference (bot_id, parent_chat). The
-// reference is not resolved here: a dangling id must survive a read so the UI
-// can still show the chat it was written on.
 func NormalizeChatRef(id string) string {
 	return strings.ToLower(strings.TrimSpace(id))
 }

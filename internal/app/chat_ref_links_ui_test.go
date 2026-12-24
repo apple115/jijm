@@ -23,16 +23,13 @@ func chatRefFixture(t *testing.T, text string) (*App, *ui.Tester) {
 	}
 	a.appendAssistant("as:refs", text)
 	a.post = func(func()) {}
-	// Keep the sidebar's reply subtitle from duplicating the message text the
-	// link helpers locate with tt.Find/Texts; this fixture tests the chat pane.
+
 	a.sidebarCollapsed = true
 	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 	return a, tt
 }
 
-// linkPoint finds the chat link for sub by its hover preview: it walks the
-// paragraph, rests on each link it crosses and looks for the chat's title.
 func linkPoint(t *testing.T, tt *ui.Tester, sub, title string) (ui.Point, bool) {
 	t.Helper()
 	for _, text := range tt.Texts() {
@@ -65,8 +62,6 @@ func linkPoint(t *testing.T, tt *ui.Tester, sub, title string) (ui.Point, bool) 
 	return ui.Point{}, false
 }
 
-// linkRuns lists where the pointer becomes a link across the paragraph
-// holding sub.
 func linkRuns(t *testing.T, tt *ui.Tester, sub string) []ui.Point {
 	t.Helper()
 	var out []ui.Point

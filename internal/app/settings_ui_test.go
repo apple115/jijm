@@ -79,7 +79,6 @@ func TestApplySettingsThemeSaves(t *testing.T) {
 		t.Fatalf("saved theme %q", got)
 	}
 
-	// "system" is stored by omitting the field.
 	a.settingsForm.theme = "system"
 	a.applySettingsTheme()
 	waitSettings()
@@ -286,8 +285,7 @@ func TestSettingsViewRendersTheFilePicker(t *testing.T) {
 	a.cfg.HCPath = filepath.Join(dir, "hc")
 	a.openSettings()
 	a.openHCFilePicker()
-	// The view lists on a worker; fill the entries through the seam so
-	// this test can render them without a window.
+
 	a.loadHCFilePicker()
 
 	tt := ui.NewTester(a.View, float32(1200), float32(800))
@@ -404,7 +402,6 @@ func TestDetectAndResetPathUseAutodetect(t *testing.T) {
 	}
 }
 
-// TestInvalidCustomModelIdShowsAnInlineError records the refusal reason on the form.
 func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -420,8 +417,6 @@ func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
 	}
 }
 
-// TestFilePickerListsTheDirectoryOffTheUIThread opens the chooser and lets
-// the worker's listing land on the UI thread.
 func TestFilePickerListsTheDirectoryOffTheUIThread(t *testing.T) {
 	settingsFile(t)
 	dir := t.TempDir()
@@ -467,8 +462,6 @@ func TestFilePickerListsTheDirectoryOffTheUIThread(t *testing.T) {
 	}
 }
 
-// TestFilePickerDropsAListingFromBeforeItMoved keeps the chooser showing
-// the directory the person is in, not the one they left.
 func TestFilePickerDropsAListingFromBeforeItMoved(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -492,8 +485,6 @@ func TestFilePickerDropsAListingFromBeforeItMoved(t *testing.T) {
 	}
 }
 
-// TestFilePickerVirtualizesALargeDirectory proves the chooser builds only
-// the rows in view, keyed by their paths.
 func TestFilePickerVirtualizesALargeDirectory(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -518,7 +509,7 @@ func TestFilePickerVirtualizesALargeDirectory(t *testing.T) {
 	if tt.HasText("entry-09999") {
 		t.Fatal("the last row was built off screen")
 	}
-	// Row 0 is "..", which stands for the parent; the entries follow.
+
 	if got := p.list.Key(0); got != "/srv" {
 		t.Fatalf("key(0) = %v", got)
 	}
@@ -527,9 +518,6 @@ func TestFilePickerVirtualizesALargeDirectory(t *testing.T) {
 	}
 }
 
-// TestInvalidCustomModelIdsAreRefused covers the custom model field: an
-// unusable id is refused with the reason left for the view to show, and
-// neither the applied model nor the saved setting changes.
 func TestInvalidCustomModelIdsAreRefused(t *testing.T) {
 	ids := []string{"", "   ", "foo bar", "tab\there", "line\nbreak"}
 	for i, id := range ids {
@@ -562,9 +550,6 @@ func TestInvalidCustomModelIdsAreRefused(t *testing.T) {
 	}
 }
 
-// TestSelectingCustomDoesNotApplyUntilTheIdIsCommitted covers the model
-// Select: choosing "custom" only reveals the id field, so the applied and
-// saved model stay where they were until an id is committed.
 func TestSelectingCustomDoesNotApplyUntilTheIdIsCommitted(t *testing.T) {
 	settingsFile(t)
 	queueSettings(func(s *settingsState) { s.Model = "sonnet" })

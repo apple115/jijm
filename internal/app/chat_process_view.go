@@ -131,9 +131,6 @@ func processChipStatusFor(tools []ChatItem, liveID string) processChipStatus {
 	return st
 }
 
-// processPresenceTransition animates the drawer, rows and preview lines.
-// Under ReduceMotion the engine snaps Collapse/Size/Pose at once; shortening
-// the duration keeps only a brief fade of what is left.
 func processPresenceTransition(c *ui.Context, enter, exit time.Duration) *ui.Transition {
 	if c.Preferences().ReduceMotion {
 		return &ui.Transition{
@@ -175,8 +172,6 @@ func sameProcessRow(a, b chatRow) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// processRowByKey reads one process row from the transcript signal so the
-// row kept by the list can follow step changes without being remade.
 func (a *App) processRowByKey(key string) chatRow {
 	rows := a.chatRows.Get()
 	for i := range rows {
@@ -500,10 +495,6 @@ func processStepItemKey(item ChatItem) string {
 	return fmt.Sprintf("%v:%s:%d", item.Kind, item.Text, item.Time.UnixNano())
 }
 
-// chatProcessStepItems builds the ordered rows of the expanded drawer. The
-// recent window and the full history share the same keys, so revealing the
-// earlier calls keeps the recent rows in place and unfolds the older ones
-// above them.
 func chatProcessStepItems(proc, tools []ChatItem, more, hideFailures bool) []processStepItem {
 	var steps []ChatItem
 	nodeVisible := !hideFailures && len(tools) > processRecentLimit
@@ -544,12 +535,6 @@ func chatProcessStepItems(proc, tools []ChatItem, more, hideFailures bool) []pro
 	return items
 }
 
-// Keep the latest call distinct. Consecutive successful reads and searches
-// share a preview line, but each original call remains available inline.
-//
-// Every line carries its tool name: read at a glance, "run_command go test
-// ./internal/app" says more than the bare command, and a step that has no
-// argument still shows what ran.
 func processPreviewLine(item ChatItem) string {
 	name := chatToolVerbName(item)
 	if arg := chatToolTarget(item); arg != "" && !strings.EqualFold(arg, name) {

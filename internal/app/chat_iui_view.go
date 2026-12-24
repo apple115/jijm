@@ -244,8 +244,6 @@ func (a *App) iuiSortSig(key iui.BlockKey, path string) *ui.Signal[ui.SortOrder]
 	return sig
 }
 
-// chatUIBlockAt renders one ```ui / ```jsx-ui fenced block using the moejs
-// sandbox and native mygo/ui + mygo/ui/chart components.
 func (a *App) chatUIBlockAt(b *markdown.CodeBlockView, origin chatFileOrigin, itemID string, ordinal int) {
 	key := iui.BlockKey{ChatID: origin.ChatID, ItemID: itemID, Ordinal: ordinal}
 	rev := a.uiBlockRevSignal(key)
@@ -270,7 +268,7 @@ func (a *App) chatUIBlockAt(b *markdown.CodeBlockView, origin chatFileOrigin, it
 			Style(s.Width(s.Fill), widthAttr, s.Gap(jui.Space4)).
 			Label("interactive ui block").
 			Children(func() {
-				// Subtle chrome toolbar following jijm's icon + tooltip language.
+
 				ui.Row().Style(s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
 					ui.Text("ui").Style(s.FontSize(textSize(textInterface, 0)*0.85), s.TextColor(s.Palette.TextMuted)).Unselectable()
 					if snap.Streaming {
@@ -578,7 +576,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 		})
 
 	case iui.KindMarkdown:
-		// Plain options with empty Code map so nested `ui` blocks never recurse.
+
 		fontSize := textSize(textBody, 0)
 		o := &markdown.Options{
 			Theme: &markdown.Theme{
@@ -888,7 +886,6 @@ func (a *App) renderIUIChart(ctrlID string, n *iui.VNode, t *ui.Theme) {
 			})
 		}
 
-		// Keep axis ticks sparse when there are many points.
 		bottomTicks := x.Ticks()
 		if len(bottomTicks) > 8 {
 			step := int(math.Ceil(float64(len(bottomTicks)) / 8))

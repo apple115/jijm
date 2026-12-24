@@ -17,7 +17,6 @@ func TestServerDirListRoundTrip(t *testing.T) {
 	}}
 	backend.mu.Unlock()
 
-	// An empty path asks for the host user's home and answers with it.
 	resp := client.request(t, "dir.list", map[string]any{"path": ""})
 	if !resp.OK {
 		t.Fatalf("dir.list failed: %+v", resp.Error)
@@ -43,7 +42,6 @@ func TestServerDirListRoundTrip(t *testing.T) {
 		t.Fatalf("calls = %+v, want the empty home request", calls)
 	}
 
-	// A relative or NUL-bearing path is a bad request, never a host path.
 	for _, path := range []string{"relative/dir", "/tmp/\x00x"} {
 		resp := client.request(t, "dir.list", map[string]any{"path": path})
 		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
@@ -52,8 +50,6 @@ func TestServerDirListRoundTrip(t *testing.T) {
 	}
 }
 
-// TestServerDirListClampsOneFrame proves a huge listing still fits one
-// encrypted frame instead of being silently dropped by Seal.
 func TestServerDirListClampsOneFrame(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -85,8 +81,6 @@ func TestServerDirListClampsOneFrame(t *testing.T) {
 	}
 }
 
-// noDirBackend is a Backend that does not browse directories; dir.list must
-// answer unsupported instead of guessing.
 type noDirBackend struct{ Backend }
 
 func TestServerDirListUnsupportedBackend(t *testing.T) {

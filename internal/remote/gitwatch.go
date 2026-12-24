@@ -7,10 +7,6 @@ import (
 	"strings"
 )
 
-// gitChangedEvent is pushed when a host-side repository watcher sees a
-// working-tree or Git metadata change. Repo repeats the watched path (empty
-// means the project root), so a replacement watch's late event cannot refresh
-// another target.
 type gitChangedEvent struct {
 	ProjectID string `json:"project_id"`
 	Repo      string `json:"repo,omitempty"`
@@ -20,11 +16,8 @@ type gitChangedEvent struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// gitWatchResult is the empty acknowledgement of git.watch / git.unwatch.
 type gitWatchResult struct{}
 
-// replaceGitWatch cancels the connection's previous watcher, installs a fresh
-// context for the next one and returns the sequence fencing its callbacks.
 func (c *conn) replaceGitWatch() (uint64, context.Context, context.CancelFunc) {
 	c.gitWatchMu.Lock()
 	cancel := c.gitWatchCancel
@@ -79,10 +72,6 @@ func (c *conn) clearGitWatch(seq uint64, cancel context.CancelFunc) {
 	}
 }
 
-// serveGitWatch starts or replaces this connection's host-side Git watcher.
-// Validation and root resolution happen off the read loop; the response comes
-// back when the watcher is live so the desktop knows the watch is armed (or
-// why it fell back to manual refresh).
 func (c *conn) serveGitWatch(req request) {
 	s := c.srv
 	var params struct {

@@ -26,7 +26,7 @@ type ServerConfig struct {
 	Caps        Caps
 	GitHub      GitHubDeps
 	GitWatch    GitWatchDeps
-	// GitRepoFactory builds working-tree readers; cmd wires internal/git.
+
 	GitRepoFactory func(runner GitRunner, on, cwd string, contextLines int) GitRepo
 	Terminal       TerminalConnector
 	ChatTerminals  ChatTerminalsBackend

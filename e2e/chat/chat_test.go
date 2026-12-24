@@ -1,10 +1,5 @@
 //go:build e2e
 
-// Package chate2e is the black-box regression suite for basic chat. It starts
-// the real jijm-host binary with an isolated config directory and drives it
-// through the same local-socket protocol the desktop app uses, with a fake
-// Claude CLI behind JIJM_CLAUDE so the suite is deterministic and needs no
-// network, account or GUI.
 package chate2e
 
 import (
@@ -57,7 +52,6 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	hostBin := hostBinary(t)
 
-	// Keep the Unix socket path short: the macOS limit is about 104 bytes.
 	root, err := os.MkdirTemp("/tmp", "jijm-e2e-")
 	if err != nil {
 		t.Fatalf("create temp root: %v", err)
@@ -124,8 +118,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// isolatedEnv drops the developer's JIJM_* and CLAUDE* variables before adding
-// the test overrides, so a local login or config directory never leaks in.
 func isolatedEnv(overrides map[string]string) []string {
 	env := make([]string, 0, len(os.Environ())+len(overrides))
 	for _, kv := range os.Environ() {
@@ -202,8 +194,6 @@ func (h *harness) start() {
 	h.stream = newEventStream(client)
 }
 
-// stop closes the client connection, asks the host to exit with SIGINT, and
-// waits for it to finish. It returns the host's exit error, if any.
 func (h *harness) stop() error {
 	if h.client != nil {
 		_ = h.client.Close()
@@ -278,8 +268,7 @@ func (h *harness) newChat(title string) string {
 	var result struct {
 		ChatID string `json:"chat_id"`
 	}
-	// The fake CLI speaks the Claude Code stream-json protocol; new chats
-	// default to pi, so pick the claude engine explicitly.
+
 	h.call("chat.new", map[string]any{
 		"title":    title,
 		"settings": map[string]any{"engine": "claude"},
@@ -291,8 +280,6 @@ func (h *harness) newChat(title string) string {
 	return result.ChatID
 }
 
-// openChat subscribes to a chat and waits for the snapshot the server pushes
-// in response, not a stale snapshot left over from an earlier open.
 func (h *harness) openChat(chatID string) remote.ChatSnapshot {
 	h.t.Helper()
 	before := h.stream.chatGen(chatID)
@@ -379,9 +366,6 @@ func (h *harness) waitAssistant(chatID, want string) remote.ChatSnapshot {
 	})
 }
 
-// waitTurnCompleted waits until the host lists this user item as the chat's
-// last completed turn, which is only published after the turn has ended and
-// the chat is idle.
 func (h *harness) waitTurnCompleted(chatID, itemID string) {
 	h.t.Helper()
 	if itemID == "" {
@@ -392,8 +376,6 @@ func (h *harness) waitTurnCompleted(chatID, itemID string) {
 	})
 }
 
-// eventStream keeps the latest full chat snapshot per chat and the latest chat
-// summary list from the server's pushed events.
 type eventStream struct {
 	mu        sync.Mutex
 	chats     map[string]remote.ChatSnapshot
@@ -503,9 +485,7 @@ func readInvocations(t *testing.T, stateDir string) []claudeInvocation {
 		if err := json.Unmarshal([]byte(line), &inv); err != nil {
 			t.Fatalf("parse fake claude invocation %q: %v", line, err)
 		}
-		// One-shot helper calls (such as sidebar title generation) share the
-		// configured claude binary but are not chat processes; callers of
-		// readInvocations assert conversation process reuse.
+
 		if !isChatInvocation(inv.Args) {
 			continue
 		}
@@ -579,8 +559,6 @@ func userItemID(items []remote.ChatItem, text string) string {
 	return id
 }
 
-// assertConversation checks the exact ordered transcript, which catches lost
-// turns, duplicated streamed replies and swapped ordering in one place.
 func assertConversation(t *testing.T, label string, snap remote.ChatSnapshot, wantKinds, wantTexts []string) {
 	t.Helper()
 	if len(wantKinds) != len(wantTexts) {

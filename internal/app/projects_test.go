@@ -10,9 +10,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// fakeDocStore is an in-memory DocStore. setErrs are consumed one per
-// DocSet call, so a test can make the first write conflict and the retry
-// succeed.
 type fakeDocStore struct {
 	value   json.RawMessage
 	version uint64
@@ -164,7 +161,7 @@ func TestSaveProjectsRetriesAVersionConflictOnce(t *testing.T) {
 
 func TestSaveProjectsGivesUpAfterThreeConflictRetries(t *testing.T) {
 	conflict := &hc.RPCError{Code: -32000, Message: "version_conflict"}
-	// The first write plus the three bounded retries all conflict.
+
 	store := &fakeDocStore{version: 9, setErrs: []error{conflict, conflict, conflict, conflict}}
 	projects := []Project{{ID: "abcdef01", Path: "/srv/app"}}
 	result, err := SaveProjects(context.Background(), store, projects, 3, nil)
@@ -174,7 +171,7 @@ func TestSaveProjectsGivesUpAfterThreeConflictRetries(t *testing.T) {
 	if len(store.sets) != docSaveRetries+1 {
 		t.Fatalf("sets = %d, want %d", len(store.sets), docSaveRetries+1)
 	}
-	// The local list is kept for a later save.
+
 	if len(result.Items) != 1 || result.Items[0].ID != "abcdef01" {
 		t.Fatalf("the unsaved local list must be kept: %+v", result.Items)
 	}
@@ -317,8 +314,7 @@ func TestMatchRunPrefersTheProjectLabel(t *testing.T) {
 	if !MatchRun(p, Run{Project: "abcdef01", Host: "other", Cwd: "/elsewhere"}) {
 		t.Error("the project label must match regardless of path and machine")
 	}
-	// A label for another project is not decisive: the machine and path
-	// fallback still decides, as the project rule specifies.
+
 	if !MatchRun(p, Run{Project: "abcdef02", Host: "box", Cwd: "/srv/app"}) {
 		t.Error("a different label must still fall back to machine and path")
 	}

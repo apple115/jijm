@@ -21,8 +21,6 @@ func chatApplyPatchFiles(patch string) []chatFileRef {
 	return core.ParseApplyPatchFiles(patch)
 }
 
-// SDK-owned structured data is joined to a single tool_use_id. Do not use
-// gitDiff.additions here: that field describes the workspace, not this edit.
 func updateChatToolFiles(item *ChatItem, content, result json.RawMessage) {
 	kind := chatFileTool(item.ToolName)
 	if kind == "" || kind == "read" || !item.ToolOK {
@@ -35,8 +33,7 @@ func updateChatToolFiles(item *ChatItem, content, result json.RawMessage) {
 			}
 			return
 		}
-		// The actual result is authoritative even when approval changed
-		// the proposed input or when no reliable patch is available.
+
 		item.Files = refs
 		return
 	}

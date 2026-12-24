@@ -17,10 +17,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// fakeProjectMemoryRPC answers the panel's machine.exec calls by line, so
-// a test can script the lookup, the listing and each document read without
-// a connection. A mutex keeps a background reply and the test's own reads
-// race-free.
 type fakeProjectMemoryRPC struct {
 	mu      sync.Mutex
 	calls   []hc.ExecSpec
@@ -70,8 +66,6 @@ func (f *fakeProjectMemoryRPC) specs() []hc.ExecSpec {
 	return append([]hc.ExecSpec(nil), f.calls...)
 }
 
-// projectMemoryFixture opens the Memory tab on p1. The inspector starts at
-// its narrow default width, so the panel lands on the default document.
 func projectMemoryFixture(t *testing.T, fake *fakeProjectMemoryRPC) (*App, *ui.Tester, chan func()) {
 	t.Helper()
 	a := New("")
@@ -89,8 +83,6 @@ func projectMemoryFixture(t *testing.T, fake *fakeProjectMemoryRPC) (*App, *ui.T
 	return a, tt, posted
 }
 
-// waitProjectMemory applies the panel's callback and fails when the read
-// never finishes.
 func waitProjectMemory(t *testing.T, a *App, posted chan func()) {
 	t.Helper()
 	for i := 0; i < 4; i++ {
@@ -188,8 +180,6 @@ func TestFetchProjectMemoryRejectsANameWithASeparator(t *testing.T) {
 	}
 }
 
-// runProjectMemoryPanelScript runs one POSIX script locally with env
-// appended to this process's environment.
 func runProjectMemoryPanelScript(t *testing.T, script string, env map[string]string) (string, int) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -297,8 +287,6 @@ func TestFetchProjectMemoryTruncatesALargeDocument(t *testing.T) {
 	}
 }
 
-// The Memory tab belongs to the project, so an explicit project change
-// keeps the column open on it, as Git and Files do.
 func TestFollowProjectPanelKeepsMemoryOpen(t *testing.T) {
 	a := New("")
 	a.followProjectPanel(true, inspectorMemory)
@@ -312,8 +300,6 @@ func TestFollowProjectPanelKeepsMemoryOpen(t *testing.T) {
 	}
 }
 
-// A new chat in the same project inherits an open Memory column, as it
-// inherits Git and Files; another project's chat starts closed.
 func TestApplyChatPanelInheritsMemoryWithinOneProject(t *testing.T) {
 	a := New("")
 	prev := newChatState("one", "p1")

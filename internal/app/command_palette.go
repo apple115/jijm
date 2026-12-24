@@ -31,7 +31,6 @@ type commandPaletteItem struct {
 	run      func()
 }
 
-// openCommandPalette opens the unified command & quick-jump palette (Cmd+Shift+P).
 func (a *App) openCommandPalette() {
 	a.retractWorkbenchPeek()
 	a.commandPalette.open = true
@@ -43,7 +42,6 @@ func (a *App) openCommandPalette() {
 	a.publishUI()
 }
 
-// closeCommandPalette dismisses the palette and clears its transient query.
 func (a *App) closeCommandPalette() {
 	if !a.commandPalette.open {
 		return
@@ -54,13 +52,10 @@ func (a *App) closeCommandPalette() {
 	a.publishUI()
 }
 
-// commandPaletteItems builds the context-aware list of actions and jump targets
-// matching the current query.
 func (a *App) commandPaletteItems() []commandPaletteItem {
 	all := make([]commandPaletteItem, 0, 32)
 	chat := a.active()
 
-	// Context-aware primary intents.
 	all = append(all, commandPaletteItem{
 		id:       "cmd:new-chat",
 		category: i18n.T("Action", "指令"),
@@ -177,8 +172,6 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		run:      func() { a.openSettings() },
 	})
 
-	// Quick-jump targets: projects and unarchived chats. A standalone bot's
-	// storage home is not a place the person works, so it is not a jump.
 	for _, p := range a.workProjects() {
 		proj := p
 		name := strings.TrimSpace(proj.Name)
@@ -270,7 +263,6 @@ func (a *App) commandPaletteView() {
 				a.commandPalette.selected = max(0, len(items)-1)
 			}
 
-			// Search row
 			jui.SearchField(a.bindString(&a.commandPalette.query), jui.SearchFieldOptions{
 				Placeholder: i18n.T("Type a command or jump to a chat, project…", "输入指令，或搜索对话、项目快速跳转…"),
 				Label:       "command palette input",
@@ -321,7 +313,7 @@ func (a *App) commandPaletteView() {
 					return false
 				},
 			})
-			// Results list
+
 			if len(items) == 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space24, jui.Space12), s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {
 					ui.Icon(jui.IconSearch).Style(s.FontSize(18), s.TextColor(s.Palette.TextMuted))
@@ -363,7 +355,6 @@ func (a *App) commandPaletteView() {
 				})
 			})
 
-			// Footer hint
 			if !a.mobileMode {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8), s.Gap(jui.Space12), s.Align(s.Center),
 					s.BorderColor(s.Palette.Border), s.BorderWidth(0.5, 0, 0, 0)).Children(func() {

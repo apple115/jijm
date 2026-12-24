@@ -23,54 +23,27 @@ import (
 	"jijm/internal/migrate"
 )
 
-// The desktop's private document directory. The workspace document is the
-// source of project and chat metadata; the hc documents named by
-// ProjectsDoc / ChatsDoc are only read by the one-time legacy migration.
 const (
-	// localDocsDeviceFile holds this install's stable 16-hex device id.
 	localDocsDeviceFile = "device"
-	// localDocsMigrationMarker is written by the legacy migration. Its
-	// absence means the hc documents have not been imported yet.
+
 	localDocsMigrationMarker = "migration.done"
-	// localDocsCompactBytes and localDocsCompactOps bound one op log before
-	// its snapshot is rewritten and the applied ops are dropped.
+
 	localDocsCompactBytes = 4 << 20
 	localDocsCompactOps   = 4096
-	// localRepairScanBytes bounds the workspace history the project binding
-	// repair reads at open. Compaction keeps the log near localDocsCompactBytes,
-	// so this covers a full log with room to spare.
+
 	localRepairScanBytes = 8 << 20
-	// localHostTouchEvery bounds how often the sync path rewrites this
-	// host's own row. The phone sends one sync batch per document, so a
-	// refresh per batch wrote one identical host.upsert per document per
-	// round; in the reference workspace log 2293 of 2461 ops were host
-	// rows. last_seen_ms is informational (the host list's liveness comes
-	// from the live connection), so a five-minute floor costs nothing.
+
 	localHostTouchEvery = 5 * time.Minute
-	// maxLoadedChatDocs bounds the chat documents resident at once: the
-	// shown chat plus the two most recently touched. The op log is the
-	// authority, so an evicted document reloads on demand.
+
 	maxLoadedChatDocs = 3
-	// BlobOrphanGrace keeps a just-written blob alive after its put returns.
-	// A client uploads bytes (blob.put) before the sync batch carrying the
-	// item.blob op, so the reference can arrive seconds later; a sweep in
-	// that gap must not treat the blob as an orphan. Ten minutes is far
-	// longer than one sync round and costs only delayed cleanup.
+
 	BlobOrphanGrace = 10 * time.Minute
 )
 
-// ErrClosed is returned by a method called after Close.
 var ErrClosed = errors.New("app: local docs service is closed")
 
-// ErrLocked means another jijm process already owns this docs
-// directory. Sharing one device id and op log would drop both processes'
-// writes, so the second opener is refused.
-// ErrLocked is defined in internal/model; aliased here.
 var ErrLocked = model.ErrLocked
 
-// Service owns the desktop's workspace document and every loaded
-// chat document. It is the single writer: UI code submits through DocGet and
-// DocSet, and every method is safe for concurrent use. It never talks to hc.
 type Service struct {
 	mu          sync.Mutex
 	store       *doc.Store
@@ -79,68 +52,41 @@ type Service struct {
 	replica     bool
 	replicaHost string
 	workspace   *doc.Workspace
-	// joinedWorkspace reports that the current workspace id was adopted from
-	// a peer (spec 7.2). A joined host never adopts another id, even while
-	// its document still has no project or chat rows.
+
 	joinedWorkspace bool
-	// lastHostTouchMS is when this process last wrote its own host row,
-	// through either RefreshLocalHost or TouchLocalHost. The sync path uses
-	// it to coalesce repeated refreshes; zero means the next touch is due.
+
 	lastHostTouchMS int64
 	chats           map[string]*doc.ChatDoc
-	// docUse and docUseSeq order the resident chat documents for the lazy
-	// load's LRU eviction; activeChat (the shown chat) is never evicted.
+
 	docUse     map[string]uint64
 	docUseSeq  uint64
 	activeChat string
-	// blobWaiters maps one blob id to the chats whose waiting_blob items
-	// name it. Unlike s.chats it survives eviction, so a blob that lands
-	// can still wake a chat whose document is not resident (design 5.5).
+
 	blobWaiters map[string]map[string]bool
-	// blobWrites counts in-flight PutBlob calls by content address. A blob
-	// is written before the document op that references it, so the orphan
-	// sweep must not delete bytes in that window. The counter is under s.mu;
-	// the file write itself happens outside it, beside store.Put's lock.
+
 	blobWrites map[string]int
-	// blobPruneLogf writes one orphan-sweep outcome. It is optional so a
-	// bare service (tests, tooling) stays quiet.
+
 	BlobPruneLogf func(format string, args ...any)
-	// revisions are the CAS tokens DocGet hands out for the two document
-	// names the UI still uses. They are process-local because the UI reads
-	// before it writes on every start.
+
 	revisions map[string]uint64
-	// hlc is the local hybrid logical clock. It starts above every HLC in
-	// the loaded snapshots and op logs, so a wall-clock rollback cannot
-	// make a new op lose an LWW comparison.
+
 	hlc doc.HLC
-	// workspaceOps/workspaceBytes and the per-chat maps track the op log
-	// size that triggers compaction.
+
 	workspaceOps   int
 	workspaceBytes int64
 	chatOps        map[string]int
 	chatBytes      map[string]int64
-	// lock is held for the service's lifetime. It keeps a second process
-	// from sharing this device id and writing the same op logs.
+
 	lock *os.File
-	// blobs holds the durable bytes of pictures this machine is the host
-	// for. The document keeps only content addresses, so the store and the
-	// docs directory must travel together.
+
 	blobs *blobstore.Store
-	// loadWarning names chat documents that could not be read. The rest of
-	// the local layer stays usable and the damaged document keeps failing
-	// on access instead of being replaced by an empty one.
+
 	loadWarning error
-	// docChangeHook is the App's executor trigger. It runs without the
-	// service lock after a sync apply, snapshot import or stored picture.
+
 	docChangeHook func(docID string)
-	// chatPrunedHook is the App's remote-deletion trigger. It runs without
-	// the service lock after a workspace apply removed a tombstoned chat's
-	// document, so the App can stop that chat's turn promptly (spec 8.3/9).
-	// Local list writes prune too but never fire it: the local delete path
-	// stopped the sidecar before writing its tombstone.
+
 	chatPrunedHook func(chatID string)
-	// BlobStoredHook is the App's picture-arrival trigger. It runs without
-	// the service lock after PutBlob stores bytes the store did not hold.
+
 	BlobStoredHook     func(blobID string)
 	writeErrHook       func(error)
 	writer             *OpWriter
@@ -166,10 +112,6 @@ type chatItemsCacheJob struct {
 	done   chan struct{}
 }
 
-// OpenService opens (creating on first use) the document directory, loads
-// the workspace, and makes sure this device is in the host list. Chat
-// documents load on demand; StartupChatExecScan touches each of them once
-// for startup recovery.
 func OpenService(dir string) (*Service, error) { return openService(dir, false) }
 
 func OpenReplica(dir string) (*Service, error) { return openService(dir, true) }
@@ -469,9 +411,6 @@ func (s *Service) stopChatItemCache() {
 	s.drainPendingClears()
 }
 
-// lockLocalDocs takes an exclusive advisory lock for the process lifetime.
-// The lock file itself is not data; it only keeps two jijm processes from
-// minting the same (device, seq) pairs into one op log.
 func lockLocalDocs(dir string) (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -487,10 +426,6 @@ func lockLocalDocs(dir string) (*os.File, error) {
 	return f, nil
 }
 
-// load reads the workspace document and initialises the clock and the
-// workspace compaction counters from it. Chat documents stay on disk until an
-// access asks for one; StartupChatExecScan loads each once for startup
-// recovery without keeping them resident.
 func (s *Service) load() error {
 	workspace, err := s.store.LoadWorkspace()
 	if err != nil {
@@ -498,8 +433,7 @@ func (s *Service) load() error {
 	}
 	newWorkspace := workspace.WorkspaceID == ""
 	if newWorkspace {
-		// First open, or a crash before the first snapshot. Keep any ops
-		// that were replayed and give the document its identity now.
+
 		workspace.WorkspaceID = NewLocalHexID()
 		if workspace.CreatedAt == 0 {
 			workspace.CreatedAt = time.Now().UnixMilli()
@@ -528,10 +462,7 @@ func (s *Service) load() error {
 	}
 	for _, id := range chatIDs {
 		if meta := s.workspace.Chats[id]; meta != nil && meta.Deleted {
-			// A deleted chat's document is history the person asked to
-			// remove. An orphan without a workspace row is kept: it may be a
-			// chat written just before a crash and still waiting for its
-			// metadata row.
+
 			if s.index != nil {
 				s.index.Delete(id)
 			}
@@ -539,18 +470,13 @@ func (s *Service) load() error {
 		}
 	}
 
-	// Refresh, not just insert: the machine name, host kind and last-seen
-	// time are this host's own row, and a start is a chance to correct them
-	// after an OS upgrade or rename.
 	if !s.replica {
 		if err := s.RefreshLocalHost(); err != nil {
 			return fmt.Errorf("app: record local host: %w", err)
 		}
 	}
 	if newWorkspace {
-		// Persist the identity now, not only at Close: a crash before the
-		// first clean quit must not make the next open mint a new
-		// workspace id.
+
 		if err := s.store.SaveWorkspace(s.workspace); err != nil {
 			return fmt.Errorf("app: save new workspace: %w", err)
 		}
@@ -558,9 +484,6 @@ func (s *Service) load() error {
 	return nil
 }
 
-// localChatDocIDs lists the chat documents present in dir. Both files of a
-// document are considered so an ops-only document (a crash before its first
-// snapshot) is not skipped.
 func localChatDocIDs(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -587,8 +510,6 @@ func localChatDocIDs(dir string) ([]string, error) {
 	return out, nil
 }
 
-// Close saves the workspace and every loaded chat snapshot. It is
-// idempotent.
 func (s *Service) refreshWorkspaceViewLocked() {
 	if s.wsView != nil {
 		s.wsView.Update(s.workspace)
@@ -729,13 +650,6 @@ func (s *Service) Close() error {
 	return firstErr
 }
 
-// DocGet returns the materialized project or chat list and its CAS version.
-// A "chat-"+id name returns that chat document's snapshot JSON (the
-// read-only full-history read the desktop proxy's LoadChatItems rides
-// since the mirror RPC retired), with the version vector's total as its
-// version; an unknown or workspace-deleted chat is not_found like any
-// other missing document. An unknown name is hc's not_found so the
-// existing loaders keep treating a missing document as empty.
 func (s *Service) DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
@@ -748,8 +662,7 @@ func (s *Service) DocGet(ctx context.Context, name string) (json.RawMessage, uin
 	var value any
 	switch name {
 	case core.ProjectsDoc:
-		// The read shape carries the workspace host binding; the write shape
-		// (projectsDoc) never does, so an ordinary save cannot invent one.
+
 		value = core.ProjectsWireDoc{Projects: core.ProjectWireList(s.projectListLocked())}
 	case core.ChatsDoc:
 		value = core.ChatsDocValue{Chats: s.chatListLocked()}
@@ -783,9 +696,6 @@ func (s *Service) DocGet(ctx context.Context, name string) (json.RawMessage, uin
 	return raw, s.revisions[name], nil
 }
 
-// DocSet applies a project or chat list as field-level ops against the
-// current projection. A stale CAS version is hc's version-conflict error so
-// SaveProjects / SaveChats merge and retry unchanged.
 func (s *Service) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -893,10 +803,6 @@ func (s *Service) DeviceID() string {
 	return s.deviceID
 }
 
-// RefreshLocalHost upserts this host's row with its current name, kind and
-// last-seen time, and records the touch time. Opening the documents always
-// calls it, so a start corrects the row after an OS upgrade or rename; the
-// sync path uses TouchLocalHost, which applies the coalescing window.
 func (s *Service) RefreshLocalHost() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -906,12 +812,6 @@ func (s *Service) RefreshLocalHost() error {
 	return s.appendHostUpsertLocked()
 }
 
-// TouchLocalHost refreshes this host's row for the sync path, at most once
-// per localHostTouchEvery. A name or kind that no longer matches the live
-// process identity is corrected immediately: those fields describe which
-// host this is, while last_seen_ms is only informational. A replaced
-// workspace projection clears the marker (syncImportWorkspaceLocked), so the
-// first sync after an import re-asserts the row.
 func (s *Service) TouchLocalHost() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -928,8 +828,6 @@ func (s *Service) TouchLocalHost() error {
 	return s.appendHostUpsertLocked()
 }
 
-// appendHostUpsertLocked writes this host's row from the live process
-// identity and marks the touch time.
 func (s *Service) appendHostUpsertLocked() error {
 	now := time.Now().UnixMilli()
 	if err := s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
@@ -944,7 +842,6 @@ func (s *Service) appendHostUpsertLocked() error {
 	return nil
 }
 
-// MigrationDone reports whether the legacy migration marker exists.
 func (s *Service) MigrationDone() bool {
 	_, err := os.Stat(s.migrationMarkerPath())
 	return err == nil
@@ -954,9 +851,6 @@ func (s *Service) migrationMarkerPath() string {
 	return filepath.Join(s.dir, localDocsMigrationMarker)
 }
 
-// MarkMigrationDone records a completed legacy migration. The marker is
-// written through a temporary sibling so a crash cannot leave it half
-// written; its absence is what makes the next connection retry.
 func (s *Service) MarkMigrationDone(stats migrate.Stats) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -980,8 +874,6 @@ func (s *Service) MarkMigrationDone(stats migrate.Stats) error {
 	return nil
 }
 
-// localMigrationMarker is the marker file's content. It records what the
-// one-time import did; only the file's presence matters to the app.
 type localMigrationMarker struct {
 	Projects      int   `json:"projects"`
 	Chats         int   `json:"chats"`
@@ -991,8 +883,6 @@ type localMigrationMarker struct {
 	CompletedAtMS int64 `json:"completed_at_ms"`
 }
 
-// ImportWorkspaceOps appends and applies ops built by the legacy migration.
-// Applying the same batch twice is a no-op at the document layer.
 func (s *Service) ImportWorkspaceOps(ops []doc.Op) error {
 	s.mu.Lock()
 	if s.closed {
@@ -1059,14 +949,12 @@ func (s *Service) ImportChatOps(chatID string, ops []doc.Op) error {
 	return nil
 }
 
-// ProjectList is the workspace projection the UI reads.
 func (s *Service) ProjectList() []core.Project {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.projectListLocked()
 }
 
-// ChatList is the workspace projection the UI reads.
 func (s *Service) ChatList() []core.Chat {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1122,10 +1010,6 @@ func (s *Service) chatListLocked() []core.Chat {
 	return out
 }
 
-// chatProjectionLocked maps one workspace chat row to the UI projection,
-// including the host binding the sidebar and the inspector read and the role
-// fields the bot surfaces read. A row written before roles existed carries
-// empty role and bot references, which read as a user chat with no bot.
 func (s *Service) chatProjectionLocked(id string, chat *doc.ChatMeta) core.Chat {
 	return core.Chat{
 		ID:           id,
@@ -1151,9 +1035,6 @@ func (s *Service) chatProjectionLocked(id string, chat *doc.ChatMeta) core.Chat 
 	}
 }
 
-// ChatTitle reads one chat's title from the workspace projection and
-// reports whether a live row exists. onChatTitle compares it with the
-// in-memory title so a rename made on another replica is never overwritten.
 func (s *Service) ChatTitle(chatID string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1164,9 +1045,6 @@ func (s *Service) ChatTitle(chatID string) (string, bool) {
 	return chat.Title, true
 }
 
-// chatHostNameLocked is a chat row's host label: empty for this device (the
-// default), the workspace host's name otherwise, and the raw id when the
-// host row has not synced yet.
 func (s *Service) chatHostNameLocked(hostID string) string {
 	if hostID == "" || hostID == s.deviceID {
 		return ""
@@ -1177,9 +1055,6 @@ func (s *Service) chatHostNameLocked(hostID string) string {
 	return hostID
 }
 
-// ChatHostBinding resolves the host a new chat binds to: its project's host
-// when there is one, otherwise this device. The name is empty for the local
-// host.
 func (s *Service) ChatHostBinding(projectID string) (hostID, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1187,8 +1062,6 @@ func (s *Service) ChatHostBinding(projectID string) (hostID, name string) {
 	return hostID, s.chatHostNameLocked(hostID)
 }
 
-// ProjectHostBinding is the host a project's chats follow. Empty means the
-// row is missing or predates host bindings.
 func (s *Service) ProjectHostBinding(projectID string) string {
 	if s == nil {
 		return ""
@@ -1204,10 +1077,6 @@ func (s *Service) ProjectHostBinding(projectID string) string {
 	return ""
 }
 
-// ProjectDeleted reports whether the workspace document has a tombstone for
-// one project id. A project this replica has never seen is not deleted: only
-// the document's tombstone may unbind a chat, because the loaded project list
-// can be stale.
 func (s *Service) ProjectDeleted(projectID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1215,13 +1084,6 @@ func (s *Service) ProjectDeleted(projectID string) bool {
 	return project != nil && project.Deleted
 }
 
-// RepairChatProjectBindings restores project bindings an earlier replica
-// wiped from a stale project list. A chat with no project is repaired only
-// when the workspace history still holds a non-empty project_id for it and
-// that project is live; history that ends at a deleted project, or holds no
-// binding at all, leaves the chat ungrouped. The scan is bounded to the tail
-// of the op log, and every repair is a normal chat.upsert, so a second launch
-// finds nothing to do.
 func (s *Service) RepairChatProjectBindings() (int, error) {
 	if s.writer != nil && s.writer.HasAnyPending() {
 		_ = s.writer.Flush(context.Background())
@@ -1246,8 +1108,7 @@ func (s *Service) RepairChatProjectBindings() (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("app: read workspace history: %w", err)
 	}
-	// The most recent non-empty project id per chat. An empty write is the
-	// loss this repair undoes, so it never replaces a non-empty one.
+
 	lastProject := make(map[string]string)
 	for _, op := range ops {
 		if op.Type != "chat.upsert" {
@@ -1255,7 +1116,7 @@ func (s *Service) RepairChatProjectBindings() (int, error) {
 		}
 		var payload LocalChatUpsert
 		if err := json.Unmarshal(op.Payload, &payload); err != nil {
-			// History is best-effort; a bad line must not block a launch.
+
 			continue
 		}
 		if !empty[payload.ID] || payload.ProjectID == nil {
@@ -1285,7 +1146,7 @@ func (s *Service) RepairChatProjectBindings() (int, error) {
 	for _, id := range ids {
 		chat := s.workspace.Chats[id]
 		if chat == nil || chat.Deleted || strings.TrimSpace(chat.ProjectID) != "" {
-			// A sync may have restored the row while the scan ran.
+
 			continue
 		}
 		projectID := lastProject[id]
@@ -1310,16 +1171,6 @@ func (s *Service) RepairChatProjectBindings() (int, error) {
 	return repaired, firstErr
 }
 
-// RepairChatSessionHosts re-binds a chat row to the host that owns the SDK
-// session it carries. session_id is written only by the executing host
-// (spec 7.7), so the device stamp on that field names the chat's real owner.
-// A replica that lacks the row can otherwise create it locally from its
-// in-memory binding, and this machine then tries to resume a transcript that
-// only exists on the remote host. The repair is conservative: it acts only
-// when the session's owner is a remote host, the chat has a live project,
-// and that project is bound to the same host. Each repair is a normal
-// chat.upsert, so a second call finds nothing to do and a row a sync already
-// repaired stops it too.
 func (s *Service) RepairChatSessionHosts() (int, error) {
 	s.mu.Lock()
 	if s.closed {
@@ -1367,7 +1218,7 @@ func (s *Service) RepairChatSessionHosts() (int, error) {
 		chat := s.workspace.Chats[id]
 		if chat == nil || chat.Deleted || s.sessionOwnerLocked(chat) != owner ||
 			strings.TrimSpace(chat.HostID) == owner {
-			// A sync may have repaired the row while the scan ran.
+
 			continue
 		}
 		if err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{
@@ -1387,8 +1238,6 @@ func (s *Service) RepairChatSessionHosts() (int, error) {
 	return repaired, firstErr
 }
 
-// sessionOwnerLocked names the device that wrote a chat's session_id stamp;
-// empty when the row has no session field at all.
 func (s *Service) sessionOwnerLocked(chat *doc.ChatMeta) string {
 	if chat == nil || chat.Fields == nil {
 		return ""
@@ -1400,7 +1249,6 @@ func (s *Service) sessionOwnerLocked(chat *doc.ChatMeta) string {
 	return strings.TrimSpace(stamp.Device)
 }
 
-// HostName is one host id's display name; empty for this device.
 func (s *Service) HostName(hostID string) string {
 	if s == nil {
 		return ""
@@ -1420,8 +1268,6 @@ func (s *Service) HostName(hostID string) string {
 	return s.chatHostNameLocked(hostID)
 }
 
-// machineForHostLocked maps a host id back to the app's Machine value. The
-// local host is the empty machine; another host is its name.
 func (s *Service) machineForHostLocked(hostID string) string {
 	if hostID == "" || hostID == s.deviceID {
 		return ""
@@ -1432,8 +1278,6 @@ func (s *Service) machineForHostLocked(hostID string) string {
 	return hostID
 }
 
-// UpsertProject inserts or updates one project row in the workspace document,
-// emitting at most one project.upsert op for the changed fields.
 func (s *Service) UpsertProject(project core.Project) error {
 	s.mu.Lock()
 	if s.closed {
@@ -1478,9 +1322,6 @@ func (s *Service) RemoveProject(id string) error {
 	return err
 }
 
-// ProjectBots returns one project's normalized bot list directly from the
-// workspace projection without marshaling the project list. A row with only
-// the legacy bot reads as a one-element list; nothing is written.
 func (s *Service) ProjectBots(projectID string) ([]core.Bot, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -1500,8 +1341,6 @@ func (s *Service) ProjectBots(projectID string) ([]core.Bot, error) {
 	return bots, nil
 }
 
-// ProjectBot returns one project's primary bot record directly from the
-// workspace projection without marshaling the project list.
 func (s *Service) ProjectBot(projectID string) (core.Bot, bool, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -1519,8 +1358,6 @@ func (s *Service) ProjectBot(projectID string) (core.Bot, bool, error) {
 	return core.Bot{}, false, nil
 }
 
-// EnsureProjectBot returns a project's bot record, creating the v1 default via
-// a single field-level project.upsert op when the project has none.
 func (s *Service) EnsureProjectBot(projectID string, now time.Time) (core.Bot, bool, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -1568,8 +1405,6 @@ func (s *Service) EnsureProjectBot(projectID string, now time.Time) (core.Bot, b
 	return bot, true, nil
 }
 
-// UpdateProjectBot validates a bot record and writes only the Bot field on the
-// project row via a single project.upsert op.
 func (s *Service) UpdateProjectBot(bot core.Bot) (core.Bot, error) {
 	bot = bot.Normalized()
 	if err := bot.Validate(); err != nil {
@@ -1605,8 +1440,7 @@ func (s *Service) UpdateProjectBot(bot core.Bot) (core.Bot, error) {
 	}
 	bot.ProjectID = projectID
 	if bot.Key() == projectID {
-		// A primary write stores its explicit id, so a legacy record gains
-		// one the first time it is written.
+
 		bot.ID = projectID
 	}
 	wrote := false
@@ -1653,15 +1487,11 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 	}
 	existing := s.workspace.Projects[project.ID]
 	if existing != nil && existing.Deleted {
-		// A tombstone never revives.
+
 		return false, nil
 	}
 	if existing == nil {
-		// A project created through this app belongs to this jijm host
-		// unless the form chose a paired host explicitly. Its Machine
-		// names the hc machine the path lives on, which the sidecar and
-		// the Files/Git targets read; it is not a host binding, because
-		// no paired host can own an id derived from a machine name.
+
 		hostID := strings.TrimSpace(project.HostID)
 		if hostID == "" {
 			hostID = s.defaultHostLocked()
@@ -1678,8 +1508,7 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 			Path:      &path,
 			CreatedAt: &createdAt,
 		}
-		// A new row's stored machine is the zero value, so only a named
-		// machine needs a write.
+
 		if project.Machine != "" {
 			machine := project.Machine
 			payload.Machine = &machine
@@ -1729,27 +1558,19 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 		payload.Owner = &owner
 		changed = true
 	}
-	// The bot list rides on the project row. A caller with no list (an
-	// older build, an old replica's copy) leaves a stored list alone: only a
-	// caller that brings a list writes one. A caller that brings an empty
-	// list clears the row. Comparison ignores order, so a reordered read is
-	// not a write.
+
 	if incoming, ok := projectBotWriteList(project); ok {
 		stored, _ := core.NormalizeProjectBots(project.ID,
 			botsFromDocRecords(existing.Bots), botFromDocRecord(existing.Bot))
 		normalized, _ := core.NormalizeProjectBots(project.ID, incoming, nil)
-		// A stored row that still carries only the legacy bot is migrated on
-		// the first write even when the record itself did not change: the
-		// list becomes the only shape and the op clears the alias.
+
 		legacyShape := existing.Bots == nil && existing.Bot != nil
 		if legacyShape || !core.SameBotList(normalized, stored) {
 			payload.Bots = botDocRecords(normalized)
 			changed = true
 		}
 	}
-	// host_id is written once, at creation (spec 7.3/7.7); an edit that
-	// names another machine changes where the path lives, not which jijm
-	// host owns the project.
+
 	if !changed {
 		return false, nil
 	}
@@ -1759,8 +1580,6 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 	return true, nil
 }
 
-// setProjectsLocked diffs the incoming list against the projection and
-// writes only changed fields. Deletions are grow-only tombstones.
 func (s *Service) setProjectsLocked(projects []core.Project) error {
 	for _, project := range projects {
 		if project.ID == "" {
@@ -1793,9 +1612,6 @@ func (s *Service) setProjectsLocked(projects []core.Project) error {
 	return nil
 }
 
-// UpdateChatFields inserts or updates one chat row in the workspace document,
-// emitting only changed fields as a chat.upsert op (plus chat.session when the
-// session id moved).
 func (s *Service) UpdateChatFields(chat core.Chat) error {
 	s.mu.Lock()
 	if s.closed {
@@ -1813,8 +1629,6 @@ func (s *Service) UpdateChatFields(chat core.Chat) error {
 	return err
 }
 
-// RemoveChat writes a chat.delete tombstone for id and prunes its deleted chat
-// document when a live row exists.
 func (s *Service) RemoveChat(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -1915,8 +1729,7 @@ func (s *Service) updateChatFieldsLocked(chat core.Chat) (bool, error) {
 		payload.ArchivedAt = &archivedAt
 		changed = true
 	}
-	// The flag is written once, so a difference only repairs a row whose
-	// value was lost (an old snapshot without the field).
+
 	if chat.AutoTitle != existing.AutoTitle {
 		autoTitle := chat.AutoTitle
 		payload.AutoTitle = &autoTitle
@@ -1927,9 +1740,7 @@ func (s *Service) updateChatFieldsLocked(chat core.Chat) (bool, error) {
 		payload.TitleLocked = &locked
 		changed = true
 	}
-	// Role and its references are ordinary fields here: a row written
-	// before they existed holds empty values, so an unchanged legacy row
-	// writes nothing and a bot chat repairs its row exactly once.
+
 	if chat.Role != existing.Role {
 		role := chat.Role
 		payload.Role = &role
@@ -1963,9 +1774,6 @@ func (s *Service) updateChatFieldsLocked(chat core.Chat) (bool, error) {
 	return wrote, nil
 }
 
-// setChatsLocked diffs the incoming list against the projection and writes
-// only changed fields. Session ids travel as chat.session, the host-owned
-// field the workspace core does not accept through chat.upsert.
 func (s *Service) setChatsLocked(chats []core.Chat) error {
 	for _, chat := range chats {
 		if chat.ID == "" {
@@ -2034,12 +1842,6 @@ func (s *Service) insertChatRowLocked(chat core.Chat) error {
 	return nil
 }
 
-// CreateChatRow writes one new chat's workspace row synchronously, host
-// binding included, so the first chat document write cannot reach a sync
-// session before the binding does. A project chat takes its project's host,
-// not the binding its creator guessed: a replica that never saw the row
-// would otherwise bind a remote project's chat to itself. The host is
-// written once (spec 7.7): an existing row is never rewritten.
 func (s *Service) CreateChatRow(chat core.Chat) error {
 	if chat.ID == "" {
 		return errors.New("app: chat has an empty id")
@@ -2056,17 +1858,12 @@ func (s *Service) CreateChatRow(chat core.Chat) error {
 	err := s.insertChatRowLocked(chat)
 	s.mu.Unlock()
 	if err == nil {
-		// The binding is local work too: trigger a sync so the chat document
-		// that follows is routed to this host on the next session.
+
 		s.docChanged("workspace")
 	}
 	return err
 }
 
-// ClearChatSession forgets one chat's saved SDK session id in the workspace
-// document. The host owns session_id, so a host that can no longer resume
-// the id must remove it here; otherwise every restart, and every replica
-// that reads the row, would load the dead id again.
 func (s *Service) ClearChatSession(chatID string) error {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
@@ -2087,12 +1884,6 @@ func (s *Service) ClearChatSession(chatID string) error {
 	return err
 }
 
-// RebindChatHost moves one chat's workspace row to hostID. host_id is a
-// last-writer-wins field, so the chat.upsert itself carries the new binding
-// to every replica; the local projection follows through the normal apply
-// path. A host reinstall mints a new id; the old binding would otherwise
-// never point at a live host again. A saved session belongs to the host the
-// chat leaves and v1 has no session migration, so the move clears it.
 func (s *Service) RebindChatHost(chatID, hostID string) error {
 	chatID = strings.TrimSpace(chatID)
 	hostID = strings.TrimSpace(hostID)
@@ -2112,8 +1903,7 @@ func (s *Service) RebindChatHost(chatID, hostID string) error {
 		strings.TrimSpace(chat.SessionID) != "" && s.chatHostChangeLocked(chat, hostID)
 	err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{ID: chatID, HostID: &hostID})
 	if err == nil && clearSession {
-		// The old host owns the transcript; resuming its id on the new host
-		// fails every turn.
+
 		err = s.appendWorkspaceOpLocked("chat.session", ChatSessionOp{ID: chatID, SessionID: ""})
 	}
 	s.mu.Unlock()
@@ -2123,12 +1913,6 @@ func (s *Service) RebindChatHost(chatID, hostID string) error {
 	return err
 }
 
-// RebindProjectHost moves one project to hostID and every chat in it whose
-// binding followed the project, returning the moved chat ids. Both writes
-// carry host_id as the last-writer-wins field the doc core applies. A chat
-// bound to another host stays there: its work already lives on that host.
-// Every chat that actually moves loses its session id, which belongs to the
-// host it left.
 func (s *Service) RebindProjectHost(projectID, hostID string) ([]string, error) {
 	projectID = strings.TrimSpace(projectID)
 	hostID = strings.TrimSpace(hostID)
@@ -2174,8 +1958,7 @@ func (s *Service) RebindProjectHost(projectID, hostID string) ([]string, error) 
 	var firstErr error
 	for _, id := range ids {
 		chat := s.workspace.Chats[id]
-		// A moved chat leaves its session behind too: only the old host can
-		// resume that transcript (spec 7.7).
+
 		clearSession := chat != nil && !chat.Deleted &&
 			strings.TrimSpace(chat.SessionID) != "" && s.chatHostChangeLocked(chat, hostID)
 		if err := s.appendWorkspaceOpLocked("chat.upsert", LocalChatUpsert{
@@ -2201,9 +1984,6 @@ func (s *Service) RebindProjectHost(projectID, hostID string) ([]string, error) 
 	return moved, firstErr
 }
 
-// chatFollowsProjectLocked reports whether a chat's binding travels with a
-// project moving off oldHost. An empty binding is the local host for rows
-// written before chat bindings existed.
 func (s *Service) chatFollowsProjectLocked(chat *doc.ChatMeta, oldHost string) bool {
 	if chat.HostID == oldHost {
 		return true
@@ -2211,9 +1991,6 @@ func (s *Service) chatFollowsProjectLocked(chat *doc.ChatMeta, oldHost string) b
 	return chat.HostID == "" && oldHost == s.deviceID
 }
 
-// chatHostChangeLocked reports whether writing hostID onto a chat row really
-// moves it. An empty row binding is this device for rows written before chat
-// bindings existed.
 func (s *Service) chatHostChangeLocked(chat *doc.ChatMeta, hostID string) bool {
 	if chat == nil {
 		return false
@@ -2225,10 +2002,6 @@ func (s *Service) chatHostChangeLocked(chat *doc.ChatMeta, hostID string) bool {
 	return current != strings.TrimSpace(hostID)
 }
 
-// pruneDeletedChatsLocked removes the chat documents of tombstoned chats and
-// returns the ids it removed, sorted. The workspace tombstone is the
-// authority; the files are only history the person asked to delete. A file
-// error is left for the next open to retry.
 func (s *Service) pruneDeletedChatsLocked() []string {
 	var pruned []string
 	for id, meta := range s.workspace.Chats {
@@ -2261,15 +2034,12 @@ func (s *Service) pruneDeletedChatsLocked() []string {
 	return pruned
 }
 
-// SetChatPrunedHook installs the App callback that stops turns of chats a
-// peer tombstoned. It is called without the service lock.
 func (s *Service) SetChatPrunedHook(fn func(chatID string)) {
 	s.mu.Lock()
 	s.chatPrunedHook = fn
 	s.mu.Unlock()
 }
 
-// notifyChatPruned invokes the installed hook outside the service lock.
 func (s *Service) notifyChatPruned(chatIDs []string) {
 	if len(chatIDs) == 0 {
 		return
@@ -2285,8 +2055,6 @@ func (s *Service) notifyChatPruned(chatIDs []string) {
 	}
 }
 
-// chatHostLocked is the host a new chat is bound to: its project's host, or
-// this device when the chat has no project yet.
 func (s *Service) chatHostLocked(projectID string) string {
 	if projectID != "" {
 		if project := s.workspace.Projects[projectID]; project != nil &&
@@ -2297,12 +2065,6 @@ func (s *Service) chatHostLocked(projectID string) string {
 	return s.defaultHostLocked()
 }
 
-// newChatHostLocked picks the host for a chat row that does not exist yet.
-// A project chat follows its live project row, because the project owns where
-// the work runs and a client's remembered binding may be stale (a replica
-// without the row invents one). The projectless rule is unchanged, and an
-// unknown project keeps the caller's binding so a later repair can restore
-// the real one.
 func (s *Service) newChatHostLocked(projectID, hostID string) string {
 	if projectID != "" {
 		if project := s.workspace.Projects[projectID]; project != nil && !project.Deleted {
@@ -2319,10 +2081,6 @@ func (s *Service) newChatHostLocked(projectID, hostID string) string {
 	return hostID
 }
 
-// chatDocLocked returns a chat document, loading it on first use. A hit
-// refreshes its LRU position; a miss loads, registers and then evicts down to
-// maxLoadedChatDocs. The op log is the authority, so an evicted document is
-// not lost: the next access rebuilds it from disk (design 5.4).
 func (s *Service) chatDocLocked(chatID string) (*doc.ChatDoc, error) {
 	if chat := s.chats[chatID]; chat != nil {
 		s.touchChatDocLocked(chatID)
@@ -2336,8 +2094,7 @@ func (s *Service) chatDocLocked(chatID string) (*doc.ChatDoc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: read chat %s ops: %w", chatID, err)
 	}
-	// Register only after both reads succeed: a half-loaded document must
-	// keep failing on access instead of looking like an empty chat.
+
 	s.chatOps[chatID] = len(ops)
 	s.chatBytes[chatID] = localOpsBytes(ops)
 	for _, op := range ops {
@@ -2351,8 +2108,6 @@ func (s *Service) chatDocLocked(chatID string) (*doc.ChatDoc, error) {
 	return chat, nil
 }
 
-// registerChatDocLocked installs a loaded document and refreshes the indexes
-// derived from it. The caller owns the compaction counters.
 func (s *Service) registerChatDocLocked(chatID string, chat *doc.ChatDoc) {
 	s.chats[chatID] = chat
 	s.observeChat(chat)
@@ -2360,15 +2115,11 @@ func (s *Service) registerChatDocLocked(chatID string, chat *doc.ChatDoc) {
 	s.touchChatDocLocked(chatID)
 }
 
-// touchChatDocLocked marks one resident document as the most recently used.
 func (s *Service) touchChatDocLocked(chatID string) {
 	s.docUseSeq++
 	s.docUse[chatID] = s.docUseSeq
 }
 
-// SetActiveChatDoc pins the shown chat: eviction skips it until another chat
-// replaces it. A remote chat id is harmless; it just never matches a
-// resident local document.
 func (s *Service) SetActiveChatDoc(chatID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2376,9 +2127,6 @@ func (s *Service) SetActiveChatDoc(chatID string) {
 	s.evictChatDocsLocked("")
 }
 
-// evictChatDocsLocked drops the least recently used chat documents until at
-// most maxLoadedChatDocs are resident. It never writes a snapshot: every
-// change is already durable in the op log (design 5.4).
 func (s *Service) evictChatDocsLocked(keep string) {
 	for len(s.chats) > maxLoadedChatDocs {
 		victim := ""
@@ -2428,8 +2176,6 @@ func (s *Service) appendWorkspaceOpLocked(typ string, payload any) error {
 	return nil
 }
 
-// nextHLC advances the local clock. It never returns a stamp at or below
-// one already observed, even when the wall clock moved backwards.
 func (s *Service) nextHLC() doc.HLC {
 	now := time.Now().UnixMilli()
 	if now > s.hlc.MS {
@@ -2530,17 +2276,12 @@ func (s *Service) maybeCompactChatLocked(chatID string) {
 	s.chatBytes[chatID] = localOpsBytes(pending)
 }
 
-// LoadWarning reports chat documents that could not be read at open. The
-// rest of the local layer stays usable.
 func (s *Service) LoadWarning() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.loadWarning
 }
 
-// loadOrCreateDeviceID reads the stable device id, creating it on first
-// open. A damaged file is an error: silently rotating the id would make the
-// device look new to every peer.
 func loadOrCreateDeviceID(dir string) (string, error) {
 	path := filepath.Join(dir, localDocsDeviceFile)
 	raw, err := os.ReadFile(path)
@@ -2565,14 +2306,10 @@ func writeLocalFileAtomic(path string, data []byte) error {
 	return fileutil.WriteFileAtomic(path, data, fileutil.AtomicWriteOptions{Perm: 0o600, Fixed: true})
 }
 
-// NewLocalHexID returns 8 bytes of crypto randomness as 16 lowercase hex.
 func NewLocalHexID() string { return core.NewHexID(8) }
 
-// IsLocalHexID reports whether id is exactly 16 lowercase hex characters.
 func IsLocalHexID(id string) bool { return core.IsHexID(id, 16) }
 
-// localNotFound is hc's missing-document error shape, which isNotFound
-// recognizes.
 func localNotFound(name string) error {
 	return &model.RPCError{Code: -32000, Message: "not_found: " + name}
 }
@@ -2593,9 +2330,6 @@ func localOpsBytes(ops []doc.Op) int64 {
 	return n
 }
 
-// BlobStored reports whether the durable store holds one blob. Unlike
-// HasBlob, it tells a broken store apart from a missing blob, which the
-// blob.check handler needs to answer honestly.
 func (s *Service) BlobStored(blobID string) (bool, error) {
 	s.mu.Lock()
 	blobs, closed := s.blobs, s.closed
@@ -2609,14 +2343,6 @@ func (s *Service) BlobStored(blobID string) (bool, error) {
 	return blobs.Has(blobID)
 }
 
-// PutBlob stores one blob after the caller verified its content address. The
-// store writes through a temp file and rename, so a partial write is never
-// observable, and a repeated upload costs nothing. It writes no document op.
-//
-// The id is registered as in flight before the write and cleared after it, so
-// an orphan sweep that runs between the put and the later item.blob op keeps
-// the bytes. The age grace in pruneOrphanBlobsLocked covers the same gap
-// across restarts and for a put whose in-flight marker has already cleared.
 func (s *Service) PutBlob(data []byte) (string, error) {
 	id := blobstore.ID(data)
 	s.mu.Lock()
@@ -2635,8 +2361,7 @@ func (s *Service) PutBlob(data []byte) (string, error) {
 		return "", errors.New("app: blob store unavailable")
 	}
 	defer s.finishBlobWrite(id)
-	// Put dedupes by content address but does not say which case it took, so
-	// check first: the hook reports new bytes once, not every re-upload.
+
 	existed, err := blobs.Has(id)
 	if err != nil {
 		return "", err
@@ -2650,7 +2375,6 @@ func (s *Service) PutBlob(data []byte) (string, error) {
 	return id, nil
 }
 
-// finishBlobWrite drops one in-flight put marker.
 func (s *Service) finishBlobWrite(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2661,16 +2385,12 @@ func (s *Service) finishBlobWrite(id string) {
 	s.blobWrites[id]--
 }
 
-// SetBlobStoredHook installs the one callback run after PutBlob stores new
-// bytes. Like the document hook, it is called without the service lock.
 func (s *Service) SetBlobStoredHook(fn func(blobID string)) {
 	s.mu.Lock()
 	s.BlobStoredHook = fn
 	s.mu.Unlock()
 }
 
-// notifyBlobStored invokes the installed hook outside the service lock, so a
-// listener may read the store or the documents without deadlocking.
 func (s *Service) notifyBlobStored(blobID string) {
 	s.mu.Lock()
 	hook, closed := s.BlobStoredHook, s.closed
@@ -2680,9 +2400,6 @@ func (s *Service) notifyBlobStored(blobID string) {
 	}
 }
 
-// BlobRange reads one page of a blob from the durable store. offset and
-// length are byte positions, not document versions; the store reads only the
-// requested window.
 func (s *Service) BlobRange(blobID string, offset, length int64) ([]byte, int64, bool, error) {
 	s.mu.Lock()
 	blobs, closed := s.blobs, s.closed
@@ -2696,33 +2413,18 @@ func (s *Service) BlobRange(blobID string, offset, length int64) ([]byte, int64,
 	return blobs.GetRange(blobID, offset, length)
 }
 
-// blobPruneResult reports one orphan sweep. The caller can log a removal or
-// surface an error without re-reading the store.
 type blobPruneResult struct {
 	Scanned    int
 	Removed    int
 	FreedBytes int64
 }
 
-// setBlobPruneLogf installs the optional logger for orphan sweeps. A nil func
-// keeps the service quiet, which is what tests and command-line tooling want.
 func (s *Service) SetBlobPruneLogf(fn func(format string, args ...any)) {
 	s.mu.Lock()
 	s.BlobPruneLogf = fn
 	s.mu.Unlock()
 }
 
-// PruneOrphanBlobs removes blobs no live chat document on this device names.
-// It is the host-safe half of the eviction policy in design 10.1/16: the host
-// never LRU-evicts a blob a non-deleted chat still needs, and an unreferenced
-// blob is garbage whether its chat was deleted or its upload never became a
-// row.
-//
-// minAge protects a blob written just before the document op that names it;
-// pass 0 only in tests or a deliberate hard sweep. A negative value is treated
-// as zero. The scan is skipped entirely when any live chat document cannot be
-// read: deleting bytes under an unknown reference set could break a chat the
-// scan simply failed to see.
 func (s *Service) PruneOrphanBlobs(minAge time.Duration) (blobPruneResult, error) {
 	s.mu.Lock()
 	if s.closed {
@@ -2841,18 +2543,12 @@ func (s *Service) PruneOrphanBlobs(minAge time.Duration) (blobPruneResult, error
 	return result, nil
 }
 
-// logBlobPruneLocked invokes the optional logger without re-locking. The
-// logger is installed once at App open, before any sweep runs.
 func (s *Service) logBlobPruneLocked(format string, args ...any) {
 	if s.BlobPruneLogf != nil {
 		s.BlobPruneLogf(format, args...)
 	}
 }
 
-// reindexChatBlobWaitsLocked rebuilds one chat's entries in blobWaiters from
-// its resident document. Only waiting_blob items count: they are the queues a
-// new blob can unblock. The index outlives eviction, so a chat whose
-// document is not resident still gets rescanned (design 5.5).
 func (s *Service) reindexChatBlobWaitsLocked(chatID string) {
 	s.removeChatBlobWaitsLocked(chatID)
 	chat := s.chats[chatID]
@@ -2877,7 +2573,6 @@ func (s *Service) reindexChatBlobWaitsLocked(chatID string) {
 	}
 }
 
-// removeChatBlobWaitsLocked drops one chat from every waiting entry.
 func (s *Service) removeChatBlobWaitsLocked(chatID string) {
 	for blobID, set := range s.blobWaiters {
 		if !set[chatID] {
@@ -2890,9 +2585,6 @@ func (s *Service) removeChatBlobWaitsLocked(chatID string) {
 	}
 }
 
-// ChatsReferencingBlob lists the chats whose waiting_blob items name blobID,
-// sorted. blob.put uses it to rescan only the queues a new blob can unblock.
-// The index survives eviction, unlike the documents it was built from.
 func (s *Service) ChatsReferencingBlob(blobID string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2908,8 +2600,6 @@ func (s *Service) ChatsReferencingBlob(blobID string) []string {
 	return out
 }
 
-// The payloads below are the workspace op shapes in doc/workspace.go. The
-// pointers make "only changed fields" explicit in the JSON.
 type LocalProjectUpsert struct {
 	ID        string  `json:"id"`
 	Name      *string `json:"name,omitempty"`
@@ -2917,12 +2607,9 @@ type LocalProjectUpsert struct {
 	HostID    *string `json:"host_id,omitempty"`
 	Path      *string `json:"path,omitempty"`
 	CreatedAt *int64  `json:"created_at,omitempty"`
-	// Bots replaces the whole list. A nil pointer leaves the stored list
-	// alone; a non-nil pointer (including an empty list) replaces it and
-	// clears the legacy bot field in the same op.
+
 	Bots *[]doc.Bot `json:"bots,omitempty"`
-	// BotHome and Owner follow the same pointer rule. A non-nil empty Owner
-	// clears the assignment.
+
 	BotHome *bool             `json:"bot_home,omitempty"`
 	Owner   *doc.ProjectOwner `json:"owner,omitempty"`
 }
@@ -2948,8 +2635,6 @@ type LocalChatUpsert struct {
 	ArchivedAt   *int64  `json:"archived_at,omitempty"`
 }
 
-// localOptionalString writes a field only when it carries a value, so a user
-// chat's row stays shaped like one written before the bot fields existed.
 func localOptionalString(value string) *string {
 	if value == "" {
 		return nil
@@ -2957,9 +2642,6 @@ func localOptionalString(value string) *string {
 	return &value
 }
 
-// botDocRecord maps a project's bot record to the document shape. A nil
-// record stays nil so no write can invent one; the project row is what names
-// the owner, and Project.ProjectBot fills an empty project_id on the way out.
 func botDocRecord(bot *core.Bot) *doc.Bot {
 	if bot == nil {
 		return nil
@@ -2978,9 +2660,6 @@ func botDocRecord(bot *core.Bot) *doc.Bot {
 	}
 }
 
-// botDocRecords maps a bot list to the document shape. It always returns a
-// non-nil slice so an empty list marshals as `[]`: that is the explicit "this
-// project has no bots" write, distinct from an omitted field.
 func botDocRecords(bots []core.Bot) *[]doc.Bot {
 	out := make([]doc.Bot, len(bots))
 	for i, bot := range bots {
@@ -2990,7 +2669,6 @@ func botDocRecords(bots []core.Bot) *[]doc.Bot {
 	return &out
 }
 
-// botsFromDocRecords maps a stored bot list back to the app's type.
 func botsFromDocRecords(records []doc.Bot) []core.Bot {
 	if len(records) == 0 {
 		return nil
@@ -3002,10 +2680,6 @@ func botsFromDocRecords(records []doc.Bot) []core.Bot {
 	return out
 }
 
-// projectBotWriteList is the bot list a project value wants written. A nil
-// Bots is "leave the stored list alone". A legacy-only value (Bots nil, Bot
-// set) is written as a one-element list, so a caller that predates the list
-// shape does not lose its record.
 func projectBotWriteList(project core.Project) ([]core.Bot, bool) {
 	if project.Bots != nil {
 		return project.Bots, true
@@ -3016,9 +2690,6 @@ func projectBotWriteList(project core.Project) ([]core.Bot, bool) {
 	return nil, false
 }
 
-// botFromDocRecord maps a stored bot record back to the app's type. A row
-// written before bots existed has no record and decodes as nil, which is what
-// "this project has no bot yet" means to the app.
 func botFromDocRecord(record *doc.Bot) *core.Bot {
 	if record == nil {
 		return nil

@@ -75,8 +75,6 @@ func TestNotificationSettingsControlsUseFakeService(t *testing.T) {
 	}
 }
 
-// Native mygo rendering with deterministic permission states. No App.Run,
-// notification center, real settings or permission request is involved.
 func TestNotificationSettingsStatusLayouts(t *testing.T) {
 	for _, appearance := range []string{"light", "dark"} {
 		for _, scene := range []struct {

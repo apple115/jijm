@@ -14,10 +14,6 @@ import (
 
 const oneShotLoopGraceMs = 30_000
 
-// A chat's engine-side activities: what it will do on its own, what it plans
-// to do, and what it is running right now. The tracker is the single writer
-// for the engine's half of the chip; the app merges the host's half (hc
-// workers) at snapshot time.
 type pendingAgentTool struct {
 	engine    string
 	name      string
@@ -28,13 +24,11 @@ type pendingAgentTool struct {
 type AgentStatusTracker struct {
 	version uint64
 	pending map[string]pendingAgentTool
-	// Grouped by kind on purpose: a todo list's order is the plan's order,
-	// so todos must not be sorted with the rest.
+
 	loops []model.ChatActivity
 	todos []model.ChatActivity
 	tasks []model.ChatActivity
-	// taskByTool maps the tool call that started a background task to the
-	// activity, so the engine's later notification reaches it.
+
 	taskByTool map[string]string
 }
 
@@ -50,9 +44,6 @@ func (s *AgentStatusTracker) Snapshot(chatID string, now time.Time) model.ChatAg
 	return s.snapshot(chatID, now)
 }
 
-// bumpVersion advances the status version monotonically, seeding from the
-// wall clock so a restarted host never rolls back below a connected client's
-// cached version and gets its updates silently dropped.
 func (s *runtimeAgentStatus) bumpVersion() {
 	now := uint64(time.Now().UnixMilli())
 	if s.version < now {
@@ -62,8 +53,6 @@ func (s *runtimeAgentStatus) bumpVersion() {
 	s.version++
 }
 
-// SeedLoops installs loop activities recovered from the host's own store,
-// before the resumed engine has had a chance to call a tool again.
 func (s *AgentStatusTracker) SeedLoops(loops []model.ChatActivity) {
 	if len(loops) == 0 {
 		return
@@ -72,8 +61,6 @@ func (s *AgentStatusTracker) SeedLoops(loops []model.ChatActivity) {
 	s.bumpVersion()
 }
 
-// Loops returns the active loops after dropping expired one-shot wakeups.
-// The persisted store compares against this to keep only what still exists.
 func (s *AgentStatusTracker) Loops(now time.Time) []model.ChatActivity {
 	s.pruneExpired(now)
 	if len(s.loops) == 0 {
@@ -82,7 +69,6 @@ func (s *AgentStatusTracker) Loops(now time.Time) []model.ChatActivity {
 	return append([]model.ChatActivity(nil), s.loops...)
 }
 
-// ClearLoops drops every scheduled loop without touching tasks or the plan.
 func (s *AgentStatusTracker) ClearLoops() bool {
 	if len(s.loops) == 0 {
 		return false
@@ -105,8 +91,6 @@ func (s *runtimeAgentStatus) clear() bool {
 	return had
 }
 
-// onNewUserTurn drops what the last turn left finished and keeps what is
-// still the person's business: running work, scheduled loops and an open plan.
 func (s *runtimeAgentStatus) onNewUserTurn() bool {
 	changed := false
 	if len(s.tasks) > 0 {
@@ -153,8 +137,6 @@ func (s *runtimeAgentStatus) pruneExpired(now time.Time) bool {
 	return true
 }
 
-// hasActiveKeepAlive keeps an idle session from being collected while its own
-// work can still report back.
 func (s *runtimeAgentStatus) hasActiveKeepAlive(now time.Time) bool {
 	s.pruneExpired(now)
 	if len(s.loops) > 0 {
@@ -171,8 +153,7 @@ func (s *runtimeAgentStatus) hasActiveKeepAlive(now time.Time) bool {
 func (s *runtimeAgentStatus) snapshot(chatID string, now time.Time) model.ChatAgentStatus {
 	s.pruneExpired(now)
 	activities := make([]model.ChatActivity, 0, len(s.loops)+len(s.todos)+len(s.tasks))
-	// Running work answers "what is happening now", so it reads first; loops
-	// and the plan follow; finished work sinks.
+
 	activities = append(activities, filterActivities(s.tasks, func(a model.ChatActivity) bool {
 		return a.Status == model.ChatActivityRunning
 	})...)
@@ -188,9 +169,6 @@ func (s *runtimeAgentStatus) snapshot(chatID string, now time.Time) model.ChatAg
 	}
 }
 
-// onEvent is the tracker's only entry point: tool starts, tool ends and the
-// engine's own task lifecycle notices all arrive here, so a new kind never
-// needs a new call site.
 func (s *runtimeAgentStatus) onEvent(engineID string, ev model.TurnEvent, now time.Time) bool {
 	switch ev.Kind {
 	case model.TurnToolStart:
@@ -362,9 +340,6 @@ func (s *runtimeAgentStatus) onToolEnd(engineID string, ev model.TurnEvent, now 
 	return changed
 }
 
-// startBackgroundTask reads the engine's own words out of a tool result to
-// learn that a command kept running after the call returned. A Bash call that
-// finished inside the turn says nothing of the sort and starts no activity.
 func (s *runtimeAgentStatus) startBackgroundTask(toolID string, pend pendingAgentTool, ev model.TurnEvent, now time.Time) bool {
 	if ev.Status == model.Failed {
 		return false
@@ -399,8 +374,6 @@ func (s *runtimeAgentStatus) startBackgroundTask(toolID string, pend pendingAgen
 	return s.upsertTask(task)
 }
 
-// onTaskUpdate applies a lifecycle notice to the activity the tool call
-// started, and to nothing else: an id it has never seen is not rendered.
 func (s *runtimeAgentStatus) onTaskUpdate(ev model.TurnEvent) bool {
 	id := s.taskIDForTool(ev.ToolID)
 	if id == "" {
@@ -464,8 +437,7 @@ func (s *runtimeAgentStatus) upsertTask(task model.ChatActivity) bool {
 		if s.tasks[i].ID != task.ID {
 			continue
 		}
-		// The tool call's own first row carries the role and prompt; the
-		// engine's later id (agent id, task id) carries only the lifecycle.
+
 		next := s.tasks[i]
 		next.Status = task.Status
 		if task.Title != "" {
@@ -650,8 +622,6 @@ func (s *runtimeAgentStatus) applyAgyManageSubagents(input json.RawMessage) bool
 	return changed
 }
 
-// backgroundStart is what a tool result says about work that outlived the
-// call: its engine task id, and how long a monitor stream will live.
 type backgroundStart struct {
 	id        string
 	expiresIn string
@@ -829,9 +799,7 @@ func parseClaudeWakeup(engineID, toolID string, input, structured json.RawMessag
 	if prompt == "" {
 		prompt = "定时唤醒检查"
 	}
-	// Claude Code rounds the wakeup up to the next wall-clock minute and
-	// returns the exact scheduledFor. Deriving expiry from the requested
-	// delay alone drops the loop up to a minute before it actually fires.
+
 	fireAt := now.Add(time.Duration(in.DelaySeconds) * time.Second)
 	var meta struct {
 		ScheduledFor int64 `json:"scheduledFor"`
@@ -1141,8 +1109,6 @@ func parseAgySwarmAdd(engineID, toolID string, input json.RawMessage, now time.T
 	}, true
 }
 
-// normalizeTodoStatus keeps the engine's plan words but lands them on the one
-// lifecycle every activity shares.
 func normalizeTodoStatus(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "completed", "done":
@@ -1267,7 +1233,7 @@ func extractIDFromOutput(structured, output json.RawMessage, keys ...string) str
 		}
 		var text string
 		if json.Unmarshal(raw, &text) == nil && text != "" {
-			// Try JSON encoded inside text string.
+
 			if s := extractJSONField(json.RawMessage(text), keys...); s != "" {
 				return s
 			}

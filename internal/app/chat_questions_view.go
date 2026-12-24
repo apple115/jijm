@@ -10,9 +10,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// questionMessage is the in-chat AskUserQuestion card: a header chip, the
-// question, option rows, a free-text field per question, and one submit
-// action. It never shows raw JSON or the approval buttons.
 func (a *App) questionMessage(item ChatItem) {
 	state := item.PermissionState
 	if state == "" {
@@ -63,8 +60,6 @@ func (a *App) questionMessage(item ChatItem) {
 	})
 }
 
-// questionBlock draws one question. While pending it takes the selections;
-// once settled it only shows the chosen answer.
 func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQuestion, state string) {
 	c := ui.Current()
 	t := c.Theme()
@@ -98,8 +93,7 @@ func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQue
 					}
 				}
 			}
-			// Free text is the answer for a single-select question, so the
-			// options read as unselected while it is present.
+
 			if !q.MultiSelect && other != "" {
 				selected = false
 			}
@@ -145,8 +139,7 @@ func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQue
 						a.publishUI()
 					})
 				in := input.Label(fmt.Sprintf("question other %s %d", item.ID, index)).Style(s.FontSize(textSize(textInterface, 0)), s.Grow(1))
-				// Window shortcuts must not settle the card under an input
-				// method that is still composing the answer.
+
 				ui.Effect(func() {
 					chat.composer.questionComposing = in.Focused() && input.Composing()
 				})
@@ -160,7 +153,6 @@ func (a *App) questionBlock(chat *chatState, item ChatItem, index int, q ChatQue
 	})
 }
 
-// questionMark is the radio or checkbox at the start of an option row.
 func questionMark(selected, multi bool, t *ui.Theme) {
 	style := []s.Attr{s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(t.Border)}
 	if multi {

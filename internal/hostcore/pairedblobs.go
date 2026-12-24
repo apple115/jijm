@@ -17,33 +17,15 @@ import (
 	"jijm/internal/model"
 )
 
-// remoteBlobTransfer does one connection's attachment work for one host
-// (spec 8.2/8.4). A worker owns one instance per established connection: the
-// event pump uploads bytes the host asks for while the session runs, and the
-// post-session pass fetches what the host's chats reference and pushes what a
-// queued local row needs.
-//
-// All blob RPCs for this host run under mu, so the pump and the pass never
-// interleave chunks of two transfers. The mutex is per instance and therefore
-// per host: a slow attachment here cannot stall another host's worker. Blob
-// failures are recorded in lastErr and never returned to the session loop;
-// attachments must never fail a sync or trigger a reconnect. The next wanted
-// event or the next session's pass retries whatever failed.
 type BlobTransfer struct {
 	svc    core.DocService
 	hostID string
 
 	mu       sync.Mutex
 	inFlight map[string]bool
-	// uploaded names ids this connection already delivered for a wanted
-	// event. The host's store is content-addressed and durable, so a
-	// duplicate event needs no second transfer; a host that genuinely lost
-	// the bytes is repaired by the next session's proactive blob.check,
-	// which does not consult this set.
+
 	uploaded map[string]bool
-	// scannedVV records the version vector at which each chat document was
-	// last cleanly scanned for blob references so unchanged chats are skipped
-	// in O(1) without loading or re-scanning them on every sync cycle.
+
 	scannedVV map[string]doc.VV
 	lastErr   error
 }
@@ -58,10 +40,6 @@ func NewBlobTransfer(svc core.DocService, hostID string) *BlobTransfer {
 	}
 }
 
-// runEventPump consumes this connection's pushed events until the client
-// closes or ctx ends. Only blob.wanted is handled; every other event belongs
-// to another consumer and is ignored. A malformed or failed upload is recorded
-// and the pump keeps reading: one bad attachment must not silence the stream.
 func (b *BlobTransfer) RunEventPump(ctx context.Context, client core.PairedClient) {
 	if client == nil {
 		return
@@ -95,9 +73,6 @@ func (b *BlobTransfer) RunEventPump(ctx context.Context, client core.PairedClien
 	}
 }
 
-// uploadWanted uploads one id named by blob.wanted when this machine holds
-// it. Ids that are invalid, not held, already in flight or already delivered
-// on this connection are skipped.
 func (b *BlobTransfer) uploadWanted(ctx context.Context, client core.PairedClient, id string) {
 	if !core.ValidBlobID(id) {
 		return
@@ -124,12 +99,6 @@ func (b *BlobTransfer) uploadWanted(ctx context.Context, client core.PairedClien
 	b.uploaded[id] = true
 }
 
-// runPass is the sequential work after one successful session: fetch every
-// attachment the host's chats reference and this client lacks, then ask the
-// host which attachments queued local rows still need and upload those. The
-// document scope comes from clientSyncStore.Docs(), so another host's chats
-// and local chats are never scanned. Errors stay internal and each id is
-// retried by a later pass.
 func (b *BlobTransfer) RunPass(ctx context.Context, client core.PairedClient) {
 	if client == nil || b.svc == nil {
 		return
@@ -146,8 +115,6 @@ func (b *BlobTransfer) RunPass(ctx context.Context, client core.PairedClient) {
 	b.runPassDocs(ctx, client, docs)
 }
 
-// RunPassForDocs runs the blob pass scoped only to the named documents (e.g.
-// after a dirty-document fast-path push), avoiding a full scan of every chat.
 func (b *BlobTransfer) RunPassForDocs(ctx context.Context, client core.PairedClient, docs []string) {
 	if client == nil || b.svc == nil || len(docs) == 0 {
 		return
@@ -162,8 +129,6 @@ func (b *BlobTransfer) runPassDocs(ctx context.Context, client core.PairedClient
 
 	refs, scanned := b.scanChatBlobRefs(docs)
 
-	// Fetch first: the host is the durable side, and the bytes it holds are
-	// what the person is waiting to see.
 	seen := make(map[string]bool, len(refs))
 	for _, ref := range refs {
 		if ctx.Err() != nil || sessionDead(client) {
@@ -176,9 +141,6 @@ func (b *BlobTransfer) runPassDocs(ctx context.Context, client core.PairedClient
 		b.fetchMissing(ctx, client, ref.id)
 	}
 
-	// Then push bytes a queued row authored here still needs. The check is
-	// the deterministic fallback for a missed blob.wanted event while the
-	// host was offline.
 	deviceID := b.svc.DeviceID()
 	seen = make(map[string]bool, len(refs))
 	ids := make([]string, 0, len(refs))
@@ -223,9 +185,6 @@ func (b *BlobTransfer) runPassDocs(ctx context.Context, client core.PairedClient
 	b.mu.Unlock()
 }
 
-// scanChatBlobRefs reads attachment references directly from localstore without
-// marshaling or unmarshaling JSON snapshots, skipping chats whose version
-// vector has not changed since the last clean pass.
 func (b *BlobTransfer) scanChatBlobRefs(docs []string) ([]remoteBlobRef, map[string]doc.VV) {
 	var refs []remoteBlobRef
 	scanned := make(map[string]doc.VV)
@@ -262,8 +221,6 @@ func (b *BlobTransfer) scanChatBlobRefs(docs []string) ([]remoteBlobRef, map[str
 	return refs, scanned
 }
 
-// remoteBlobRef is one attachment reference plus the row facts the pass uses
-// to decide whether this device still owes the host its bytes.
 type remoteBlobRef struct {
 	id     string
 	kind   string
@@ -271,8 +228,6 @@ type remoteBlobRef struct {
 	state  string
 }
 
-// chatSnapshotBlobRefs is the pure scanner over one chat snapshot. Items are
-// visited in id order so a pass is deterministic.
 func chatSnapshotBlobRefs(raw json.RawMessage) []remoteBlobRef {
 	var chat doc.ChatDoc
 	if err := json.Unmarshal(raw, &chat); err != nil {
@@ -305,16 +260,10 @@ func chatSnapshotBlobRefs(raw json.RawMessage) []remoteBlobRef {
 	return refs
 }
 
-// queuedBlobState reports an exec state whose row still needs its bytes. An
-// empty state means the local write has not been picked up by the host yet;
-// queued and waiting_blob mean the host has not finished with it. Terminal
-// states need nothing.
 func queuedBlobState(state string) bool {
 	return state == "" || state == "queued" || state == "waiting_blob"
 }
 
-// fetchMissing downloads and stores one referenced blob if this machine lacks
-// it. The bytes are dropped unless their SHA-256 equals the id.
 func (b *BlobTransfer) fetchMissing(ctx context.Context, client core.PairedClient, id string) {
 	if !core.ValidBlobID(id) {
 		return
@@ -344,9 +293,6 @@ func (b *BlobTransfer) fetchMissing(ctx context.Context, client core.PairedClien
 	}
 }
 
-// getBlob pages one attachment from offset zero until eof. The copy is capped
-// by the same 32 MiB attachment limit the host enforces, and only bytes whose
-// content address matches the id are returned.
 func (b *BlobTransfer) getBlob(ctx context.Context, client core.PairedClient, id string) ([]byte, error) {
 	out := make([]byte, 0, model.MaxBlobGetBytes)
 	var offset int64
@@ -384,8 +330,6 @@ func (b *BlobTransfer) getBlob(ctx context.Context, client core.PairedClient, id
 	return out, nil
 }
 
-// uploadHeld uploads one id the proactive blob.check reported missing, but
-// only when this machine still holds it.
 func (b *BlobTransfer) uploadHeld(ctx context.Context, client core.PairedClient, id string) {
 	if !core.ValidBlobID(id) {
 		return
@@ -410,10 +354,6 @@ func (b *BlobTransfer) uploadHeld(ctx context.Context, client core.PairedClient,
 	}
 }
 
-// sendBlob reads the local bytes and uploads them in 512 KiB chunks with a
-// fresh transfer id. A storage_full or bad_request refusal restarts the
-// transfer from seq 0 once; a second refusal is left for a later pass.
-// Empty blobs and blobs over the attachment cap are not uploaded.
 func (b *BlobTransfer) sendBlob(ctx context.Context, client core.PairedClient, id string) error {
 	data, _, eof, err := b.svc.BlobRange(id, 0, model.MaxBlobBytes)
 	if err != nil {
@@ -438,9 +378,6 @@ func (b *BlobTransfer) sendBlob(ctx context.Context, client core.PairedClient, i
 	}
 }
 
-// restartableBlobPut reports the refusals a fresh transfer id can clear: a
-// full store may have freed space, and bad_request includes a half-assembled
-// transfer the host has since discarded.
 func restartableBlobPut(err error) bool {
 	var protocolErr *model.ProtocolError
 	if !errors.As(err, &protocolErr) {
@@ -449,16 +386,10 @@ func restartableBlobPut(err error) bool {
 	return protocolErr.Code == "storage_full" || protocolErr.Code == "bad_request"
 }
 
-// PutBlobChunks is the standalone chunked upload shared by document sync and
-// the live chat outbox.
 func PutBlobChunks(ctx context.Context, client core.PairedClient, id string, data []byte) error {
 	return putBlobChunks(ctx, client, id, data)
 }
 
-// PutBlobChunks sends one transfer through this connection's serialized blob
-// worker. received is the last sequence the host
-// assembled, so the loop can skip ahead if the host already holds bytes from
-// an earlier attempt; a reply outside the transfer is malformed and stops it.
 func (b *BlobTransfer) PutBlobChunks(ctx context.Context, client core.PairedClient, id string, data []byte) error {
 	return putBlobChunks(ctx, client, id, data)
 }
@@ -498,9 +429,6 @@ func putBlobChunks(ctx context.Context, client core.PairedClient, id string, dat
 	return nil
 }
 
-// newRemoteBlobTransferID mints one upload's transfer id. A restarted upload
-// always takes a fresh id so it never inherits chunks the host kept under the
-// old one.
 func NewBlobTransferID() (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -509,8 +437,6 @@ func NewBlobTransferID() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-// noteError records a blob failure without locking; callers that already hold
-// mu assign lastErr directly.
 func (b *BlobTransfer) noteError(err error) {
 	if err == nil {
 		return
@@ -520,9 +446,6 @@ func (b *BlobTransfer) noteError(err error) {
 	b.mu.Unlock()
 }
 
-// lastError is the most recent attachment failure on this connection. Nothing
-// user-visible reads it: routine attachment trouble stays out of notices and
-// RemoteHostState.LastError.
 func (b *BlobTransfer) LastError() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()

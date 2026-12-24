@@ -45,7 +45,6 @@ func remoteGitHubWireSnapshot(login string) remote.GitHubSnapshotResult {
 	}
 }
 
-// waitGitHub polls one condition against the GitHub panel on the UI loop.
 func (f *remoteGitFilesTestFixture) waitGitHub(what string, cond func(*App) bool) {
 	f.t.Helper()
 	waitFor(f.t, what, 10*time.Second, func() bool {
@@ -55,8 +54,6 @@ func (f *remoteGitFilesTestFixture) waitGitHub(what string, cond func(*App) bool
 	})
 }
 
-// openRemoteGitHub opens the GitHub tab for the fixture's remote chat and
-// keeps it open. The fixture already names one host project.
 func openRemoteGitHub(t *testing.T, f *remoteGitFilesTestFixture) {
 	t.Helper()
 	f.ui.do(t, func() {
@@ -66,9 +63,6 @@ func openRemoteGitHub(t *testing.T, f *remoteGitFilesTestFixture) {
 	})
 }
 
-// TestRemoteGitHubPanelLoadsHostSnapshot is the remote GitHub contract: the
-// host repository list decides the target, github.snapshot fills the existing
-// panel data, and nothing is read from this machine's checkouts or gh.
 func TestRemoteGitHubPanelLoadsHostSnapshot(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -129,9 +123,6 @@ func TestRemoteGitHubPanelLoadsHostSnapshot(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelOfflineClearsAndReloadsOnce follows the panel's link
-// rules: a dropped link clears the host's data and draws the offline state;
-// a returning link reads the host once more.
 func TestRemoteGitHubPanelOfflineClearsAndReloadsOnce(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -189,9 +180,6 @@ func TestRemoteGitHubPanelOfflineClearsAndReloadsOnce(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote pins the first remote
-// read: discovery names a repository but its remote is unknown until the
-// snapshot lands, so the panel shows the loader, not "No GitHub remote".
 func TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -220,9 +208,6 @@ func TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote(t *testing.T) {
 	})
 }
 
-// TestRemoteGitHubPanelFallsBackWhenDiscoveryUnsupported covers an older host
-// that cannot list a project's repositories: the panel asks github.snapshot
-// for the project root instead of guessing a path.
 func TestRemoteGitHubPanelFallsBackWhenDiscoveryUnsupported(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitReposErr(remote.ErrUnsupported)
@@ -248,8 +233,6 @@ func TestRemoteGitHubPanelFallsBackWhenDiscoveryUnsupported(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelGHMissingNamesHost pins the fatal host state: the
-// panel shows the host's own gh problem, never this machine's settings.
 func TestRemoteGitHubPanelGHMissingNamesHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -284,8 +267,6 @@ func TestRemoteGitHubPanelGHMissingNamesHost(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelDropsReplyFromAnotherChat pins the stale-reply rule: a
-// snapshot answer for the chat the panel left never reaches the new chat.
 func TestRemoteGitHubPanelDropsReplyFromAnotherChat(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -300,7 +281,6 @@ func TestRemoteGitHubPanelDropsReplyFromAnotherChat(t *testing.T) {
 		return len(f.backend.snapshotRequests()) == 1
 	})
 
-	// The person leaves the remote chat for a local one.
 	f.ui.do(t, func() {
 		f.app.inspector.tab = inspectorGit
 		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
@@ -325,8 +305,6 @@ func (f *remoteGitFilesTestFixture) githubLogin() string {
 	return login
 }
 
-// TestRemoteGitHubSelectionStaysInMemory proves choosing another host repo
-// rereads that repo and never writes the host path into settings.
 func TestRemoteGitHubSelectionStaysInMemory(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -369,10 +347,6 @@ func TestRemoteGitHubSelectionStaysInMemory(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelReloadsAfterHiddenReconnect pins the link bookkeeping:
-// a drop and a reconnect that happen while another inspector tab is shown
-// still clear and reread the host, so switching back never revives the
-// pre-disconnect snapshot.
 func TestRemoteGitHubPanelReloadsAfterHiddenReconnect(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -386,7 +360,6 @@ func TestRemoteGitHubPanelReloadsAfterHiddenReconnect(t *testing.T) {
 		return a.github.data.login == "first"
 	})
 
-	// The person moves to the Git tab while the inspector stays open.
 	f.ui.do(t, func() {
 		f.app.inspector.tab = inspectorGit
 		f.app.github.checksOpen = false
@@ -401,7 +374,6 @@ func TestRemoteGitHubPanelReloadsAfterHiddenReconnect(t *testing.T) {
 		f.app.syncHostPanelsForActive()
 	})
 
-	// Back on the GitHub tab the panel must already show the new read.
 	f.ui.do(t, func() {
 		f.app.inspector.tab = inspectorGitHub
 		f.app.ensureGitHubLoaded()
@@ -414,9 +386,6 @@ func TestRemoteGitHubPanelReloadsAfterHiddenReconnect(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubHostReposDoNotSurviveLocalChat pins the transition back:
-// host paths are dropped with the remote binding, so a local chat can neither
-// select nor persist them.
 func TestRemoteGitHubHostReposDoNotSurviveLocalChat(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -454,7 +423,6 @@ func TestRemoteGitHubHostReposDoNotSurviveLocalChat(t *testing.T) {
 		}
 	}
 
-	// Even a stale click on the host path cannot write it into settings.
 	f.ui.do(t, func() { f.app.selectGitHubRepo("/work/repoA") })
 	var recent []string
 	var chatRepo map[string]string
@@ -466,10 +434,6 @@ func TestRemoteGitHubHostReposDoNotSurviveLocalChat(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelSurfacesDiscoveryFailure pins a failed repository
-// discovery: only an older host's unsupported answer falls back to the
-// project root. Any other failure stays visible instead of claiming the host
-// has no repositories or no remote.
 func TestRemoteGitHubPanelSurfacesDiscoveryFailure(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitReposErr(errors.New("host discovery timed out"))
@@ -495,8 +459,6 @@ func TestRemoteGitHubPanelSurfacesDiscoveryFailure(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelNoRemoteNamesHost pins the no_remote copy: the client
-// names the host that read the checkout, never "This Mac".
 func TestRemoteGitHubPanelNoRemoteNamesHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -524,8 +486,6 @@ func TestRemoteGitHubPanelNoRemoteNamesHost(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelGenericErrorNamesHost pins the generic fatal state: a
-// host tool or project failure names the host the read ran on.
 func TestRemoteGitHubPanelGenericErrorNamesHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -552,8 +512,6 @@ func TestRemoteGitHubPanelGenericErrorNamesHost(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubPanelNotLoggedInNamesHost holds the login state's copy to
-// the host that owns gh.
 func TestRemoteGitHubPanelNotLoggedInNamesHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setGitRepos(remote.GitReposResult{
@@ -580,8 +538,6 @@ func TestRemoteGitHubPanelNotLoggedInNamesHost(t *testing.T) {
 	}
 }
 
-// TestGitHubPanelLocalChatKeepsLocalDiscovery holds the local behavior still:
-// a local chat reads the local cache and never claims a remote target.
 func TestGitHubPanelLocalChatKeepsLocalDiscovery(t *testing.T) {
 	settingsFile(t)
 	a := New("")

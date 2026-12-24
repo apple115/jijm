@@ -12,10 +12,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestRemoteChatSessionModelAndEffortUseHostRPCs covers the remote half: the
-// persisted choice goes to the host as chat.set_model / chat.set_effort, and
-// the ChatSettings response updates the chat's pending, error and confirmed
-// fields.
 func TestRemoteChatSessionModelAndEffortUseHostRPCs(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -56,12 +52,9 @@ func TestRemoteChatSessionModelAndEffortUseHostRPCs(t *testing.T) {
 	})
 }
 
-// TestRemoteChatSessionOfflineModelAndEffortError covers a host with no live
-// link: the chip change leaves a readable error instead of panicking or
-// pretending it reached the host.
 func TestRemoteChatSessionOfflineModelAndEffortError(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
-	// No syncRemoteChatLink: the chat has no live link at all.
+
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
 		f.app.setChatModel(c, "opus")
@@ -92,9 +85,6 @@ func TestRemoteChatSessionOfflineModelAndEffortError(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSessionEngineUsesHostRPC covers the remote half of agent
-// switching: the choice goes to the host as chat.set_engine, and the reply's
-// settings projection is what settles the chip and names the engine.
 func TestRemoteChatSessionEngineUsesHostRPC(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -123,11 +113,9 @@ func TestRemoteChatSessionEngineUsesHostRPC(t *testing.T) {
 	})
 }
 
-// TestRemoteChatEngineSwitchNeedsTheLiveLink covers a host with no live link:
-// the switch is refused with a readable reason, and the host receives nothing.
 func TestRemoteChatEngineSwitchNeedsTheLiveLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
-	// No syncRemoteChatLink: the chat has no live link at all.
+
 	var err error
 	f.ui.do(t, func() {
 		err = f.app.switchChatEngine(f.app.chatByID(f.chatID), chatengine.Codex, true)
@@ -140,9 +128,6 @@ func TestRemoteChatEngineSwitchNeedsTheLiveLink(t *testing.T) {
 	}
 }
 
-// TestRemoteChatEngineSwitchOnUnknownChatStaysLocal covers a chat that exists
-// only in this window's projection: the host answers chat.set_engine with
-// unknown_chat, so the choice stays a draft edit and no host row is created.
 func TestRemoteChatEngineSwitchOnUnknownChatStaysLocal(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setUnknownChat(f.chatID, true)
@@ -172,9 +157,6 @@ func TestRemoteChatEngineSwitchOnUnknownChatStaysLocal(t *testing.T) {
 	}
 }
 
-// TestRemoteChatModelSwitchCreatesTheUnknownChat covers a model choice sent
-// before the chat reached its host: the switch materializes the chat and
-// retries instead of surfacing unknown_chat.
 func TestRemoteChatModelSwitchCreatesTheUnknownChat(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setUnknownChat(f.chatID, true)
@@ -203,8 +185,6 @@ func TestRemoteChatModelSwitchCreatesTheUnknownChat(t *testing.T) {
 	})
 }
 
-// TestRemoteChatEffortSwitchCreatesTheUnknownChat covers a reasoning-effort
-// choice sent before the chat reached its host.
 func TestRemoteChatEffortSwitchCreatesTheUnknownChat(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setUnknownChat(f.chatID, true)
@@ -284,9 +264,6 @@ func TestRemoteChatCommandsErrorMapsLegacyHosts(t *testing.T) {
 	}
 }
 
-// TestLocalChatSessionCommandsUnchanged keeps local discovery exactly as it
-// was: loaded commands come back from the sidecar cache, and retry still uses
-// the local refresh path.
 func TestLocalChatSessionCommandsUnchanged(t *testing.T) {
 	a := New("")
 	c := a.active()
@@ -309,10 +286,6 @@ func TestLocalChatSessionCommandsUnchanged(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSettingsEventSettlesModelAndEffort covers the pushed
-// projection: chat.set_model/chat.set_effort usually answer "pending" while
-// the host sidecar starts or works, and only the later chat.settings event
-// carries the acknowledgement that clears the spinner.
 func TestRemoteChatSettingsEventSettlesModelAndEffort(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -372,8 +345,6 @@ func TestRemoteChatSettingsEventSettlesModelAndEffort(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSettingsEventIgnoresAnotherChat keeps a late event from the
-// previous watch out of the active chat's state.
 func TestRemoteChatSettingsEventIgnoresAnotherChat(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -417,9 +388,6 @@ func TestRemoteChatSettingsEventIgnoresAnotherChat(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSettingsEventLoadsModels covers the palette's model source on
-// a remote chat: no local sidecar ever runs there, so the pushed chat.settings
-// is the only projection that can mark the list loaded and carry its choices.
 func TestRemoteChatSettingsEventLoadsModels(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })

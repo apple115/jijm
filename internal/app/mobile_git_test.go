@@ -46,12 +46,9 @@ func appGitCommit(a *App, projectID, repo, hash string, contextLines int) (remot
 	}, nil
 }
 
-// scriptedExecClient answers machine.exec by inspecting the argv, so one
-// test can cover a whole Git read.
 type scriptedExecClient struct {
 	fn func(spec hc.ExecSpec) hc.ExecResult
-	// errFn, when set, can fail a command the way a machine.exec spawn
-	// failure does: hc reports it as an error instead of an exit code.
+
 	errFn func(spec hc.ExecSpec) error
 	specs []hc.ExecSpec
 }
@@ -72,8 +69,6 @@ func execOK(stdout string) hc.ExecResult {
 	return hc.ExecResult{Stdout: stdout, Code: testCode(0)}
 }
 
-// remoteGitTestApp builds an App with one local project and the test seam
-// for machine.exec; submit runs inline because there is no window.
 func remoteGitTestApp(t *testing.T) *App {
 	t.Helper()
 	a := New("")
@@ -140,7 +135,7 @@ func TestMobileGitStatusProjection(t *testing.T) {
 	if len(exec.specs) == 0 {
 		t.Fatal("no command ran")
 	}
-	// A local project reaches hc as the empty address, not "local".
+
 	if exec.specs[0].On != "" || exec.specs[0].Cwd != "/work" {
 		t.Fatalf("status spec = %+v", exec.specs[0])
 	}
@@ -216,7 +211,7 @@ func TestMobileGitDiffUntracked(t *testing.T) {
 	a := remoteGitTestApp(t)
 	patch := "diff --git a/new.go b/new.go\nnew file mode 100644\n--- /dev/null\n+++ b/new.go\n@@ -0,0 +1 @@\n+package x\n"
 	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
-		// --no-index exits 1 when the files differ; that is not an error.
+
 		return hc.ExecResult{Stdout: patch, Code: testCode(1)}
 	}}
 
@@ -232,9 +227,6 @@ func TestMobileGitDiffUntracked(t *testing.T) {
 	}
 }
 
-// TestMobileGitReposContainerDiscovery covers the host's git.repos: a
-// project that is not itself a repository lists the repositories inside it,
-// sorted, with the project path as Root.
 func TestMobileGitReposContainerDiscovery(t *testing.T) {
 	a := remoteGitTestApp(t)
 	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
@@ -274,16 +266,12 @@ func TestMobileGitReposContainerDiscovery(t *testing.T) {
 	}
 }
 
-// TestMobileGitReposSkipsRepositoryAboveRoot covers a project that is a
-// subdirectory of a repository: discovery finds the parent toplevel, but that
-// is not a target for this project. Reporting no repositories keeps the old
-// status read at the project path.
 func TestMobileGitReposSkipsRepositoryAboveRoot(t *testing.T) {
 	a := remoteGitTestApp(t)
 	a.projects = []Project{{ID: "proj-1", Name: "sub", Machine: "local", Path: "/work/sub"}}
 	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
 		if spec.Argv[0] == "git" {
-			// Git walks up from the project path to the parent repository.
+
 			return execOK("/work\n")
 		}
 		return execOK("")
@@ -301,9 +289,6 @@ func TestMobileGitReposSkipsRepositoryAboveRoot(t *testing.T) {
 	}
 }
 
-// TestMobileGitReposResolvesSymlinkedRoot covers a project reached through a
-// symlink: Git reports physical paths, so discovery and validation must name
-// the resolved root or every repository looks outside the project.
 func TestMobileGitReposResolvesSymlinkedRoot(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")
@@ -344,9 +329,6 @@ func TestMobileGitReposResolvesSymlinkedRoot(t *testing.T) {
 	}
 }
 
-// TestMobileGitRepoValidationRejectsOutsideRoot pins the host's boundary: a
-// repo must be absolute and under the project root, and the host must not
-// even run git for a path that escapes.
 func TestMobileGitRepoValidationRejectsOutsideRoot(t *testing.T) {
 	a := remoteGitTestApp(t)
 	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
@@ -368,8 +350,6 @@ func TestMobileGitRepoValidationRejectsOutsideRoot(t *testing.T) {
 	}
 }
 
-// TestMobileGitRepoValidationRejectsNonToplevel refuses a directory inside a
-// repository: Git's toplevel must be the requested path itself.
 func TestMobileGitRepoValidationRejectsNonToplevel(t *testing.T) {
 	a := remoteGitTestApp(t)
 	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
@@ -386,9 +366,6 @@ func TestMobileGitRepoValidationRejectsNonToplevel(t *testing.T) {
 	}
 }
 
-// TestMobileGitRepoStatusAndDiffUseRepo proves a validated repository is the
-// working directory for the whole read, and that the project root validation
-// runs on the same machine.
 func TestMobileGitRepoStatusAndDiffUseRepo(t *testing.T) {
 	a := remoteGitTestApp(t)
 	patch := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-old\n+new\n"
@@ -456,9 +433,6 @@ func TestMobileGitUnknownProjectAndNoClient(t *testing.T) {
 	}
 }
 
-// TestMobileGitStatusLogLimit proves the history page the client asks for
-// reaches repo.Log: an omitted limit keeps the panel's first page, and a
-// larger one is clamped to the panel's cap.
 func TestMobileGitStatusLogLimit(t *testing.T) {
 	a := remoteGitTestApp(t)
 	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
@@ -499,9 +473,6 @@ func TestMobileGitStatusLogLimit(t *testing.T) {
 	}
 }
 
-// TestMobileGitCommitProjection covers git.commit: a valid repository is
-// validated and then read with the client's context height, and the patch
-// keeps the same projection git.diff uses.
 func TestMobileGitCommitProjection(t *testing.T) {
 	a := remoteGitTestApp(t)
 	patch := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-old\n+new\n"
@@ -537,7 +508,6 @@ func TestMobileGitCommitProjection(t *testing.T) {
 		t.Fatalf("commit did not use the requested context: %+v", exec.specs)
 	}
 
-	// The project root is the target when the client names no repository.
 	exec.specs = nil
 	if _, err := appGitCommit(a, "proj-1", "", "abc1234", 0); err != nil {
 		t.Fatal(err)
@@ -552,8 +522,6 @@ func TestMobileGitCommitProjection(t *testing.T) {
 	}
 }
 
-// TestMobileGitCommitRejectsInvalidRepo pins git.commit's boundary: the same
-// validation git.status and git.diff use, before any commit is read.
 func TestMobileGitCommitRejectsInvalidRepo(t *testing.T) {
 	a := remoteGitTestApp(t)
 	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {

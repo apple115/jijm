@@ -17,8 +17,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// shortLocalDir keeps the socket path under the kernel's ~104-byte limit;
-// t.TempDir() embeds the test name and is already longer than that.
 func shortLocalDir(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "jijm-host-")
@@ -217,9 +215,6 @@ func waitLocalEvent(t *testing.T, ctx context.Context, client core.PairedClient,
 	}
 }
 
-// TestRunServesTheLocalGUIOverUnixSocket is the host side of the GUI split: a
-// running host publishes a same-user socket and its document identity, answers
-// a local client without pairing, and removes the discovery file on exit.
 func TestRunServesTheLocalGUIOverUnixSocket(t *testing.T) {
 	_, _ = tempHostPaths(t)
 	dir := shortLocalDir(t)
@@ -339,8 +334,6 @@ func TestRunServesTheLocalGUIOverUnixSocket(t *testing.T) {
 	on = false
 	callMobile(remote.LocalMobileRequest{Action: "enabled", Enabled: &on})
 
-	// A real host call proves the serial loop, documents and chat runtime are
-	// serving the socket, not only the transport handshake.
 	var created struct {
 		ChatID string `json:"chat_id"`
 	}

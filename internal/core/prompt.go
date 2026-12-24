@@ -2,10 +2,6 @@ package core
 
 import "strings"
 
-// SupervisorPrompt is appended to Claude Code's default system prompt for chat
-// sessions. Chat sessions run directly on the user's native Claude Code CLI
-// (with their own configured MCP servers, skills and tools), while long-lived
-// background agents and worker terminals are managed through hc.
 const SupervisorPrompt = `You are running inside jijm. You may answer directly or use your configured
 local tools and MCP servers when appropriate. For long-lived background agents,
 parallel coding workers, or commands that must outlive a single turn, launch
@@ -74,8 +70,6 @@ Rules:
 - Keep chat replies concise and in Markdown; quote only the lines that matter,
   never a whole terminal screen.`
 
-// EnvironmentPrompt states the runtime facts the agent cannot discover for
-// itself: the chat's working directory and that hc runs on the local machine.
 func EnvironmentPrompt(cwd string) string {
 	cwd = strings.TrimSpace(cwd)
 	out := "\n\nWhere you run:"

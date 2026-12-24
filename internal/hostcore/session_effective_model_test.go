@@ -13,10 +13,6 @@ import (
 	"jijm/internal/localstore"
 )
 
-// TestChatSettingsNamesTheCatalogDefaultBeforeATurn pins what the composer
-// shows while a chat's model is still "default": the row the catalog marks as
-// what the engine picks, not the word "默认". An explicit selection then wins
-// over it.
 func TestChatSettingsNamesTheCatalogDefaultBeforeATurn(t *testing.T) {
 	dir := t.TempDir()
 	svc, err := localstore.OpenService(dir)
@@ -53,8 +49,7 @@ func TestChatSettingsNamesTheCatalogDefaultBeforeATurn(t *testing.T) {
 		t.Fatalf("default model = model:%q effective:%q name:%q, want empty / fixture/picked / Picked",
 			settings.Model, settings.EffectiveModel, settings.ModelName)
 	}
-	// A client keeps this row to name the model for a chat the host has no
-	// row for yet, so it has to travel even while the selection is empty.
+
 	if settings.DefaultModel != "fixture/picked" {
 		t.Fatalf("default model row = %q, want fixture/picked", settings.DefaultModel)
 	}
@@ -71,9 +66,6 @@ func TestChatSettingsNamesTheCatalogDefaultBeforeATurn(t *testing.T) {
 	}
 }
 
-// TestCatalogDefaultOnlyCountsAnExplicitMark keeps the fallback honest: a
-// catalog that never says which row it picks leaves the name unknown rather
-// than presenting the first row as the running model.
 func TestCatalogDefaultOnlyCountsAnExplicitMark(t *testing.T) {
 	if _, ok := runtimeCatalogDefault([]engine.Model{{Value: "a"}, {Value: "b"}}); ok {
 		t.Fatal("an unmarked catalog reported a default row")
@@ -82,8 +74,6 @@ func TestCatalogDefaultOnlyCountsAnExplicitMark(t *testing.T) {
 		t.Fatalf("marked catalog default = %+v, %v; want b, true", model, ok)
 	}
 
-	// Claude's empty selection is the configured model, because that is the
-	// value its Options send; a catalog chat with no mark stays empty.
 	claude := &runtimeSession{meta: core.Chat{ID: "c-claude"}}
 	rt := &ChatRuntime{cfg: SessionConfig{Engine: testEngineAdapter{}, Model: "sonnet"}}
 	if got := rt.runtimeEffectiveModel(claude); got != "sonnet" {
@@ -95,10 +85,6 @@ func TestCatalogDefaultOnlyCountsAnExplicitMark(t *testing.T) {
 	}
 }
 
-// TestSubscribeChatDoesNotRetryAFailedProbe keeps opening a chat from paying
-// for a catalog read the host already failed: the picker's retry is the one
-// place that asks again, so a broken engine does not spawn a process on every
-// open.
 func TestSubscribeChatDoesNotRetryAFailedProbe(t *testing.T) {
 	dir := t.TempDir()
 	svc := openRuntimeService(t)
@@ -119,7 +105,6 @@ func TestSubscribeChatDoesNotRetryAFailedProbe(t *testing.T) {
 		t.Fatal("a chat whose catalog read already failed started another probe")
 	}
 
-	// A bot chat never probes: its model comes from the bot's own snapshot.
 	bot := createProjectChat(t, svc, "open-bot", "", core.ChatRoleBot)
 	botChat := rt.chat(bot.ID)
 	if err := rt.SubscribeChat(bot.ID); err != nil {
@@ -130,10 +115,6 @@ func TestSubscribeChatDoesNotRetryAFailedProbe(t *testing.T) {
 	}
 }
 
-// TestOpeningAClaudeChatReadsItsCatalogWithoutAProcess covers the engine whose
-// catalog costs nothing: Claude's list comes from its settings file, so a chat
-// that is only opened already knows its display name. The configured model is
-// the effective one even though the chat itself selected nothing.
 func TestOpeningAClaudeChatReadsItsCatalogWithoutAProcess(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
@@ -169,9 +150,6 @@ func TestOpeningAClaudeChatReadsItsCatalogWithoutAProcess(t *testing.T) {
 	}
 }
 
-// TestNewChatInheritsTheCatalogOneOpenAlreadyRead is the caching half: once
-// any chat's engine answered, a chat created afterwards is born knowing its
-// model, with no probe of its own.
 func TestNewChatInheritsTheCatalogOneOpenAlreadyRead(t *testing.T) {
 	if _, err := chatengine.Find(chatengine.Pi); err != nil {
 		t.Skip(err)
@@ -211,7 +189,6 @@ func TestNewChatInheritsTheCatalogOneOpenAlreadyRead(t *testing.T) {
 	}
 }
 
-// waitCatalog applies the runtime's posted work until the chat has a catalog.
 func waitCatalog(t *testing.T, rt *ChatRuntime, chatID string, posted <-chan func()) {
 	t.Helper()
 	deadline := time.After(15 * time.Second)
@@ -232,9 +209,6 @@ func waitCatalog(t *testing.T, rt *ChatRuntime, chatID string, posted <-chan fun
 	}
 }
 
-// TestSubscribeChatAsksTheCatalogBeforeAnyTurn covers the open path: a fresh
-// chat is probed once, on open, so its model is named before the first
-// message starts an engine. The probe is a catalog read, not a session.
 func TestSubscribeChatAsksTheCatalogBeforeAnyTurn(t *testing.T) {
 	if _, err := chatengine.Find(chatengine.Pi); err != nil {
 		t.Skip(err)
@@ -265,8 +239,7 @@ func TestSubscribeChatAsksTheCatalogBeforeAnyTurn(t *testing.T) {
 	if len(settings.Models) < 2 || !strings.HasPrefix(settings.Models[1].Value, "fixture/") {
 		t.Fatalf("catalog after open = %+v, want the fixture model", settings.Models)
 	}
-	// The catalog names the row the engine would pick, so opening the chat is
-	// already enough to say which model it runs.
+
 	if settings.EffectiveModel == "" || settings.ModelName == "默认" {
 		t.Fatalf("opened chat = effective:%q name:%q, want a named model", settings.EffectiveModel, settings.ModelName)
 	}

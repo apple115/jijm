@@ -16,9 +16,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// fakeProjectHostCaller answers dir.list without a host connection and
-// records every request, so a test can prove what crossed the project
-// management link.
 type fakeProjectHostCaller struct {
 	mu    sync.Mutex
 	calls []fakeProjectHostCall
@@ -63,7 +60,6 @@ func (f *fakeProjectHostCaller) paths() []string {
 	return out
 }
 
-// hostDirFixture answers one directory tree: path -> entries.
 func hostDirFixture(t *testing.T, tree map[string]remote.DirListResult) *fakeProjectHostCaller {
 	t.Helper()
 	return &fakeProjectHostCaller{fn: func(path string) (remote.DirListResult, error) {
@@ -152,7 +148,7 @@ func TestProjectTargetOptionsCarryBothIdentities(t *testing.T) {
 	if !slices.Equal(labels, wantLabels) {
 		t.Fatalf("labels = %q, want %q", labels, wantLabels)
 	}
-	// A paired host is a host, never a machine name.
+
 	for _, opt := range opts {
 		if strings.HasPrefix(opt.key, "host:") && opt.machine != "" {
 			t.Fatalf("host option %+v carries a machine name", opt)
@@ -202,7 +198,7 @@ func TestCreateFormOffersPairedHost(t *testing.T) {
 	if err := tt.Click("machine"); err != nil {
 		t.Fatalf("open target chooser: %v", err)
 	}
-	// The highlight starts on 本机; one step down is the paired host.
+
 	tt.KeyPress(0, ui.KeyDown)
 	tt.KeyPress(0, ui.KeyEnter)
 	if a.projectForm.HostID != remoteHostTestID || a.projectForm.Machine != "" {

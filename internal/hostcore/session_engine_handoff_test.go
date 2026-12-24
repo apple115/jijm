@@ -12,10 +12,6 @@ import (
 	"jijm/internal/engine"
 )
 
-// Switching engines must carry the chat's history even when the new engine's
-// session is restarted before its first turn: a model change closes the
-// session that held the handoff, and the next start has to rebuild it instead
-// of resuming a session that has read nothing.
 func TestEngineSwitchCarriesHistoryAcrossRestartBeforeTheFirstTurn(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "chat-engine-handoff")
@@ -64,7 +60,6 @@ func TestEngineSwitchCarriesHistoryAcrossRestartBeforeTheFirstTurn(t *testing.T)
 		t.Fatalf("switch start = resume %q, handoff %q", got.opts.Resume, got.opts.Handoff)
 	}
 
-	// A model pick restarts the engine before the chat's first agy turn.
 	loop.do(t, func() { _ = r.SetChatModel(meta.ID, "gemini-pro") })
 	waitRuntime(t, loop, "the released agy session", func() bool {
 		c := r.chat(meta.ID)
@@ -84,8 +79,6 @@ func TestEngineSwitchCarriesHistoryAcrossRestartBeforeTheFirstTurn(t *testing.T)
 		return hasAssistant(stateItems(t, r, meta.ID), "reply to 继续吧")
 	})
 
-	// Reopening the chat reloads rows from the document, whose ids differ
-	// from the live ones the engine reported. The watermark must still match.
 	loop.do(t, func() {
 		c := r.chat(meta.ID)
 		c.dirty = true

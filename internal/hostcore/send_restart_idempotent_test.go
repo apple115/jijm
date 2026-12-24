@@ -11,13 +11,6 @@ import (
 	"jijm/internal/localstore"
 )
 
-// TestChatRuntimeResendAfterRestartDoesNotRunTwice is the (B) regression
-// test: a phone item that already executed to done must not run again when
-// the client resends the same itemID after the host restarted (here:
-// runtime stopped, document service closed and reopened on the same
-// directory, brand-new ChatRuntime with empty in-memory executor state).
-// The dedup it relies on is the persisted item.exec state in the chat
-// document, checked by ChatRuntime.Send via Docs.ChatItemExec.
 func TestChatRuntimeResendAfterRestartDoesNotRunTwice(t *testing.T) {
 	dir := t.TempDir()
 	svc, err := localstore.OpenService(dir)
@@ -78,10 +71,6 @@ func TestChatRuntimeResendAfterRestartDoesNotRunTwice(t *testing.T) {
 		t.Fatalf("turn starts after first send = %d, want 1", got)
 	}
 
-	// Stop the runtime and close the document service, then reopen the
-	// same directory: every in-memory dedup table (executor Highest/Last,
-	// pending queues, remote seen maps) is gone, only the document's
-	// persisted item.exec state survives.
 	loop1.do(t, r1.Stop)
 	loop1.stop()
 	if err := svc.Flush(context.Background()); err != nil {
@@ -128,9 +117,7 @@ func TestChatRuntimeResendAfterRestartDoesNotRunTwice(t *testing.T) {
 		state, exists, err := svc2.ChatItemExec(meta.ID, itemID)
 		return err == nil && exists && state == "done"
 	})
-	// A duplicate turn, if one had been started asynchronously, lands
-	// within milliseconds against the fake engine; give it its chance so
-	// the count below is a real negative assertion.
+
 	time.Sleep(100 * time.Millisecond)
 	if got := turnCount(); got != 1 {
 		t.Fatalf("turn starts after restart resend = %d, want 1", got)

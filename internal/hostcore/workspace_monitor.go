@@ -16,19 +16,6 @@ import (
 	"jijm/internal/model"
 )
 
-// The Agent changes journal is a real-time file monitor, not a Git view.
-// When a local workspace is used, the monitor seeds a content cache of the
-// workspace and watches it with the platform's file events (FSEvents on
-// macOS, inotify on Linux). Each changed file is read when the event
-// settles; its previous cached text and current text become one unified
-// diff patch.
-//
-// A workspace can be shared by several agents at once, so an event is only
-// attributed to a tool that named the changed file (Edit/Write paths, or
-// paths/globs in a shell command that writes). Manual edits and another
-// agent's files therefore stay out of this conversation's journal. When two
-// live tools claim the same path concurrently, the event is left
-// unattributed instead of being assigned to the wrong agent.
 const (
 	workspaceMonitorFileBytes  = 512 * 1024
 	workspaceMonitorMaxFiles   = 5000
@@ -59,9 +46,7 @@ type workspaceMonitor struct {
 	mu     sync.Mutex
 	known  map[string]workspaceFileVersion
 	seeded bool
-	// complete means the initial walk cached the whole workspace within
-	// limits. When false, an unlisted event path is an unknown baseline,
-	// not a new file; its current text is cached for the next change.
+
 	complete bool
 	closed   bool
 	stop     func()
@@ -85,9 +70,7 @@ func (r *ChatRuntime) localTurnCwd(meta core.Chat) (string, bool) {
 				break
 			}
 		}
-		// Mirror prompt(): only a local project with a real path replaces
-		// the host's default cwd. Bot-home / pathless projects run the
-		// engine in cfg.Cwd, so the monitor must watch that same directory.
+
 		if project != nil && runtimeProjectLocal(*project, r.cfg.Docs.DeviceID()) && strings.TrimSpace(project.Path) != "" {
 			cwd = strings.TrimSpace(core.ChatWorkspaceCwd(project, meta))
 		}
@@ -95,9 +78,7 @@ func (r *ChatRuntime) localTurnCwd(meta core.Chat) (string, bool) {
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return "", false
 	}
-	// Existence is validated when the monitor asks the platform watcher to
-	// watch the root; resolving the configured path here stays pure so tool
-	// events posted to the runtime loop do not stat the disk.
+
 	return filepath.Clean(cwd), true
 }
 
@@ -117,8 +98,7 @@ func (r *ChatRuntime) ensureWorkspaceMonitor(root string) *workspaceMonitor {
 	m := &workspaceMonitor{
 		rt: r, root: root, known: make(map[string]workspaceFileVersion), pending: make(map[string]bool),
 	}
-	// Watch before seeding: an edit that lands during the initial walk is
-	// queued and compared against the seeded content once the walk ends.
+
 	if r.cfg.WatchPaths == nil {
 		r.monitorMu.Unlock()
 		return nil
@@ -265,8 +245,7 @@ func (m *workspaceMonitor) flush() {
 			return true
 		})
 	}
-	// Process paths in a stable order so a rename/create batch has a
-	// deterministic patch order.
+
 	ordered := make([]string, 0, len(set))
 	for rel := range set {
 		ordered = append(ordered, rel)
@@ -297,8 +276,7 @@ func (m *workspaceMonitor) flush() {
 		before, known := m.known[rel]
 		if !known {
 			if !m.complete {
-				// The initial walk did not cache this file; take its current
-				// content as the baseline instead of inventing an addition.
+
 				m.known[rel] = after
 				continue
 			}
@@ -331,8 +309,7 @@ func workspaceMonitorRel(root, name string) (string, bool) {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false
 	}
-	// Ignore VCS/build outputs. The monitor reports source changes, not
-	// artifacts; the same skip list applies to the initial cache.
+
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	for i, part := range parts {
 		if i < len(parts)-1 {
@@ -418,8 +395,8 @@ type workspaceToolClaim struct {
 	root     string
 	chatID   string
 	itemID   string
-	kind     string // exact, scoped or inferred
-	fallback bool   // may attribute unclaimed paths when it is the sole claim
+	kind     string
+	fallback bool
 	exact    map[string]bool
 	globs    []string
 	suffix   []string
@@ -732,8 +709,7 @@ func (r *ChatRuntime) applyMonitoredChanges(root string, changes []workspaceChan
 			}
 		}
 		if ambiguous {
-			// Two agents claim the same path concurrently: do not guess which
-			// one wrote these bytes.
+
 			continue
 		}
 		pickMatch := matches[0]
@@ -808,9 +784,6 @@ func (r *ChatRuntime) otherClaimsActive(claim *workspaceToolClaim, root string, 
 	return false
 }
 
-// workspaceToolItemID resolves the persisted document id for a live engine
-// tool call. runtime item IDs change from "tool:<call>" to "doc:<id>" after
-// a reload, while DocID stays stable across both shapes.
 func workspaceToolItemID(c *runtimeSession, toolID string) string {
 	if c != nil && c.toolDocIDs != nil {
 		if docID := c.toolDocIDs[toolID]; docID != "" {

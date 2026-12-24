@@ -8,9 +8,6 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// diagramPagePath locates the packaged page. Under go run and go test
-// PathResources is the project's resources directory; in an app it is
-// Contents/Resources.
 func diagramPagePath() string {
 	dir, err := mygo.App.Path(mygo.PathResources)
 	if err != nil || dir == "" {
@@ -23,9 +20,6 @@ func diagramPagePath() string {
 	return path
 }
 
-// beginChatDiagramRender starts the page's render. Eval waits for the page's
-// promise, so it runs off the UI thread; the result comes back through
-// submit.
 func (a *App) beginChatDiagramRender(e *diagramEntry, code string, width float32, dark bool, font string) {
 	if a.stopping || e.started || e.pane == nil {
 		return
@@ -43,8 +37,6 @@ func (a *App) beginChatDiagramRender(e *diagramEntry, code string, width float32
 	}()
 }
 
-// beginDiagramViewRender renders the source at the natural size of the
-// diagram.
 func (a *App) beginDiagramViewRender(request uint64, dark bool, font string) {
 	v := &a.diagramModal
 	if !v.open || v.request != request || v.pane == nil || v.renderStarted || v.err != "" {

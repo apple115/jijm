@@ -231,7 +231,6 @@ func TestRememberDedupesByScopeAndKind(t *testing.T) {
 		t.Fatalf("dedupe must merge tags: %v", updated.Entry.Tags)
 	}
 
-	// Same words, different kind: scope+kind is the dedupe key.
 	other, err := s.Remember(Entry{
 		Scope:  ScopeGlobal,
 		Kind:   KindNote,
@@ -248,7 +247,6 @@ func TestRememberDedupesByScopeAndKind(t *testing.T) {
 		t.Fatal("different kinds must not share an entry")
 	}
 
-	// Same words, different project: scope differs, so it must not dedupe.
 	projectA, err := s.Remember(Entry{Scope: ScopeProject, ProjectID: "a", Kind: KindNote, Source: "chat/a turn 1", Body: "Always use tabs for indentation in Go files, not spaces."})
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +259,6 @@ func TestRememberDedupesByScopeAndKind(t *testing.T) {
 		t.Fatal("project memory must dedupe within a project only")
 	}
 
-	// A dissimilar memory of the same kind is a new entry.
 	distinct, err := s.Remember(Entry{
 		Scope:  ScopeGlobal,
 		Kind:   KindInstruction,
@@ -306,7 +303,6 @@ func TestSupersedeChainAndTombstone(t *testing.T) {
 		t.Fatalf("current view = %+v, want only %s", view, current.ID)
 	}
 
-	// The old version stays readable and says when it stopped being true.
 	stale, err := s.GetEntry(old.ID)
 	if err != nil {
 		t.Fatalf("old version must stay readable: %v", err)
@@ -355,7 +351,6 @@ func TestSupersedeChainAndTombstone(t *testing.T) {
 		t.Fatalf("tombstone = %+v", tomb)
 	}
 
-	// A tombstoned id cannot be written again.
 	if _, err := s.WriteEntry(current); !errors.Is(err, ErrTombstoned) {
 		t.Fatalf("rewrite of tombstoned entry err = %v, want ErrTombstoned", err)
 	}
@@ -592,8 +587,6 @@ func TestIndexGeneration(t *testing.T) {
 	global := mustWrite(t, s, Entry{Scope: ScopeGlobal, Kind: KindInstruction, Source: "chat/jc_1 turn 1", Body: "Global rule: answer briefly."})
 	project := mustWrite(t, s, Entry{Scope: ScopeProject, ProjectID: "jijm", Kind: KindNote, Source: "chat/jc_2 turn 3", Body: "The deploy target is a single Mac mini.\nSecond line is not in the index."})
 
-	// WriteEntry already refreshes the index; RebuildIndex must agree and be
-	// safe to call on its own.
 	content, err := s.RebuildIndex(ScopeProject, "jijm", "")
 	if err != nil {
 		t.Fatalf("RebuildIndex: %v", err)
@@ -625,7 +618,6 @@ func TestIndexGeneration(t *testing.T) {
 		t.Fatalf("global index is wrong:\n%s", globalIndex)
 	}
 
-	// After a supersede the index marks the old version without dropping it.
 	replacement := mustWrite(t, s, Entry{Scope: ScopeProject, ProjectID: "jijm", Kind: KindNote, Source: "chat/jc_2 turn 4", Body: "The deploy target is a Linux box now."})
 	if err := s.Supersede(project.ID, replacement.ID); err != nil {
 		t.Fatal(err)
@@ -682,7 +674,6 @@ func TestToleratesUserEditsAndUnknownFields(t *testing.T) {
 		t.Fatalf("missing confidence should default to explicit, got %q", got.Confidence)
 	}
 
-	// A rewrite must keep the fields this package does not understand.
 	if _, err := s.WriteEntry(got); err != nil {
 		t.Fatalf("WriteEntry of hand-edited entry: %v", err)
 	}
@@ -694,7 +685,6 @@ func TestToleratesUserEditsAndUnknownFields(t *testing.T) {
 		t.Fatalf("source with a colon was not quoted:\n%s", raw)
 	}
 
-	// No frontmatter at all: read as a note body instead of failing.
 	barePath := filepath.Join(dir, "m-bare.md")
 	if err := os.WriteFile(barePath, []byte("Just a body, no frontmatter.\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -707,7 +697,6 @@ func TestToleratesUserEditsAndUnknownFields(t *testing.T) {
 		t.Fatalf("bare entry = %+v", bare)
 	}
 
-	// A torn frontmatter fence is also read as a body, not as an error.
 	tornPath := filepath.Join(dir, "m-torn.md")
 	if err := os.WriteFile(tornPath, []byte("---\nid: m-torn\nnot: closed\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -720,8 +709,6 @@ func TestToleratesUserEditsAndUnknownFields(t *testing.T) {
 		t.Fatalf("torn frontmatter body = %q", torn.Body)
 	}
 
-	// Writing a user file without source is refused: the rule lives at the
-	// write path.
 	if _, err := s.WriteEntry(Entry{Scope: ScopeProject, ProjectID: "jijm", Kind: KindNote, ID: "m-no-source", Body: "x"}); !errors.Is(err, ErrMissingSource) {
 		t.Fatalf("err = %v, want ErrMissingSource", err)
 	}
@@ -747,7 +734,7 @@ func TestSearchAndPending(t *testing.T) {
 	if err != nil || len(none) != 0 {
 		t.Fatalf("expected no hits, got %+v, %v", none, err)
 	}
-	// Facts stay searchable even though they are not injected.
+
 	if _, err := s.Remember(Entry{Scope: ScopeProject, ProjectID: "jijm", Kind: KindNote, Source: "chat/jc_3 turn 1", Body: "Staging is staging.example.com.", Tags: []string{TagFact}}); err != nil {
 		t.Fatal(err)
 	}

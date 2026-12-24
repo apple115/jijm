@@ -16,28 +16,15 @@ import (
 	"jijm/internal/platform"
 )
 
-// A pasteboard picture can reach the composer through several readers. mygo
-// is tried first, on the UI thread; when it has nothing, the platform
-// helpers below run off the UI thread, each bounded so a helper stuck on a
-// slow pasteboard cannot hold the paste forever.
 const (
 	clipboardImageName = "剪贴板图片"
 	clipboardImageTemp = "jijm-clip-"
 )
 
-// clipboardImageTimeout bounds one platform helper. It is a variable so a
-// test can shorten the wait.
 var clipboardImageTimeout = 3 * time.Second
 
-// errNoClipboardImage means a reader found no picture, not that the
-// clipboard is broken: the chain moves on without reporting anything.
 var errNoClipboardImage = errors.New("剪贴板没有图片")
 
-// readClipboardImage reads one picture through mygo. It is a variable so a
-// test can answer without a window. mygo runs the native read on the main
-// thread and converts a TIFF paste to PNG; a clipboard it cannot read, and
-// one that holds no picture, both come back as nil, with no error to tell
-// them apart.
 var readClipboardImage = func() (data []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -47,20 +34,13 @@ var readClipboardImage = func() (data []byte, err error) {
 	return mygo.Clipboard.ReadImage(), nil
 }
 
-// runClipboardCommand runs one platform helper. It is a variable so a test
-// can answer without touching the person's pasteboard.
 var runClipboardCommand = platform.RunCommandOutput
 
-// clipboardImageFallbacks are the readers tried when mygo has no picture, in
-// order. A test replaces them with fakes.
 var clipboardImageFallbacks = []func(context.Context) ([]byte, error){
 	readClipboardImageOSAScript,
 	readClipboardImagePngpaste,
 }
 
-// AppleScript cannot return binary data to stdout, so the helpers hand the
-// bytes over through a temporary file. "path" is reserved in AppleScript,
-// hence outPath.
 const clipboardPNGScript = `on run argv
 	set outPath to item 1 of argv
 	try
@@ -89,8 +69,6 @@ const clipboardTIFFScript = `on run argv
 	return "ok"
 end run`
 
-// readClipboardImageOSAScript asks the system pasteboard for PNG, then for
-// TIFF converted by sips. Every temporary file is removed before it returns.
 func readClipboardImageOSAScript(ctx context.Context) ([]byte, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, errNoClipboardImage
@@ -125,8 +103,6 @@ func readClipboardImageOSAScript(ctx context.Context) ([]byte, error) {
 	return readClipboardFile(converted)
 }
 
-// readClipboardImagePngpaste reads the pasteboard through pngpaste when the
-// person has it installed.
 func readClipboardImagePngpaste(ctx context.Context) ([]byte, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, errNoClipboardImage
@@ -144,9 +120,6 @@ func readClipboardImagePngpaste(ctx context.Context) ([]byte, error) {
 	return readClipboardFile(out)
 }
 
-// readClipboardFile reads at most one byte past the per-image limit, so an
-// oversized pasteboard is rejected by the caller without loading it whole.
-// The reader removes the file when it returns.
 func readClipboardFile(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -163,9 +136,6 @@ func readClipboardFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// readClipboardImageFallbacks tries the platform readers in order. It runs
-// off the UI thread: each helper is an external process with its own
-// deadline, and none of them touches the UI.
 func readClipboardImageFallbacks() ([]byte, error) {
 	for _, read := range clipboardImageFallbacks {
 		ctx, cancel := context.WithTimeout(context.Background(), clipboardImageTimeout)
@@ -178,9 +148,6 @@ func readClipboardImageFallbacks() ([]byte, error) {
 	return nil, errNoClipboardImage
 }
 
-// clipboardImageMime sniffs the picture's format from its magic bytes, as the
-// Messages API's closed set of media types, rather than trusting a name or
-// the clipboard's advertised types.
 func clipboardImageMime(data []byte) (string, bool) {
 	switch {
 	case bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
@@ -195,10 +162,6 @@ func clipboardImageMime(data []byte) (string, bool) {
 	return "", false
 }
 
-// attachClipboardImageData installs a clipboard picture under the same
-// limits as a picked file. It reports whether the bytes were a supported
-// picture, even one rejected: a picture is consumed whole, so binary bytes
-// never fall into the draft as text. The decode runs off the UI thread.
 func (a *App) attachClipboardImageData(data []byte) bool {
 	if len(data) == 0 {
 		return false
@@ -220,9 +183,6 @@ func (a *App) attachClipboardImageData(data []byte) bool {
 	return true
 }
 
-// readClipboardImageLater tries the platform readers off the UI thread. One
-// read at a time is enough: a held Cmd+V must not spawn a helper per
-// repeat. onEmpty runs on the UI thread when nothing was found.
 func (a *App) readClipboardImageLater(onEmpty func()) {
 	if a.clipboardBusy || a.stopping {
 		return

@@ -12,14 +12,10 @@ import (
 	"jijm/internal/fileutil"
 )
 
-// Transport starts one `hc connect` process and returns its stdio.
-// Tests replace it with in-memory pipes.
 type Transport interface {
 	Connect(ctx context.Context) (io.ReadWriteCloser, error)
 }
 
-// Lookup seams; tests replace them to describe a machine without touching
-// the real filesystem, PATH or HOME.
 var (
 	fileExists = func(p string) bool {
 		info, err := os.Stat(p)
@@ -29,17 +25,11 @@ var (
 	userHomeDir = os.UserHomeDir
 )
 
-// FindPath resolves hc with no configured path. An empty string means it is
-// not installed; the GUI shows that instead of starting a server.
 func FindPath() string {
 	path, _ := Find("")
 	return path
 }
 
-// Find resolves hc. JIJM_HC wins, then the path saved in settings, then
-// PATH, then the directories a Finder- or launchd-started app does not have
-// on PATH (/opt/homebrew/bin and friends). The error names every location
-// searched, so the sidebar can tell the person what to install or set.
 func Find(configured string) (string, error) {
 	return fileutil.FindExecutable(fileutil.ExecutableSpec{
 		Name:        "hc",
@@ -60,19 +50,14 @@ func Find(configured string) (string, error) {
 	})
 }
 
-// hcSearched names every location Find tries, for error messages.
 func hcSearched() string {
 	return "已搜索：JIJM_HC、设置中的 hc 路径、PATH、" + strings.Join(hcCandidates(), "、")
 }
 
-// hcCandidates is where a graphical launch may find hc without a login
-// shell's PATH.
 func hcCandidates() []string {
 	return fileutil.StandardExecutableCandidates("hc", userHomeDir, nil)
 }
 
-// ExecTransport runs `hc connect` (docs/architecture.md 4.2). It is used
-// for both the RPC and the events connection.
 type ExecTransport struct {
 	Path string
 }
@@ -104,7 +89,6 @@ func (t ExecTransport) Connect(ctx context.Context) (io.ReadWriteCloser, error) 
 	return &procConn{cmd: cmd, stdin: stdin, stdout: stdout, tail: tail}, nil
 }
 
-// procConn is the stdio of one hc connect process.
 type procConn struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -128,8 +112,6 @@ func (p *procConn) Close() error {
 	return nil
 }
 
-// StderrTail returns the end of the process's stderr, for the connection
-// status the sidebar shows.
 func (p *procConn) StderrTail() string {
 	if p.tail == nil {
 		return ""
@@ -137,8 +119,6 @@ func (p *procConn) StderrTail() string {
 	return strings.TrimSpace(p.tail.String())
 }
 
-// stderrTailer lets the client include a failed hc's message in its
-// status instead of a bare EOF.
 type stderrTailer interface {
 	StderrTail() string
 }

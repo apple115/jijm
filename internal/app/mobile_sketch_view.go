@@ -49,7 +49,7 @@ func (a *App) mobileSketchBody() {
 	}
 
 	ui.Column().Label("mobile.sketch").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
-		// Top bar: title top-left, Undo/Redo/More/Close top-right.
+
 		ui.Row().Style(
 			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
 			s.Padding(0, jui.Space12), s.Gap(jui.Space4), s.Align(s.Center),
@@ -144,7 +144,6 @@ func (a *App) mobileSketchBody() {
 			})
 		})
 
-		// Bottom thumb bar: tool track + width track + primary Send pinned bottom-right.
 		mobileHairline(0)
 		ui.Row().Style(
 			s.Width(s.Fill), s.NoShrink(true),

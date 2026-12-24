@@ -18,8 +18,7 @@ func runningProcessFixture(t *testing.T) (*App, *ui.Tester) {
 	a := New("")
 	c := a.active()
 	c.meta.HostID = "host-1"
-	// The chip's running moment is the host's own turn: its projection says
-	// the chat is working, so the last tool row is the live step.
+
 	a.remoteChats = map[string]*remoteChatLink{"host-1": {
 		app: a, state: remoteChatOnline, chatID: c.meta.ID,
 		hasVersion: true, projectedChatID: c.meta.ID,
@@ -111,9 +110,6 @@ func TestProcessPreviewBetweenCalls(t *testing.T) {
 	}
 }
 
-// An engine's own argument keys must reach the ghost line: agy writes
-// CommandLine and Path where Claude writes command and file_path, and an
-// unread argument leaves a step that says only its tool's name.
 func TestProcessPreviewReadsEveryEngineKey(t *testing.T) {
 	a, tt := runningProcessFixture(t)
 	c := a.active()
@@ -128,8 +124,6 @@ func TestProcessPreviewReadsEveryEngineKey(t *testing.T) {
 	}
 }
 
-// Every engine's tool name reads the same way: Claude's PascalCase becomes the
-// lower case snake shape agy already sends.
 func TestToolDisplayNameShape(t *testing.T) {
 	for name, want := range map[string]string{
 		"Read":         "read",
@@ -175,9 +169,6 @@ func TestChatProcessShots(t *testing.T) {
 	saveShot(t, filepath.Join(dir, "settled.png"), tt)
 }
 
-// A host restart or crash kills the engine between tool start and tool end.
-// The transcript must name that dead step as interrupted instead of settling
-// into the same quiet "已执行 N 个步骤" as a finished turn.
 func TestProcessWindowNamesAnInterruptedStep(t *testing.T) {
 	a, tt := runningProcessFixture(t)
 	c := a.active()

@@ -58,7 +58,7 @@ func TestChatToolsResize(t *testing.T) {
 	tt.Frame()
 	check(440)
 	tt.Drag(grip(), ui.Point{X: 0, Y: p.Y})
-	check(1200 - historyWidth - 4*cardGap - chatMinWidth) // 1200 minus history, outer insets, two card gaps and 400 for chat.
+	check(1200 - historyWidth - 4*cardGap - chatMinWidth)
 	tt.Resize(820, 600)
 	tt.Frame()
 	check(405)
@@ -183,10 +183,6 @@ func TestChatDesk(t *testing.T) {
 	click("history icon")
 }
 
-// TestDeskCardsShareEqualInsets pins the desk frame: with the right tools
-// closed or open, and with the history rail collapsed or shown, every card
-// keeps the same cardGap inset from the window top, right and bottom, so the
-// surface card's top and right gaps never drift apart.
 func TestDeskCardsShareEqualInsets(t *testing.T) {
 	a, tt, _ := composerChatFixture(t)
 	tt.Resize(1280, 800)
@@ -235,9 +231,6 @@ func TestDeskCardsShareEqualInsets(t *testing.T) {
 	check("collapsed, tools closed", false, cardGap, workbenchBandHeight+cardGap)
 }
 
-// TestChatListRowsKeepClearOfScrollbar pins the rail's scrollbar gutter: a
-// row ends a gutter short of the scroll viewport's right edge, where the bar
-// runs, so the bar never sits on the row's age.
 func TestChatListRowsKeepClearOfScrollbar(t *testing.T) {
 	_, tt, chat := composerChatFixture(t)
 	find := func(label string) ui.Rect {
@@ -259,10 +252,6 @@ func TestChatListRowsKeepClearOfScrollbar(t *testing.T) {
 	}
 }
 
-// TestWorkbenchBandAlignsWindowControls pins the top band's geometry: the
-// native traffic lights sit at the shared inset and vertical seat in both
-// the rail and collapsed layouts, while the sidebar toggle and New chat
-// stay centered on the band's midline.
 func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 	a, tt, _ := composerChatFixture(t)
 	tt.Resize(1280, 800)
@@ -304,8 +293,7 @@ func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 		if face := find("new chat"); face.Center().Y != bar.Center().Y {
 			t.Fatalf("%s New chat center y %.1f != band center %.1f", mode, face.Center().Y, bar.Center().Y)
 		}
-		// The pill's chevron end stays clear of the band's right edge, so
-		// the surface card's corner never reads as covering it.
+
 		if dest := find("new chat destinations"); bar.X+bar.W-(dest.X+dest.W) < 12 {
 			t.Fatalf("%s New chat pill right edge %v leaves <12 before band right %v", mode, dest.X+dest.W, bar.X+bar.W)
 		}
@@ -317,9 +305,6 @@ func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 	check("collapsed")
 }
 
-// TestProjectGroupsCollapse checks that a project header folds its chats
-// without folding other projects, and that a filter reveals matches inside
-// a folded project.
 func TestProjectGroupsCollapse(t *testing.T) {
 	a, tt, chat := composerChatFixture(t)
 	other := newChatState("beta chat", "p2")

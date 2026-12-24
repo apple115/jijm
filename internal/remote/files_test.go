@@ -43,8 +43,6 @@ func TestServerFilesListRoundTrip(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 
-	// An empty dir means the project root, and the result must carry an
-	// entries array rather than null.
 	backend.mu.Lock()
 	backend.filesList = FilesListResult{}
 	backend.mu.Unlock()
@@ -139,8 +137,6 @@ func TestServerFilesUnknownProject(t *testing.T) {
 	}
 }
 
-// TestServerFilesPathEscape proves a refused path travels as bad_request, the
-// same typed error the backend returns for a path outside the project root.
 func TestServerFilesPathEscape(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -159,9 +155,6 @@ func TestServerFilesPathEscape(t *testing.T) {
 	}
 }
 
-// TestServerFilesListFitsOneFrame proves a listing whose encoded body would
-// exceed one encrypted frame is still delivered: the tail is dropped instead
-// of Seal silently discarding the response.
 func TestServerFilesListFitsOneFrame(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -188,8 +181,6 @@ func TestServerFilesListFitsOneFrame(t *testing.T) {
 	}
 }
 
-// TestServerFilesReadFitsOneFrame proves control-heavy text that expands
-// under JSON escaping cannot push a read response past one frame.
 func TestServerFilesReadFitsOneFrame(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)

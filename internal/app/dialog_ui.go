@@ -7,29 +7,18 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// Dialog widths: a confirmation asks one question and never needs the room
-// of a list, a form holds labeled fields in one column, and a content
-// dialog holds a list or a document. Keeping the three apart stops every
-// modal from taking the widest one.
 const (
 	dialogWidthConfirm float32 = 420
 	dialogWidthForm    float32 = 450
 	dialogWidthContent float32 = 640
 
-	// dialogWidthDefault stays the width dialogPanel's callers had, so the
-	// existing signature keeps its behavior until its call site moves to a
-	// preset.
 	dialogWidthDefault float32 = 740
 )
 
-// Keep the native dialog's dismissal and focus handling, with room for two panes.
 func dialogPanel(open *ui.Signal[bool], label string, height float32, body func(width, height float32)) {
 	dialogPanelWidth(open, label, dialogWidthDefault, height, body)
 }
 
-// dialogPanelWidth is dialogPanel with the dialog's maximum width chosen
-// from one of the presets above. The width and the height still shrink to
-// the window, so a preset never opens a dialog bigger than the screen.
 func dialogPanelWidth(open *ui.Signal[bool], label string, maxWidth, maxHeight float32, body func(width, height float32)) {
 	c := ui.Current()
 	t := c.Theme()
@@ -39,9 +28,7 @@ func dialogPanelWidth(open *ui.Signal[bool], label string, maxWidth, maxHeight f
 		ui.Dynamic(func() {
 			sz := size.Get()
 			width, height := min(maxWidth, sz.Width-32), min(maxHeight, sz.Height-32)
-			// One card of paper on the dimmed page: white, a 12 DIP corner and
-			// the hairline. No shadow is spread — at this contrast the rule is
-			// what separates the dialog from the page behind it.
+
 			panel.Style(jui.DialogMotion(), s.Width(width), s.Height(height), s.Padding(jui.Space20), s.Gap(jui.Space12),
 				s.Radius(jui.RadiusMD), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Label(label)
 			body(width-40, height-40)
@@ -53,10 +40,6 @@ func dialogBody(width float32, body func()) {
 	ui.Column().Style(s.Width(width-40), s.Gap(jui.Space12), s.Align(s.Start)).Children(body)
 }
 
-// dialogHeader is the one title row every modal shares: a quiet glyph and
-// the dialog's name, then what it acts on and the close control. The name
-// is visible text as well as the accessible name, so a dialog never shows
-// an icon where its title belongs.
 func dialogHeader(glyph *ui.SVG, label, machine, closeLabel string, close func()) {
 	ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Icon(glyph).Style(s.FontSize(17), s.TextColor(s.Palette.TextMuted))
@@ -72,9 +55,6 @@ func dialogHeader(glyph *ui.SVG, label, machine, closeLabel string, close func()
 	jui.DialogRule()
 }
 
-// actionKind is how a labeled dialog action reads: neutral for cancel, the
-// accent for the one action that goes forward, danger for one that cannot
-// be undone.
 type actionKind int
 
 const (
@@ -84,9 +64,6 @@ const (
 	actionDanger
 )
 
-// actionButton is a labeled dialog action. A filled accent or danger
-// button names its work in words instead of a lone glyph; the label keeps
-// the stable accessible name tests and assistive technology use.
 func actionButton(kind actionKind, text, label, tip string, disabled bool, fn func()) ui.Element {
 	b := ui.ButtonBase().Style(
 		s.Height(31),
@@ -121,22 +98,12 @@ func actionButton(kind actionKind, text, label, tip string, disabled bool, fn fu
 
 func c() *ui.Context { return ui.Current() }
 
-// dialogFooterHeight is the modal's one foot: the composer's own rhythm,
-// so a dialog's action row reads as the same band as the input below the
-// conversation. A dialog that is short keeps the row's order and rule but
-// lets it hug its buttons, because a squeezed form is worse than a tight
-// foot.
 const dialogFooterHeight float32 = 52
 
-// dialogActions is the one foot every modal shares: the dismissal key on the
-// left, muted and never a button, and the actions on the right. The rule
-// above them is the row's own top border, so no extra gap is spent on it.
 func dialogActions(hint string, actions func()) {
 	dialogActionsHeight(hint, dialogFooterHeight, actions)
 }
 
-// dialogActionsHeight is the same foot at a chosen height. A caller with a
-// short dialog passes less so the form above it never loses a field.
 func dialogActionsHeight(hint string, height float32, actions func()) {
 	c := ui.Current()
 	t := c.Theme()
@@ -150,9 +117,6 @@ func dialogActionsHeight(hint string, height float32, actions func()) {
 	})
 }
 
-// destructiveFooter is the shared confirmation: a neutral 取消 that takes
-// the initial focus, then the filled danger action. A reason, shown above,
-// says why the action is unavailable instead of letting prose predict it.
 func destructiveFooter(cancelLabel, actionText, actionLabel, actionTip, reason string, disabled bool, cancel, confirm func()) {
 	if reason != "" {
 		ui.Text(reason).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill))

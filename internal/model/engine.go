@@ -2,7 +2,6 @@ package model
 
 import "encoding/json"
 
-// EngineID names one chat engine.
 type EngineID string
 
 const (
@@ -12,7 +11,6 @@ const (
 	Pi     EngineID = "pi"
 )
 
-// Name is the engine's display name.
 func (id EngineID) Name() string {
 	switch id {
 	case Agy:
@@ -28,7 +26,6 @@ func (id EngineID) Name() string {
 	}
 }
 
-// ErrorLabel is the short engine name used in failure rows.
 func (id EngineID) ErrorLabel() string {
 	if id == Claude || id == "" {
 		return "Claude"
@@ -36,7 +33,6 @@ func (id EngineID) ErrorLabel() string {
 	return id.Name()
 }
 
-// ChatEventKind identifies one normalized engine event.
 type ChatEventKind uint8
 
 const (
@@ -54,7 +50,6 @@ const (
 	PermissionExpired
 )
 
-// ChatEventStatus identifies the terminal state of a turn or tool call.
 type ChatEventStatus uint8
 
 const (
@@ -63,7 +58,6 @@ const (
 	Failed
 )
 
-// ChatModel describes one model advertised by an engine.
 type ChatModel struct {
 	ID               string
 	Name             string
@@ -72,7 +66,6 @@ type ChatModel struct {
 	IsDefault        bool
 }
 
-// ChatEvent is one normalized event emitted by any chat engine session.
 type ChatEvent struct {
 	Kind       ChatEventKind
 	TurnID     string

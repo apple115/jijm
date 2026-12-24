@@ -8,21 +8,18 @@ import (
 	"time"
 )
 
-// GoalStatus is the lifecycle state of a project goal.
 type GoalStatus string
 
 const (
-	// GoalActive means the goal is still being pursued.
 	GoalActive GoalStatus = "active"
-	// GoalPaused means the goal is intentionally on hold.
+
 	GoalPaused GoalStatus = "paused"
-	// GoalDone means the goal is achieved.
+
 	GoalDone GoalStatus = "done"
-	// GoalDropped means the goal was abandoned on purpose.
+
 	GoalDropped GoalStatus = "dropped"
 )
 
-// ParseGoalStatus parses a goal status.
 func ParseGoalStatus(raw string) (GoalStatus, error) {
 	switch GoalStatus(strings.ToLower(strings.TrimSpace(raw))) {
 	case GoalActive:
@@ -38,48 +35,38 @@ func ParseGoalStatus(raw string) (GoalStatus, error) {
 	}
 }
 
-// PlanStep is one step of a goal plan.
 type PlanStep struct {
 	Text string
 	Done bool
 }
 
-// Progress is one conclusion recorded for a goal after a run. It carries the
-// conclusion only: what was read or executed belongs to the transcript, not to
-// memory.
 type Progress struct {
 	At         time.Time
 	Conclusion string
 }
 
-// Goal is a first-class project goal with its plan and progress. It lives in
-// projects/<project_id>/goals.md and answers "what is this project trying to
-// achieve" without reading the chat history.
 type Goal struct {
 	ID        string
 	ProjectID string
-	// BotID names the bot inside the project. Empty is the primary bot, and
-	// is also how a goal written before per-bot memory reads.
+
 	BotID    string
 	Title    string
 	Status   GoalStatus
 	Plan     []PlanStep
 	Progress []Progress
-	// Chats and Runs link the goal back to the chats and runs working on it.
+
 	Chats []string
 	Runs  []string
-	// Source points at the transcript that created or last changed the goal.
+
 	Source  string
 	Created time.Time
 	Updated time.Time
-	// Extra keeps goal fields this package does not know about.
+
 	Extra map[string]string
 }
 
-// IsActive reports whether the goal is still being pursued.
 func (g Goal) IsActive() bool { return g.Status == GoalActive }
 
-// OpenSteps returns the plan steps that are not done yet, in order.
 func (g Goal) OpenSteps() []PlanStep {
 	var out []PlanStep
 	for _, step := range g.Plan {
@@ -90,7 +77,6 @@ func (g Goal) OpenSteps() []PlanStep {
 	return out
 }
 
-// LastConclusion returns the most recent progress conclusion, if any.
 func (g Goal) LastConclusion() string {
 	if len(g.Progress) == 0 {
 		return ""
@@ -98,8 +84,6 @@ func (g Goal) LastConclusion() string {
 	return g.Progress[len(g.Progress)-1].Conclusion
 }
 
-// Validate refuses a goal that must not be written. Like an entry, a goal needs
-// a source: the point of a goal record is that it can be traced back.
 func (g Goal) Validate() error {
 	if err := validateProjectID(g.ProjectID); err != nil {
 		return err
@@ -186,7 +170,6 @@ func (g *Goal) normalize(now time.Time) {
 	}
 }
 
-// Goals returns every goal of one bot, in file order.
 func (s *Store) Goals(projectID, botID string) ([]Goal, error) {
 	if err := validateProjectID(projectID); err != nil {
 		return nil, err
@@ -209,7 +192,6 @@ func (s *Store) Goals(projectID, botID string) ([]Goal, error) {
 	return parseGoals(data, projectID, botID), nil
 }
 
-// ActiveGoals returns the goals that are still being pursued.
 func (s *Store) ActiveGoals(projectID, botID string) ([]Goal, error) {
 	goals, err := s.Goals(projectID, botID)
 	if err != nil {
@@ -224,7 +206,6 @@ func (s *Store) ActiveGoals(projectID, botID string) ([]Goal, error) {
 	return out, nil
 }
 
-// GetGoal reads one goal of one bot.
 func (s *Store) GetGoal(projectID, botID, goalID string) (Goal, error) {
 	goals, err := s.Goals(projectID, botID)
 	if err != nil {
@@ -238,8 +219,6 @@ func (s *Store) GetGoal(projectID, botID, goalID string) (Goal, error) {
 	return Goal{}, fmt.Errorf("memory: goal %q: %w", goalID, ErrNotFound)
 }
 
-// SaveGoal creates or updates a goal and rewrites goals.md atomically. An empty
-// id gets a generated one; everything else about the goal is taken as given.
 func (s *Store) SaveGoal(goal Goal) (Goal, error) {
 	if err := validateProjectID(goal.ProjectID); err != nil {
 		return Goal{}, err
@@ -312,8 +291,6 @@ func (s *Store) SaveGoal(goal Goal) (Goal, error) {
 	return goal, nil
 }
 
-// AddProgress appends one conclusion to a goal. The caller records what was
-// decided or what remains, never the steps that led there.
 func (s *Store) AddProgress(projectID, botID, goalID, conclusion string) (Goal, error) {
 	goal, err := s.GetGoal(projectID, botID, goalID)
 	if err != nil {
@@ -329,8 +306,6 @@ func (s *Store) AddProgress(projectID, botID, goalID, conclusion string) (Goal, 
 	return s.SaveGoal(goal)
 }
 
-// SetGoalStatus moves a goal to a new status, e.g. done when every step is
-// complete.
 func (s *Store) SetGoalStatus(projectID, botID, goalID string, status GoalStatus) (Goal, error) {
 	if _, err := ParseGoalStatus(string(status)); err != nil {
 		return Goal{}, err
@@ -344,7 +319,6 @@ func (s *Store) SetGoalStatus(projectID, botID, goalID string, status GoalStatus
 	return s.SaveGoal(goal)
 }
 
-// DeleteGoal removes a goal from goals.md and records a tombstone.
 func (s *Store) DeleteGoal(projectID, botID, goalID string) error {
 	if err := validateProjectID(projectID); err != nil {
 		return err
@@ -393,21 +367,6 @@ func (s *Store) writeGoals(projectID, botID string, goals []Goal) error {
 	return writeFileAtomic(path, renderGoals(projectID, botID, goals))
 }
 
-// --- goals.md format -------------------------------------------------------
-
-// A goal block is delimited by HTML comments so a stray "---" in a plan step
-// cannot be mistaken for a frontmatter fence:
-//
-//	<!-- jijm:goal
-//	id: g-2026-11-16-01
-//	title: Ship bot v1
-//	...
-//	-->
-//	## Plan
-//	- [ ] step one
-//
-//	## Progress
-//	- 2026-11-16T11:00:00Z — conclusion
 const (
 	goalBlockStart = "<!-- jijm:goal"
 	goalBlockEnd   = "-->"
@@ -518,7 +477,7 @@ func parseGoals(data []byte, projectID, botID string) []Goal {
 			case "id":
 				block.ID = decodeValue(value)
 			case "project_id":
-				// The directory is authoritative; ignore a stale field.
+
 			case "title":
 				block.Title = decodeValue(value)
 			case "status":
@@ -564,8 +523,6 @@ func parseGoals(data []byte, projectID, botID string) []Goal {
 	return current
 }
 
-// parseGoalBody reads the Plan and Progress sections of one goal block. Unknown
-// sections and free text are ignored, so a human can annotate the file.
 func parseGoalBody(lines []string) ([]PlanStep, []Progress) {
 	var plan []PlanStep
 	var progress []Progress

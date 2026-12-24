@@ -8,23 +8,13 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The avatar's person-facing controls: the picker that replaces a bot's
-// picture and the reset that takes it back. Both are one menu item on the
-// header, and both leave the store responsible for decoding, cropping and
-// writing — this file only moves a path to it and refreshes the screen.
 const (
-	// botAvatarPickLabel and botAvatarResetLabel are the header menu's two
-	// items. They are constants because the tests and the accessibility
-	// tree read exactly these words.
 	botAvatarPickLabel  = "更换形象…"
 	botAvatarResetLabel = "恢复默认形象"
-	// botAvatarPickTitle is the file dialog's title, and its filter names
-	// the two formats the store decodes.
+
 	botAvatarPickTitle = "更换形象"
 )
 
-// pickBotAvatarPath is the native file dialog. It is a variable so a test
-// can answer without a window; production passes the app's own.
 var pickBotAvatarPath = func(win *mygo.Window) (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:   win,
@@ -40,8 +30,6 @@ var pickBotAvatarPath = func(win *mygo.Window) (string, error) {
 	return paths[0], nil
 }
 
-// resetBotAvatar removes one bot's picture and falls back to the default
-// robot immediately. The removal is idempotent, so a second reset is quiet.
 func (a *App) resetBotAvatar(projectID, botID string) {
 	if _, err := removeBotAvatar(projectID, botID); err != nil {
 		a.notify("恢复默认形象失败："+err.Error(), true)
@@ -50,9 +38,6 @@ func (a *App) resetBotAvatar(projectID, botID string) {
 	a.invalidateBotAvatar(projectID, botID)
 }
 
-// botAvatarGlyph draws the decoded avatar (custom photo or pixel robot) inside
-// an already-styled container, falling back to the vector icon if decoding
-// failed.
 func botAvatarGlyph(size, radius, iconSize float32, src ui.ImageSource, custom bool) {
 	if src == nil {
 		ui.Icon(jui.IconBot).Style(s.FontSize(iconSize), s.TextColor(s.Palette.TextMuted))
@@ -65,8 +50,6 @@ func botAvatarGlyph(size, radius, iconSize float32, src ui.ImageSource, custom b
 	ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(size-2), s.Height(size-2), s.Radius(max(0, radius-1)))
 }
 
-// botAvatarView is the picture one header draws: the decoded source and
-// whether it is the bot's own file, as a value sel can compare.
 type botAvatarView struct {
 	src    ui.ImageSource
 	custom bool
@@ -84,9 +67,6 @@ func (a *App) botAvatarPicture(projectID, botID string) *ui.Memo[botAvatarView] 
 	}, botAvatarViewEqual)
 }
 
-// botHeaderAvatar is the header's 28 DIP rounded-square bot mark, larger than
-// the board and sidebar glyphs because it names the whole page. It is also
-// the one place the picture changes: a click opens the two menu items.
 func (a *App) botHeaderAvatar(projectID, botID string) {
 	picture := a.botAvatarPicture(projectID, botID)
 	b := ui.ButtonBase().Style(s.Width(28), s.Height(28), s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.

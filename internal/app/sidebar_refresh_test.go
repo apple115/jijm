@@ -10,8 +10,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// sidebarRefreshFixture is the sidebar refresh acceptance fixture: three
-// projects, one bot chat and one waiting chat, at the artboard's 280 DIP.
 func sidebarRefreshFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, *chatState) {
 	t.Helper()
 	settingsFile(t)
@@ -39,9 +37,6 @@ func sidebarRefreshFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatSta
 	return a, tt, alpha, beta, botChat
 }
 
-// switchSidebarProjectAnyWidth reaches a project through the segmented
-// switcher when the sidebar is wide enough for segments, or through the ⋯
-// picker at narrow widths.
 func switchSidebarProjectAnyWidth(t *testing.T, tt *ui.Tester, id string) {
 	t.Helper()
 	if _, ok := tt.Find("sidebar project segment " + id); ok {
@@ -61,7 +56,6 @@ func switchSidebarProjectAnyWidth(t *testing.T, tt *ui.Tester, id string) {
 	tt.Frame()
 }
 
-// openBotFromCard opens one of the project's bots directly from its BOTS row.
 func openBotFromCard(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
 	if err := tt.Click("bot row " + name); err != nil {
@@ -70,8 +64,6 @@ func openBotFromCard(t *testing.T, tt *ui.Tester, name string) {
 	tt.Frame()
 }
 
-// openProjectActions opens one project's action menu on its switcher segment,
-// or on the compact project button when the sidebar is narrow.
 func openProjectActions(t *testing.T, tt *ui.Tester, projectID string) {
 	t.Helper()
 	tt.Frame()
@@ -132,7 +124,7 @@ func TestSidebarUnreadDotLeadsAndRunningDotTrails(t *testing.T) {
 		t.Fatal("the gamma chat is missing from the fixture")
 	}
 	tt.Frame()
-	// An idle row draws no dot at all: its title gets the full width.
+
 	if _, ok := tt.Find("chat status " + gamma.meta.ID); ok {
 		t.Fatalf("the idle chat row drew a status dot: %q", tt.Texts())
 	}
@@ -147,8 +139,7 @@ func TestSidebarUnreadDotLeadsAndRunningDotTrails(t *testing.T) {
 	if working.X < row.X+row.W/2 || working.X+working.W > row.X+row.W {
 		t.Fatalf("status dot %+v is not at the row's right edge %+v", working, row)
 	}
-	// An unread row leads with its ink dot beside the title and draws the
-	// update rule on the row's left edge, so it is seen before reading.
+
 	a.setChatUnread(gamma.meta.ID, true)
 	tt.Frame()
 	unread, ok := tt.Find("chat status " + gamma.meta.ID)

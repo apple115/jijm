@@ -5,24 +5,15 @@ import (
 	"fmt"
 )
 
-// filesFallback is a chat link's bounded suffix search when the path joined
-// from the project root did not exist. hits carry absolute paths and
-// project-relative names.
 type filesFallback struct {
 	hits    []filesHit
 	limited bool
 }
 
-// chatFileFallbackAllowed reports whether this request may resolve a missing
-// relative chat reference by suffix search. A fallback's own navigation has
-// fallbackDone set, so a second miss reports normally instead of searching
-// again.
 func chatFileFallbackAllowed(req filesRequest) bool {
 	return req.link != nil && req.linkRef != "" && !req.fallbackDone
 }
 
-// fetchChatFileFallback runs the bounded search on the target machine. A nil
-// result means the search itself failed; the caller keeps its original error.
 func fetchChatFileFallback(ctx context.Context, client filesRPC, req filesRequest) *filesFallback {
 	if !chatFileFallbackAllowed(req) {
 		return nil
@@ -34,8 +25,6 @@ func fetchChatFileFallback(ctx context.Context, client filesRPC, req filesReques
 	return &filesFallback{hits: reply.Hits, limited: reply.Limited}
 }
 
-// filesPathMissing asks the target machine whether path does not exist. Any
-// other answer leaves the caller's own error in place.
 func filesPathMissing(ctx context.Context, client filesRPC, target filesTarget, path string) bool {
 	_, err := runFilesOperation(ctx, client, target, filesOperation{Op: "stat", Path: path})
 	return err != nil && err.Error() == "路径不存在"
@@ -68,9 +57,6 @@ func chatFileCandidatesNotice(fb *filesFallback) string {
 	return notice
 }
 
-// applyChatFileFallback turns a missing chat link into one resolved file or
-// the existing search page's candidate list. Several hits never open on
-// their own: the person chooses one.
 func (a *App) applyChatFileFallback(fb *filesFallback) {
 	req := a.files.req
 	switch len(fb.hits) {
@@ -90,8 +76,7 @@ func (a *App) applyChatFileFallback(fb *filesFallback) {
 		a.files.rows = nil
 		a.files.data = filesData{}
 		a.files.loading = false
-		// The missing file's parent may not exist. Browsing returns to the
-		// chat's root, which is where the search ran.
+
 		a.files.req.file, a.files.req.dir = "", req.target.Root
 		w.searchSeq++
 		w.searching, w.searched = false, true

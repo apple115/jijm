@@ -11,9 +11,6 @@ import (
 	"jijm/internal/engine"
 )
 
-// A chat whose engine no longer has its native session must not keep that id:
-// the host drops it, and the next turn starts a new session instead of failing
-// on the same id forever.
 func TestLostEngineSessionIsForgottenSoTheNextTurnStartsANewOne(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "chat-resume")
@@ -54,7 +51,7 @@ func TestLostEngineSessionIsForgottenSoTheNextTurnStartsANewOne(t *testing.T) {
 	if len(*starts) != 1 || (*starts)[0].opts.Resume != "gone" {
 		t.Fatalf("first start = %+v", *starts)
 	}
-	// The lost id is gone, the chat's other engines keep theirs.
+
 	record := loadRuntimeEngineStore(r.settingsPath()).record(meta.ID)
 	if ref := record.Engines[string(engine.Codex)]; ref.ID != "" || ref.Through != "" {
 		t.Fatalf("codex session kept: %+v", ref)
@@ -85,8 +82,6 @@ func TestLostEngineSessionIsForgottenSoTheNextTurnStartsANewOne(t *testing.T) {
 	}
 }
 
-// Claude keeps its id in the chat row, so the same recovery has to clear that
-// field and the workspace document, not the engine store.
 func TestLostClaudeSessionIsClearedFromTheChatRow(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "chat-claude-resume")

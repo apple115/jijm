@@ -10,9 +10,6 @@ import (
 	"jijm/internal/fileutil"
 )
 
-// promptWithAttachments materializes each original attachment under the
-// chat's project directory and appends their host paths to the engine prompt.
-// Jijm never parses the contents; the engine reads them with its own tools.
 func (r *ChatRuntime) promptWithAttachments(c *runtimeSession, text string, attachments []core.ChatAttachment) (string, error) {
 	if len(attachments) == 0 {
 		return text, nil

@@ -43,8 +43,6 @@ type jsResult struct {
 	Dirty   bool     `json:"dirty,omitempty"`
 }
 
-// Instance owns one isolated moejs.Runtime and its persistent reconciler hook
-// store. An Instance is single-goroutine-only; Pool serializes all access.
 type Instance struct {
 	rt       *moejs.Runtime
 	ctrl     moejs.Value
@@ -61,7 +59,6 @@ type Instance struct {
 	snap          Snapshot
 }
 
-// NewInstance creates a sandboxed moejs runtime preloaded with reconciler.js.
 func NewInstance() (*Instance, error) {
 	return newInstanceWithLimits(defaultMemoryLimit, defaultEvalTimeout)
 }
@@ -123,7 +120,6 @@ func newInstanceWithLimits(memoryLimit int64, timeout time.Duration) (*Instance,
 	return inst, nil
 }
 
-// Close releases live-root references held by the instance.
 func (inst *Instance) Close() {
 	if inst == nil {
 		return
@@ -137,7 +133,6 @@ func (inst *Instance) Close() {
 	}
 }
 
-// Snapshot returns the latest immutable snapshot.
 func (inst *Instance) Snapshot() Snapshot {
 	if inst == nil {
 		return Snapshot{}
@@ -174,8 +169,6 @@ func (inst *Instance) formatErr(err error) string {
 	return shortError(err.Error())
 }
 
-// EvalSource transpiles, compiles, and mounts src inside the same runtime,
-// keeping reconciler hook state intact across streaming hot-reloads.
 func (inst *Instance) EvalSource(src string, streaming bool) Snapshot {
 	hash := sha256.Sum256([]byte(src))
 	if inst.hasHash && hash == inst.lastHash && streaming == inst.lastStreaming {
@@ -240,7 +233,7 @@ func (inst *Instance) EvalSource(src string, streaming bool) Snapshot {
 func (inst *Instance) handleEvalFailure(streaming bool, msg string) Snapshot {
 	inst.snap.Streaming = streaming
 	if streaming {
-		// Keep last good tree while streaming to avoid flicker.
+
 		inst.snap.Err = ""
 		inst.snap.Rev++
 		return inst.snap
@@ -252,8 +245,6 @@ func (inst *Instance) handleEvalFailure(streaming bool, msg string) Snapshot {
 	return inst.snap
 }
 
-// Dispatch invokes a registered UI event handler and returns the updated
-// snapshot plus any validated host actions emitted during the callback.
 func (inst *Instance) Dispatch(handlerID string, payload any) (Snapshot, []Action) {
 	if handlerID == "" {
 		return inst.snap, nil
@@ -283,7 +274,7 @@ func (inst *Instance) Dispatch(handlerID string, payload any) (Snapshot, []Actio
 		})
 	})
 	if err != nil {
-		// Keep last good tree and surface concise error on failed interaction.
+
 		inst.snap.Err = inst.formatErr(err)
 		inst.snap.Rev++
 		return inst.snap, nil
@@ -310,7 +301,6 @@ func (inst *Instance) Dispatch(handlerID string, payload any) (Snapshot, []Actio
 	return inst.snap, actions
 }
 
-// Reset clears the component's hook store and re-renders from initial state.
 func (inst *Instance) Reset() Snapshot {
 	var decoded jsResult
 	err := inst.runWithTimeout(func(rt *moejs.Runtime) error {

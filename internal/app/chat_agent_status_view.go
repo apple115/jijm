@@ -14,9 +14,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// One chip for one list: what this chat will do on its own, what it plans, and
-// what it is running. Kind decides the words, never the layout, so a new kind
-// of activity does not need a new surface.
 func (a *App) chatAgentStatusBar() {
 	snap := selFunc(a, func() chatAgentStatusSnapshot {
 		var out chatAgentStatusSnapshot
@@ -58,11 +55,6 @@ func (a *App) chatAgentStatusSharedSurface(snap chatAgentStatusSnapshot) {
 	surfaceBg := jui.InspectorSurface(t)
 	borderColor := t.Border.Mix(t.TextMuted, 0.25)
 
-	// The bar spans the chat column and centers in whatever pane holds it:
-	// on a phone the pane is the full window, so centering is what puts its
-	// edges on the same 12pt guide as the transcript and the composer
-	// capsule. (The old left-flush margin only lined up inside the desktop
-	// column, which centers its children for the bar.)
 	ui.Row().Label("agent status bar container").Style(
 		s.Width(func() float32 { return a.chatColumnWidth() }),
 		s.AlignSelf(s.Center),
@@ -96,9 +88,6 @@ func (a *App) chatAgentStatusSharedSurface(snap chatAgentStatusSnapshot) {
 	})
 }
 
-// chatAgentStatusChipInner is the collapsed line: a dot whose colour says
-// whether anything is running or blocked, the counts that matter, and the
-// newest activity as a one-line preview.
 func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnapshot) {
 	st := snap.status
 	counts := countActivities(st)
@@ -117,11 +106,6 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 		}
 	}
 
-	// A full-width bar, not a chip hugging its words: the preview grows and
-	// truncates at the bar's real end, the chevron stays pinned to the
-	// right edge, and on a phone the bar is a finger-height 40ish row that
-	// pairs with the composer capsule under it instead of floating at the
-	// screen edge.
 	padY := jui.Space4
 	if a.mobileMode {
 		padY = jui.Space8
@@ -157,9 +141,6 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 	})
 }
 
-// agentStatusPreview is the one line under the counts: the running work if
-// there is any, otherwise the next scheduled thing, otherwise the plan's
-// current step.
 func agentStatusPreview(st chatAgentStatus) string {
 	for _, act := range st.Activities {
 		if act.Kind == chatActivityTask && act.Status == chatActivityRunning {
@@ -190,9 +171,6 @@ func agentStatusPreview(st chatAgentStatus) string {
 	return ""
 }
 
-// agentStatusRunningLabel names what is running. A background subagent is not
-// a command the person started and forgot; saying i18n.T("Sub-agent", "子 Agent") is what explains
-// why the parent turn ended while work is still going on.
 func agentStatusRunningLabel(st chatAgentStatus, running int) string {
 	subagents := 0
 	for _, act := range st.Activities {
@@ -206,9 +184,6 @@ func agentStatusRunningLabel(st chatAgentStatus, running int) string {
 	return fmt.Sprintf(i18n.T("Run %d", "运行 %d"), running)
 }
 
-// agentActivityPreview is the chip's one-line answer to "what is running".
-// Subagent roles are often the generic "Subagent"; the prompt detail tells a
-// person more than that placeholder does.
 func agentActivityPreview(act chatAgentActivity) string {
 	title := strings.TrimSpace(act.Title)
 	detail := strings.TrimSpace(act.Detail)
@@ -275,9 +250,6 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 	})
 }
 
-// chatAgentActivityRow draws one activity. Everything that differs by kind is
-// a word or a tag; the shape, the status colour and the stop control are the
-// same for a loop, a plan item and a worker.
 func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy bool) {
 	statusLabel, statusFg, statusBg := agentStatusStatusStyle(act.Status)
 
@@ -337,10 +309,6 @@ func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy 
 	})
 }
 
-// stopActivity ends an activity through whoever can actually end it: a host
-// worker goes through the run's own kill confirmation, an engine activity
-// goes out as a message that asks the engine for its native stop tool. jijm
-// never marks it cancelled itself.
 func (a *App) stopActivity(chat *chatState, act chatAgentActivity) {
 	if act.Stop == nil {
 		return

@@ -15,9 +15,6 @@ import (
 
 const errorSummaryCollapseRunes = 140
 
-// parsedErrorNotice separates an error notice into a short scannable headline,
-// an optional readable explanation, and the full raw text kept behind a fold
-// when the raw payload is verbose or embeds structured JSON.
 type parsedErrorNotice struct {
 	title   string
 	summary string
@@ -49,7 +46,6 @@ func parseErrorNotice(raw string) parsedErrorNotice {
 		prefix = engine + " "
 	}
 
-	// Short manual/system interruption needs no redundant second line.
 	if hasHeader && strings.EqualFold(subtype, "interrupted") && (cleanBody == "" || strings.EqualFold(cleanBody, "interrupted")) {
 		return parsedErrorNotice{title: prefix + i18n.T("Interrupted", "已中断")}
 	}
@@ -80,7 +76,6 @@ func parseErrorNotice(raw string) parsedErrorNotice {
 		title = raw
 	}
 
-	// Avoid repeating identical text in both title and summary.
 	if strings.EqualFold(strings.TrimSpace(summary), strings.TrimSpace(title)) {
 		summary = ""
 	}
@@ -104,8 +99,6 @@ func splitFirstLine(text string) (head, rest string, hasRest bool) {
 	return text, "", false
 }
 
-// parseEngineErrorHeader recognizes runtimeErrorText headers such as
-// "Pi 错误：error_during_execution", "Claude 错误：interrupted", or "Pi 错误".
 func parseEngineErrorHeader(line string) (engine, subtype string, ok bool) {
 	const marker = " 错误"
 	idx := strings.Index(line, marker)
@@ -231,9 +224,6 @@ func needsErrorDetail(raw, summary string, unwrappedJSON bool) bool {
 	return len([]rune(summary)) > errorSummaryCollapseRunes
 }
 
-// errorNoticeMessage anchors a turn error on the transcript's left reading
-// axis behind a quiet crimson vertical rule, matching machineGuide's paper
-// aesthetic while keeping verbose or JSON error payloads one click away.
 func (a *App) errorNoticeMessage(item ChatItem) {
 	c := ui.Current()
 	t := c.Theme()

@@ -119,9 +119,7 @@ type ChatIndexEntry struct {
 	BlobIDs        []string   `json:"blob_ids,omitempty"`
 	HasActiveExec  bool       `json:"has_active_exec,omitempty"`
 	HasRunningExec bool       `json:"has_running_exec,omitempty"`
-	// HasQueuedExec marks a user item carrying an explicit queued exec
-	// state (queued/waiting_blob) — the only admission signal the
-	// executor has ever had under the current protocol.
+
 	HasQueuedExec  bool   `json:"has_queued_exec,omitempty"`
 	Preview        string `json:"preview,omitempty"`
 	HasSummary     bool   `json:"has_summary,omitempty"`
@@ -129,11 +127,6 @@ type ChatIndexEntry struct {
 	LastExecError  string `json:"last_exec_error,omitempty"`
 }
 
-// HasPendingExecFor reports whether the indexed chat holds a user item
-// explicitly queued for the executor (the caller has already established
-// the chat is bound to this host). Legacy index entries without summary
-// metadata fall back conservatively to HasActiveExec, which only widens
-// the scan to loading the document; the queued-state rule still decides.
 func (e ChatIndexEntry) HasPendingExecFor() bool {
 	if !e.HasSummary {
 		return e.HasActiveExec
@@ -148,7 +141,7 @@ type chatIndexFile struct {
 
 type ChatIndex struct {
 	mu          sync.RWMutex
-	writeMu     sync.Mutex // Always acquire writeMu before mu if both are taken.
+	writeMu     sync.Mutex
 	dir         string
 	db          *sql.DB
 	readDB      *sql.DB
@@ -388,7 +381,7 @@ func (idx *ChatIndex) Close() error {
 	idx.readDB = nil
 	idx.db = nil
 	idx.mu.Unlock()
-	// Close readers before writer so WAL checkpoint/cleanup succeeds cleanly.
+
 	var firstErr error
 	if readDB != nil {
 		if err := readDB.Close(); err != nil {
@@ -537,9 +530,7 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 		}
 	}
 	items := chatItemsFromDoc(chat)
-	// HasRunningExec above is computed from the raw doc items; the summary's
-	// own exec-running is the same fact over converted items and is not
-	// needed here.
+
 	preview, assistantTurns, lastExecError, _ := core.ChatBoardSummary(items)
 	blobs := chat.ReferencedBlobIDs()
 	sort.Strings(blobs)
@@ -559,7 +550,6 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 	}
 }
 
-// DeleteMeta removes chatID from the in-memory index entries without touching SQLite.
 func (idx *ChatIndex) DeleteMeta(chatID string) {
 	if idx == nil || chatID == "" {
 		return
@@ -593,7 +583,6 @@ func (idx *ChatIndex) Reset() {
 	idx.mu.Unlock()
 }
 
-// Dirty reports whether the in-memory index entries have unsaved changes.
 func (idx *ChatIndex) Dirty() bool {
 	if idx == nil {
 		return false
@@ -1243,7 +1232,6 @@ func chatImagesJSONValue(images []core.ChatImage) []chatImageJSON {
 	return out
 }
 
-// chatFileRefsJSONValue is defined in internal/model; aliased here.
 var chatFileRefsJSONValue = core.ChatFileRefsJSONValue
 
 func chatQuestionsJSONValue(questions []core.ChatQuestion) []chatQuestionJSON {
@@ -1333,9 +1321,6 @@ func (idx *ChatIndex) bumpChatItemsGeneration(chatID string) {
 	idx.mu.Unlock()
 }
 
-// MarkChatItemsInvalid bumps chatID's cache generation and marks any cached
-// SQLite entry invalid in O(1) without touching disk. It returns true when
-// SQLite rows may still need asynchronous cleanup.
 func (idx *ChatIndex) MarkChatItemsInvalid(chatID string) bool {
 	if idx == nil || chatID == "" {
 		return false

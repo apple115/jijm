@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// readHelloEpoch consumes the post-auth hello and returns its sync epoch.
 func readHelloEpoch(t *testing.T, client *testClient) string {
 	t.Helper()
 	var hello struct {
@@ -42,8 +41,6 @@ func (b *fakeBackend) setChat(chatID string, chat ChatSnapshot) {
 	b.chats[chatID] = chat
 }
 
-// openChatAsNewClient sends chat.open the way the mobile app does: it always
-// reports the sync epoch it learned from hello.
 func openChatAsNewClient(t *testing.T, client *testClient, chatID, epoch string) {
 	t.Helper()
 	params := map[string]any{"chat_id": chatID}
@@ -74,8 +71,6 @@ func readChatDelta(t *testing.T, client *testClient) chatDeltaBody {
 	return delta
 }
 
-// TestChatPublishSendsOnlyTheChangedItem pins the streaming path: after a full
-// open, a one-item mutation must cost one item, not the whole thread.
 func TestChatPublishSendsOnlyTheChangedItem(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -171,8 +166,6 @@ func TestCollectedPublishDoesNotReopenClosedChat(t *testing.T) {
 	}
 }
 
-// TestChatPublishSendsRemoval checks that an item dropped from an untruncated
-// snapshot is removed on the client.
 func TestChatPublishSendsRemoval(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -195,8 +188,6 @@ func TestChatPublishSendsRemoval(t *testing.T) {
 	}
 }
 
-// TestChatPublishSkipsRemovalWhenTruncated pins the window rule: a missing ID
-// in a truncated snapshot is outside the tail window, not deleted.
 func TestChatPublishSkipsRemovalWhenTruncated(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -220,10 +211,6 @@ func TestChatPublishSkipsRemovalWhenTruncated(t *testing.T) {
 	}
 }
 
-// TestChatPublishRemovesRetiredStreamRowWhenTruncated checks that an ephemeral
-// stream reply row (as:…) dropped from a truncated snapshot is explicitly
-// removed in the delta while older persisted rows that fell off the head are
-// not.
 func TestChatPublishRemovesRetiredStreamRowWhenTruncated(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	backend.setChat("chat-1", ChatSnapshot{
@@ -264,8 +251,6 @@ func TestChatPublishRemovesRetiredStreamRowWhenTruncated(t *testing.T) {
 	}
 }
 
-// TestChatPublishResetsOnHistoryReload covers a jump to an unrelated tail: the
-// client cannot merge, so the server sends a reset with the whole snapshot.
 func TestChatPublishResetsOnHistoryReload(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -297,8 +282,6 @@ func TestChatPublishResetsOnHistoryReload(t *testing.T) {
 	}
 }
 
-// TestChatResumeAfterReconnect checks that a reconnecting device with the
-// matching epoch and version gets a delta instead of the full thread.
 func TestChatResumeAfterReconnect(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 
@@ -338,9 +321,6 @@ func TestChatResumeAfterReconnect(t *testing.T) {
 	}
 }
 
-// TestChatResumeAfterSwitchingChats pins the path the phone takes every time
-// someone taps back into a chat: visiting another chat in between must not
-// cost the full thread when the first chat is opened again.
 func TestChatResumeAfterSwitchingChats(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	backend.setChat("chat-2", ChatSnapshot{
@@ -386,8 +366,6 @@ func TestChatResumeAfterSwitchingChats(t *testing.T) {
 	}
 }
 
-// TestChatResumeMismatchFallsBackToFull covers a new desktop process (fresh
-// epoch) and a stale cached version: both must get the full thread.
 func TestChatResumeMismatchFallsBackToFull(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 
@@ -398,7 +376,6 @@ func TestChatResumeMismatchFallsBackToFull(t *testing.T) {
 	first.close()
 	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
 
-	// Different epoch (the desktop restarted) must not resume.
 	second := dialTestClient(t, srv.Addr().String(), certPEM, device)
 	readHelloEpoch(t, second)
 	resp := second.request(t, "chat.open", map[string]any{
@@ -415,7 +392,6 @@ func TestChatResumeMismatchFallsBackToFull(t *testing.T) {
 	second.close()
 	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
 
-	// Correct epoch but the wrong version must not resume either.
 	backend.setChat("chat-1", ChatSnapshot{
 		Version: 5,
 		Items: []ChatItem{
@@ -439,9 +415,6 @@ func TestChatResumeMismatchFallsBackToFull(t *testing.T) {
 	}
 }
 
-// TestChatPublishKeepsFullForOldClients protects clients that never send a
-// sync epoch: after their full open they must keep receiving full snapshots,
-// because they do not understand chat.delta.
 func TestChatPublishKeepsFullForOldClients(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -506,8 +479,6 @@ func TestChatPublishSkipsProjectionWhileTheVersionIsUnchanged(t *testing.T) {
 	}
 }
 
-// TestHelloCarriesConfiguredSyncEpoch verifies the test override and the
-// per-process default.
 func TestHelloCarriesConfiguredSyncEpoch(t *testing.T) {
 	certPEM, keyPEM, err := GenerateCertificate()
 	if err != nil {

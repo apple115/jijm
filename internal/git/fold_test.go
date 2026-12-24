@@ -38,8 +38,7 @@ func TestFoldMarksClassifyAttributes(t *testing.T) {
 	marks, err := New(execRunner{}, "", dir).FoldMarks(context.Background(), []string{
 		"vendor/a.go", "generated/a.go", "off/a.go", "nodiff/a.go",
 		"binary/a.go", "driver/a.go", "plain/a.go", "",
-		// A deleted path keeps the pattern's mark: the worktree file is gone
-		// but the attribute still applies.
+
 		"vendor/removed.go",
 	})
 	if err != nil {

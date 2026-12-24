@@ -12,8 +12,6 @@ import (
 
 const notificationTimeout = 5 * time.Second
 
-// Authorization is separate from the saved preference. Reading it never
-// prompts; only a click on enable or test may request system permission.
 type notificationAuthorization uint8
 
 const (
@@ -84,7 +82,7 @@ func (nativeNotificationService) OpenSettings() error {
 }
 
 type notificationState struct {
-	service notificationService // fake in tests; nil selects the native service
+	service notificationService
 	access  notificationAuthorization
 	err     error
 	busy    bool
@@ -114,7 +112,7 @@ func (a *App) notificationService() notificationService {
 		return a.notifications.service
 	}
 	if a.win == nil {
-		return nil // tests and offscreen views must not touch the system
+		return nil
 	}
 	return nativeNotificationService{}
 }
@@ -133,9 +131,6 @@ func (a *App) testNotification() {
 	})
 }
 
-// notificationOperation runs outside the UI loop. Automatic delivery checks
-// permission first, so mygo's first Show cannot prompt from a worker event.
-// The preference's context cancels pending delivery when it is switched off.
 func (a *App) notificationOperation(op notificationOperation, opts mygo.NotificationOptions) {
 	a.notificationOperationWithContext(op, opts, nil)
 }
@@ -180,7 +175,7 @@ func (a *App) notificationOperationWithContext(op notificationOperation, opts my
 		request := op == notificationEnable || op == notificationTest
 		timeout := notificationTimeout
 		if request {
-			timeout = 2 * time.Minute // give a person time to answer the OS prompt
+			timeout = 2 * time.Minute
 		}
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
@@ -213,8 +208,7 @@ func (a *App) notificationOperationWithContext(op notificationOperation, opts my
 			}
 			s.applied = serial
 			s.access = access
-			// A successful permission refresh does not erase a delivery
-			// failure before the person can inspect it in Settings.
+
 			if op != notificationRead || err != nil || !access.allowed() {
 				s.err, s.tested = err, tested
 			}
@@ -242,8 +236,6 @@ func (a *App) notificationPreferenceChanged() {
 	}
 }
 
-// Opening System Settings is also a click-only operation. It changes no
-// system preference; the person still chooses whether to allow banners.
 func (a *App) openNotificationSettings() {
 	service := a.notificationService()
 	if service == nil {

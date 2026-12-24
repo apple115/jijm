@@ -566,13 +566,6 @@ func TestLoadChatItemsGroupsRepliesUnderOwningUserTurn(t *testing.T) {
 		t.Fatalf("CreateChatRow: %v", err)
 	}
 
-	// Simulate concurrent CRDT ops:
-	// t=1000: Mac sends User M1
-	// t=1001: Host starts M1 -> Tool 1 (reply_to=M1)
-	// t=1003: Mac sends User M2 BEFORE receiving Host's outputs
-	// t=1005: Host continues M1 -> Tool 2 (reply_to=M1)
-	// t=1008: Host finishes M1 -> Assistant Reply 1 (reply_to=M1)
-	// t=1010: Host executes M2 -> Assistant Reply 2 (reply_to=M2)
 	makeAdd := func(device string, seq uint64, ms int64, id, kind string) doc.Op {
 		op, err := doc.NewOp("chat-"+chatID, device, seq, doc.HLC{MS: ms}, "item.add", map[string]any{
 			"id": id, "kind": kind, "author": device, "created_ms": ms,

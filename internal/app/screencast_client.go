@@ -322,7 +322,7 @@ func (a *App) loadScreenCastApps() {
 		winErr := link.Call(ctx, "screen_cast.windows", nil, &windows)
 		var installed []screencast.App
 		if winErr == nil {
-			// Sequential call so the host's castSourceQuery CAS does not collide.
+
 			_ = link.Call(ctx, "screen_cast.apps", nil, &installed)
 		}
 		sort.Slice(windows, func(i, j int) bool {

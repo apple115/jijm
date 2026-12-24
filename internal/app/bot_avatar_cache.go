@@ -6,10 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// botAvatarEntry is one cached avatar. loaded distinguishes "not looked up
-// yet" from a resolved missing or corrupt file: exists reports the file's
-// presence, src is nil when it is missing or cannot be decoded. loading marks
-// a background read in flight, so a frame starts it at most once.
 type botAvatarEntry struct {
 	src     ui.ImageSource
 	exists  bool
@@ -17,30 +13,20 @@ type botAvatarEntry struct {
 	loading bool
 }
 
-// botAvatarStore is the decoded-avatar cache keyed by resolved path.
 type botAvatarStore struct {
 	mu    sync.Mutex
 	files map[string]botAvatarEntry
 }
 
-// customBotAvatar returns the decoded avatar and whether the file exists.
-// A missing or corrupt file yields (nil, false) or (nil, true) instead of
-// an error: the view draws its glyph and can still offer a reset. The result
-// is cached per resolved path, including failures; the first frame starts the
-// read in the background and draws the default mark until it lands.
 func (a *App) customBotAvatar(projectID, botID string) (ui.ImageSource, bool) {
 	e := a.loadBotAvatar(projectID, botID)
 	return e.src, e.exists
 }
 
-// botAvatarFileExists reports whether avatar.png is present, using the same
-// cache as customBotAvatar.
 func (a *App) botAvatarFileExists(projectID, botID string) bool {
 	return a.loadBotAvatar(projectID, botID).exists
 }
 
-// invalidateBotAvatar drops the cached decode for one bot, so the next frame
-// reloads it.
 func (a *App) invalidateBotAvatar(projectID, botID string) {
 	path, err := botAvatarPath(projectID, botID)
 	if err != nil {
@@ -51,10 +37,6 @@ func (a *App) invalidateBotAvatar(projectID, botID string) {
 	a.botAvatars.mu.Unlock()
 }
 
-// loadBotAvatar resolves one path and reads it at most once. With a UI thread
-// to deliver to, the read and decode run in the background and the frame
-// keeps the default mark; without one (tests, headless), the read completes
-// inline because there is no frame to wait on.
 func (a *App) loadBotAvatar(projectID, botID string) botAvatarEntry {
 	path, err := botAvatarPath(projectID, botID)
 	if err != nil {
@@ -79,8 +61,6 @@ func (a *App) loadBotAvatar(projectID, botID string) botAvatarEntry {
 	return botAvatarEntry{}
 }
 
-// botAvatarEntryFor reads and decodes one avatar file. It performs disk I/O
-// and the decode, so it belongs off the UI thread.
 func botAvatarEntryFor(path string) botAvatarEntry {
 	data, exists := readBotAvatarFile(path)
 	e := botAvatarEntry{loaded: true, exists: exists}

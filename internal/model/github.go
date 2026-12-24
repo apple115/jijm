@@ -7,13 +7,11 @@ import (
 	"time"
 )
 
-// Remote is the owner/name pair a GitHub remote names.
 type Remote struct {
 	Owner string
 	Name  string
 }
 
-// String is the owner/name GitHub shows.
 func (r Remote) String() string {
 	if r.Owner == "" || r.Name == "" {
 		return ""
@@ -21,8 +19,6 @@ func (r Remote) String() string {
 	return r.Owner + "/" + r.Name
 }
 
-// Repo is one local checkout jijm found. HasRemote is true when origin
-// exists; Remote is only set when that origin is a GitHub repository.
 type Repo struct {
 	Name      string
 	Path      string
@@ -31,8 +27,6 @@ type Repo struct {
 	Branch    string
 }
 
-// FullName is owner/name when the remote is GitHub, else the directory
-// name.
 func (r Repo) FullName() string {
 	if name := r.Remote.String(); name != "" {
 		return name
@@ -40,8 +34,6 @@ func (r Repo) FullName() string {
 	return r.Name
 }
 
-// GroupRepos splits checkouts into GitHub remotes and everything else,
-// each sorted by directory name.
 func GroupRepos(repos []Repo) (remote, local []Repo) {
 	for _, repo := range repos {
 		if repo.HasRemote && repo.Remote.String() != "" {
@@ -55,7 +47,6 @@ func GroupRepos(repos []Repo) (remote, local []Repo) {
 	return remote, local
 }
 
-// SortRepos orders checkouts by directory name, then path.
 func SortRepos(repos []Repo) {
 	sortRepos(repos)
 }
@@ -70,9 +61,6 @@ func sortRepos(repos []Repo) {
 	})
 }
 
-// PullRequest is one branch's pull request, with the checks rollup gh
-// returned in the same read. Checks from the rollup are a fallback when
-// the detailed checks read fails.
 type PullRequest struct {
 	Number          int
 	Title           string
@@ -88,7 +76,6 @@ type PullRequest struct {
 	Checks          []Check
 }
 
-// Check is one CI check or status context.
 type Check struct {
 	Name     string `json:"name"`
 	State    string `json:"state"`
@@ -99,7 +86,6 @@ type Check struct {
 	Link     string `json:"link,omitempty"`
 }
 
-// WorkflowRun is one recent Actions run.
 type WorkflowRun struct {
 	ID           int64
 	Name         string
@@ -112,7 +98,6 @@ type WorkflowRun struct {
 	URL          string
 }
 
-// Issue is one open issue row.
 type Issue struct {
 	Number    int
 	Title     string
@@ -122,7 +107,6 @@ type Issue struct {
 	UpdatedAt time.Time
 }
 
-// GitHubCmdResult is one gh/git command outcome from the GitHub client.
 type GitHubCmdResult struct {
 	Stdout   string
 	Stderr   string
@@ -130,11 +114,8 @@ type GitHubCmdResult struct {
 	TimedOut bool
 }
 
-// ErrNotLoggedIn says gh is installed but has no authenticated account.
 var ErrNotLoggedIn = errors.New("gh 未登录")
 
-// PullRequestQuery names one repo-level PR list. Scope is
-// review_requested or authored; State is open (default) or all.
 type PullRequestQuery struct {
 	Scope string
 	State string
@@ -148,7 +129,6 @@ const (
 	PullRequestStateAll        = "all"
 )
 
-// GitHubReview is one submitted review on a PR.
 type GitHubReview struct {
 	Author string
 	State  string
@@ -156,14 +136,12 @@ type GitHubReview struct {
 	At     time.Time
 }
 
-// GitHubComment is one conversation comment on a PR.
 type GitHubComment struct {
 	Author string
 	Body   string
 	At     time.Time
 }
 
-// GitHubActivity is one PR with its checks, reviews and comments.
 type GitHubActivity struct {
 	PR       PullRequest
 	Checks   []Check
@@ -171,10 +149,6 @@ type GitHubActivity struct {
 	Comments []GitHubComment
 }
 
-// Snapshot is one read of a repository's GitHub state. Login is the
-// authenticated account. Section errors are independent: a failed Actions
-// GitHubSnapshot is one read of a repository's GitHub state; the
-// read still leaves the pull request and issues in place.
 type GitHubSnapshot struct {
 	Login        string
 	PR           *PullRequest

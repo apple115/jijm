@@ -14,9 +14,7 @@ import (
 
 const (
 	cardGap float32 = 5
-	// historyWidth is the rail's width. historyScrollGutter is the strip
-	// its scrollbar runs in, so the bar has an edge of its own and a row's
-	// age and a heading's actions end short of it instead of under it.
+
 	historyWidth        float32 = 294
 	historyScrollGutter float32 = 10
 	chatToolsWidth      float32 = 376
@@ -25,8 +23,6 @@ const (
 	chatSidePadding     float32 = 28
 )
 
-// chatDeskVisible reports the desk's own chat surface: the window is on a
-// conversation, not on Settings, the archive or a project page.
 func (a *App) chatDeskVisible() bool {
 	return !a.settingsOpen && !a.archive.open && a.workbenchPage == pageChat
 }
@@ -41,9 +37,6 @@ func (a *App) chatToolsVisible() bool {
 	return a.git.open && (a.inspector.tab == inspectorGit || a.inspector.tab == inspectorFiles || a.inspector.tab == inspectorAgentChanges)
 }
 
-// deskSurface is what the desk's main card shows. The rail and the cards stay
-// put across all of them, so moving to Settings or the archive never
-// rebuilds the window.
 type deskSurface uint8
 
 const (
@@ -80,13 +73,6 @@ func (a *App) historyHidden(width float32) bool {
 	return a.sidebarCollapsed || a.chatToolsVisible() && width < historyWidth+chatToolsWidth+4*cardGap+440
 }
 
-// windowControlInset and windowControlTop place the close button in the
-// 42 DIP band. They follow Chrome's taller macOS tab strip rather than the
-// 28 DIP native title bar: the group is inset from the rounded corner and
-// sits slightly below the band's geometric midline for optical balance with
-// the heavy New chat pill. left is where the band's content starts (the
-// rail's 10 DIP inset, or the 12 DIP padding of the full-width collapsed
-// band).
 const (
 	windowControlInset float32 = 16
 	windowControlTop   float32 = 16
@@ -94,16 +80,14 @@ const (
 
 func windowButtons(left float32) {
 	bar := ui.Current().TitleBar().Peek()
-	// Reserve the native window controls and a 6 DIP gap before the next
-	// control. Headless draws the same 14 DIP buttons at the same inset so
-	// screenshots keep the native geometry.
+
 	reserve := windowControlInset + 60 - left
 	if !workbenchHeadless() {
 		reserve = max(reserve, bar.Left+6-left)
 		ui.Box().Style(s.Width(reserve), s.NoShrink(true))
 	} else {
 		ui.Box().Style(s.Width(60), s.Height(workbenchBandHeight), s.NoShrink(true), s.Margin(0, 0, 0, windowControlInset-left)).Children(func() {
-			ui.Row().Style(s.Gap(6) /* window-control pitch: 14pt buttons on 20pt centers (see windowControlInset) */, s.NoShrink(true), s.Margin(windowControlTop, 0, 0, 0)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Margin(windowControlTop, 0, 0, 0)).Children(func() {
 				for _, def := range []struct {
 					label string
 					color s.Color
@@ -119,8 +103,6 @@ func windowButtons(left float32) {
 	}
 }
 
-// deskCardWidth is the room left for the chat and tools cards after the
-// desk's left and right insets and, when shown, the history rail.
 func (a *App) deskCardWidth(window float32) float32 {
 	room := window - 2*cardGap
 	if !a.historyHidden(window) {
@@ -142,11 +124,7 @@ func (a *App) chatDesk(base *ui.Theme) {
 	card := s.Of(s.Background(base.Background), s.Radius(jui.RadiusMD), s.BorderWidth(.5), s.BorderColor(base.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(dock)).Children(func() {
 		ui.Show(compact, func() { a.chatDeskBar(true) })
-		// The band starts at the window's top edge in both layouts: the
-		// rail puts its toolbar there itself, while the collapsed layout has
-		// the full-width bar above this row. Every card and the rail sit one
-		// cardGap in from the window's left, right and bottom edges, and the
-		// cards sit one cardGap below the band.
+
 		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Padding(0, cardGap, cardGap, cardGap)).Children(func() {
 			ui.Show(func() bool { return !compact.Get() }, func() {
 				ui.Column().Label("workbench chat list").Style(s.Width(selWidth(a, workbenchRailWidth, historyWidth)), s.NoShrink(true), s.Margin(0, cardGap, cardGap, 0)).Children(func() {
@@ -201,17 +179,13 @@ func chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[flo
 }
 
 func (a *App) chatDeskBar(compact bool) {
-	bar := ui.Row().Label("history toolbar").Style(s.Width(s.Fill), s.Height(workbenchBandHeight), s.NoShrink(true), s.Align(s.Center), s.Gap(6) /* band seat: toggle sits 12 right of the traffic lights */).DragWindow()
+	bar := ui.Row().Label("history toolbar").Style(s.Width(s.Fill), s.Height(workbenchBandHeight), s.NoShrink(true), s.Align(s.Center), s.Gap(6)).DragWindow()
 	left := cardGap
 	if compact {
 		bar.Style(s.Padding(0, jui.Space12))
 		left = 12
 	} else {
-		// Keep the New chat pill clear of the surface card's corner,
-		// which starts a cardGap past the rail and reads as covering
-		// the pill's end when the pill runs flush to the rail's edge.
-		// Only the right inset: the left keeps the window controls'
-		// shared seat at the rail's edge.
+
 		bar.Style(s.Padding(0, jui.Space12, 0, 0))
 	}
 	bar.Children(func() {
@@ -287,8 +261,6 @@ func (a *App) newChatButton() {
 	})
 }
 
-// deskRail is the left column: the chat history, or Settings' own section
-// list, which takes the same place while Settings is open.
 func (a *App) deskRail() {
 	settings := sel(a, func() bool { return a.settingsOpen })
 	ui.Show(settings, func() {
@@ -301,12 +273,8 @@ func (a *App) deskRail() {
 	})
 }
 
-// deskSurface draws the middle card for the current mode. A bot's own chat
-// keeps its conversation here and moves its board to the tools card.
 func (a *App) deskSurface() {
-	// One key describes the card: its mode, the conversation in it, and
-	// whether that conversation shows a bot's board or its memory. The card
-	// rebuilds when any of them changes, and not on every repaint.
+
 	key := sel(a, func() deskSurfaceKey {
 		k := deskSurfaceKey{mode: a.deskSurfaceMode()}
 		if chat := a.active(); chat != nil {
@@ -337,8 +305,6 @@ func (a *App) deskSurface() {
 	})
 }
 
-// deskTools is the right card: a bot chat keeps its board there, every other
-// chat keeps the Git / Terminal / Files tools.
 func (a *App) deskTools() {
 	key := sel(a, func() string {
 		if chat := a.activeBotChat(); chat != nil {
@@ -355,8 +321,6 @@ func (a *App) deskTools() {
 	})
 }
 
-// botChatPage is a project bot's conversation. Its board is a column of its
-// own in the desk's tools card, so the page is the conversation alone.
 func (a *App) botChatPage(chat *chatState) {
 	if a.botMemoryVisible(chat) {
 		ui.Column().Label("bot page").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
@@ -398,7 +362,6 @@ func (a *App) historyGroups() []historyGroup {
 	return groups
 }
 
-// Keep menus open while individual rows update their selection and activity.
 func sameHistoryGroups(x, y []historyGroup) bool {
 	return slices.EqualFunc(x, y, sameHistoryGroup)
 }
@@ -549,9 +512,6 @@ func (a *App) chatHistory() {
 	})
 }
 
-// historyGroupView is one project's header and its rows. The group, bot and
-// chat rows keep their elements as the list changes, so archiving a chat only
-// moves its siblings and never replays their entrance.
 func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *slidingListHighlight) {
 	t := ui.Current().Theme()
 	group := selFunc(a, func() historyGroup {
@@ -707,8 +667,6 @@ func (a *App) historyChatActions(projectID string, name func() string) {
 	})
 }
 
-// compactBotPicker is the narrow bar's bot list: the same rows the history
-// rail draws, in a popover, for windows too narrow to hold the rail.
 func (a *App) compactBotPicker() {
 	entries := selFunc(a, func() []sidebarBotEntry {
 		var all []sidebarBotEntry
@@ -744,8 +702,6 @@ func (a *App) compactBotPicker() {
 	})
 }
 
-// selWidth is one column's width: Settings keeps the rail's own 224 so its
-// form still fits a narrow window; every other mode uses the history width.
 func selWidth(a *App, settings, chat float32) float32 {
 	if a.settingsOpen {
 		return settings

@@ -12,8 +12,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// notificationStatusGlyph is the status row's glyph and ink: a problem
-// outranks the work of checking it.
 func notificationStatusGlyph(a *App) (*ui.SVG, s.Color) {
 	_, _, problem := a.notificationStatusText()
 	color, glyph := s.Palette.TextMuted, iconCheck

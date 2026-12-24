@@ -27,8 +27,6 @@ Account for every snapshot file in coverage.reviewedFileIDs or coverage.omitted,
 
 const reviewJSONSchema = `{"type":"object","properties":{"snapshotID":{"type":"string"},"explanations":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"before":{"type":"string"},"after":{"type":"string"},"evidenceIDs":{"type":"array","items":{"type":"string"}}},"required":["id","title","before","after","evidenceIDs"],"additionalProperties":false}},"findings":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"severity":{"enum":["critical","high","medium","low"]},"claim":{"type":"string"},"trigger":{"type":"string"},"impact":{"type":"string"},"evidenceIDs":{"type":"array","items":{"type":"string"}},"verification":{"enum":["unverified"]}},"required":["id","severity","claim","trigger","impact","evidenceIDs","verification"],"additionalProperties":false}},"evidence":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"snapshotID":{"type":"string"},"fileID":{"type":"string"},"path":{"type":"string"},"side":{"enum":["old","new"]},"startLine":{"type":"integer"},"endLine":{"type":"integer"},"hunk":{"type":"integer"}},"required":["id","snapshotID","fileID","path","side","startLine","endLine","hunk"],"additionalProperties":false}},"coverage":{"type":"object","properties":{"complete":{"type":"boolean"},"reviewedFileIDs":{"type":"array","items":{"type":"string"}},"omitted":{"type":"array","items":{"type":"object","properties":{"fileID":{"type":"string"},"reason":{"type":"string"}},"required":["fileID","reason"],"additionalProperties":false}}},"required":["complete","reviewedFileIDs","omitted"],"additionalProperties":false},"errors":{"type":"array","items":{"type":"object","properties":{"code":{"type":"string"},"fileID":{"type":"string"},"message":{"type":"string"}},"required":["code","fileID","message"],"additionalProperties":false}},"limitations":{"type":"array","items":{"type":"string"}}},"required":["snapshotID","explanations","findings","evidence","coverage","errors","limitations"],"additionalProperties":false}`
 
-// ReviewRequest holds no live file handles or commands. StartReview copies it
-// before returning, so a caller can replace its current snapshot safely.
 type ReviewRequest struct {
 	Task     review.Task           `json:"task"`
 	Snapshot review.ReviewSnapshot `json:"snapshot"`
@@ -43,12 +41,11 @@ type ReviewOptions struct {
 
 type ReviewEvent struct {
 	Task   review.Task    `json:"task"`
-	Status string         `json:"status"` // running / completed / failed / canceled
+	Status string         `json:"status"`
 	Result *review.Result `json:"result,omitempty"`
 	Error  string         `json:"error,omitempty"`
 }
 
-// ReviewJob owns one isolated one-shot `claude -p` process and one terminal event.
 type ReviewJob struct {
 	task     review.Task
 	ctx      context.Context
@@ -228,8 +225,6 @@ func validateReviewRequest(request ReviewRequest) error {
 	return nil
 }
 
-// reviewEnvironment preserves existing auth/model routing without inheriting
-// session resume, persistence, plugin or process preload controls.
 func reviewEnvironment(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, entry := range env {

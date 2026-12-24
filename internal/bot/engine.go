@@ -10,22 +10,17 @@ import (
 )
 
 var (
-	// ErrRunInProgress means Tick was called while another run was active.
 	ErrRunInProgress = errors.New("bot: a run is already in progress")
-	// ErrNoRunner means events are pending but the caller supplied no Runner.
+
 	ErrNoRunner = errors.New("bot: no runner configured")
 )
 
-// Runner executes one batch. The application supplies the implementation; the
-// package only schedules it and records before/after state.
 type Runner interface {
 	Run(ctx context.Context, req RunRequest) (RunResult, error)
 }
 
-// RunnerFunc adapts a function to Runner.
 type RunnerFunc func(ctx context.Context, req RunRequest) (RunResult, error)
 
-// Run calls f.
 func (f RunnerFunc) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if f == nil {
 		return RunResult{}, nil
@@ -33,7 +28,6 @@ func (f RunnerFunc) Run(ctx context.Context, req RunRequest) (RunResult, error) 
 	return f(ctx, req)
 }
 
-// TickResult reports what one Tick did.
 type TickResult struct {
 	Ran         bool           `json:"ran"`
 	RunID       string         `json:"run_id,omitempty"`
@@ -55,40 +49,28 @@ type engineConfig struct {
 	ratePolicy  RatePolicy
 }
 
-// Option configures an Engine.
 type Option func(*engineConfig)
 
-// WithClock replaces the time source (tests use a fake clock).
 func WithClock(c Clock) Option { return func(cfg *engineConfig) { cfg.clock = c } }
 
-// WithRunner replaces the Runner supplied to Open.
 func WithRunner(r Runner) Option { return func(cfg *engineConfig) { cfg.runner = r } }
 
-// WithMaxEventsPerRun bounds how many raw events one run may consume.
 func WithMaxEventsPerRun(n int) Option {
 	return func(cfg *engineConfig) { cfg.maxEvents = n }
 }
 
-// WithMaxAttempts bounds retries for one event before escalation.
 func WithMaxAttempts(n int) Option { return func(cfg *engineConfig) { cfg.maxAttempts = n } }
 
-// WithSender enables notification delivery from Tick.
 func WithSender(s Sender) Option { return func(cfg *engineConfig) { cfg.sender = s } }
 
-// WithBoardSink receives quiet, board-only updates from Tick.
 func WithBoardSink(b BoardSink) Option { return func(cfg *engineConfig) { cfg.board = b } }
 
-// WithProactiveLevel selects the notification policy (quiet by default).
 func WithProactiveLevel(level ProactiveLevel) Option {
 	return func(cfg *engineConfig) { cfg.level = level }
 }
 
-// WithRatePolicy configures outbox rate limiting.
 func WithRatePolicy(p RatePolicy) Option { return func(cfg *engineConfig) { cfg.ratePolicy = p } }
 
-// Engine owns the runtime primitives for one bot. It starts no goroutines and
-// its Run is synchronous: callers drive it with Enqueue, ScheduleFollowUp,
-// Tick and DispatchOutbox.
 type Engine struct {
 	root   string
 	clock  Clock
@@ -106,9 +88,6 @@ type Engine struct {
 	busy      atomic.Bool
 }
 
-// Open loads or creates all file-backed bot state under root. If a previous
-// process stopped in the middle of a run, that run is marked interrupted; its
-// events remain pending because the inbox cursor never advanced.
 func Open(root string, runner Runner, opts ...Option) (*Engine, error) {
 	cfg := newEngineConfig(runner, opts)
 	if err := ensureRoot(root); err != nil {
@@ -117,9 +96,6 @@ func Open(root string, runner Runner, opts ...Option) (*Engine, error) {
 	return openEngine(root, &fileStore{root: root}, cfg)
 }
 
-// OpenSQLite loads or creates all bot state in the SQLite database at dbPath.
-// It is the production backend: WAL, transactions and the same engine
-// semantics as Open. Engine.Root reports the database's directory.
 func OpenSQLite(dbPath string, runner Runner, opts ...Option) (*Engine, error) {
 	if strings.TrimSpace(dbPath) == "" {
 		return nil, errors.New("bot: empty SQLite path")
@@ -202,12 +178,8 @@ func openEngine(root string, st store, cfg engineConfig) (*Engine, error) {
 	}, nil
 }
 
-// Root returns the state directory.
 func (e *Engine) Root() string { return e.root }
 
-// Close releases the durable store. It does not flush anything for the file
-// backend, which writes every change synchronously; a SQLite engine closes
-// its database handle.
 func (e *Engine) Close() error {
 	if e == nil || e.store == nil {
 		return nil
@@ -215,57 +187,40 @@ func (e *Engine) Close() error {
 	return e.store.close()
 }
 
-// Inbox exposes the durable event log.
 func (e *Engine) Inbox() *Inbox { return e.inbox }
 
-// Timers exposes the follow-up timer set.
 func (e *Engine) Timers() *Timers { return e.timers }
 
-// Outbox exposes the queued outbound messages.
 func (e *Engine) Outbox() *Outbox { return e.outbox }
 
-// Runs exposes the run journal.
 func (e *Engine) Runs() *Runs { return e.runs }
 
-// Clock returns the engine's clock.
 func (e *Engine) Clock() Clock { return e.clock }
 
-// SetProactiveLevel changes the notification policy.
 func (e *Engine) SetProactiveLevel(level ProactiveLevel) {
 	if level.valid() {
 		e.level = level
 	}
 }
 
-// SetSender changes the notification delivery mechanism.
 func (e *Engine) SetSender(sender Sender) { e.sender = sender }
 
-// SetBoardSink changes the board-only update sink.
 func (e *Engine) SetBoardSink(board BoardSink) { e.board = board }
 
-// Enqueue durably appends one event before it can be consumed.
 func (e *Engine) Enqueue(event Event) (Event, bool, error) {
 	return e.inbox.Append(event)
 }
 
-// ScheduleFollowUp persists a one-shot follow-up timer.
 func (e *Engine) ScheduleFollowUp(chatID string, at time.Time, payload []byte) (Timer, error) {
 	return e.timers.AddFollowUp(chatID, at, payload)
 }
 
-// Due returns follow-up timers due at or before now without firing them.
 func (e *Engine) Due(now time.Time) []Timer { return e.timers.Due(now) }
 
-// DispatchOutbox drains board-only decisions and rate-limited notifications
-// using the engine's sender and sink.
 func (e *Engine) DispatchOutbox(ctx context.Context) (DispatchResult, error) {
 	return e.outbox.Dispatch(ctx, e.sender, e.board, e.level)
 }
 
-// Tick runs at most one batch. It first turns due timers into events, then
-// claims a batch, runs it, writes the after-run record, advances the inbox
-// cursor on success (or records a retry on failure), and finally dispatches
-// the outbox. A concurrent Tick returns ErrRunInProgress immediately.
 func (e *Engine) Tick(ctx context.Context) (TickResult, error) {
 	if ctx == nil {
 		ctx = context.Background()

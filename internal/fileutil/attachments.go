@@ -7,10 +7,6 @@ import (
 	"strings"
 )
 
-// PrepareAttachmentDirectory creates the hidden directory where the host
-// materializes original attachments for the engine to read. When root is a
-// Git checkout, .jijm/ is added to its local exclude file so those files never
-// dirty the person's working tree.
 func PrepareAttachmentDirectory(root, chatSegment string) (string, error) {
 	root = strings.TrimSpace(root)
 	if root == "" || chatSegment == "" {

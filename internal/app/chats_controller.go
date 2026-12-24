@@ -16,13 +16,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// mirrorActive copies one chat's runtime into the App-level fields the
-// view and old single-chat call sites read. The active chat is the only
-// one whose state is mirrored; a background chat keeps its own.
-//
-// draft is intentionally not mirrored: the composer writes into a.draft
-// between frames, and a streaming event must not overwrite what the
-// person is typing.
 func (a *App) mirrorActive(c *chatState) {
 	if c == nil || a.activeChatID != c.meta.ID {
 		return
@@ -32,9 +25,6 @@ func (a *App) mirrorActive(c *chatState) {
 	a.selectedProjectID = c.meta.ProjectID
 }
 
-// stashActiveMirror saves the live composer draft and list position into
-// the chat currently shown. Every path that swaps the mirror calls it
-// first, so switching back finds the text the person was typing.
 func (a *App) stashActiveMirror() {
 	c := a.chatByID(a.activeChatID)
 	if c == nil {
@@ -47,9 +37,6 @@ func (a *App) stashActiveMirror() {
 	c.panel = chatPanelState{open: a.git.open, tab: a.inspector.tab, remembered: true}
 }
 
-// persistActiveProject mirrors the active chat's project into the legacy
-// settings field. A chat without a project writes "", so a restart cannot
-// revive the project of the chat that was active before it.
 func (a *App) persistActiveProject() {
 	c := a.active()
 	if c == nil {
@@ -62,8 +49,6 @@ func (a *App) persistActiveProject() {
 	})
 }
 
-// loadActiveMirror installs a chat as the active one, including its draft
-// and its list position.
 func (a *App) loadActiveMirror(c *chatState) {
 	if c == nil {
 		return
@@ -96,42 +81,29 @@ func (a *App) loadActiveMirror(c *chatState) {
 	if switched {
 		a.syncChatTerminalOnChatSwitch()
 	}
-	// Switching chat may leave open states for rows that no longer exist.
+
 	a.pruneChatRowState()
 	if a.localDocs != nil {
-		// Pin the shown chat's document against LRU eviction; a remote chat
-		// id simply never matches a resident document. Not gated on switched:
-		// the restored startup chat is installed by assigning activeChatID
-		// first, so its first loadActiveMirror sees switched=false.
+
 		a.localDocs.SetActiveChatDoc(c.meta.ID)
 	}
 	if switched {
-		// Pictures belong to the chat that showed them; give the previous
-		// chat's decoded bytes back now rather than at the next eviction.
+
 		a.releaseChatImageCaches()
 		a.applyChatPanel(c, prev)
 	}
-	// The live link follows the active chat: a remote chat opens one, any
-	// other chat closes the previous chat's link.
+
 	a.syncRemoteChatLink()
 }
 
-// resetChatList points the conversation list at the active chat's items
-// while keeping its scroll position.
 func (a *App) resetChatList() {
 	a.resetChatListView(func(i int) any { return chatRowKey(a.chat, i) })
 }
 
-// includeUnlabelledRuns is the pre-load compatibility rule: until
-// jijm.chats answers, the active chat also owns runs without jijm.chat,
-// matching the original single-conversation view. Once the document is
-// loaded, routing is strictly by label.
 func (a *App) includeUnlabelledRuns(c *chatState) bool {
 	return !a.chatsLoaded && c != nil && c.meta.ID == a.activeChatID
 }
 
-// syncChats rebuilds every chat's run cards from the global run list. It
-// never removes messages.
 func (a *App) syncChats() {
 	for _, c := range a.chats {
 		items, changed := syncChatItems(c.items, a.runs, c.meta.ID, a.includeUnlabelledRuns(c))
@@ -145,33 +117,16 @@ func (a *App) syncChats() {
 	}
 }
 
-// loadChats reads jijm.chats in the background once a connection is up.
 func (a *App) loadChats() { a.fetchChats(loadOnce) }
 
-// refreshChats is the 30s reconcile path: it always reads the document and
-// installs it only when the version moved, so a write from another
-// instance shows up without overriding local state every tick.
 func (a *App) refreshChats() { a.fetchChats(loadOnChange) }
 
-// refreshChatsThen reads the document like refreshChats and runs after on
-// the UI thread once the newest read has been installed. A workspace change
-// uses it so a queued executor turn starts under the mode the document just
-// brought, not the old one.
 func (a *App) refreshChatsThen(after func()) { a.fetchChatsThen(loadOnChange, after) }
 
-// reloadChats re-reads after a reconnect even when the version is
-// unchanged, then merges the result with the local list.
 func (a *App) reloadChats() { a.fetchChats(loadAlways) }
 
-// fetchChats reads jijm.chats in the background. mode decides whether an
-// already loaded list is read again and whether an unchanged version is
-// installed anyway.
 func (a *App) fetchChats(mode docLoadMode) { a.fetchChatsThen(mode, nil) }
 
-// fetchChatsThen is fetchChats with a completion hook. A call that arrives
-// while a read is in flight is coalesced into one follow-up read, so a
-// document change during a load is not lost; after waits for that follow-up
-// too. All callbacks run on the UI thread.
 func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 	if a.chatsLoading {
 		if mode > a.chatsLoadAgain {
@@ -199,24 +154,17 @@ func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 		chats, version, err := LoadChats(ctx, client)
 		a.submit(func() {
 			if a.chatsLoadSeq != seq {
-				// A reconnect started a newer read; that read owns the
-				// loading flag and the document state. Its completion runs
-				// the callbacks queued here.
+
 				return
 			}
 			a.chatsLoading = false
 			if a.docStore() != client {
-				// The hc client changed while the read ran. This document
-				// and its version belong to the old server; installing
-				// them would make the next write target the new server
-				// with old state.
+
 				a.finishChatsLoad(after)
 				return
 			}
 			if err != nil {
-				// One notice per failure streak; the next connect or
-				// reconcile calls loadChats again because chatsLoaded stays
-				// false.
+
 				if !a.chatsLoadErrShown {
 					a.chatsLoadErrShown = true
 					a.notify("读取聊天列表失败："+err.Error(), true)
@@ -236,9 +184,6 @@ func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 	}()
 }
 
-// finishChatsLoad runs this read's completion hooks after any coalesced
-// follow-up read. The follow-up inherits the callbacks, so a workspace change
-// during a load still pumps only after its mode has been installed.
 func (a *App) finishChatsLoad(after func()) {
 	if after != nil {
 		a.chatsLoadAfter = append(a.chatsLoadAfter, after)
@@ -262,10 +207,6 @@ func (a *App) finishChatsLoad(after func()) {
 	}
 }
 
-// resetChatDocuments forgets what was read from the previous document
-// server. A path change points hc at a different server with its own
-// jijm.chats; keeping chatsLoaded or the old version and merge base would
-// let a write carry old-server chats and a stale CAS token into it.
 func (a *App) resetChatDocuments() {
 	a.chatsLoaded = false
 	a.chatsVersion = 0
@@ -280,18 +221,12 @@ func (a *App) resetChatDocuments() {
 		a.chatsSaveTimer.Stop()
 		a.chatsSaveTimer = nil
 	}
-	// In-flight reads and writes from the old client are superseded: the
-	// epoch makes their callbacks stop without touching the new state.
+
 	a.chatsLoadSeq++
 	a.chatsSaveSeq++
 	a.historyTried = make(map[string]bool)
 }
 
-// applyReloadedChats installs a document read after a reconnect or a
-// version change. Local chats and edits made since the last load survive
-// through the same three-way merge the write path uses: both sides'
-// additions stay, and a same-id change on both sides resolves to the
-// remote copy.
 func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	a.stashActiveMirror()
 	local := a.ChatMetas()
@@ -314,8 +249,7 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	}
 	if c := a.active(); c != nil {
 		a.loadActiveMirror(c)
-		// The writer goroutine only receives plain data: c.meta may be
-		// replaced by a reconcile while the patch is still queued.
+
 		activeID := c.meta.ID
 		queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 		a.persistActiveProject()
@@ -330,10 +264,6 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	}
 }
 
-// adoptChatMetas installs merged metadata while preserving each chat's
-// runtime state (sidecar, messages, draft). A chat absent from merged but
-// present in sent was removed by the merge; a chat made after sent was
-// captured is not part of this merge and stays.
 func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	sentByID := make(map[string]Chat, len(sent))
 	for _, m := range sent {
@@ -346,21 +276,15 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 
 	states := make([]*chatState, 0, len(merged)+1)
 	seen := make(map[string]bool, len(merged))
-	// A mode change that arrives only through the document (a replica's
-	// write, or a chip change whose live link was down) must still reach a
-	// running sidecar. Runtime chip changes take the direct path; this is
-	// the reconcile fallback.
+
 	var modeChanged []*chatState
-	// A synced row can move a chat to another host. The runtime has to
-	// follow after the install: a local sidecar cannot run remote work, and
-	// the active chat's live link has to point at the new host.
+
 	var hostMoved []*chatState
 	workspaceMoved := map[string]bool{}
 	for _, meta := range merged {
 		seen[meta.ID] = true
 		if c := previous[meta.ID]; c != nil {
-			// A local edit made after the merge snapshot is not part of
-			// it. Keep it; the dirty flag queues another save.
+
 			if sentMeta, ok := sentByID[meta.ID]; ok && c.meta != sentMeta {
 				states = append(states, c)
 				continue
@@ -391,9 +315,7 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 			continue
 		}
 		if _, wasSent := sentByID[c.meta.ID]; wasSent {
-			// The merge removed this chat. Stop its sidecar and drop the
-			// view state bound to it; a removed chat must not keep
-			// running a worker turn or an attached terminal panel.
+
 			a.stopChat(c)
 			a.forgetChatPanels(c)
 			delete(a.historyTried, c.meta.ID)
@@ -408,19 +330,14 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	}
 	if len(hostMoved) > 0 {
 		for _, c := range hostMoved {
-			// The row moved this chat to another host: the runtime state
-			// bound to the previous one cannot answer for it.
+
 			a.stopChat(c)
 		}
-		// applyReloadedChats starts the active chat right after this, so the
-		// live link must already name the new host. The session is not
-		// cleared here: RepairChatSessionHosts may be moving the row back to
-		// the host that owns its session.
+
 		a.syncRemoteChatLink()
 	}
 	if active := a.active(); active != nil && workspaceMoved[active.meta.ID] {
-		// A workspace change arriving through the document (a replica's
-		// write) moves the same panels a local picker change does.
+
 		a.applyChatWorkspace(active)
 		if a.gitReadsActive() {
 			a.loadGit()
@@ -431,25 +348,17 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	return added
 }
 
-// applyLoadedChats installs the document's chats. An empty document keeps
-// the in-memory default and writes it, so the first run has something to
-// resume later.
 func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	a.chatsLoaded = true
 	a.chatsVersion = version
-	// The document as read is the merge base for a later conflict; the
-	// in-memory chats appended below are local additions, not baseline.
+
 	a.chatsBaseline = cloneChats(loaded)
 
-	// The composer draft lives in a.draft until a swap stashes it; capture
-	// it now so a startup placeholder the person typed into counts as used
-	// and is merged rather than dropped.
 	a.stashActiveMirror()
 
 	emptyDoc := len(loaded) == 0
 	if emptyDoc {
-		// There is no document to restore, so the chats in memory are the
-		// only copy. Keep every one of them, not only the active tab.
+
 		for _, c := range a.chats {
 			loaded = append(loaded, c.meta)
 		}
@@ -469,12 +378,6 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		keepIDs[meta.ID] = true
 	}
 
-	// A chat made or messaged before the document arrived has no entry in
-	// it yet. Keep the chat and its sidecar (stopping it would orphan the
-	// workers labelled with its id) and merge it into the list; the save
-	// below writes it into the document. The untouched startup placeholder
-	// is the exception: on a document with chats of its own it would
-	// otherwise reappear on every launch.
 	merged := false
 	for _, c := range a.chats {
 		if keepIDs[c.meta.ID] {
@@ -510,20 +413,14 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	if c == nil {
 		return
 	}
-	// A saved active chat that was archived while jijm was away opens onto
-	// the visible list instead; the archive page can still open it.
+
 	if chatArchived(c) {
 		if next := a.newestUnarchivedChat(); next != nil {
 			c = next
 			a.activeChatID = next.meta.ID
 		}
 	}
-	// The restored chat was already the active id before load, so the
-	// switch path did not run. Apply the card once with the same rule
-	// selectChat uses: a bot chat opens on its board, and any other chat
-	// starts folded. A chat whose panel was already remembered (a later
-	// document reload) keeps what the person left. This runs before the
-	// stash, which would otherwise mark the fresh panel as remembered.
+
 	if !c.panel.remembered {
 		a.applyChatPanel(c, nil)
 	}
@@ -533,13 +430,11 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	a.persistActiveProject()
 
 	a.syncChats()
-	// Replay each restored chat's Claude transcript in the background. A
-	// chat whose project document has not arrived yet retries on
-	// selection.
+
 	for _, chat := range a.chats {
 		a.replayChatHistory(chat)
 	}
-	// Drop a chat project the document no longer lists.
+
 	a.syncOrchestratorProject()
 	activeID := c.meta.ID
 	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
@@ -553,14 +448,10 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	if !a.chatIsRemote(a.active()) {
 		a.syncGitPanel()
 	}
-	// A notification click that arrived before the document could not find
-	// its chat; now that the chats are installed it can switch to it.
+
 	a.applyPendingReveal()
 }
 
-// saveChats serializes the metadata to jijm.chats in the background. One
-// save runs at a time; a change made meanwhile marks the list dirty and is
-// written by the next save.
 func (a *App) saveChats() {
 	client := a.docStore()
 	if !a.chatsLoaded || client == nil {
@@ -572,11 +463,7 @@ func (a *App) saveChats() {
 		return
 	}
 	chats := a.ChatMetas()
-	// The untouched startup chat stays out of the workspace document: a
-	// started sidecar or its failure notice is not the person using the
-	// chat. noteUsed clears the placeholder when they type, rename or
-	// configure it, so a message sent before the document arrives is never
-	// lost.
+
 	held := false
 	kept := chats[:0]
 	for _, meta := range chats {
@@ -603,15 +490,12 @@ func (a *App) saveChats() {
 		result, err := SaveChats(ctx, client, chats, version, baseline)
 		a.submit(func() {
 			if a.chatsSaveSeq != seq {
-				// A reconnect or a newer save owns the state now; this
-				// result must not clear or overwrite it.
+
 				return
 			}
 			a.chatsSaving = false
 			if a.docStore() != client {
-				// The hc client changed under the write. Its version and
-				// items belong to the old server; keep the local change
-				// dirty for the new document instead of adopting them.
+
 				a.chatsDirty = true
 				return
 			}
@@ -628,7 +512,7 @@ func (a *App) saveChats() {
 					}
 					if c := a.active(); c != nil {
 						if activeID == c.meta.ID {
-							// Same chat: keep the live composer draft.
+
 							a.mirrorActive(c)
 						} else {
 							a.loadActiveMirror(c)
@@ -655,8 +539,7 @@ func (a *App) saveChats() {
 				}
 				return
 			}
-			// The change is still unsaved. Retry once after a short delay;
-			// a second failure stays dirty and tells the person.
+
 			a.chatsDirty = true
 			if a.chatsSaveRetried {
 				a.chatsSaveRetried = false
@@ -670,8 +553,7 @@ func (a *App) saveChats() {
 			var timer *time.Timer
 			timer = time.AfterFunc(2*time.Second, func() {
 				a.submit(func() {
-					// Only clear the handle this callback owns: a superseded
-					// timer must not orphan its replacement.
+
 					if a.chatsSaveTimer == timer {
 						a.chatsSaveTimer = nil
 					}
@@ -685,8 +567,6 @@ func (a *App) saveChats() {
 	}()
 }
 
-// selectChat makes one chat active. Other chats' sidecars keep running;
-// only the view switches. A chat whose sidecar never started gets one now.
 func (a *App) selectChat(id string) {
 	c := a.chatByID(id)
 	if c == nil || a.chatDeleting(id) {
@@ -697,8 +577,7 @@ func (a *App) selectChat(id string) {
 	}
 	a.workbenchPage = pageChat
 	a.clearChatUnread(id)
-	// Choosing a conversation from the live sidebar leaves the archive page,
-	// the same way it returns from any other page into the conversation.
+
 	if a.archive.open {
 		a.closeArchive()
 	}
@@ -709,9 +588,7 @@ func (a *App) selectChat(id string) {
 		}
 		return
 	}
-	// The Memory page belongs to the bot chat it was opened from. Leaving
-	// that chat closes the page rather than reopening it later behind a
-	// different conversation.
+
 	if a.botSurface.memoryOpen {
 		sameBot := ChatRoleOf(c.meta) == ChatRoleBot &&
 			strings.TrimSpace(c.meta.ProjectID) == a.botSurface.memoryProjectID
@@ -723,14 +600,11 @@ func (a *App) selectChat(id string) {
 	a.restoreChatID = ""
 	a.adoptEngineCatalog(c)
 
-	// A remote chat never runs here. A sidecar still attached from before
-	// the binding arrived is closed before the view switches to it.
 	if a.chatIsRemote(c) {
 		a.stopChat(c)
 	}
 	a.loadActiveMirror(c)
-	// A switch is how a person arrives to type: the composer takes the
-	// keyboard on the next frame rather than leaving it nowhere.
+
 	if !a.mobileMode {
 		c.composer.restoreFocus = true
 	}
@@ -746,8 +620,7 @@ func (a *App) newChatProjectID() string {
 		if project, ok := a.projectByID(c.meta.ProjectID); !ok || !project.BotHome {
 			return c.meta.ProjectID
 		}
-		// A standalone bot's home is storage for its own conversation, not
-		// a place for the person's new chats.
+
 		return ""
 	}
 	if project, ok := a.projectByID(a.selectedProjectID); ok && project.BotHome {
@@ -760,8 +633,6 @@ func (a *App) newChat() {
 	a.newChatForProject(a.newChatProjectID())
 }
 
-// Create directly without switching projects first. General chats have no
-// project host to inherit, so ask only when there is more than one host.
 func (a *App) newChatForProject(projectID string) {
 	if projectID != "" {
 		a.newChatWithHost(projectID, "")
@@ -781,8 +652,6 @@ func (a *App) newChatForProject(projectID string) {
 	}
 }
 
-// newChatHostOptions is the picker's list: the default host first, then
-// this machine, then every paired host.
 func (a *App) newChatHostOptions() []chatHostOption {
 	return a.chatHostOptions(a.defaultChatHostID())
 }
@@ -809,18 +678,11 @@ func (a *App) chatHostOptions(defaultID string) []chatHostOption {
 	return options
 }
 
-// chooseNewChatHost creates the projectless chat on the chosen host. An
-// offline host is a valid choice: the chat and its messages are local
-// writes and queue until that host returns.
 func (a *App) chooseNewChatHost(hostID string) {
 	a.newChatHostPicker = false
 	a.newChatWithHost("", hostID)
 }
 
-// newChatOrDeny keeps Cmd+N's prompt meaning while an approval waits and
-// starts a conversation in the active project otherwise. The project comes
-// from the active chat, so the new conversation stays where the person is
-// working.
 func (a *App) newChatOrDeny() {
 	if chat := a.active(); chat != nil {
 		if _, ok := firstPendingPermission(chat); ok {
@@ -831,19 +693,12 @@ func (a *App) newChatOrDeny() {
 	a.newChat()
 }
 
-// newChatWithHost creates a chat bound to hostID. A chat with a project
-// always inherits the project's host (spec 5); hostID decides only a
-// projectless chat. The workspace row, host binding included, is written
-// before the chat can receive its first document item, so the first sync
-// already routes that document to the chosen host.
 func (a *App) newChatWithHost(projectID, hostID string) {
 	if a.stopping {
 		return
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
-	// A new chat in the same project starts in the workspace the person is
-	// already looking at, so a multi-repo Work project does not drop back to
-	// its container root on every New chat.
+
 	if projectID != "" {
 		if cur := a.active(); cur != nil && cur.meta.ProjectID == projectID && ChatRoleOf(cur.meta) != ChatRoleBot {
 			c.meta.RepoPath, c.meta.WorktreePath = cur.meta.RepoPath, cur.meta.WorktreePath
@@ -861,7 +716,7 @@ func (a *App) openNewChat(c *chatState) {
 	if c.meta.ProjectID == "" {
 		a.lastNewChatHostID = c.meta.HostID
 	}
-	// A new chat exists to be typed into; hand it the keyboard directly.
+
 	if !a.mobileMode {
 		c.composer.restoreFocus = true
 	}
@@ -887,11 +742,6 @@ func (a *App) openNewChat(c *chatState) {
 	a.setWorkbenchPage(pageChat)
 }
 
-// rebindChatHost moves one chat to another host. The workspace row is
-// written before the in-memory binding changes, so a sync session started by
-// the write already routes the chat to its new host. The active chat's live
-// link follows: a remote binding closes any local sidecar and opens the
-// link, a local binding closes the link and starts the sidecar.
 func (a *App) rebindChatHost(chatID, hostID string) {
 	c := a.chatByID(chatID)
 	if c == nil {
@@ -913,8 +763,6 @@ func (a *App) rebindChatHost(chatID, hostID string) {
 	a.saveChats()
 }
 
-// rebindProjectHost moves a project and the chats that follow it to another
-// host. Chats bound to a different host stay where their work lives.
 func (a *App) rebindProjectHost(projectID, hostID string) {
 	hostID = a.rebindHostID(hostID)
 	if a.localDocs == nil {
@@ -935,8 +783,6 @@ func (a *App) rebindProjectHost(projectID, hostID string) {
 	}
 }
 
-// rebindHostID resolves an empty choice to this machine, the only host an
-// empty binding can mean.
 func (a *App) rebindHostID(hostID string) string {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
@@ -945,10 +791,6 @@ func (a *App) rebindHostID(hostID string) string {
 	return hostID
 }
 
-// applyChatHostBinding updates one chat after its row moved and makes the
-// runtime follow. A chat executed on another host never keeps a local
-// sidecar; the active chat's live link is pointed at the new host's chat, or
-// released while its connection stays alive.
 func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 	if c == nil {
 		return
@@ -957,12 +799,7 @@ func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 	c.meta.HostID = hostID
 	c.meta.Host = a.hostDisplayName(hostID)
 	if hostChanged {
-		// A saved SDK session belongs to the host the chat leaves and v1 has
-		// no session migration; the next start there must be fresh. The
-		// workspace document carries that clear (RebindChatHost wrote it), so
-		// only the in-memory copy is dropped here. Engine selection does not
-		// migrate either: a host runs Claude, so the chat comes back as a
-		// Claude chat.
+
 		c.meta.Engine = ""
 		c.meta.SessionID = ""
 		a.stopChat(c)
@@ -974,9 +811,6 @@ func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 	a.syncHostPanelsForActive()
 }
 
-// chatHostChanged reports whether a binding change really moves a chat. An
-// empty binding is this device for rows written before chat bindings
-// existed, so an explicit "local" choice on such a row is not a move.
 func (a *App) chatHostChanged(before, after string) bool {
 	before = strings.TrimSpace(before)
 	if before == "" {
@@ -985,10 +819,6 @@ func (a *App) chatHostChanged(before, after string) bool {
 	return before != strings.TrimSpace(after)
 }
 
-// bindNewChatHost fills a fresh chat's initial host binding. A project
-// chat follows its project; a projectless chat follows the explicit choice
-// or the last used host. The local host's display name stays empty. A later
-// explicit rebind is the only thing that changes it.
 func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 	if c == nil {
 		return
@@ -1018,10 +848,6 @@ func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 	c.meta.HostID, c.meta.Host = hostID, name
 }
 
-// chatIsRemote reports that c runs on a host link rather than in this process.
-// The shell never executes a chat itself, so this is true whenever a host is
-// known for the chat; before a workspace and a host endpoint are open there is
-// no link to route through and callers read what this process can see itself.
 func (a *App) chatIsRemote(c *chatState) bool {
 	if c == nil {
 		return false
@@ -1029,8 +855,6 @@ func (a *App) chatIsRemote(c *chatState) bool {
 	return a.chatHostID(c) != ""
 }
 
-// localDeviceID is this install's host id; empty when the document service
-// has not opened (the chat then stays local).
 func (a *App) localDeviceID() string {
 	if a.localDocs == nil {
 		return ""
@@ -1038,9 +862,6 @@ func (a *App) localDeviceID() string {
 	return a.localDocs.DeviceID()
 }
 
-// hostDisplayName names one host for the UI: empty for this device, the
-// workspace host row's name when it has synced, the pairing name otherwise,
-// and the raw id as the last resort.
 func (a *App) hostDisplayName(hostID string) string {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" || hostID == a.localDeviceID() {
@@ -1063,9 +884,6 @@ func (a *App) hostDisplayName(hostID string) string {
 	return hostID
 }
 
-// defaultChatHostID is the last used host: the newest live chat carries an
-// explicit binding now, so its host id is exactly that. Without one the
-// local device is the default.
 func (a *App) defaultChatHostID() string {
 	var newest *chatState
 	for _, c := range a.chats {
@@ -1088,13 +906,8 @@ func (a *App) defaultChatHostID() string {
 	return a.localExecutionHostID()
 }
 
-// deleteChat closes one chat's sidecar and removes its metadata. Workers
-// stay alive in hc. Deleting the active chat selects a neighbour, and an
-// empty list grows a fresh default chat.
 func (a *App) deleteChat(id string) {
-	// A direct call (a merge removed the chat, a test, or the tick that
-	// applies a confirmed delete) owns the removal; pending state for this
-	// id must not outlive it.
+
 	if st := a.deleting[id]; st != nil {
 		stopChatDeleteTimer(st)
 		delete(a.deleting, id)
@@ -1117,10 +930,7 @@ func (a *App) deleteChat(id string) {
 	a.stopChat(c)
 	a.forgetChatPanels(c)
 	delete(a.historyTried, id)
-	// The landing chat is picked while the deleted row still sits in its
-	// sidebar group, so the choice stays in that group; the flat list
-	// index is storage order, and its neighbour can belong to an unrelated
-	// project (see liveChatNeighbour).
+
 	neighbour := a.liveChatNeighbour(id)
 	a.chats = append(a.chats[:idx], a.chats[idx+1:]...)
 
@@ -1128,11 +938,7 @@ func (a *App) deleteChat(id string) {
 	if wasActive || len(a.chats) == 0 {
 		nextChat := neighbour
 		if nextChat == nil {
-			// Its group (or the whole list) is gone: a fresh default in
-			// the deleted chat's project keeps the composer where the
-			// person was, instead of teleporting into another project's
-			// first chat. selectedProjectID still mirrors the deleted
-			// active chat here.
+
 			nextChat = a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
 			a.bindNewChatHost(nextChat, nextChat.meta.ProjectID, "")
 			a.chats = append(a.chats, nextChat)
@@ -1146,16 +952,10 @@ func (a *App) deleteChat(id string) {
 	} else {
 		a.mirrorActive(a.active())
 	}
-	// The person's terminals belong to the sidebar, not to a chat: deleting a
-	// conversation never ends one.
+
 	a.pruneChatRowState()
 	a.saveChats()
-	// The tombstone lives in the document library: saveChats' DocSet
-	// already writes chat.delete ops for the removed row when the
-	// local host answers, and RemoveChat writes the same op directly.
-	// When the local host is unreachable the durable local write
-	// queue replays it on recovery; sync then carries the tombstone
-	// to the bound host like any workspace op.
+
 	if a.localDocs != nil {
 		if err := a.localDocs.RemoveChat(id); err != nil {
 			a.enqueueLocalWriteOp(localWriteQueueEntry{Op: localWriteOpRemoveChat, ChatID: id})
@@ -1163,14 +963,10 @@ func (a *App) deleteChat(id string) {
 	}
 }
 
-// stopChat forgets a chat's runtime: its live controls, permission cards and
-// agent status. The generation bump makes the host's late answers harmless.
 func (a *App) stopChat(c *chatState) {
 	a.detachChatUI(c)
 }
 
-// detachChatUI makes a chat's runtime state harmless and detaches it from the
-// view. A stopped chat can never answer an approval or question card.
 func (a *App) detachChatUI(c *chatState) {
 	if c == nil {
 		return
@@ -1191,11 +987,6 @@ func (a *App) detachChatUI(c *chatState) {
 	a.mirrorActive(c)
 }
 
-// chatAssistantFiles is the file chips an assistant row derives from its
-// own words. A bot chat derives none: its conversation is the bot talking,
-// and a token like origin/master or /Applications/jijm.app in inline code is
-// a name, not a document. Only the person's own chat and the work chats mine
-// their assistant prose for references.
 func chatAssistantFiles(c *chatState, text string) []chatFileRef {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
 		return nil
@@ -1203,9 +994,6 @@ func chatAssistantFiles(c *chatState, text string) []chatFileRef {
 	return chatTextFiles(text)
 }
 
-// appendChatItem appends one row and mirrors an active chat. The row is
-// written to the chat document first so the id it returns is durable; a
-// persistence failure is reported but never drops the row from the screen.
 func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	if c == nil {
 		return
@@ -1223,11 +1011,7 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	if item.Kind == ChatUser && item.DocID != "" {
 		item.ID = item.DocID
 	}
-	// A persisted attachment now has a durable copy in the document's blob
-	// store. Its content address is what the view resolves once the UI-thread
-	// decode is gone; the live row keeps Data too, for the turn and for
-	// chat.image. An unpersisted row (no document layer, or a failed write)
-	// has no address the store can answer.
+
 	if item.DocID != "" {
 		for i := range item.Images {
 			img := &item.Images[i]
@@ -1246,15 +1030,12 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 		}
 	}
 	c.items = core.InsertTurnOrderedItem(c.items, item)
-	// The chat list orders by last activity, including mobile snapshots.
+
 	c.meta.Updated = time.Now().UnixMilli()
 	c.touchItems()
 	a.mirrorActive(c)
 }
 
-// persistChatItem writes one new row to its chat document and returns the
-// document item id. Run cards are rebuilt from the live run list, and
-// transcript rows belong to a replay, so neither is conversation content.
 func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 	if a.localDocs == nil || c == nil {
 		return ""
@@ -1263,22 +1044,14 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 		return ""
 	}
 	if item.Kind == ChatNotice && isHistoryNoticeText(item.Text) {
-		// A replay failure notice (history-not-loaded or not-synced)
-		// describes a read, not the conversation; writing it would
-		// make it outlive the failure it reports.
+
 		return ""
 	}
-	// Assign the durable document id before the first write attempt:
-	// when the local host is unreachable the write is queued with this
-	// id (local_write_queue.go) and the replay applies the same id, so
-	// the row lands exactly once instead of being lost or duplicated.
+
 	if item.DocID == "" {
 		item.DocID = core.NewHexID(8)
 	}
-	// The workspace row, host binding included, must land before the first
-	// document item: a sync session routes the chat document by that
-	// binding (spec 5/7). This covers the implicit creation paths (startup
-	// placeholder, delete default) that do not go through newChatWithHost.
+
 	createErr := a.localDocs.CreateChatRow(c.meta)
 	if createErr != nil {
 		if a.enqueueFailedChatWrites(c, item, true) {
@@ -1287,11 +1060,7 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 		a.notify("保存会话绑定失败："+createErr.Error(), true)
 		return ""
 	}
-	// Keep the chats-save baseline in lockstep with rows this path
-	// persists directly: without the entry, the first saveChats merge
-	// sees the chat as created on both sides and a remote-wins
-	// resolution can drop local field edits made since (the
-	// auto-title derived on the first send).
+
 	if a.chatsLoaded {
 		inBaseline := false
 		for _, base := range a.chatsBaseline {
@@ -1317,9 +1086,6 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 	return docID
 }
 
-// sendRemoteTurn appends the person's row to the chat document and stops.
-// The bound host claims the row once the document syncs; nothing executes
-// or queues on this machine.
 func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage, attachments []ChatAttachment) {
 	if c == nil || (strings.TrimSpace(text) == "" && len(images) == 0 && len(attachments) == 0) {
 		return
@@ -1333,9 +1099,7 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage, atta
 	}
 	c.noteUsed()
 	a.clearChatUnread(c.meta.ID)
-	// A new turn never un-archives a chat (spec 2026-12-24 §5.1): an
-	// archived conversation stays archived, with its activity only
-	// marked in the archive view. Restoring is an explicit un-archive.
+
 	if strings.TrimSpace(text) != "" {
 		a.setDerivedChatTitle(c, text)
 	}
@@ -1344,11 +1108,6 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage, atta
 	a.saveChats()
 }
 
-// chatUserExecLabel is one person's row state in a remote chat: the
-// document's exec state (spec 9), or the host status while the row has no
-// recorded result yet. The same remote-chat status the panels draw decides
-// whether the row waits for an offline host or for a link still connecting.
-// A failure or interruption keeps the host's error in the tooltip.
 func chatUserExecLabel(item ChatItem, health remoteChatHealth) (label, tip string) {
 	if item.Kind != ChatUser {
 		return "", ""
@@ -1356,7 +1115,7 @@ func chatUserExecLabel(item ChatItem, health remoteChatHealth) (label, tip strin
 	if !health.Online() {
 		switch item.ExecState {
 		case "done", "error", "interrupted":
-			// A recorded result stays true even while the host is away.
+
 		default:
 			if health.Connecting() {
 				label = i18n.T("Connecting", "连接中")
@@ -1404,9 +1163,6 @@ func chatUserExecLabel(item ChatItem, health remoteChatHealth) (label, tip strin
 	return label, tip
 }
 
-// userMessageExecLabel is the state line a person's row draws. Only a
-// remote chat shows one: a local turn's progress is already the sidecar's
-// spinner and its undelivered mark.
 func (a *App) userMessageExecLabel(item ChatItem) (label, tip string) {
 	c := a.active()
 	if !a.chatIsRemote(c) {
@@ -1415,11 +1171,6 @@ func (a *App) userMessageExecLabel(item ChatItem) (label, tip string) {
 	return chatUserExecLabel(item, a.remoteChatHealthForChat(c))
 }
 
-// chatUserRetryable reports whether one row is a person's message that the
-// bound host reported as failed or interrupted, and that a manual retry can
-// queue again (spec 9). Only a row with a chat-document id can be retried:
-// the retry is an item.retry document op, not a live call, so a row that
-// exists only in a live projection has nothing to write it to.
 func chatUserRetryable(item ChatItem) bool {
 	if item.Kind != ChatUser || item.DocID == "" {
 		return false
@@ -1427,8 +1178,6 @@ func chatUserRetryable(item ChatItem) bool {
 	return item.ExecState == "error" || item.ExecState == "interrupted"
 }
 
-// chatUserRetryBlockedTip says why the retry control waits: a connecting host
-// is not offline, and an offline one carries its last error when it has one.
 func chatUserRetryBlockedTip(health remoteChatHealth) string {
 	if health.Connecting() {
 		return i18n.T("Connecting to host; retry once connected", "正在连接 host，连上后才能重试")
@@ -1439,11 +1188,6 @@ func chatUserRetryBlockedTip(health remoteChatHealth) string {
 	return i18n.T("Host offline; cannot retry", "host 离线，无法重试")
 }
 
-// retryRemoteUserItem queues one failed or interrupted row again by writing
-// item.retry into the chat document; the bound host consumes it and runs the
-// same item with an incremented attempt, so the message is never copied. The
-// retry needs the host: an offline link leaves the row alone and says so,
-// exactly like an approval the desktop cannot deliver.
 func (a *App) retryRemoteUserItem(c *chatState, item ChatItem) {
 	if c == nil || !a.chatIsRemote(c) || !chatUserRetryable(item) {
 		return
@@ -1477,7 +1221,6 @@ func (a *App) retryRemoteUserItem(c *chatState, item ChatItem) {
 	a.mirrorActive(c)
 }
 
-// appendUser adds the person's message to the active conversation.
 func (a *App) appendUser(text string) {
 	c := a.active()
 	if c == nil {
@@ -1486,14 +1229,10 @@ func (a *App) appendUser(text string) {
 	a.appendUserFor(c, text, nil)
 }
 
-// appendUserFor appends one person's row typed on this desktop.
 func (a *App) appendUserFor(c *chatState, text string, images []ChatImage) string {
 	return a.appendUserDocFor(c, text, images, nil, "")
 }
 
-// appendUserDocFor appends one person's row. itemID, when set, is the phone's
-// document item id and becomes both the row id and its document id, so a
-// re-sent queued message maps to the row the host already holds.
 func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, attachments []ChatAttachment, itemID string) string {
 	id := itemID
 	if id == "" {
@@ -1506,10 +1245,7 @@ func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, at
 		Text:        text,
 		Images:      images,
 		Attachments: attachments,
-		// A send is a deposit for the bound host's executor: stamp it
-		// queued at the source (the one sending semantics — the store
-		// writes it into the append batch, the bound host claims it
-		// after sync). History/replay rows never come through here.
+
 		ExecState: "queued",
 	}
 	if itemID != "" {
@@ -1519,9 +1255,6 @@ func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, at
 	return id
 }
 
-// deriveChatTitle replaces a default "chat N" with the first message. It
-// is called before the message is appended, and only when this is the
-// chat's first person message.
 func (a *App) deriveChatTitle(c *chatState, text string) {
 	if a.setDerivedChatTitle(c, text) {
 		a.saveChats()
@@ -1546,9 +1279,6 @@ func (a *App) setDerivedChatTitle(c *chatState, text string) bool {
 	return true
 }
 
-// chatProject returns the active chat's project, tolerating the legacy
-// selected_project mirror an old settings file may have restored before
-// the chat document arrives.
 func (a *App) chatProject() (Project, bool) {
 	if c := a.active(); c != nil && c.meta.ProjectID != "" {
 		return a.projectByID(c.meta.ProjectID)
@@ -1556,11 +1286,6 @@ func (a *App) chatProject() (Project, bool) {
 	return a.selectedProject()
 }
 
-// chatDisclosureAngle turns the down chevron into the chat's one
-// disclosure arrow: right while closed, down while open. A collapsible row
-// that draws its own arrow passes iconDown and this angle, so expanding
-// rotates the same glyph instead of swapping it and the arrow keeps one
-// position in the row.
 func chatDisclosureAngle(open bool) float32 {
 	if open {
 		return 0
@@ -1568,26 +1293,17 @@ func chatDisclosureAngle(open bool) float32 {
 	return -90
 }
 
-// chatHeaderAge is the one relative format a transcript timestamp uses:
-// now, 5m, 3h, 2d, 4w, 6mo, 1y. The absolute time stays in chatAgeTip, so
-// a tooltip can still name the exact moment. A zero time means the row
-// recorded none.
 func chatHeaderAge(at, now time.Time) string {
 	if at.IsZero() {
 		return ""
 	}
-	// A clock that jumped backwards must not read as a negative age; the
-	// row is still "now".
+
 	if at.After(now) {
 		at = now
 	}
 	return relativeTime(at.Unix(), now)
 }
 
-// chatToolDisplayName is a tool name as the UI reads it. Engines disagree on
-// case and shape — Claude sends Read and WebFetch, agy read_file and
-// run_command — so every name shows in one shape: lower case words joined by
-// "_".
 func chatToolDisplayName(name string) string {
 	runes := []rune(strings.TrimSpace(name))
 	if len(runes) == 0 {
@@ -1600,8 +1316,7 @@ func chatToolDisplayName(name string) string {
 			b.WriteRune(r)
 			continue
 		}
-		// Read keeps no word break, WebFetch and NotebookEdit gain one, and an
-		// acronym such as MCPFetch breaks before the word after it.
+
 		prev := rune(0)
 		if i > 0 {
 			prev = runes[i-1]
@@ -1615,14 +1330,10 @@ func chatToolDisplayName(name string) string {
 	return b.String()
 }
 
-// chatToolVerbName is the tool name as the expanded row's heading shows it.
-// It is a name, not a sentence.
 func chatToolVerbName(item ChatItem) string {
 	return chatToolDisplayName(item.ToolName)
 }
 
-// chatToolFoldLine is one tool call's collapsed line: the verb and a short
-// target. Bash speaks its command; every other tool names what it acted on.
 func chatToolFoldLine(item ChatItem) string {
 	verb := chatToolVerbName(item)
 	if strings.EqualFold(verb, "Bash") {
@@ -1637,7 +1348,6 @@ func chatToolFoldLine(item ChatItem) string {
 	return verb + " · " + target
 }
 
-// chatToolRowFoldLine is a lone call's line with its own duration.
 func chatToolRowFoldLine(item ChatItem) string {
 	line := chatToolFoldLine(item)
 	if duration := chatToolDuration([]ChatItem{item}); duration != "" {
@@ -1646,9 +1356,6 @@ func chatToolRowFoldLine(item ChatItem) string {
 	return line
 }
 
-// chatToolGroupFoldLine is a folded run's line: the last call says what the
-// run was doing, the count says how many steps it took, and the span says
-// how long it ran. A run with no final duration simply omits it.
 func chatToolGroupFoldLine(tools []ChatItem) string {
 	if len(tools) == 0 {
 		return ""
@@ -1663,8 +1370,6 @@ func chatToolGroupFoldLine(tools []ChatItem) string {
 	return line
 }
 
-// chatToolCommand is the Bash command itself. The raw input keeps the whole
-// command even when the stored detail line was shortened for the document.
 func chatToolCommand(item ChatItem) string {
 	if command, ok := chatToolInputString(item, "command", "commandline", "cmd"); ok {
 		return command
@@ -1672,9 +1377,6 @@ func chatToolCommand(item ChatItem) string {
 	return strings.TrimSpace(item.ToolDetail)
 }
 
-// chatToolTarget is the short object of a non-Bash call: a basename, a
-// pattern, a description, or the first file the row already tracked. Raw
-// JSON never becomes the target.
 func chatToolTarget(item ChatItem) string {
 	if path, ok := chatToolInputString(item, "file_path", "notebook_path", "path", "absolute_path", "target_file"); ok {
 		return chatToolTargetBase(path)
@@ -1691,8 +1393,7 @@ func chatToolTarget(item ChatItem) string {
 	if value, ok := chatToolInputString(item, "description", "subject", "prompt"); ok {
 		return truncate(chatOutboxFirstLine(value), 60)
 	}
-	// A shell's detail is its command, not a path, so it never loses its head
-	// to the basename below.
+
 	if strings.EqualFold(item.ToolName, "Bash") || strings.EqualFold(item.ToolName, "run_command") {
 		return truncate(chatOutboxFirstLine(item.ToolDetail), 72)
 	}
@@ -1710,9 +1411,6 @@ func chatToolTarget(item ChatItem) string {
 	return ""
 }
 
-// chatToolTargetBase names a file by its basename. An index or instruction
-// file is better named by its folder: reading a worktree's README is about
-// the worktree, not the word README.
 func chatToolTargetBase(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -1730,8 +1428,6 @@ func chatToolTargetBase(path string) string {
 	return truncate(base, 48)
 }
 
-// chatToolTargetDir shortens a Claude worktree folder to the worktree's own
-// name: ...--claude-worktrees-ipad-sketch-works reads as ipad-sketch-works.
 func chatToolTargetDir(dir string) string {
 	const marker = "--claude-worktrees-"
 	if i := strings.LastIndex(dir, marker); i >= 0 {
@@ -1750,8 +1446,6 @@ func chatToolIndexFile(name string) bool {
 	return false
 }
 
-// chatToolURLTarget keeps the last path segment of a URL, which is the part
-// a person recognizes; a bare host stays whole.
 func chatToolURLTarget(raw string) string {
 	value := strings.TrimSpace(raw)
 	if i := strings.Index(value, "://"); i >= 0 {
@@ -1768,9 +1462,6 @@ func chatToolURLTarget(raw string) string {
 	return value
 }
 
-// normalizeChatToolInput drops the JSON null a cached projection wrote for a
-// row whose input was absent. Unmarshal of a stored null into RawMessage
-// yields the literal bytes "null", which must never be drawn as input.
 func normalizeChatToolInput(raw json.RawMessage) json.RawMessage {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -1779,8 +1470,6 @@ func normalizeChatToolInput(raw json.RawMessage) json.RawMessage {
 	return trimmed
 }
 
-// chatToolInputObject parses the call's input. The raw input is complete;
-// the detail line is the fallback for an older row.
 func chatToolInputObject(item ChatItem) map[string]any {
 	if raw := normalizeChatToolInput(item.ToolInput); len(raw) > 0 {
 		var object map[string]any
@@ -1798,9 +1487,6 @@ func chatToolInputObject(item ChatItem) map[string]any {
 	return nil
 }
 
-// chatToolInputString reads the first string argument among keys. Keys match
-// case-insensitively because engines disagree: Claude writes file_path, agy
-// writes Path and CommandLine.
 func chatToolInputString(item ChatItem, keys ...string) (string, bool) {
 	object := chatToolInputObject(item)
 	for _, key := range keys {
@@ -1816,8 +1502,6 @@ func chatToolInputString(item ChatItem, keys ...string) (string, bool) {
 	return "", false
 }
 
-// chatToolRawInput is the complete input as indented JSON, for the expanded
-// row only.
 func chatToolRawInput(item ChatItem) string {
 	raw := normalizeChatToolInput(item.ToolInput)
 	if len(raw) == 0 {
@@ -1843,9 +1527,6 @@ func chatToolRawInput(item ChatItem) string {
 	return out
 }
 
-// chatToolExpandedInput is the readable body of an expanded tool row: the
-// full command for a shell, otherwise the full input as indented JSON.
-// ToolDetail is the fallback for older rows that never kept raw input.
 func chatToolExpandedInput(item ChatItem) string {
 	if strings.EqualFold(item.ToolName, "Bash") || strings.EqualFold(item.ToolName, "run_command") {
 		if command := strings.TrimSpace(chatToolCommand(item)); command != "" && command != "null" {
@@ -1861,9 +1542,6 @@ func chatToolExpandedInput(item ChatItem) string {
 	return ""
 }
 
-// chatToolDuration is the span a call or a folded run took. A run with a
-// call still working, or a row whose result recorded no finish time, has no
-// final duration and draws none rather than guessing one.
 func chatToolDuration(tools []ChatItem) string {
 	if len(tools) == 0 {
 		return ""
@@ -1881,8 +1559,6 @@ func chatToolDuration(tools []ChatItem) string {
 	return chatDurationLabel(end.Sub(start))
 }
 
-// chatDurationLabel is the compact duration a fold line shows: 0.4s, 12s,
-// 13m, 2h, 3d. It never invents a unit it does not have.
 func chatDurationLabel(d time.Duration) string {
 	if d <= 0 {
 		return ""
@@ -1905,8 +1581,6 @@ func chatDurationLabel(d time.Duration) string {
 	}
 }
 
-// chatToolFailureLine is the one command a failure card names: Bash keeps
-// its command word, every other tool its verb and target.
 func chatToolFailureLine(tools []ChatItem) string {
 	for _, tool := range tools {
 		if !tool.ToolDone || tool.ToolOK {
@@ -1924,8 +1598,6 @@ func chatToolFailureLine(tools []ChatItem) string {
 	return ""
 }
 
-// chatToolFailureTime is the first failed call's start, so the card's age
-// matches the failure it names.
 func chatToolFailureTime(tools []ChatItem) time.Time {
 	for _, tool := range tools {
 		if tool.ToolDone && !tool.ToolOK && !tool.Time.IsZero() {
@@ -1975,8 +1647,6 @@ func chatToolStateLabel(item ChatItem, live bool) string {
 	}
 }
 
-// chatParkedEvent is a raw [event] parked wait turn translated into the
-// words the transcript shows. Raw stays available for the tooltip.
 type chatParkedEvent struct {
 	Name   string
 	State  string
@@ -1984,9 +1654,6 @@ type chatParkedEvent struct {
 	Raw    string
 }
 
-// chatParkedEventOf recognizes the supervisor's parked-wait turn. The
-// generated text is the contract with park_wake.go; a line with the prefix
-// but an unexpected shape is still a machine event, never person prose.
 func chatParkedEventOf(text string) (chatParkedEvent, bool) {
 	raw := strings.TrimSpace(text)
 	const prefix = "[event] parked wait "
@@ -2043,8 +1710,6 @@ func chatParkedEventOf(text string) (chatParkedEvent, bool) {
 	return chatParkedEvent{Name: name, State: label, Failed: failed, Raw: raw}, true
 }
 
-// chatParkedStateLabel maps the supervisor's state word onto the product's.
-// A turn that reports no state still says it ended.
 func chatParkedStateLabel(state string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(state)) {
 	case "done", "finished", "complete", "completed", "success", "succeeded", "ok":
@@ -2066,7 +1731,6 @@ func chatParkedStateLabel(state string) (string, bool) {
 	}
 }
 
-// chatRunStateLabel names a worker's state in the transcript's vocabulary.
 func chatRunStateLabel(r Run) string {
 	if r.Status == "blocked" {
 		switch r.StatusKind {
@@ -2097,8 +1761,6 @@ func chatRunStateLabel(r Run) string {
 	}
 }
 
-// chatAgeTip is the hover text behind chatHeaderAge: the absolute local
-// time with its year, so the relative label is never the only copy.
 func chatAgeTip(at time.Time) string {
 	if at.IsZero() {
 		return ""
@@ -2106,10 +1768,6 @@ func chatAgeTip(at time.Time) string {
 	return at.Local().Format("2006-01-02 15:04")
 }
 
-// chatToolGroupCounts counts what a folded tool group's header has to say
-// without opening it: calls that failed, are still running, or were
-// replayed with no recorded result. chat_rows.go's boolean status cannot
-// answer "2 个失败", and a collapse must not hide how many calls failed.
 func chatToolGroupCounts(tools []ChatItem) (running, failed, unknown int) {
 	for _, tool := range tools {
 		switch {
@@ -2125,9 +1783,6 @@ func chatToolGroupCounts(tools []ChatItem) (running, failed, unknown int) {
 	return running, failed, unknown
 }
 
-// chatToolGroupFailureLabel names a collapsed group's failures, or "" when
-// every call succeeded. The number is the point: one failure and five do
-// not deserve the same glyph.
 func chatToolGroupFailureLabel(failed int) string {
 	if failed <= 0 {
 		return ""
@@ -2135,8 +1790,6 @@ func chatToolGroupFailureLabel(failed int) string {
 	return fmt.Sprintf("%d 个失败", failed)
 }
 
-// chatToolGroupFailureTip lists the failed calls, one per line, so the
-// pointer can tell which ones they were without opening the group. Each
 // line is the tool and its command, the same pair its opened row shows.
 func chatToolGroupFailureTip(tools []ChatItem) string {
 	var lines []string
@@ -2158,9 +1811,6 @@ func chatToolGroupFailureTip(tools []ChatItem) string {
 	return strings.Join(lines, "\n")
 }
 
-// chatOutboxStatus is what the composer's outbox chip says: 发送中 while a
-// worker launch from this composer is still being handed to hc. A remote
-// chat's own turns are the host's business, so its queue never shows here.
 func chatOutboxStatus(chat *chatState) (label, tip string) {
 	if chat == nil || !chat.sending {
 		return "", ""
@@ -2168,9 +1818,6 @@ func chatOutboxStatus(chat *chatState) (label, tip string) {
 	return "发送中", "正在发送最新一条消息"
 }
 
-// chatOutboxFirstLine is the one line a queue tooltip shows for a message:
-// its first non-empty line, with runs of spaces folded and a long line cut
-// at 72 runes so the tooltip stays readable.
 func chatOutboxFirstLine(text string) string {
 	text = strings.TrimSpace(text)
 	if i := strings.IndexByte(text, '\n'); i >= 0 {

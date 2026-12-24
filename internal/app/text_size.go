@@ -1,6 +1,5 @@
 package app
 
-// textCategory names one of the four independent text-size settings.
 type textCategory uint8
 
 const (
@@ -10,9 +9,6 @@ const (
 	textTerminal
 )
 
-// The sizes every explicitly sized piece of text had before the setting
-// existed. A zero offset is the category's standard size, so an old
-// settings file and a fresh install both render exactly as before.
 const (
 	textInterfaceDefault float32 = 12
 	textBodyDefault      float32 = 13
@@ -20,9 +16,6 @@ const (
 	textTerminalDefault  float32 = 12
 )
 
-// textSizePreferences stores each category's offset from its default.
-// Zero or a missing field is Standard, so settings.json stays backward
-// compatible and a default file has no size block at all.
 type textSizePreferences struct {
 	Interface float32 `json:"interface,omitempty"`
 	Body      float32 `json:"body,omitempty"`
@@ -69,31 +62,18 @@ func textCategoryDefault(category textCategory) float32 {
 	}
 }
 
-// textSizeWith is the pure resolver tests and the UI use. The offset keeps
-// each explicit tier's distance from today's standard size: interface 11
-// is -1, 10.5 is -1.5, 13 is +1 and 16 is +4.
 func textSizeWith(sizes textSizePreferences, category textCategory, offset float32) float32 {
 	return textCategoryDefault(category) + sizes.offset(category) + offset
 }
 
-// currentTextSizes is the preference applyTheme installs at the start of
-// each frame. Rendering is single-threaded, so every text site can resolve
-// the live size without threading a Context or App through thousands of
-// element builders.
 var currentTextSizes textSizePreferences
 
 func setTextSizePreferences(sizes textSizePreferences) { currentTextSizes = sizes }
 
-// textSize maps a category and its explicit tier offset to the live DIP
-// size. It is deliberately not a scale factor: icons, spacing and layout
-// constants keep their fixed sizes.
 func textSize(category textCategory, offset float32) float32 {
 	return textSizeWith(currentTextSizes, category, offset)
 }
 
-// markdownCodeStandard is today's code span and block size: 0.875 em of the
-// 13 DIP body. markdownCodeSize keeps that standard exact while letting the
-// code preference move Markdown code independently of body text.
 const markdownCodeStandard float32 = 0.875 * textBodyDefault
 
 func markdownCodeSizeWith(sizes textSizePreferences, bodySize float32) float32 {

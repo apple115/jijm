@@ -6,8 +6,6 @@ import (
 	"runtime"
 )
 
-// LogDir is the per-app log directory: ~/Library/Logs/<name> on macOS,
-// <config>/<name>/logs elsewhere.
 func LogDir(name string) (string, error) {
 	if runtime.GOOS == "darwin" {
 		home, err := os.UserHomeDir()

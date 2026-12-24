@@ -81,7 +81,7 @@ func TestAutoTitleSkipsLockedAndDropsStaleResult(t *testing.T) {
 
 	loop.do(t, func() {
 		c := r.chat(meta.ID)
-		// A manual rename locks the row and the updater never even calls the model.
+
 		c.meta.Title = "手动名字"
 		c.meta.TitleLocked = true
 		c.meta.AutoTitle = false
@@ -99,7 +99,6 @@ func TestAutoTitleSkipsLockedAndDropsStaleResult(t *testing.T) {
 		t.Fatalf("locked chat called title model %d times", calls.Load())
 	}
 
-	// A rename while the model is in flight drops the stale answer.
 	meta2 := createRuntimeChat(t, svc, "c-title3")
 	loop.do(t, func() {
 		c := r.chat(meta2.ID)

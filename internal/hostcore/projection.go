@@ -56,8 +56,6 @@ func CaptureChat(version uint64, items []core.ChatItem, fallbackOrigin func() co
 	}
 }
 
-// projectToolInput sends the full input when the row has one, never the
-// JSON null a missing RawMessage marshals to.
 func projectToolInput(raw json.RawMessage) json.RawMessage {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {

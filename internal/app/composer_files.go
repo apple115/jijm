@@ -20,7 +20,7 @@ const (
 )
 
 type composerMention struct {
-	start, end int // rune offsets, including the @ token
+	start, end int
 	query      string
 }
 
@@ -36,8 +36,6 @@ type composerFileState struct {
 	keys                                      []int
 }
 
-// Complete only a token at the caret. Quotes allow spaces while searching;
-// completed quoted paths and machine/path objects are inert references.
 func composerMentionAt(text string, start, end int) (composerMention, bool) {
 	r := []rune(text)
 	if start != end || end < 0 || end > len(r) {
@@ -180,8 +178,7 @@ func (a *App) applyComposerFiles(chat *chatState, seq, gen int, target filesTarg
 		return
 	}
 	s.loading, s.cancel = false, nil
-	// An inactive chat may keep its own draft, but its old lookup never owns
-	// the shared input or the next active chat's menu.
+
 	if a.active() != chat {
 		s.open, s.loaded = false, false
 		return
@@ -324,9 +321,6 @@ func remoteComposerSearch(ctx context.Context, search host.FileSearch, projectID
 	return reply, nil
 }
 
-// Like Files, this runs through hc on the captured machine. It enumerates
-// regular paths only: no file bodies, symlink traversal, shell interpolation,
-// or unbounded directory reads. The helper also has a remote-side deadline.
 const composerFilesHelper = `import os, sys, json, time, stat
 r = json.load(sys.stdin)
 root = os.path.realpath(r['root'])

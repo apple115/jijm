@@ -6,7 +6,6 @@ import (
 	"jijm/internal/screencast"
 )
 
-// ScreenCastAvailable advertises the GUI's own recording permission.
 func (a *App) ScreenCastAvailable() bool { return screencast.Available() }
 
 func (a *App) CaptureScreen(ctx context.Context, config screencast.Config, deliver func(context.Context, screencast.Frame) error) error {

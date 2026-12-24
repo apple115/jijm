@@ -10,10 +10,8 @@ type ScheduleRequest = model.ScheduleRequest
 
 type ScheduleResponse = model.ScheduleResponse
 
-// ScheduleHandler is defined in internal/core; aliased here.
 type ScheduleHandler = core.ScheduleHandler
 
-// ScheduleHost is defined in internal/core; aliased here.
 type ScheduleHost = core.ScheduleHost
 
 func (h *LocalHost) WithSchedules(handler ScheduleHandler) *LocalHost {

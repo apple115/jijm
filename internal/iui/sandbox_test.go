@@ -58,7 +58,6 @@ export default function App() {
 		t.Fatalf("expected metric 2/4, got %+v", metric)
 	}
 
-	// Simulate mid-stream broken update: last good tree stays visible without error.
 	broken := src1 + "\nconst half = "
 	snap = inst.EvalSource(broken, true)
 	if snap.Err != "" || snap.Tree == nil {
@@ -69,7 +68,6 @@ export default function App() {
 		t.Fatalf("expected preserved metric 2/4, got %+v", metric)
 	}
 
-	// Streaming hot-reload with extra JSX below keeps count=2!
 	src2 := strings.Replace(src1, "</Card>", "<Text>Added</Text></Card>", 1)
 	snap = inst.EvalSource(src2, false)
 	if snap.Err != "" || snap.Tree == nil {
@@ -83,7 +81,6 @@ export default function App() {
 		t.Fatalf("expected new sibling text node")
 	}
 
-	// Reset restores initial state.
 	snap = inst.Reset()
 	if snap.Dirty || snap.Err != "" {
 		t.Fatalf("reset failed: %+v", snap)
@@ -227,7 +224,7 @@ export default function App() {
 }
 
 func TestValidateAndNormalizeCaps(t *testing.T) {
-	// Node count cap
+
 	root := &VNode{Kind: KindStack}
 	for i := 0; i < MaxNodes; i++ {
 		root.Children = append(root.Children, &VNode{Kind: KindText, Text: "x"})
@@ -236,7 +233,6 @@ func TestValidateAndNormalizeCaps(t *testing.T) {
 		t.Fatal("expected node count limit error")
 	}
 
-	// Depth cap
 	deep := &VNode{Kind: KindText, Text: "leaf"}
 	for i := 0; i < MaxDepth+1; i++ {
 		deep = &VNode{Kind: KindStack, Children: []*VNode{deep}}
@@ -245,7 +241,6 @@ func TestValidateAndNormalizeCaps(t *testing.T) {
 		t.Fatal("expected depth limit error")
 	}
 
-	// Table rows clamped & wide detected
 	rows := make([]map[string]any, MaxTableRows+10)
 	for i := range rows {
 		rows[i] = map[string]any{"a": fmt.Sprint(i)}

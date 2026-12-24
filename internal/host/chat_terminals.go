@@ -8,10 +8,8 @@ import (
 )
 
 const (
-	// ChatTerminalAddressPrefix marks a terminal.attach run_id that targets a
-	// chat terminal's raw hc address instead of a worker run id.
 	ChatTerminalAddressPrefix = model.ChatTerminalAddressPrefix
-	// MaxChatTerminals bounds how many terminals one chat can hold at once.
+
 	MaxChatTerminals = 8
 )
 
@@ -19,11 +17,8 @@ type ChatTerminalInfo = model.ChatTerminalInfo
 
 type CreateChatTerminalReq = model.CreateChatTerminalReq
 
-// ChatTerminals is defined in internal/core; aliased here.
 type ChatTerminals = core.ChatTerminalsPort
 
-// ChatTerminalsBackend is the host-local implementation supplied by jijm-host
-// or embedded desktop.
 type ChatTerminalsBackend interface {
 	ListChatTerminals(ctx context.Context, chatID string) ([]ChatTerminalInfo, error)
 	CreateChatTerminal(ctx context.Context, chatID string, req CreateChatTerminalReq) (ChatTerminalInfo, error)

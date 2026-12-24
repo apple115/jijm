@@ -189,11 +189,7 @@ func (t *BotTools) applyWorkChatState(meta core.Chat, board core.BoardChat) core
 	if !ok {
 		return board
 	}
-	// Union, never replace: the stored side is the durable exec marker the
-	// executing host (possibly another machine, possibly before a restart)
-	// wrote into the chat items, while the live side only knows about a
-	// session on this host. A lazy local session for a chat executing
-	// elsewhere reports not-running, and replacing would erase the truth.
+
 	board.Running = board.Running || live.Running
 	if live.Waiting {
 		board.Waiting = true

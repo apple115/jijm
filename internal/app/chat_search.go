@@ -11,34 +11,20 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// chatSearchState is the in-conversation find bar (Cmd+F). The query is
-// bound to its input; matches are the list rows of the active chat that
-// hold it. The rows come from the chat's memo until an item changes, but
-// the matches are still recomputed each frame because the query is typed
-// between frames.
 type chatSearchState struct {
 	open  bool
 	query string
 
-	// matches are the rows the query hits and cursor the chosen one.
-	// selected remembers each chat's chosen row key, so a recompute — a
-	// new tool call or a switch away and back — keeps that match chosen
-	// while the row still exists.
 	matches  []chatSearchMatch
 	cursor   int
 	selected map[string]string
 
-	// lastQuery and lastChat tell typing from a row change. A new query
-	// starts at its first match; rows changing keeps the chosen match.
 	lastQuery string
 	lastChat  string
 
-	// focus asks the input to take the keyboard, restoreComposer asks the
-	// composer to take it back after the bar closes.
 	focus           bool
 	restoreComposer bool
-	// focusSeq counts asks to put the keyboard in the query, so opening the
-	// bar again focuses its input.
+
 	focusSeq int
 }
 
@@ -47,8 +33,6 @@ type chatSearchMatch struct {
 	key string
 }
 
-// count is the bar's n/m, empty while the query is empty so an empty bar
-// shows no counter at all. No match reads 0/0.
 func (s *chatSearchState) count() string {
 	if strings.TrimSpace(s.query) == "" {
 		return ""
@@ -60,8 +44,6 @@ func (s *chatSearchState) count() string {
 	return fmt.Sprintf("%d/%d", n, len(s.matches))
 }
 
-// openChatSearch shows the bar and gives its input the keyboard. Opening
-// again keeps the query and refocuses the input.
 func (a *App) openChatSearch() {
 	a.chatSearch.open = true
 	a.chatSearch.focus = true
@@ -70,9 +52,6 @@ func (a *App) openChatSearch() {
 	a.publishUI()
 }
 
-// closeChatSearch hides the bar and hands the keyboard back to the
-// composer. The query is kept for the next Cmd+F; the matches are dropped
-// and recomputed when the bar opens again.
 func (a *App) closeChatSearch() {
 	s := &a.chatSearch
 	if !s.open {
@@ -87,8 +66,6 @@ func (a *App) closeChatSearch() {
 	a.publishUI()
 }
 
-// chatSearchStep chooses the next or previous match, wrapping at either
-// end, and scrolls the conversation to it.
 func (a *App) chatSearchStep(delta int) {
 	s := &a.chatSearch
 	n := len(s.matches)
@@ -116,9 +93,6 @@ func (a *App) chatSearchStep(delta int) {
 	}
 }
 
-// chatSearchMatches returns the rows whose text holds query, already
-// lowercased. A folded group matches when any of its calls does: the
-// ToolDetail is what the conversation shows of a tool call.
 func chatSearchMatches(rows []chatRow, query string) []chatSearchMatch {
 	var out []chatSearchMatch
 	for i, row := range rows {
@@ -159,11 +133,6 @@ func containsFold(text, lowerQuery string) bool {
 	return strings.Contains(strings.ToLower(text), lowerQuery)
 }
 
-// refreshChatSearch recomputes the matches for the rows this frame draws.
-// Typing a new query chooses its first match and scrolls to it. When only
-// the rows or the chat changed, the chosen row stays chosen if it is still
-// a match; otherwise the cursor keeps its place as far as the new list
-// allows. Switching chats also scrolls to the chosen match.
 func (a *App) refreshChatSearch(rows []chatRow) {
 	s := &a.chatSearch
 	if !s.open {
@@ -189,8 +158,7 @@ func (a *App) refreshChatSearch(rows []chatRow) {
 		return
 	}
 	if queryChanged {
-		// A new query starts at its first match in every chat; a stored
-		// row from the old query would pick an arbitrary one to land on.
+
 		clear(s.selected)
 		s.cursor = 0
 	} else {
@@ -224,12 +192,9 @@ func (a *App) refreshChatSearch(rows []chatRow) {
 	}
 }
 
-// chatSearchBar is the find bar under the chat header: the query, its
-// n/m, previous and next, and close. Esc closes it from wherever the
-// focus is.
 func (a *App) chatSearchBar(rows []chatRow) {
 	s := &a.chatSearch
-	// The bar's controls keep the chat column's 16 DIP edge.
+
 	barRight := float32(16)
 	bar := ui.Row().Style(style.Gap(jui.Space8), style.Height(jui.ChatSearchBarHeight), style.Padding(jui.Space8, barRight, jui.Space8, jui.Space16), style.Align(style.Center), style.BorderColor(style.Palette.
 		Border), style.BorderWidth(0, 0, 0.5, 0),
@@ -238,8 +203,7 @@ func (a *App) chatSearchBar(rows []chatRow) {
 	bar.Children(func() {
 		ui.Icon(iconSearch).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted)).Tooltip("Search chat")
 		query := a.bindString(&s.query)
-		// The user's edits land in the signal before OnChange runs; the
-		// bar recomputes its matches at once, then the count follows.
+
 		refresh := func() {
 			s.query = query.Peek()
 			rows, _ := a.activeChatRowsAndKeys()
@@ -270,8 +234,7 @@ func (a *App) chatSearchBar(rows []chatRow) {
 		none := sel(a, func() bool { return len(s.matches) == 0 })
 		ui.Dynamic(func() {
 			disabled := none.Get()
-			// The click leaves the keyboard on the button it pressed; hand it
-			// back to the query so typing keeps editing the search.
+
 			step := func(delta int) {
 				a.chatSearchStep(delta)
 				in.Focus()
@@ -289,8 +252,7 @@ func (a *App) chatSearchBar(rows []chatRow) {
 				in.Focus()
 			}
 		})
-		// Rows changing under an open search, as a streaming reply does,
-		// recompute the matches.
+
 		ui.WatchFunc(a.chatRows.Get, func(next, _ []chatRow) {
 			if !a.chatSearch.open {
 				return

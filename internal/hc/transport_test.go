@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// stubHCLookup replaces the filesystem, PATH and HOME seams for one test.
 func stubHCLookup(t *testing.T, exists func(string) bool, lookup func(string) (string, error), home string) {
 	t.Helper()
 	oldExists, oldLookup, oldHome := fileExists, lookupPath, userHomeDir
@@ -34,12 +33,10 @@ func TestFindHCPriority(t *testing.T) {
 	)
 	t.Setenv("JIJM_HC", "/env/hc")
 
-	// JIJM_HC beats the saved path and PATH.
 	if got, err := Find("/saved/hc"); err != nil || got != "/env/hc" {
 		t.Fatalf("env: %q, %v", got, err)
 	}
 
-	// The saved path beats PATH.
 	t.Setenv("JIJM_HC", "")
 	saved := filepath.Join(t.TempDir(), "hc")
 	if err := os.WriteFile(saved, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -50,12 +47,10 @@ func TestFindHCPriority(t *testing.T) {
 		t.Fatalf("settings: %q, %v", got, err)
 	}
 
-	// PATH beats the fixed directories.
 	if got, err := Find(""); err != nil || got != "/path/hc" {
 		t.Fatalf("PATH: %q, %v", got, err)
 	}
 
-	// With PATH silent, Homebrew is the first fixed directory.
 	stubHCLookup(t,
 		func(p string) bool { return present[filepath.Clean(p)] },
 		func(string) (string, error) { return "", exec.ErrNotFound },

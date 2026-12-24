@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// botChatsFixture is one project with a bot chat and a bot-created work chat,
-// installed in a fresh in-memory document store.
 type botChatsFixture struct {
 	app  *App
 	bot  *chatState

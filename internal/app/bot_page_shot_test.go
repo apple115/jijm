@@ -19,17 +19,11 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The screenshot test draws the Bot page and the Memory page offscreen and
-// saves them into the bot-page-shots html artifact. It writes into the
-// repository, so it runs only when JIJM_SHOTS=1.
 const (
 	shotEnv   = "JIJM_SHOTS"
-	shotScale = 2 // device pixels per DIP: 1200x800 DIPs become 2400x1600
+	shotScale = 2
 )
 
-// TestBotPageShots renders both pages from the real view and saves the
-// frames. The fixture is the board's own: one project, its bot chat and the
-// three work chats. Nothing here is a mockup.
 func TestBotPageShots(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the bot page screenshots")
@@ -62,15 +56,12 @@ func TestBotPageShots(t *testing.T) {
 				Text: "测试都过了，看板上的状态是最新的。",
 			},
 		}
-		// The rendered transcript reads the mirrored items, not the chat
-		// record, so install the new items as the active chat's mirror and
-		// drop the empty rows the fixture's first frame cached.
+
 		bot.touchItems()
 		a.loadActiveMirror(bot)
 		tt.SetScale(shotScale)
 		tt.Frame()
-		// The tester's clock stands still, so an enter transition would be
-		// photographed at its first frame; run past one.
+
 		tt.Advance(time.Second)
 		tt.Frame()
 		if !tt.HasText("看板差不多了") || !tt.HasText("停在权限确认") ||
@@ -82,8 +73,7 @@ func TestBotPageShots(t *testing.T) {
 				t.Fatalf("bot page is missing %q: %q", label, tt.Texts())
 			}
 		}
-		// The header carries the artboard's pixel robot: its face is the
-		// theme's surface in both appearances, never the hairline glyph.
+
 		avatar, ok := tt.Find("bot header avatar")
 		if !ok {
 			t.Fatalf("the header lost its avatar: %q", tt.Texts())
@@ -110,8 +100,6 @@ func TestBotPageShots(t *testing.T) {
 		}
 		saveShot(t, filepath.Join(dir, "bot-page-dark.png"), tt)
 
-		// The custom and menu shots are the light page: the picked picture is
-		// the point, and the menu belongs to the page it opens on.
 		tt.SetDark(false)
 		tt.Frame()
 		seedShotBotAvatar(t)
@@ -137,8 +125,7 @@ func TestBotPageShots(t *testing.T) {
 
 	t.Run("memory page", func(t *testing.T) {
 		a, tt, bot, running, waiting, done := botSurfaceFixture(t)
-		// The board pane stays beside the Memory page; its relative labels
-		// want the same real stamps.
+
 		ageShotChats(bot, running, waiting, done)
 		instruction := seedShotMemory(t)
 		a.openBotMemory("p1", "p1")
@@ -158,9 +145,6 @@ func TestBotPageShots(t *testing.T) {
 	})
 }
 
-// ageShotChats replaces the fixture's 1970 activity stamps with a plausible
-// working day, so the board and the sidebar show their real relative labels
-// instead of 56y. It returns the shot's clock.
 func ageShotChats(bot, running, waiting, done *chatState) time.Time {
 	now := time.Now()
 	bot.meta.Updated = now.UnixMilli()
@@ -170,9 +154,6 @@ func ageShotChats(bot, running, waiting, done *chatState) time.Time {
 	return now
 }
 
-// shotArtifactDir resolves the artifact directory from this test's own path,
-// not from the working directory (tests run with cwd internal/app), and
-// refuses to write anywhere that is not this repository.
 func shotArtifactDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(shotRepoRoot(t), ".ryugi", "artifacts", "html", "bot-page-shots")
@@ -182,9 +163,6 @@ func shotArtifactDir(t *testing.T) string {
 	return dir
 }
 
-// shotRepoRoot resolves the repository from this test's own path, not from
-// the working directory (tests run with cwd internal/app), and refuses to
-// return anywhere that is not this repository.
 func shotRepoRoot(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
@@ -198,8 +176,6 @@ func shotRepoRoot(t *testing.T) string {
 	return root
 }
 
-// saveShot writes the tester's current frame as the PNG at path and reports
-// its pixel size.
 func saveShot(t *testing.T, path string, tt *ui.Tester) image.Point {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -225,24 +201,16 @@ func saveShot(t *testing.T, path string, tt *ui.Tester) image.Point {
 	return size
 }
 
-// shotPixel samples one artifact's middle pixel: a body color, not an edge.
-// The tester's rects are DIPs and its image is device pixels, so the point
-// it names is scaled like the frame it sits in.
 func shotPixel(tt *ui.Tester, r ui.Rect) color.RGBA {
 	x := int((r.X + r.W/2) * shotScale)
 	y := int((r.Y + r.H/2) * shotScale)
 	return tt.Image().RGBAAt(x, y)
 }
 
-// shotSame compares a rendered pixel with a theme color, whose backing image
-// is straight sRGB like ui.Color's fields.
 func shotSame(px color.RGBA, c s.Color) bool {
 	return px.R == c.R && px.G == c.G && px.B == c.B && px.A == c.A
 }
 
-// seedShotBotAvatar installs a visually distinct 256×256 picture as p1/p1's
-// own avatar through the store, so the custom shot shows what a person who
-// picked one sees: a jade field with the design's crimson at its middle.
 func seedShotBotAvatar(t *testing.T) {
 	t.Helper()
 	const n = botAvatarPixels
@@ -268,10 +236,6 @@ func seedShotBotAvatar(t *testing.T) {
 	}
 }
 
-// copyShotArtifacts copies the frames just written into the repository's
-// build/bot-avatar-shots/after and builds the before/after strip beside it.
-// The build directory is ignored by git, so the artifacts never show up as
-// source changes.
 func copyShotArtifacts(t *testing.T, dir string) {
 	t.Helper()
 	root := shotRepoRoot(t)
@@ -297,8 +261,6 @@ func copyShotArtifacts(t *testing.T, dir string) {
 	composeBeforeAfter(t, root, after)
 }
 
-// composeBeforeAfter puts the light page before and after this change side by
-// side, when ImageMagick is installed. A missing tool only skips the strip.
 func composeBeforeAfter(t *testing.T, root, after string) {
 	t.Helper()
 	magick, err := exec.LookPath("magick")
@@ -319,9 +281,6 @@ func composeBeforeAfter(t *testing.T, root, after string) {
 	t.Logf("wrote %s", out)
 }
 
-// seedShotMemory writes the curated memory the Memory page reads: an
-// instruction, a decision, a fact-tagged note, an active goal, one pending
-// candidate and one tombstone. Every record carries its source.
 func seedShotMemory(t *testing.T) memory.Entry {
 	t.Helper()
 	root, err := BotMemoryRoot()

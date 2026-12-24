@@ -70,8 +70,6 @@ type Host struct {
 	pump   atomic.Pointer[publishPump]
 }
 
-// asyncPublisher is a server whose tick splits into UI-thread collection and
-// background encoding.
 type asyncPublisher interface {
 	CollectPublish() core.PublishBatch
 	FlushPublish(core.PublishBatch)
@@ -444,9 +442,6 @@ func (h *Host) StartPublish() {
 	}()
 }
 
-// PublishSoon pushes the current state through the publish pipeline. It is
-// for UI-thread callers that want a projection out without waiting for the
-// next tick; a tick that is already in flight covers it.
 func (h *Host) PublishSoon() {
 	srv := h.Server
 	if srv == nil {

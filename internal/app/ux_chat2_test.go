@@ -10,8 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestChatHeaderAgeAndTip pins the one relative format the transcript uses:
-// now/5m/6h/1d/1w and so on, with the full timestamp in the hover.
 func TestChatHeaderAgeAndTip(t *testing.T) {
 	now := time.Date(2026, 11, 9, 15, 30, 0, 0, time.Local)
 	cases := []struct {
@@ -42,8 +40,6 @@ func TestChatHeaderAgeAndTip(t *testing.T) {
 	}
 }
 
-// TestChatToolFoldLines pins the one-line shape of a tool call: verb,
-// short target, and the duration the call or run actually took.
 func TestChatToolFoldLines(t *testing.T) {
 	start := time.Date(2026, 11, 9, 15, 0, 0, 0, time.Local)
 	read := ChatItem{
@@ -70,15 +66,13 @@ func TestChatToolFoldLines(t *testing.T) {
 	if got, want := chatToolGroupFoldLine(group), "hc wait t17d · 2 步 · 13m"; got != want {
 		t.Errorf("group line = %q, want %q", got, want)
 	}
-	// A run with a call still working has no final duration.
+
 	group[1].ToolDone, group[1].ToolOK = false, false
 	if got, want := chatToolGroupFoldLine(group), "hc wait t17d · 2 步"; got != want {
 		t.Errorf("running group line = %q, want %q", got, want)
 	}
 }
 
-// TestChatParkedEventVocabulary keeps the supervisor's raw event turn in
-// product words; the raw text stays available but is never the line.
 func TestChatParkedEventVocabulary(t *testing.T) {
 	raw := "[event] parked wait t17d ended turn 1 (done). Name: ipad-install-a80. " +
 		"Read the resource first: hc read t17d --lines 200. Then decide what to report."
@@ -95,8 +89,6 @@ func TestChatParkedEventVocabulary(t *testing.T) {
 	}
 }
 
-// TestLoneToolFoldsAndExpands keeps a call as one quiet step inside the
-// process timeline: the raw JSON waits behind the step.
 func TestLoneToolFoldsAndExpands(t *testing.T) {
 	a := New("")
 	a.chat = []ChatItem{{
@@ -174,8 +166,6 @@ func TestInlineProcessDetailFolds(t *testing.T) {
 	}
 }
 
-// TestParkedEventRendersInProductWords draws the wake line: the raw
-// protocol turn never appears, and its worker, state and age do.
 func TestParkedEventRendersInProductWords(t *testing.T) {
 	a := New("")
 	raw := "[event] parked wait t17d ended turn 1 (done). Name: ipad-install-a80. " +
@@ -191,9 +181,6 @@ func TestParkedEventRendersInProductWords(t *testing.T) {
 	}
 }
 
-// TestUserTurnKeepsOneTimestamp draws a turn divider and a tool group: the
-// turn header carries the only relative time, and the group's chips no
-// longer repeat it.
 func TestUserTurnKeepsOneTimestamp(t *testing.T) {
 	a := New("")
 	at := time.Now().Add(-13 * time.Minute)
@@ -220,8 +207,6 @@ func TestUserTurnKeepsOneTimestamp(t *testing.T) {
 	}
 }
 
-// TestChatToolGroupFailureCounts proves a collapsed group can name how many
-// calls failed, instead of the all-or-nothing boolean the row status holds.
 func TestChatToolGroupFailureCounts(t *testing.T) {
 	tools := []ChatItem{
 		{Kind: ChatTool, ToolName: "Bash", ToolDetail: "go test ./...", ToolDone: true, ToolOK: false},
@@ -252,8 +237,6 @@ func TestChatToolGroupFailureCounts(t *testing.T) {
 		t.Errorf("successful group tip = %q, want empty", tip)
 	}
 
-	// A replayed call with no result is unknown, not running, and a failed
-	// call's command line is cut to its first line.
 	tools = []ChatItem{
 		{Kind: ChatTool, ToolName: "Bash", ToolDetail: "first line\nsecond line", ToolDone: false, ToolUnknown: true},
 		{Kind: ChatTool, ToolName: "Edit", ToolDetail: "a.go", ToolDone: true, ToolOK: false},
@@ -294,9 +277,6 @@ func TestChatDisclosureAngle(t *testing.T) {
 	}
 }
 
-// TestChatFilePatchOverflowIsVisible keeps a tool diff that exceeds the
-// display limit from disappearing without a trace: the merged ref carries
-// the truncation mark, and a failed tool clears both the diff and the mark.
 func TestChatFilePatchOverflowIsVisible(t *testing.T) {
 	first := chatFileRef{
 		Path: "a.go", Tool: true, Counted: true,
@@ -314,7 +294,7 @@ func TestChatFilePatchOverflowIsVisible(t *testing.T) {
 	if !refs[0].Truncated || refs[0].Counted || refs[0].Patch != "" {
 		t.Fatalf("overflow ref = %+v, want truncated and no patch", refs[0])
 	}
-	// A later tool call cannot make the combined patch fit again.
+
 	refs = mergeChatFileRefs(refs, []chatFileRef{{
 		Path: "a.go", Tool: true, Counted: true, Patch: "small",
 	}}, "")
@@ -331,9 +311,6 @@ func TestChatFilePatchOverflowIsVisible(t *testing.T) {
 	}
 }
 
-// TestAssistantChangeListFoldKeyboard covers the folded change list: the
-// header names how many files changed, a click or Space opens it, Enter
-// closes it again, and the header keeps focus so the keyboard keeps working.
 func TestAssistantChangeListFoldKeyboard(t *testing.T) {
 	var files []chatFileRef
 	for i := 1; i <= 8; i++ {
@@ -372,9 +349,6 @@ func TestAssistantChangeListFoldKeyboard(t *testing.T) {
 	}
 }
 
-// TestAssistantFileRowsShowTruncatedDiff covers an edit too large to diff:
-// the row says so instead of showing counts it does not have, and the file
-// chip stays clickable.
 func TestAssistantFileRowsShowTruncatedDiff(t *testing.T) {
 	a, tt, _ := chatFileFixture(t, "[查看](main.go)")
 	chat := a.active()

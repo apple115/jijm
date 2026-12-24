@@ -23,7 +23,6 @@ type timerEventPayload struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
-// Timers persists one-shot and recurring wake-ups for a single bot.
 type Timers struct {
 	mu       sync.Mutex
 	store    store
@@ -32,7 +31,6 @@ type Timers struct {
 	timers   []Timer
 }
 
-// OpenTimers loads the file-backed timer set under root.
 func OpenTimers(root string, clock Clock) (*Timers, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
@@ -75,7 +73,6 @@ func (t *Timers) saveLocked() error {
 	return t.store.saveTimers(t.timers)
 }
 
-// Add stores a timer. Missing IDs, EventType and CreatedAt are filled in.
 func (t *Timers) Add(timer Timer) (Timer, error) {
 	if timer.FireAt.IsZero() {
 		return Timer{}, errors.New("bot: timer fire time is required")
@@ -109,7 +106,6 @@ func (t *Timers) Add(timer Timer) (Timer, error) {
 	return timer.clone(), nil
 }
 
-// AddFollowUp schedules one "come back and look" timer for a chat.
 func (t *Timers) AddFollowUp(chatID string, at time.Time, payload json.RawMessage) (Timer, error) {
 	return t.Add(Timer{ChatID: chatID, FireAt: at, Payload: payload})
 }
@@ -158,7 +154,6 @@ func (t *Timers) upsertLocked(timer Timer) (Timer, error) {
 	return timer.clone(), nil
 }
 
-// Cancel removes a timer. It reports whether the timer existed.
 func (t *Timers) Cancel(id string) (bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -183,7 +178,6 @@ func (t *Timers) Cancel(id string) (bool, error) {
 	return true, nil
 }
 
-// All returns the persisted timers sorted by fire time.
 func (t *Timers) All() []Timer {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -194,7 +188,6 @@ func (t *Timers) All() []Timer {
 	return out
 }
 
-// Due returns timers due at or before now, in fire order.
 func (t *Timers) Due(now time.Time) []Timer {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -207,9 +200,6 @@ func (t *Timers) Due(now time.Time) []Timer {
 	return out
 }
 
-// FireDue emits due inbox events and removes or advances their timers.
-// The event's dedupe key is derived from the timer id, so a crash between
-// appending the event and saving the timer file cannot fire it twice.
 func (t *Timers) FireDue(now time.Time, in *Inbox) ([]Timer, error) {
 	if in == nil {
 		return nil, errors.New("bot: missing inbox")
@@ -235,8 +225,7 @@ func (t *Timers) FireDue(now time.Time, in *Inbox) ([]Timer, error) {
 				return nil, parseErr
 			}
 			next = schedule.Next(now)
-			// Skip stale times from before startup. Keep one occurrence if a
-			// running bot was busy, and resume the regular cadence afterward.
+
 			if t.openedAt.Sub(timer.FireAt) >= time.Minute {
 				changed = true
 				if !next.IsZero() {

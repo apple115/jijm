@@ -15,26 +15,13 @@ import (
 	"jijm/internal/model"
 )
 
-// remoteSyncSession is one hello/plan/pull/push exchange with one host. It is
-// created per session on the worker goroutine and is never shared: the engine
-// and the chunk reassembler are connection state.
-//
-// The host replies to a pull with ops or a snapshot; the plan's mode is the
-// host's expectation at hello time and the pull's version vector makes the
-// final choice. A rejected snapshot (one that does not cover local writes) is
-// answered by pushing those writes and pulling again, at most three rounds.
-// Acknowledgements are informational for the host (localsync.Handle ignores
-// them), so the engine's own outgoing acks are not sent back; the push path
-// already carries the client's vector.
 type SyncSession struct {
 	client      core.PairedClient
 	engine      *localsync.Engine
 	store       core.SyncStore
 	reassembler localsync.Reassembler
 	knownHostVV map[string]doc.VV
-	// epoch is the host's document sync epoch, learned from its hello event or
-	// the first sync reply. Every outgoing message carries it; the host
-	// refuses a batch built under an older one.
+
 	epoch string
 }
 
@@ -46,7 +33,6 @@ func (s *SyncSession) BindPeerDevice(deviceID string) {
 	s.engine.SetPeerDevice(deviceID)
 }
 
-// setEpoch records the host epoch and makes the engine stamp and require it.
 func (s *SyncSession) setEpoch(epoch string) {
 	if epoch == "" || epoch == s.epoch {
 		return
@@ -55,17 +41,12 @@ func (s *SyncSession) setEpoch(epoch string) {
 	s.engine.SetPolicy(localsync.Policy{Epoch: epoch})
 }
 
-// learnEpoch takes the epoch from the hello event when it has already
-// arrived; the first sync reply carries it as a fallback.
 func (s *SyncSession) learnEpoch() {
 	if hello, ok := s.client.Hello(); ok {
 		s.setEpoch(hello.SyncEpoch)
 	}
 }
 
-// SetKnownHostVV attaches a connection-scoped map of the host's last observed
-// version vector per document so subsequent dirty-document pushes can skip the
-// hello/plan round trip.
 func (s *SyncSession) SetKnownHostVV(known map[string]doc.VV) {
 	s.knownHostVV = known
 }
@@ -85,12 +66,8 @@ const (
 	pullRejected
 )
 
-// maxRemoteSyncSnapshotRounds bounds the rejected-snapshot handshake. Three
-// rounds is enough for one local write landing between the coverage check and
-// the import; a fourth means the documents keep diverging.
 const maxRemoteSyncSnapshotRounds = 3
 
-// maxSyncPullBatch bounds how many chat pull requests travel in one RPC batch.
 const maxSyncPullBatch = 32
 
 type pullBatchItem struct {
@@ -99,8 +76,6 @@ type pullBatchItem struct {
 	exists  bool
 }
 
-// run performs one complete session and returns how many plan documents it
-// processed.
 func (s *SyncSession) Run(ctx context.Context) (int, error) {
 	s.learnEpoch()
 	hello, err := s.engine.HelloMessage()
@@ -146,8 +121,7 @@ func (s *SyncSession) Run(ctx context.Context) (int, error) {
 		if docID == "" {
 			continue
 		}
-		// Workspace must always settle first so its chat metadata rows exist
-		// before any chat document is imported.
+
 		if docID == model.SyncWorkspaceDoc || len(planDoc.VV) == 0 {
 			if flushPullBatch() {
 				return docs, firstErr
@@ -175,7 +149,7 @@ func (s *SyncSession) Run(ctx context.Context) (int, error) {
 			continue
 		}
 		if exists && localVV.Covers(planDoc.VV) {
-			// Local is strictly ahead: push directly without pulling.
+
 			processed, err := s.exchangeDocument(ctx, planDoc)
 			if processed {
 				docs++
@@ -203,9 +177,6 @@ func (s *SyncSession) Run(ctx context.Context) (int, error) {
 	return docs, firstErr
 }
 
-// exchangePullBatch sends multiple sync.pull requests in a single RPC batch
-// and applies each document's replies, falling back to single-document
-// exchangeDocument only if a snapshot is rejected by a concurrent local write.
 func (s *SyncSession) exchangePullBatch(ctx context.Context, batch []pullBatchItem) (int, error) {
 	pulls := make([]localsync.Message, 0, len(batch))
 	for _, item := range batch {
@@ -278,8 +249,7 @@ func (s *SyncSession) exchangePullBatch(ctx context.Context, batch []pullBatchIt
 			s.recordHostVV(docID, ackVV)
 			docs++
 		case pullRejected:
-			// Local write raced with the host snapshot; settle this document
-			// with the standard multi-round push-then-pull handshake.
+
 			processed, err := s.exchangeDocument(ctx, item.planDoc)
 			if processed {
 				docs++
@@ -307,10 +277,6 @@ func syncMessageDocID(msg localsync.Message) string {
 	return envelope.Doc
 }
 
-// PushDirty pushes only the named locally changed documents using the host
-// version vectors remembered on this connection, avoiding a full hello/plan
-// sweep. When the host's ack reveals concurrent host writes that our local
-// vector does not cover, it immediately pulls those ops for that document.
 func (s *SyncSession) PushDirty(ctx context.Context, docIDs []string) (int, error) {
 	s.learnEpoch()
 	ordered := orderedDocIDs(docIDs)
@@ -395,18 +361,8 @@ func orderedDocIDs(ids []string) []string {
 	return out
 }
 
-// remoteSyncPageBytes bounds the encoded messages in one outbound sync
-// request. A chunk message (~683 KiB encoded) is over the budget and travels
-// alone, which still fits one frame; a message is never split across pages
-// because only whole messages are meaningful to the engine.
 const remoteSyncPageBytes = 512 << 10
 
-// call sends one logical batch of sync messages and returns the host's whole
-// logical reply. A message whose encoded form exceeds the protocol's chunk
-// ceiling travels as sync.chunk frames; the frames are then packed into
-// request pages that each fit one encrypted frame (zstd-compressed when
-// beneficial). Every response page is drained before the next request, so the
-// concatenation of all pages is the backend's reply array.
 func (s *SyncSession) Call(ctx context.Context, messages []localsync.Message) ([]localsync.Message, error) {
 	for i := range messages {
 		if s.epoch != "" && messages[i].Epoch == "" {
@@ -439,8 +395,6 @@ func (s *SyncSession) Call(ctx context.Context, messages []localsync.Message) ([
 	return replies, nil
 }
 
-// callPage performs one sync request and reports whether the host still holds
-// a queued tail.
 func (s *SyncSession) callPage(ctx context.Context, messages []localsync.Message) ([]localsync.Message, bool, error) {
 	params := map[string]any{"accept_zstd": true}
 	if len(messages) > 0 {
@@ -471,9 +425,6 @@ func (s *SyncSession) callPageParams(ctx context.Context, params map[string]any)
 	return result.Messages, result.More, nil
 }
 
-// pageRemoteSyncMessages splits messages into request pages whose encoded
-// forms fit budget. A single message over the budget travels alone. The
-// result is never empty: an empty batch still makes one (no-op) request.
 func PageSyncMessages(messages []localsync.Message, budget int) ([][]localsync.Message, error) {
 	pages := make([][]localsync.Message, 0, len(messages))
 	page := make([]localsync.Message, 0, len(messages))
@@ -500,9 +451,6 @@ func PageSyncMessages(messages []localsync.Message, budget int) ([][]localsync.M
 	return pages, nil
 }
 
-// chunkRemoteSyncMessages splits messages above localsync.MaxChunkSize. One
-// encoded message is carried whole across its chunk frames, exactly like the
-// engine's own respond and the iOS client's chunkOutbound.
 func ChunkSyncMessages(messages []localsync.Message) ([]localsync.Message, error) {
 	out := make([]localsync.Message, 0, len(messages))
 	for _, msg := range messages {
@@ -548,7 +496,6 @@ func NewSyncTransferID() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-// syncPlanFrom finds the plan in a hello's replies.
 func syncPlanFrom(replies []localsync.Message) (localsync.Plan, error) {
 	for _, msg := range replies {
 		if msg.Type != localsync.TypePlan {
@@ -563,8 +510,6 @@ func syncPlanFrom(replies []localsync.Message) (localsync.Plan, error) {
 	return localsync.Plan{}, errors.New("app: remote sync hello returned no plan")
 }
 
-// orderedSyncPlan puts the workspace first: its chat rows are the precondition
-// for importing a chat document.
 func orderedSyncPlan(plan localsync.Plan) []localsync.PlanDoc {
 	docs := append([]localsync.PlanDoc(nil), plan.Docs...)
 	sort.Slice(docs, func(i, j int) bool {
@@ -577,17 +522,13 @@ func orderedSyncPlan(plan localsync.Plan) []localsync.PlanDoc {
 	return docs
 }
 
-// exchangeDocument syncs one planned document in both directions, skipping
-// documents whose version vectors already match and eliding unnecessary pull
-// or push round trips when one side strictly covers the other.
 func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.PlanDoc) (bool, error) {
 	docID := planDoc.Doc
 	if docID == "" {
 		return false, nil
 	}
 	if len(planDoc.VV) == 0 {
-		// The host holds nothing for this document. Push our complete state
-		// when we have one; a document neither side holds is already equal.
+
 		return s.pushSnapshotIfPresent(ctx, docID)
 	}
 
@@ -601,9 +542,7 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 		return true, nil
 	}
 	if exists && localVV.Covers(hostVV) {
-		// Local state strictly covers the host's planned vector: push directly
-		// without a redundant pull. If the host's ack reveals concurrent writes
-		// that landed after hello, fall through to pull them immediately.
+
 		ackVV, err := s.pushLocalOps(ctx, docID, hostVV)
 		if err != nil {
 			return false, err
@@ -657,8 +596,7 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 			s.recordHostVV(docID, ackVV)
 			return true, nil
 		case pullRejected:
-			// Our local writes kept the snapshot from covering us. The host
-			// needs them before it can produce a snapshot both sides accept.
+
 			next, err := s.pushLocalOps(ctx, docID, hostVV)
 			if err != nil {
 				return false, err
@@ -674,8 +612,6 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 		docID, maxRemoteSyncSnapshotRounds)
 }
 
-// localVV returns the local version vector and whether the document exists.
-// A tombstoned or absent chat is not a session failure.
 func (s *SyncSession) localVV(docID string) (doc.VV, bool, error) {
 	vv, err := s.store.VV(docID)
 	if err != nil {
@@ -687,10 +623,6 @@ func (s *SyncSession) localVV(docID string) (doc.VV, bool, error) {
 	return vv, true, nil
 }
 
-// applyPullReplies applies the host's answer to one pull. It uses its own
-// reassembler instead of handing chunks to the engine so it can inspect the
-// snapshot envelope before the engine imports it; that is what separates a
-// covering snapshot (applied) from a stale one (rejected, push and re-pull).
 func (s *SyncSession) applyPullReplies(docID string, replies []localsync.Message, hostVV doc.VV, exists bool) (pullOutcome, doc.VV, error) {
 	resolved := make([]localsync.Message, 0, len(replies))
 	for _, msg := range replies {
@@ -699,7 +631,7 @@ func (s *SyncSession) applyPullReplies(docID string, replies []localsync.Message
 			return pullGone, hostVV, err
 		}
 		if inner.Type == "" {
-			// Not the last chunk of a transfer yet.
+
 			continue
 		}
 		resolved = append(resolved, inner)
@@ -739,8 +671,7 @@ func (s *SyncSession) applyResolvedPullReplies(docID string, resolved []localsyn
 				return outcome, hostVV, err
 			}
 			if !snapshot.VV.Covers(localVV) {
-				// The host's snapshot predates local writes. Do not touch
-				// local state; the caller pushes and pulls again.
+
 				outcome = pullRejected
 				continue
 			}
@@ -774,9 +705,6 @@ func (s *SyncSession) applyResolvedPullReplies(docID string, resolved []localsyn
 	return outcome, hostVV, nil
 }
 
-// resolveMessage turns one reply into the message it carries. A sync.chunk
-// frame is folded into the transfer; an incomplete transfer yields an empty
-// Message.
 func (s *SyncSession) resolveMessage(msg localsync.Message) (localsync.Message, error) {
 	if msg.Type != localsync.TypeChunk {
 		return msg, nil
@@ -796,7 +724,6 @@ func (s *SyncSession) resolveMessage(msg localsync.Message) (localsync.Message, 
 	return inner, nil
 }
 
-// pushSnapshotIfPresent sends our complete document when the host has none.
 func (s *SyncSession) pushSnapshotIfPresent(ctx context.Context, docID string) (bool, error) {
 	data, vv, err := s.store.Snapshot(docID)
 	if err != nil {
@@ -806,7 +733,7 @@ func (s *SyncSession) pushSnapshotIfPresent(ctx context.Context, docID string) (
 		return false, err
 	}
 	if len(vv) == 0 {
-		// An empty document carries no state; the host asks again if needed.
+
 		return false, nil
 	}
 	senderComplete := false
@@ -832,10 +759,6 @@ func (s *SyncSession) pushSnapshotIfPresent(ctx context.Context, docID string) (
 	return true, nil
 }
 
-// pushLocalOps sends the ops the host lacks. When the local log can no longer
-// prove continuity the complete snapshot is the only usable delta. It returns
-// the host's acknowledged vector, or a local best guess when the host sent no
-// ack.
 func (s *SyncSession) pushLocalOps(ctx context.Context, docID string, hostVV doc.VV) (doc.VV, error) {
 	localVV, err := s.store.VV(docID)
 	if err != nil {
@@ -883,7 +806,6 @@ func (s *SyncSession) pushLocalOps(ctx context.Context, docID string, hostVV doc
 	return s.ackVV(docID, replies, hostVV)
 }
 
-// ackVV returns the vector the host acknowledged for one document.
 func (s *SyncSession) ackVV(docID string, replies []localsync.Message, fallback doc.VV) (doc.VV, error) {
 	for _, msg := range replies {
 		inner, err := s.resolveMessage(msg)
@@ -904,7 +826,6 @@ func (s *SyncSession) ackVV(docID string, replies []localsync.Message, fallback 
 	return fallback, nil
 }
 
-// checkReplies rejects a malformed reply batch without interpreting it.
 func (s *SyncSession) checkReplies(docID string, replies []localsync.Message) error {
 	for _, msg := range replies {
 		if _, err := s.resolveMessage(msg); err != nil {
@@ -914,14 +835,10 @@ func (s *SyncSession) checkReplies(docID string, replies []localsync.Message) er
 	return nil
 }
 
-// syncDocGone reports an absent or tombstoned document. Neither is a session
-// failure: a chat delete travels in the workspace document.
 func syncDocGone(err error) bool {
 	return errors.Is(err, localsync.ErrDocNotFound) || errors.Is(err, localsync.ErrDocDeleted)
 }
 
-// sessionDead reports whether the client's frame loop stopped, so a document
-// error means "connection gone" rather than "this document is bad".
 func sessionDead(client core.PairedClient) bool {
 	if client == nil {
 		return true

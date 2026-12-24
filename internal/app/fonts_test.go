@@ -145,7 +145,6 @@ func TestFontPickerSearchCommitCancelAndReset(t *testing.T) {
 		t.Fatal("picker resets were not persisted")
 	}
 
-	// The terminal chooser contains only families the native API marks mono.
 	managementClick(t, tt, "terminal font")
 	for _, family := range ui.FontFamilies() {
 		if _, present := tt.Find(family.Name); !family.Monospaced && present {

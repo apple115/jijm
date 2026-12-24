@@ -14,9 +14,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// countingBlobBackend wraps a real backend and counts the blob RPCs the host
-// answers. The embedded interface promotes every other method (sync included),
-// so the server still talks to the App itself.
 type countingBlobBackend struct {
 	remote.Backend
 
@@ -26,18 +23,13 @@ type countingBlobBackend struct {
 	gets     map[string]int
 	checks   int
 	checkIDs []string
-	// failPut refuses the next BlobPut for an id, then clears itself; the
-	// real bytes are never stored on that call. failGet refuses every call.
+
 	failPut map[string]error
 	failGet map[string]error
-	// tamperGet serves these bytes instead of the stored blob, so a client's
-	// content-address check has something to reject.
+
 	tamperGet map[string][]byte
 }
 
-// blobHostBackend answers the transport's blob RPCs from one document
-// service. The live-link test backend supplies the chat and sync methods the
-// server may call; the embedded nil backend panics on anything else.
 type blobHostBackend struct {
 	*remoteHostTestBackend
 	store hostcore.StoreBackend
@@ -166,7 +158,6 @@ func (b *countingBlobBackend) checkIDCount(id string) int {
 	return count
 }
 
-// mustChatOpForTest builds one chat document op with a deterministic HLC.
 func mustChatOpForTest(t *testing.T, chatID, device string, seq uint64, typ string, payload any) doc.Op {
 	t.Helper()
 	op, err := doc.NewOp("chat-"+chatID, device, seq, doc.HLC{MS: int64(1000 + seq)}, typ, payload)
@@ -176,8 +167,6 @@ func mustChatOpForTest(t *testing.T, chatID, device string, seq uint64, typ stri
 	return op
 }
 
-// applyChatBlobRefForTest gives a service a chat row whose item references
-// blobID without storing its bytes, as a synced peer row would.
 func applyChatBlobRefForTest(t *testing.T, svc *localDocsService, chatID, itemID, blobID, kind, author string) {
 	t.Helper()
 	ops := []doc.Op{
@@ -194,10 +183,6 @@ func applyChatBlobRefForTest(t *testing.T, svc *localDocsService, chatID, itemID
 	}
 }
 
-// startRemoteBlobHostServer runs a real listener whose backend is the given
-// host backend. Unlike startAppBlobServer it also returns the server and its
-// certificate, because a blob.wanted test must push on the live connection and
-// every manager test must build a pairing link.
 func startRemoteBlobHostServer(t *testing.T, backend remote.Backend, a *App, workspaceID, hostID string) (*remote.Server, []byte, remote.Device) {
 	t.Helper()
 	certPEM, keyPEM, err := remote.GenerateCertificate()
@@ -225,9 +210,6 @@ func startRemoteBlobHostServer(t *testing.T, backend remote.Backend, a *App, wor
 	return srv, certPEM, device
 }
 
-// startRemoteBlobManager starts one worker for a real loopback host. It
-// returns the manager and its notice collector so a test can read live state
-// and assert that attachment trouble stayed off the person's screen.
 func startRemoteBlobManager(t *testing.T, clientSvc *localDocsService, srv *remote.Server, certPEM []byte, workspaceID, hostID string, device remote.Device) (*remoteHostManager, *noticeCollector) {
 	t.Helper()
 	uri := remoteHostURIParts(t, srv, certPEM, workspaceID, hostID, device)
@@ -243,8 +225,6 @@ func startRemoteBlobManager(t *testing.T, clientSvc *localDocsService, srv *remo
 	return mgr, notices
 }
 
-// waitForBlobStored polls one service's blob store without assuming how the
-// bytes got there.
 func waitForBlobStored(t *testing.T, what string, svc *localDocsService, id string) {
 	t.Helper()
 	waitForRemoteHost(t, what, func() bool {
@@ -253,10 +233,6 @@ func waitForBlobStored(t *testing.T, what string, svc *localDocsService, id stri
 	})
 }
 
-// TestRemoteBlobFetchAfterSession is the download half of spec 8.2/8.4: a
-// chat bound to the host references an attachment the client lacks, and the
-// pass after one sync session pages it back, verifies its content address and
-// stores it byte-identically. The blob spans more than one blob.get page.
 func TestRemoteBlobFetchAfterSession(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostApp := New("")
@@ -279,7 +255,6 @@ func TestRemoteBlobFetchAfterSession(t *testing.T) {
 		Created: 1762764001, Updated: 1762764001000,
 	}})
 
-	// Larger than one blob.get page so the fetch must follow Next to EOF.
 	data := make([]byte, remote.MaxBlobGetBytes+4321)
 	for i := range data {
 		data[i] = byte(i%251) ^ 0x5a
@@ -295,7 +270,7 @@ func TestRemoteBlobFetchAfterSession(t *testing.T) {
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 	seedChatBoundToHost(t, clientSvc, "aaaaaaaaaaaaaaaa", hostSvc.DeviceID(), projectID, chatID)
-	// The client holds the chat document and the reference, but not the bytes.
+
 	applyChatBlobRefForTest(t, clientSvc, chatID, peerItem, blobID, "user", peerDev)
 
 	backend := newCountingBlobBackend(newBlobHostBackend(hostSvc))
@@ -315,9 +290,6 @@ func TestRemoteBlobFetchAfterSession(t *testing.T) {
 	}
 }
 
-// TestRemoteBlobWantedUploadsHeldBlob is the event half: the host asks for an
-// id this client holds, the connection pump uploads it, and a duplicate event
-// for an id already uploaded on this connection does not upload it again.
 func TestRemoteBlobWantedUploadsHeldBlob(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostApp := New("")
@@ -346,9 +318,6 @@ func TestRemoteBlobWantedUploadsHeldBlob(t *testing.T) {
 		return mgr.states()[0].Connected
 	})
 
-	// The pairing device id names this connection even before a sync.hello.
-	// An unheld valid id and an invalid id must be ignored without stopping
-	// the pump, so the held id after them still lands.
 	unheld := blobstore.ID([]byte("never uploaded by this client"))
 	srv.PushBlobWanted(device.ID, []string{unheld, "not-a-blob", firstID})
 	waitForBlobStored(t, "the pilot wanted upload", hostSvc, firstID)
@@ -356,8 +325,6 @@ func TestRemoteBlobWantedUploadsHeldBlob(t *testing.T) {
 		t.Fatalf("unheld id uploads = %d, want 0", got)
 	}
 
-	// A duplicate event followed by a second id: events are consumed in
-	// order, so the second blob landing proves the duplicate was handled.
 	srv.PushBlobWanted(device.ID, []string{firstID, secondID})
 	waitForBlobStored(t, "the second wanted upload", hostSvc, secondID)
 
@@ -384,11 +351,6 @@ func TestRemoteBlobWantedUploadsHeldBlob(t *testing.T) {
 	}
 }
 
-// TestRemoteBlobCheckUploadsQueuedLocalItem is the proactive half: a user row
-// this device wrote into a bound chat has no exec state yet, so after the
-// session the client asks the host what it lacks and uploads the bytes. The
-// payload spans two blob.put chunks, proving the host reassembles the exact
-// bytes.
 func TestRemoteBlobCheckUploadsQueuedLocalItem(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostApp := New("")
@@ -444,10 +406,6 @@ func TestRemoteBlobCheckUploadsQueuedLocalItem(t *testing.T) {
 	}
 }
 
-// TestRemoteBlobPassSkipsForeignChat pins the scope: only chats whose
-// workspace row binds them to this host are scanned. A local chat and another
-// host's chat may reference ids the host happens to hold; the pass must fetch
-// the bound chat's blob and leave both foreign references alone.
 func TestRemoteBlobPassSkipsForeignChat(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostApp := New("")
@@ -472,15 +430,13 @@ func TestRemoteBlobPassSkipsForeignChat(t *testing.T) {
 	boundID := blobstore.ID(boundData)
 	localID := blobstore.ID(localData)
 	otherID := blobstore.ID(otherData)
-	// The host holds all three; only the bound reference is in scope.
+
 	for _, data := range [][]byte{boundData, localData, otherData} {
 		if _, err := hostSvc.PutBlob(data); err != nil {
 			t.Fatalf("host stores %q: %v", data, err)
 		}
 	}
 
-	// The local row must exist before the seeded rows: a DocSet replaces the
-	// whole chat list and tombstones rows it does not receive.
 	writeLocalChats(t, clientSvc, []Chat{{ID: localChat, Title: "local", Created: 1762764002, Updated: 1762764002000}})
 	seedChatBoundToHost(t, clientSvc, "aaaaaaaaaaaaaaaa", hostSvc.DeviceID(), boundProject, boundChat)
 	applyChatBlobRefForTest(t, clientSvc, boundChat, "1111111111111111", boundID, "user", "aaaaaaaaaaaaaaaa")
@@ -492,8 +448,6 @@ func TestRemoteBlobPassSkipsForeignChat(t *testing.T) {
 	srv, certPEM, device := startRemoteBlobHostServer(t, backend, hostApp, hostSvc.WorkspaceID(), hostSvc.DeviceID())
 	startRemoteBlobManager(t, clientSvc, srv, certPEM, hostSvc.WorkspaceID(), hostSvc.DeviceID(), device)
 
-	// The bound reference is the positive control: when it lands, the pass
-	// has scanned its document set and finished before the session reports.
 	waitForBlobStored(t, "the bound chat's attachment to be fetched", clientSvc, boundID)
 	for _, foreign := range []struct {
 		name string
@@ -514,9 +468,6 @@ func TestRemoteBlobPassSkipsForeignChat(t *testing.T) {
 	}
 }
 
-// TestRemoteBlobUploadRestartsOnceOnStorageFull pins the refusal path: a
-// storage_full answer to the final chunk restarts the whole transfer once with
-// a fresh transfer id, and the retry lands. The session state stays clean.
 func TestRemoteBlobUploadRestartsOnceOnStorageFull(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostApp := New("")
@@ -558,9 +509,6 @@ func TestRemoteBlobUploadRestartsOnceOnStorageFull(t *testing.T) {
 	}
 }
 
-// TestRemoteBlobFetchDropsTamperedBytesAndKeepsGoing covers the content
-// address on download: a page whose bytes do not hash to the requested id is
-// dropped and recorded, and the next referenced blob is still fetched.
 func TestRemoteBlobFetchDropsTamperedBytesAndKeepsGoing(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostApp := New("")
@@ -619,9 +567,6 @@ func TestRemoteBlobFetchDropsTamperedBytesAndKeepsGoing(t *testing.T) {
 	}
 }
 
-// TestRemoteBlobCheckSkipsForeignQueuedItem pins the proactive scope: a user
-// row this device wrote into a chat bound to another host is never named to
-// this host, while the same shape in a bound chat is checked and uploaded.
 func TestRemoteBlobCheckSkipsForeignQueuedItem(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostApp := New("")
@@ -677,9 +622,6 @@ func TestRemoteBlobCheckSkipsForeignQueuedItem(t *testing.T) {
 	}
 }
 
-// TestRemoteBlobFailureKeepsSessionConnected covers failure containment: a
-// blob the host cannot serve fails the pass, is retried by the next session,
-// and never reaches the worker's error state or the person's notices.
 func TestRemoteBlobFailureKeepsSessionConnected(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostApp := New("")
@@ -703,8 +645,6 @@ func TestRemoteBlobFailureKeepsSessionConnected(t *testing.T) {
 	srv, certPEM, device := startRemoteBlobHostServer(t, backend, hostApp, hostSvc.WorkspaceID(), hostSvc.DeviceID())
 	mgr, notices := startRemoteBlobManager(t, clientSvc, srv, certPEM, hostSvc.WorkspaceID(), hostSvc.DeviceID(), device)
 
-	// Two passes prove the worker kept the connection and retried: a blob
-	// failure that reached the session loop would stop or reset the worker.
 	waitForRemoteHost(t, "the failed fetch to be retried", func() bool {
 		return backend.getCount(missingID) >= 2
 	})

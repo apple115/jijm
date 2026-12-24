@@ -10,7 +10,6 @@ import (
 	"jijm/internal/model"
 )
 
-// EngineOptions starts one chat engine turn session.
 type EngineOptions struct {
 	ChatID               string
 	Cwd                  string
@@ -29,14 +28,12 @@ type EngineOptions struct {
 	Stderr               io.Writer
 }
 
-// Engine is one chat engine implementation.
 type Engine interface {
 	ID() model.EngineID
 	Capabilities() model.EngineCapabilities
 	Open(ctx context.Context, opts EngineOptions) (Turn, error)
 }
 
-// Turn is one open chat engine session.
 type Turn interface {
 	Send(ctx context.Context, text string, images ...model.Image) error
 	Interrupt(ctx context.Context) error
@@ -46,23 +43,18 @@ type Turn interface {
 	Close() error
 }
 
-// ModelRefresher refreshes an engine's model catalog on demand.
 type ModelRefresher interface {
 	RefreshModels()
 }
 
-// CommandRefresher refreshes an engine's command list on demand.
 type CommandRefresher interface {
 	RefreshCommands() error
 }
 
-// BotResponder answers a bot tool request from inside a turn.
 type BotResponder interface {
 	BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error
 }
 
-// EngineEffortChoices returns the effort levels offered for model (or the
-// default model when model is empty), prefixed with "" (engine default).
 func EngineEffortChoices(models []model.EngineModel, modelName string) []string {
 	for _, entry := range models {
 		if entry.Efforts == nil {
@@ -75,8 +67,6 @@ func EngineEffortChoices(models []model.EngineModel, modelName string) []string 
 	return nil
 }
 
-// SessionMissing reports whether a start error says the native session
-// the chat was resuming no longer exists.
 func SessionMissing(err error) bool {
 	if err == nil {
 		return false
@@ -87,8 +77,6 @@ func SessionMissing(err error) bool {
 	return SessionMissingText(err.Error())
 }
 
-// SessionMissingText reports whether engine error text names a native
-// session the engine could not find.
 func SessionMissingText(text string) bool {
 	return mentionsAny(text,
 		"no conversation found",

@@ -11,8 +11,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// filesMarkdownPath reports whether path names a Markdown document, by
-// extension and without regard to case.
 func filesMarkdownPath(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".md", ".markdown":
@@ -21,9 +19,6 @@ func filesMarkdownPath(path string) bool {
 	return false
 }
 
-// filesMarkdownView shows a Markdown document the way a reader sees it:
-// selectable, scrollable, with the body font and monospaced code. It reads
-// the draft text it is given, so unsaved edits show here too.
 func (a *App) filesMarkdownView(path string, text func() string) {
 	w := &a.files.workspace
 	source := sel(a, text)
@@ -46,10 +41,6 @@ func (a *App) filesMarkdownView(path string, text func() string) {
 	})
 }
 
-// filesMarkdownLink routes a preview's links: a heading scrolls within the
-// document, a relative file opens in the Files panel when it stays inside
-// the browsing root, and an http, https or mailto address goes to the
-// system. Anything else, including an absolute path, does nothing.
 func (a *App) filesMarkdownLink(dest, source string) {
 	c := ui.Current()
 	w := &a.files.workspace
@@ -71,9 +62,6 @@ func (a *App) filesMarkdownLink(dest, source string) {
 	}
 }
 
-// openFilesMarkdownRef resolves a relative file reference against the
-// Markdown document's own directory and opens it as a navigation, so a
-// dirty draft keeps its save, discard or cancel choice.
 func (a *App) openFilesMarkdownRef(ref chatFileRef, source string) {
 	if ref.Path == "" || filepath.IsAbs(ref.Path) || strings.HasPrefix(ref.Path, "~") || source == "" {
 		return

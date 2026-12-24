@@ -10,12 +10,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The default bot avatar: one tokenized robot derived from the theme at
-// render time. The drawing is candidate A of the design record
-// (build/bot-avatar-drafts/candidate-a.svg): a wide pebble body, two dot
-// eyes, one warm antenna ball and one ink smile. The tokens are replaced
-// from the live palette, so switching the appearance builds a second
-// picture instead of keeping the colors the app started in.
 const botAvatarDefaultSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
   <!-- A: pebble body. Extra detail: a tiny smile. -->
   <path d="M12 8.2V5.9" fill="none" stroke="{{OUTLINE}}" stroke-width="1" stroke-linecap="round"/>
@@ -26,31 +20,23 @@ const botAvatarDefaultSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" 
   <path d="M10.2 16.4Q12 17.8 13.8 16.4" fill="none" stroke="{{INK}}" stroke-width="1" stroke-linecap="round"/>
 </svg>`
 
-// The warm token is the design's one fixed hue, one step apart in the two
-// appearances so the clay ball stays legible on graphite.
 const (
 	botAvatarWarmLight = "#C0785A"
 	botAvatarWarmDark  = "#D08D6E"
 )
 
-// botAvatarPalette is the five colors the default avatar is built from,
-// formatted as hex, so the cache key and the substitution agree.
 type botAvatarPalette struct {
-	body    string // the pebble's face
-	panel   string // reserved for a variant that carries a screen
-	ink     string // the eyes and the smile
-	outline string // the capsule's one hairline
-	warm    string // the antenna ball
+	body    string
+	panel   string
+	ink     string
+	outline string
+	warm    string
 }
 
-// botAvatarHex writes a theme color the way the SVG takes it.
 func botAvatarHex(c s.Color) string {
 	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }
 
-// botAvatarPaletteOf derives the five colors from the theme. The body sits
-// on the raised surface, the outline is one step of the border mixed toward
-// the muted ink, and the warm ball is the design's fixed clay.
 func botAvatarPaletteOf(t *ui.Theme) botAvatarPalette {
 	warm := botAvatarWarmLight
 	if t.Dark {
@@ -65,14 +51,10 @@ func botAvatarPaletteOf(t *ui.Theme) botAvatarPalette {
 	}
 }
 
-// key is the cache key: all five colors, so a theme that differs in any of
-// them gets its own decoded picture.
 func (p botAvatarPalette) key() string {
 	return p.body + "|" + p.panel + "|" + p.ink + "|" + p.outline + "|" + p.warm
 }
 
-// svg substitutes the palette into the embedded source. A token the drawing
-// does not use is replaced too, so the source never keeps a placeholder.
 func (p botAvatarPalette) svg() string {
 	return strings.NewReplacer(
 		"{{BODY}}", p.body,
@@ -83,8 +65,6 @@ func (p botAvatarPalette) svg() string {
 	).Replace(botAvatarDefaultSVG)
 }
 
-// defaultBotAvatar decodes the default robot for one theme and keeps it in
-// a.botAvatarThemes, so a frame decodes once per palette. UI thread only.
 func (a *App) defaultBotAvatar(t *ui.Theme) ui.ImageSource {
 	p := botAvatarPaletteOf(t)
 	key := p.key()
@@ -93,9 +73,7 @@ func (a *App) defaultBotAvatar(t *ui.Theme) ui.ImageSource {
 	}
 	src, err := ui.DecodeImage([]byte(p.svg()))
 	if err != nil {
-		// The embedded source is ours, so this is a build error rather than
-		// a runtime one; drawing nil keeps the page alive and the caller
-		// falls back to the glyph.
+
 		return nil
 	}
 	if a.botAvatarThemes == nil {
@@ -105,9 +83,6 @@ func (a *App) defaultBotAvatar(t *ui.Theme) ui.ImageSource {
 	return src
 }
 
-// botAvatarSource resolves the picture one bot draws: its own file when it
-// has a readable one, else its deterministic pixel robot. The bool reports
-// whether the picture is the bot's own. UI thread only.
 func (a *App) botAvatarSource(t *ui.Theme, projectID, botID string) (ui.ImageSource, bool) {
 	if src, _ := a.customBotAvatar(projectID, botID); src != nil {
 		return src, true

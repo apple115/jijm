@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// startFileClient starts a client on a fake transport and waits for the
-// RPC connection, which is all the file methods use.
 func startFileClient(t *testing.T, transport *fakeTransport) (context.Context, *Client) {
 	t.Helper()
 	client := New(Options{
@@ -54,7 +52,7 @@ func TestFileReadAndWrite(t *testing.T) {
 				params, _ := req.Params.(map[string]any)
 				switch params["path"] {
 				case "/tmp/local.md":
-					// A local read must not send on at all.
+
 					if _, ok := params["on"]; ok {
 						_ = c.respondError(req.ID, -32602, "local read sent on")
 						continue

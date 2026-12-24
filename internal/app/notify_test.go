@@ -114,9 +114,9 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 	status(2, "working")
 	status(3, "done")
 	noNotificationPost(t, posted)
-	status(3, "done")    // duplicate sequence
-	status(2, "blocked") // stale event must not roll back the projection
-	status(4, "done")    // heartbeat
+	status(3, "done")
+	status(2, "blocked")
+	status(4, "done")
 	a.applyEvent(hc.Event{Seq: 5, Type: "turn", Terminal: term.Address, Data: json.RawMessage(`{"turn":3}`)})
 	noNotificationPost(t, posted)
 	status(6, "working")
@@ -138,7 +138,6 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 		}
 	}
 
-	// A reconnect and missed baseline are both history, even with new turns.
 	term.Turn = 20
 	term.Status = &hc.Status{State: "error"}
 	a.applySnapshot(hc.Snapshot{Seq: 1, Reconnected: true, Terminals: []hc.Terminal{term}})
@@ -189,10 +188,10 @@ func TestNotificationCompletionSound(t *testing.T) {
 	if fake.sounds != 2 || len(shown) != 1 || !shown[0].Silent {
 		t.Fatalf("want one sound and silent review banner, got %d sounds and %+v", fake.sounds, shown)
 	}
-	l.hostChats = nil // reconnect
+	l.hostChats = nil
 	push("three", false)
 	l.applyHostChats(nil)
-	push("three", false) // chat returns to list
+	push("three", false)
 	if fake.sounds != 2 {
 		t.Fatal("played a snapshot after reconnect or reappearance")
 	}
@@ -219,7 +218,7 @@ func TestNotificationRemoteAttentionSeedsAndAnnouncesLiveChanges(t *testing.T) {
 	chat := remote.ChatSummary{ID: c.meta.ID, ReplyAttention: &remote.ChatReplyAttention{ItemID: "old", Kind: core.ChatReplyReview, Summary: "旧交付"}}
 	l.applyHostChats([]remote.ChatSummary{chat})
 	noNotificationPost(t, posted)
-	// Older hosts can identify a finished review but have no completed_turn_id.
+
 	chat.ReplyAttention = &remote.ChatReplyAttention{ItemID: "review", Kind: core.ChatReplyReview, Summary: "已修复登录，请重试。"}
 	chat.Prompts = []remote.ChatPrompt{{ItemID: "prompt", Tool: "Bash"}}
 	l.applyHostChats([]remote.ChatSummary{chat})
@@ -271,7 +270,7 @@ func TestNotificationSettingsEnableTestAndRefresh(t *testing.T) {
 	}
 	a.windowActive = func() bool { return true }
 	a.testNotification()
-	a.testNotification() // a double click cannot queue two prompts or tests
+	a.testNotification()
 	notificationPost(t, posted)
 	requests, shown = fake.snapshot()
 	if len(shown) != 1 || !requests[2] || shown[0].ID != "settings:notifications" || !a.notifications.tested {
@@ -320,7 +319,7 @@ func TestNotificationClickRestoresChatProjectAndWorker(t *testing.T) {
 	if a.activeChatID != second.meta.ID || a.selectedProjectID != "project2" || a.selectedRun != "run2" || !a.cardOpen("run2") {
 		t.Fatalf("wrong destination: chat=%q project=%q run=%q", a.activeChatID, a.selectedProjectID, a.selectedRun)
 	}
-	// A removed worker still takes the person to its surviving chat.
+
 	a.selectChat(first.meta.ID)
 	a.runs = nil
 	a.RevealNotification(notificationID(notificationTarget{Run: "run2", Chat: second.meta.ID, Project: "project2"}))

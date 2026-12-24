@@ -2,8 +2,6 @@ package app
 
 import "github.com/egoist/mygo"
 
-// powerHooks isolates mygo.Power for unit tests; production leaves hooks nil
-// and uses mygo.Power when a desktop window is attached.
 type powerHooks struct {
 	keepRunning func(reason string) func()
 	keepAwake   func(reason string, display bool) func()
@@ -11,8 +9,6 @@ type powerHooks struct {
 	onUnlock    func(fn func()) func()
 }
 
-// powerState holds the desktop app's App Nap suppression, idle-sleep
-// assertion, and wake/unlock listeners. UI thread only.
 type powerState struct {
 	hooks          *powerHooks
 	started        bool
@@ -37,9 +33,6 @@ func (a *App) powerHooks() (powerHooks, bool) {
 	}, true
 }
 
-// startPower disables App Nap for the desktop session, watches system wake
-// and screen unlock events, and acquires an idle-sleep assertion whenever
-// active work or mobile serving needs the host online.
 func (a *App) startPower() {
 	if a.stopping || a.power.started {
 		return
@@ -65,7 +58,6 @@ func (a *App) startPower() {
 	a.syncPowerAwake()
 }
 
-// stopPower releases all power assertions and wake/unlock listeners.
 func (a *App) stopPower() {
 	a.power.started = false
 	if a.power.releaseAwake != nil {
@@ -86,8 +78,6 @@ func (a *App) stopPower() {
 	}
 }
 
-// needsSystemAwake reports whether any active run, chat turn, or mobile host
-// listener requires the Mac to stay awake (with display sleep still allowed).
 func (a *App) needsSystemAwake() bool {
 	if a.stopping {
 		return false
@@ -106,8 +96,6 @@ func (a *App) needsSystemAwake() bool {
 	return false
 }
 
-// syncPowerAwake acquires or releases the idle-sleep assertion to match
-// whether active work or mobile serving is running.
 func (a *App) syncPowerAwake() {
 	if !a.power.started {
 		return
@@ -126,8 +114,6 @@ func (a *App) syncPowerAwake() {
 	}
 }
 
-// handlePowerResume refreshes mobile state and runs an immediate reconcile
-// after the Mac wakes or the screen unlocks.
 func (a *App) handlePowerResume() {
 	if a.stopping || a.runCtx == nil {
 		return

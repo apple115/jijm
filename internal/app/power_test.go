@@ -42,7 +42,6 @@ func TestPowerResumeTriggersAsyncReconcile(t *testing.T) {
 		t.Fatalf("postCount=%d asyncCount=%d, want >0 and 1", postCount, asyncCount)
 	}
 
-	// Once stopping, resume callbacks must not schedule new work.
 	a.stopping = true
 	resumeFn()
 	if asyncCount != 1 {

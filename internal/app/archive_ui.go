@@ -13,24 +13,17 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// archiveUIState is the 归档 page: whether it replaces the chat area and the
-// query narrowing its list. Everything else comes from the chats themselves,
-// so a document reconcile updates the page without a copy to keep in sync.
 type archiveUIState struct {
 	open  bool
 	query string
 }
 
-// archiveGroup is one project's archived chats. Projectless chats and chats
-// whose project document is gone share the last group.
 type archiveGroup struct {
 	Project Project
 	Name    string
 	Chats   []*chatState
 }
 
-// openArchive shows the 归档 page. It and Settings are pages of the same
-// column, so opening one closes the other.
 func (a *App) openArchive() {
 	a.retractWorkbenchPeek()
 	if a.settingsOpen {
@@ -43,16 +36,12 @@ func (a *App) openArchive() {
 	a.publishUI()
 }
 
-// closeArchive returns to the conversation and forgets the query, so the next
-// visit starts from the whole archive.
 func (a *App) closeArchive() {
 	a.archive.open = false
 	a.archive.query = ""
 	a.publishUI()
 }
 
-// openArchivedChat opens one archived chat without restoring it: the archive
-// page is a way in, not an implicit restore.
 func (a *App) openArchivedChat(chat *chatState) {
 	if chat == nil {
 		return
@@ -61,8 +50,6 @@ func (a *App) openArchivedChat(chat *chatState) {
 	a.openChatInWorkbench(chat.meta.ID)
 }
 
-// restoreArchivedChat is the page's 恢复 action; the chat returns to its
-// project group immediately with an undo toast.
 func (a *App) restoreArchivedChat(chat *chatState) {
 	changed, err := a.setChatArchived(chat, false, time.Now())
 	if err != nil {
@@ -82,9 +69,6 @@ func (a *App) restoreArchivedChat(chat *chatState) {
 	a.publishUI()
 }
 
-// archiveGroups groups the archive in the sidebar's order: the General
-// group first, then projects in their saved order. Chats whose project id
-// does not resolve land in that General group.
 func (a *App) archiveGroups() []archiveGroup {
 	chats := a.archivedChats()
 	groups := make([]archiveGroup, 0, len(a.projects)+1)
@@ -117,8 +101,6 @@ func (a *App) archiveGroups() []archiveGroup {
 	return out
 }
 
-// archiveChatMatches is the page's search: the title and the project name,
-// with the same word-wise filter the sidebar uses.
 func archiveChatMatches(query, projectName string, chat *chatState) bool {
 	if chat == nil {
 		return false
@@ -126,8 +108,6 @@ func archiveChatMatches(query, projectName string, chat *chatState) bool {
 	return filterMatch(query, chat.meta.Title, projectName)
 }
 
-// archiveFrame replaces the chat area while the 归档 page is open, in the
-// same geometry as the Settings frame so moving between them keeps its place.
 func (a *App) archiveFrame() {
 	hasAny := sel(a, func() bool { return len(a.archivedChats()) > 0 })
 	count := sel(a, func() int { return len(a.archivedChats()) })
@@ -167,7 +147,6 @@ func (a *App) archiveFrame() {
 	})
 }
 
-// archiveProjectName is the project's display name, never empty.
 func archiveProjectName(p Project) string {
 	name := strings.TrimSpace(p.Name)
 	if name == "" {
@@ -176,8 +155,6 @@ func archiveProjectName(p Project) string {
 	return name
 }
 
-// archiveGroupKeys is the groups the page shows, in the sidebar's order
-// with the General group first, each with a chat matching the query.
 func (a *App) archiveGroupKeys() []string {
 	chats := a.archivedChats()
 	byProject := make(map[string][]*chatState, len(a.projects)+1)
@@ -218,8 +195,6 @@ func (a *App) archiveGroupKnown(id string) bool {
 	return false
 }
 
-// archiveGroupName is one group's heading: its project's name, or General for
-// chats whose project does not resolve.
 func (a *App) archiveGroupName(key string) string {
 	if p, ok := a.projectByID(key); ok {
 		return archiveProjectName(p)
@@ -227,7 +202,6 @@ func (a *App) archiveGroupName(key string) string {
 	return generalChatName()
 }
 
-// archiveGroupChats is one group's chats under the page's query.
 func (a *App) archiveGroupChats(key string) []*chatState {
 	name := a.archiveGroupName(key)
 	var out []*chatState
@@ -247,8 +221,6 @@ func (a *App) archiveGroupChats(key string) []*chatState {
 	return out
 }
 
-// archiveGroupSection is one group's heading and its keyed rows, so a
-// restored chat leaves its rows animated while its siblings settle.
 func (a *App) archiveGroupSection(key string) {
 	chats := selFunc(a, func() []*chatState { return a.archiveGroupChats(key) }, slices.Equal)
 	name := sel(a, func() string { return a.archiveGroupName(key) })
@@ -259,8 +231,6 @@ func (a *App) archiveGroupSection(key string) {
 	})
 }
 
-// archiveFrameHeader is the page's one 36 DIP row: back, the neutral archive
-// mark, the title and the count. It matches the Settings header.
 func (a *App) archiveFrameHeader(count *ui.Memo[int], hasAny *ui.Memo[bool]) {
 	ui.Row().Label("archive header").Style(s.Height(jui.BandHeight), s.NoShrink(true), s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(0, jui.Space12), s.Align(s.Center), s.Background(s.Palette.
 		Background), s.BorderColor(s.Palette.
@@ -273,15 +243,11 @@ func (a *App) archiveFrameHeader(count *ui.Memo[int], hasAny *ui.Memo[bool]) {
 				TextMuted)).Tooltip(func() string { return fmt.Sprintf("%d 个归档会话", count.Get()) })
 		})
 		ui.Spacer()
-		// The chat header's settings entry is hidden while this page replaces
-		// the chat area, so the page carries the same gear for a one-click
-		// switch between the two pages.
+
 		jui.IconButton(jui.IconGear, "open settings from archive", "设置", false, a.openSettings)
 	})
 }
 
-// archiveSearchField is the page's one filter field, drawn like the
-// sidebar's: a quiet surface, a search glyph and a word to clear it.
 func (a *App) archiveSearchField() {
 	c := ui.Current()
 	t := c.Theme()
@@ -325,9 +291,6 @@ func archiveGroupHeader(groupKey string, name *ui.Memo[string], count *ui.Memo[i
 	})
 }
 
-// archiveChatRow is one archived conversation: title, project and archive
-// time, a click that opens it, and the one 恢复 action. The archived time is
-// absolute, matching the sidebar's age tooltip.
 func (a *App) archiveChatRow(chat *chatState, tr s.Attr) {
 	title := sel(a, func() string {
 		text := sidebarChatTitle(chat.meta.Title)
@@ -394,9 +357,6 @@ func archiveEmptyCard(icon *ui.SVG, title, subtitle, actionText string, onAction
 	})
 }
 
-// archivePane is the sidebar footer's archive entry: one quiet word at the
-// left edge, with the count in its tooltip. The narrow rail keeps just the
-// mark.
 func (a *App) archivePane() ui.Element {
 	narrow := a.sidebarWidth < 100
 	count := len(a.archivedChats())

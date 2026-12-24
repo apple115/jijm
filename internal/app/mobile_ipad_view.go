@@ -74,7 +74,7 @@ func (a *App) mobileIPadStageHeader() {
 			return "jijm"
 		}
 	})
-	// Hidden while the link sheet is open, so the page reaches the top.
+
 	ui.Show(sel(a, func() bool { return !a.mobileUI.linkOpen }), func() {
 		ui.Row().Label("ipad stage header").Style(
 			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
@@ -135,7 +135,7 @@ func (a *App) mobileIPadSidebar() {
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 0.5, 0, 0), s.BorderColor(s.Palette.Border),
 	).Children(func() {
-		// Host pill + new chat.
+
 		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			pill := ui.ButtonBase().Label("pad.hostPill").Style(
 				s.Grow(1), s.MinWidth(0), s.Height(34), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
@@ -165,7 +165,6 @@ func (a *App) mobileIPadSidebar() {
 			a.mobileNewChatButton("pad.newChat")
 		})
 
-		// Filter box.
 		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.SpaceTight, jui.Space12, jui.Space8, jui.Space12)).Children(func() {
 			ui.TextInput(filterSig).Label("pad.filter").Placeholder(i18n.T("Filter chats…", "搜索对话…")).
 				Style(s.Width(s.Fill), s.Height(32), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
@@ -174,7 +173,6 @@ func (a *App) mobileIPadSidebar() {
 				OnChange(a.publishUI)
 		})
 
-		// Module bar: 4 primary tabs + More menu.
 		primaryMods := []mobileChoice{
 			{"chat", i18n.T("Chat", "对话")},
 			{"bot", "Bot"},
@@ -249,7 +247,6 @@ func (a *App) mobileIPadSidebar() {
 		})
 		mobileHairline(0)
 
-		// Grouped chats and bots list.
 		rev := a.mobileUIRev()
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8)).Children(func() {
 			ui.Dynamic(func() {
@@ -321,7 +318,6 @@ func (a *App) mobileIPadSidebar() {
 			})
 		})
 
-		// Archived toggle footer.
 		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.BorderWidth(0.5, 0, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			toggle := ui.ButtonBase().Label("pad.toggleArchive").Style(
 				s.Width(s.Fill), s.Height(30), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
@@ -424,13 +420,6 @@ func (a *App) mobileIPadStageBody() {
 	})
 }
 
-// mobileBotKey is the one value the bot page rebuilds for: which bot (or
-// the picker list's contents), which sub-tab, and whether the chat tab's
-// Memory takeover owns the page. Everything else — streaming rows, the
-// draft, host sync — updates through the sub-views' own sel memos, so a
-// publish while typing never remakes the composer: under the old
-// Dynamic(rev) wrapper every keystroke rebuilt the native text field
-// and the iOS keyboard lost its editor after the first character.
 type mobileBotKey struct {
 	chatID string
 	tab    int
@@ -494,7 +483,6 @@ func (a *App) mobileBotBody(tabPtr *int) {
 				return
 			}
 
-			// Sub-tab bar.
 			choices := []mobileChoice{
 				{"0", i18n.T("Chat", "对话")},
 				{"1", i18n.T("Board", "看板")},

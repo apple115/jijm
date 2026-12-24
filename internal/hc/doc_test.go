@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// startDocClient starts a test client whose doc.get/doc.set calls go to
-// handler. It returns the decoded params of every doc request.
 func startDocClient(t *testing.T, handler func(req wireRequest, c *fakeConn)) (*Client, context.Context, <-chan map[string]any) {
 	t.Helper()
 	params := make(chan map[string]any, 8)

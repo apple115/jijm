@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// LinkedWorktreeMain reads a linked worktree's .git pointer and returns the
-// main checkout it names. It is a pure local filesystem lookup behind the
-// Git adapter, so UI code does not walk and read .git itself.
 func LinkedWorktreeMain(worktree string) (string, bool) {
 	info, err := os.Stat(filepath.Join(worktree, ".git"))
 	if err != nil || info.IsDir() {
@@ -41,8 +38,6 @@ func LinkedWorktreeMain(worktree string) (string, bool) {
 	return main, true
 }
 
-// LocalCheckout finds the checkout root containing runCwd on this machine by
-// walking up to the nearest .git entry.
 func LocalCheckout(root, runCwd string) (checkout string, linked bool, ok bool) {
 	dir := filepath.Clean(runCwd)
 	for {
@@ -61,9 +56,6 @@ func LocalCheckout(root, runCwd string) (checkout string, linked bool, ok bool) 
 	}
 }
 
-// ObservedCheckout resolves one tool-named path to the local checkout that
-// contains it. A path inside a linked worktree resolves to its main checkout
-// and worktree path; a linked worktree must belong to projectRoot.
 func ObservedCheckout(projectRoot, engineCwd, raw string) (repo, worktree string, ok bool) {
 	raw = strings.TrimSpace(raw)
 	raw = strings.Trim(raw, "\"'`")
@@ -117,8 +109,6 @@ func sameLocalPath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-// observedPathSame also matches a root and its symlink-resolved form, as
-// macOS temp directories and user paths can disagree on /var vs /private.
 func observedPathSame(root, path string) bool {
 	if sameLocalPath(root, path) {
 		return true

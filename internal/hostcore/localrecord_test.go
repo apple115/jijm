@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// localHostRecord is the record the GUI derives from host.local.json: this
-// machine, reached over a same-user socket, with no pairing secret.
 func localHostRecord(socket string) HostRecord {
 	return HostRecord{
 		HostID:      "0123456789abcdef",

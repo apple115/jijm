@@ -13,9 +13,6 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// TestServerPublishSealsConcurrentlyWithResponses drives Publish and the
-// request handler at the same time. Every frame must decrypt in seal order,
-// and every ping must get its response.
 func TestServerPublishSealsConcurrentlyWithResponses(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -43,10 +40,6 @@ func TestServerPublishSealsConcurrentlyWithResponses(t *testing.T) {
 	publishers.Wait()
 }
 
-// TestServerPublishSkipsUnreadyConnection pins the resync rule: a connection
-// inserted before its handshake finishes must not consume its full-list
-// resend, so the first tick after readiness delivers chats, runs and
-// projects.
 func TestServerPublishSkipsUnreadyConnection(t *testing.T) {
 	backend := newFakeBackend()
 	srv := New(Config{}, backend, func(fn func()) { fn() })
@@ -99,13 +92,9 @@ func TestServerPublishSkipsUnreadyConnection(t *testing.T) {
 	}
 }
 
-// TestServerQueueOverflowClosesConnection pins the overflow rule: a sealed
-// frame cannot be skipped, because the receiver's nonce counter would then
-// reject every later frame. The connection closes instead, and the client
-// reconnects with a fresh handshake and resync.
 func TestServerQueueOverflowClosesConnection(t *testing.T) {
 	srv := New(Config{}, newFakeBackend(), func(fn func()) { fn() })
-	// A bare conn in a test has no QUIC connection; close must tolerate it.
+
 	c := &conn{srv: srv, queue: make(chan []byte, 1), done: make(chan struct{})}
 
 	c.enqueue([]byte("first"))
@@ -132,8 +121,6 @@ func TestServerQueueOverflowClosesConnection(t *testing.T) {
 	}
 }
 
-// TestServerCountsSealDrops keeps the last-line drop observable: a producer
-// that somehow exceeds the frame cap leaves a counter instead of silence.
 func TestServerCountsSealDrops(t *testing.T) {
 	srv := New(Config{}, newFakeBackend(), func(fn func()) { fn() })
 	keys := bytes.Repeat([]byte{3}, PSKSize)
@@ -153,8 +140,6 @@ func TestServerCountsSealDrops(t *testing.T) {
 	}
 }
 
-// TestServerListFrameTrimsOversizeLists protects the frame cap even for a
-// backend that returns a list the app projection did not bound.
 func TestServerListFrameTrimsOversizeLists(t *testing.T) {
 	backend := newFakeBackend()
 	title := strings.Repeat("聊", 120)
@@ -204,10 +189,6 @@ func TestServerListFrameTrimsOversizeLists(t *testing.T) {
 	}
 }
 
-// TestServerRejectsIdlePreAuthConnection checks that a peer that completes
-// the QUIC handshake but never opens the protocol stream cannot hold a
-// connection slot: the hello decides admission, so a silent peer holds none,
-// and the handshake deadline still tears its transport down.
 func TestServerRejectsIdlePreAuthConnection(t *testing.T) {
 	old := handshakeTimeout
 	handshakeTimeout = 500 * time.Millisecond
@@ -232,8 +213,6 @@ func TestServerRejectsIdlePreAuthConnection(t *testing.T) {
 	}
 }
 
-// tryDialTestClient performs the PSK handshake and returns the failure
-// instead of stopping the test, so rejection can be asserted.
 func tryDialTestClient(t *testing.T, addr string, certPEM []byte, device Device) (*testClient, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -259,9 +238,6 @@ func tryDialTestClient(t *testing.T, addr string, certPEM []byte, device Device)
 	return client, nil
 }
 
-// TestServerRejectsExpiredPendingDevice keeps a never-connected pairing
-// valid only for PendingPairingTTL; a device that has connected once stays
-// valid even with the same PairedAt.
 func TestServerRejectsExpiredPendingDevice(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	past := time.Now().Add(-PendingPairingTTL - time.Minute).UnixMilli()

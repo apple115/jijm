@@ -27,8 +27,6 @@ func init() {
 	clipboardImageFallbacks = nil
 }
 
-// pickCameraPhoto opens the iOS system camera and attaches the photo to the
-// active chat composer.
 func (a *App) pickCameraPhoto() {
 	chatID := a.activeChatID
 	maxAdd := max(0, remote.MaxChatImages-len(a.draftImages))

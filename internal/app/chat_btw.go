@@ -14,7 +14,6 @@ const (
 	btwBuiltinDesc       = "临时旁白：基于当前上下文提问，不污染主对话"
 )
 
-// chatBtwTurn is one question/answer pair inside a chat's ephemeral /btw card.
 type chatBtwTurn struct {
 	ID        string
 	Question  string
@@ -25,8 +24,6 @@ type chatBtwTurn struct {
 	Collapsed bool
 }
 
-// chatBtwState is one chat's in-memory ephemeral /btw side session.
-// It is never persisted to localDocs or Claude session files.
 type chatBtwState struct {
 	open    bool
 	working bool
@@ -34,15 +31,12 @@ type chatBtwState struct {
 	version uint64
 	turns   []chatBtwTurn
 
-	// UI presentation state (L1: resizable height + expand toggle + scroll).
 	expanded bool
 	height   float32
 	dragBase float32
 	chatBtwViewState
 }
 
-// parseBtwCommand checks whether a composer submission invokes /btw.
-// Matches "/btw <question>" or "/btw\n<question>".
 func parseBtwCommand(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "/btw") {
@@ -58,8 +52,6 @@ func parseBtwCommand(raw string) (string, bool) {
 	return strings.TrimSpace(rest), true
 }
 
-// sendBtw sends a /btw question or follow-up for chat c to the host running
-// it.
 func (a *App) sendBtw(c *chatState, text string) {
 	if c == nil {
 		return
@@ -85,9 +77,6 @@ func (a *App) closeBtw(c *chatState) {
 	a.remoteCloseBtw(c)
 }
 
-// handleBtwEscape implements layered Esc inside the composer when /btw is open:
-// while generating, Esc interrupts the in-flight turn; once idle, Esc closes
-// the floating card and returns the composer to the main conversation.
 func (a *App) handleBtwEscape(c *chatState) bool {
 	if c == nil || !c.btw.open {
 		return false
@@ -101,8 +90,6 @@ func (a *App) handleBtwEscape(c *chatState) bool {
 	return true
 }
 
-// insertBtwIntoComposer copies the latest /btw conclusion into the main
-// composer draft as a quote block and closes the /btw card without sending.
 func (a *App) insertBtwIntoComposer(c *chatState) {
 	if c == nil || len(c.btw.turns) == 0 {
 		return
@@ -134,8 +121,6 @@ func (a *App) insertBtwIntoComposer(c *chatState) {
 	c.composer.restoreFocus = true
 }
 
-// --- Remote client /btw routing ---
-
 func (a *App) remoteBtwLink(c *chatState) (*remoteChatLink, string) {
 	if c == nil {
 		return nil, "没有打开的聊天"
@@ -156,7 +141,7 @@ func (a *App) remoteSendBtw(c *chatState, text string) {
 		a.notify(reason, true)
 		return
 	}
-	// Optimistically open the card so the user gets instant visual feedback.
+
 	for i := range c.btw.turns {
 		c.btw.turns[i].Collapsed = true
 	}
@@ -220,8 +205,7 @@ func applyRemoteChatBtw(l *remoteChatLink, st remote.ChatBtwState) {
 	if c == nil || strings.TrimSpace(c.meta.HostID) != l.record.HostID {
 		return
 	}
-	// Preserve manual collapse toggles on existing turn IDs; auto-collapse older
-	// turns when new ones arrive (L1).
+
 	prevCollapsed := make(map[string]bool, len(c.btw.turns))
 	for _, t := range c.btw.turns {
 		prevCollapsed[t.ID] = t.Collapsed

@@ -17,9 +17,6 @@ import (
 const chatFileLimit = core.ChatFileLimit
 const chatFileTextLimit = core.ChatFileTextLimit
 
-// chatChangeOpenLimit is how many changed files a reply draws expanded. A
-// longer turn starts as one summary line, so a big batch of edits never
-// pushes the conversation down the page.
 const chatChangeOpenLimit = 6
 
 type chatFileBinding struct {
@@ -45,9 +42,7 @@ func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
 			return o
 		}
 		if hostID := a.remoteProjectHostID(p.Machine, p.HostID); hostID != "" {
-			// A project bound to a paired host keeps its files on that host.
-			// The identity is the Files tab's, so a chat jump and the panel
-			// read the same source and a local read can never be substituted.
+
 			on := strings.TrimSpace(chat.meta.Host)
 			if on == "" {
 				on = a.hostDisplayName(hostID)
@@ -65,8 +60,7 @@ func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
 			o.Target.On, o.Target.Root = p.Machine, root
 		}
 	} else {
-		// An explicitly owned remote run can supply a projectless chat's
-		// origin. Ambiguous machines/roots must never resolve locally.
+
 		var owned *Run
 		for i := range a.runs {
 			r := &a.runs[i]
@@ -83,7 +77,7 @@ func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
 			o.Target.On, o.Target.Root = owned.Host, owned.Cwd
 		}
 	}
-	// The remote root is the Files tab's panel path, not a local directory.
+
 	if isRemoteFilesTarget(o.Target) {
 		return o
 	}
@@ -93,10 +87,6 @@ func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
 	return o
 }
 
-// remoteChatFileRel resolves one chat file reference against the host
-// project path. The result is the project-relative, slash-separated path
-// files.read expects; a reference outside the project is refused instead of
-// being sent to the host.
 func remoteChatFileRel(root, ref string) (string, bool) {
 	root = strings.TrimSpace(root)
 	if root == "" || !filepath.IsAbs(root) {
@@ -124,7 +114,7 @@ func (a *App) messageFileOrigin(item ChatItem) chatFileOrigin {
 	if item.FileOrigin.ChatID != "" || item.FileOrigin.Err != "" {
 		return item.FileOrigin
 	}
-	// Compatibility for manually assembled preview/test rows.
+
 	return a.chatFileOriginFor(a.active())
 }
 
@@ -149,9 +139,6 @@ func parseChatFileFragment(frag string, escaped bool) (line int, anchor string, 
 	return 0, "#" + frag, true
 }
 
-// Destinations come from mygo's Markdown parser; spaces remain literal. URI
-// schemes (other than local file://), hosts, and queries are not filesystem
-// references.
 func chatFileDestination(dest string) (chatFileRef, bool) {
 	if strings.HasPrefix(dest, "<") && strings.HasSuffix(dest, ">") {
 		dest = dest[1 : len(dest)-1]
@@ -206,15 +193,12 @@ func chatFileDestination(dest string) (chatFileRef, bool) {
 	if err != nil || u.Scheme != "" || u.Host != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return chatFileRef{}, false
 	}
-	// Clean first, then validate again: "./", "../" and "a/../" clean to a
-	// dot path that a click would reject, so they must not become chips.
+
 	clean := filepath.Clean(u.Path)
 	if !chatFilePath(clean) {
 		return chatFileRef{}, false
 	}
-	// A trailing slash names a directory. Keep that hint so a click can verify
-	// and browse it instead of reading it as a file; a directory without the
-	// slash is recognized by the machine runner when the read reports one.
+
 	dir := strings.HasSuffix(u.Path, "/")
 	if dir {
 		line, anchor = 0, ""
@@ -226,7 +210,6 @@ func chatFilePath(path string) bool {
 	return core.ChatFilePathValid(path)
 }
 
-// chatInlineCodeExts are the extensions an extensionless-directory context
 func resolvedChatFile(root, path string) string {
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
@@ -266,9 +249,7 @@ func mergeChatFileRefs(dst, src []chatFileRef, root string) []chatFileRef {
 		old.Deleted += ref.Deleted
 		old.Ops = append(old.Ops, ref.Ops...)
 		if old.Truncated || len(old.Patch)+len(ref.Patch) > chatFileTextLimit {
-			// Once the combined patch is over the limit it cannot come
-			// back under it by adding more; keep the fact so the row can
-			// explain the missing diff.
+
 			old.Patch, old.Counted, old.Truncated = "", false, true
 		} else {
 			old.Patch += ref.Patch
@@ -351,8 +332,7 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 	}
 	path := resolvedChatFile(origin.Target.Root, refPath)
 	target := origin.Target
-	// An explicit absolute reference may live outside the project. Give the
-	// existing Files helper that file's parent as its browsing boundary.
+
 	if !filesInside(target.Root, path) {
 		target.Root = filepath.Dir(path)
 	}
@@ -362,10 +342,7 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.mobileRevealFilesPanel()
 	w := &a.files.workspace
-	// A trailing slash is an explicit directory request. Stat it on the
-	// target machine first, so a regular file named "main.go/" is reported
-	// instead of being listed as a one-entry directory. A directory without
-	// the slash is detected by the read and switched to a listing there.
+
 	if diff == nil && (ref.Dir || strings.HasSuffix(ref.Path, "/")) {
 		a.beginFilesNavigation(filesRequest{target: target, file: path, dirHint: true, link: binding})
 		return
@@ -389,32 +366,19 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 		return
 	}
 	req := filesRequest{target: target, file: path, line: ref.Line, anchor: ref.Anchor, link: binding, diff: diff}
-	// Remember the reference as written when it is relative and stays inside
-	// the chat's project root. Only that kind may be resolved by a bounded
-	// suffix search when the joined path is missing; an absolute path or one
-	// that leaves the root is never searched.
+
 	if !filepath.IsAbs(refPath) && filesInside(origin.Target.Root, path) && (diff == nil || diff.workspace) {
 		req.linkRef = filepath.ToSlash(refPath)
 	}
 	a.beginFilesNavigation(req)
 }
 
-// showRemoteChatLinkHostOffline is the in-place refusal for a chat file or
-// image link whose host link is not online. The link was headed for the
-// Files panel (a file opens there; the image preview has no error field
-// and renders no text without a picture), so the panel opens there and
-// its existing error state carries the offline reason and the usual
-// retry, instead of a global notice. Nothing is queued: the request
-// carries only the target, so a returning link never replays the click
-// and the panel's own reconnect reload takes over from here.
 func (a *App) showRemoteChatLinkHostOffline(target filesTarget) {
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.mobileRevealFilesPanel()
 	a.files.req = filesRequest{target: target}
 	a.files.loading = false
-	// The error below is not live panel data. Marking the panel unloaded
-	// also stops the offline panel sync from dropping it as a stale
-	// listing on the next frame.
+
 	a.files.remote.loaded = false
 	a.files.data = filesData{err: i18n.T("Host offline", "host 离线")}
 	a.publishUI()
@@ -541,8 +505,6 @@ func (a *App) prepareRemoteChatDiffNavigation(req filesRequest) int {
 	return req.seq
 }
 
-// A chat switch invalidates pending reads and pending dirty-document actions.
-// The draft itself remains owned by the machine/path it was opened from.
 func (a *App) invalidateChatFileNavigation() {
 	a.chatFileEpoch++
 	a.files.workspace.next = nil

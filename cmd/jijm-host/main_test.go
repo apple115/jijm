@@ -64,7 +64,6 @@ func readMobileFile(t *testing.T, path string) struct {
 	return cfg
 }
 
-// lockedBuffer lets the run test watch stderr while the command writes it.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -103,14 +102,11 @@ func tempHostPaths(t *testing.T) (settings, mobile string) {
 	t.Setenv("JIJM_MOBILE", mobile)
 	t.Setenv("JIJM_DOCS", filepath.Join(dir, "docs"))
 	t.Setenv("JIJM_HOSTS", filepath.Join(dir, "hosts.json"))
-	// A missing override keeps the tests from spawning an installed hc.
+
 	t.Setenv("JIJM_HC", filepath.Join(dir, "missing-hc"))
 	return settings, mobile
 }
 
-// TestPairPrintsOneURIAndStatusReportsIt is the CLI pairing contract: pair
-// enables a disabled listener, prints exactly one parseable URI, persists
-// the device, and status reports what was paired.
 func TestPairPrintsOneURIAndStatusReportsIt(t *testing.T) {
 	settings, mobile := tempHostPaths(t)
 	port := freeUDPPort(t)
@@ -200,8 +196,6 @@ func TestPairDoesNotWriteConfigWhenTheSavedRelayCannotBePaired(t *testing.T) {
 	}
 }
 
-// TestPairPrintsQRToStderr checks pair keeps stdout machine-readable and
-// renders the QR for the printed URI on stderr.
 func TestPairPrintsQRToStderr(t *testing.T) {
 	settings, mobile := tempHostPaths(t)
 	port := freeUDPPort(t)
@@ -235,8 +229,6 @@ func TestPairPrintsQRToStderr(t *testing.T) {
 	}
 }
 
-// TestPairNoQRSuppressesQR checks --no-qr leaves stderr free of QR output
-// while stdout still carries the pairing URI.
 func TestPairNoQRSuppressesQR(t *testing.T) {
 	settings, mobile := tempHostPaths(t)
 	port := freeUDPPort(t)
@@ -261,8 +253,6 @@ func TestPairNoQRSuppressesQR(t *testing.T) {
 	}
 }
 
-// TestStatusWithoutConfigIsQuiet checks a fresh install reports defaults
-// without binding a port.
 func TestStatusWithoutConfigIsQuiet(t *testing.T) {
 	settings, mobile := tempHostPaths(t)
 	var stdout, stderr bytes.Buffer
@@ -283,8 +273,6 @@ func TestStatusWithoutConfigIsQuiet(t *testing.T) {
 	}
 }
 
-// TestRunExitsOnCancel checks the default host command reports its listener
-// and exits 0 when the signal context ends, releasing the port.
 func TestRunExitsOnCancel(t *testing.T) {
 	settings, mobile := tempHostPaths(t)
 	port := freeUDPPort(t)
@@ -484,9 +472,6 @@ done
 	}
 }
 
-// TestRunExitsOneWhenTheListenerCannotBind covers a host whose saved switch
-// is on but the UDP port is taken: run must report the failure and exit 1
-// instead of pretending the host is serving.
 func TestRunExitsOneWhenTheListenerCannotBind(t *testing.T) {
 	settings, mobile := tempHostPaths(t)
 	port := freeUDPPort(t)
@@ -518,8 +503,6 @@ func TestRunExitsOneWhenTheListenerCannotBind(t *testing.T) {
 	}
 }
 
-// TestRunIsTheDefaultCommand checks "jijm-host --settings ..." without a
-// subcommand takes the run path.
 func TestRunIsTheDefaultCommand(t *testing.T) {
 	settings, mobile := tempHostPaths(t)
 	port := freeUDPPort(t)

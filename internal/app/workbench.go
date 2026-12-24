@@ -9,7 +9,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The workbench shell: one 224 rail and one page.
 const (
 	workbenchRailWidth     float32 = 224
 	workbenchBotBoardWidth float32 = 330
@@ -40,10 +39,6 @@ func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
 	return &t
 }
 
-// The rail's row language: one calm gray at rest, ink for the row that is
-// open, and a paper pill with a hairline shadow that lifts it off the rail.
-// The values are the sidebar's own, so the pages inside the surface keep
-// their warmer paper palette.
 const (
 	sidebarInkMuted = "#6B6F76"
 )
@@ -72,8 +67,6 @@ func sidebarActiveFill(t *ui.Theme) s.Color {
 	return s.Hex("#FFFFFF")
 }
 
-// sidebarBackdrop is the dock colour behind the history rail: what a
-// resting row shows through, and what a hover scrim must fade to.
 func sidebarBackdrop(t *ui.Theme) s.Color {
 	if t.Dark {
 		return s.Hex("#111110")
@@ -81,10 +74,6 @@ func sidebarBackdrop(t *ui.Theme) s.Color {
 	return s.Hex("#EFEEE9")
 }
 
-// sidebarActiveRow is the flat selected fill of an in-flow sidebar row:
-// a hairline border separates it from the dock, never a shadow, whose
-// spill lands on the next row (rows sit 2px apart) and reads as stacked
-// cards. Floating surfaces keep their shadows; list rows stay flat.
 func sidebarActiveRow(t *ui.Theme) s.Attr {
 	return s.Of(s.Background(sidebarActiveFill(t)), s.BorderWidth(0.5), s.BorderColor(t.Border))
 }
@@ -111,7 +100,6 @@ const (
 	pageSchedules
 )
 
-// Chat opens in the main window. Other pages use the project navigator.
 func (a *App) setWorkbenchPage(p workbenchPage) {
 	a.retractWorkbenchPeek()
 	a.settingsOpen = false
@@ -165,8 +153,6 @@ func (a *App) applyWorkbenchPage(p workbenchPage) {
 	}
 }
 
-// workbenchChats is the selected project's ordinary conversations, newest
-// first. Bot chats belong to the Bot page.
 func (a *App) workbenchChats() []*chatState {
 	pid := a.selectedProjectID
 	for _, group := range a.sidebarGroupsForFrame() {
@@ -177,8 +163,6 @@ func (a *App) workbenchChats() []*chatState {
 	return nil
 }
 
-// ensureWorkbenchChat leaves a compatible conversation alone, otherwise
-// selects the project's newest one. A Bot chat never occupies the Chat page.
 func (a *App) ensureWorkbenchChat() {
 	if c := a.active(); c != nil && ChatRoleOf(c.meta) != ChatRoleBot &&
 		!chatArchived(c) && c.meta.ProjectID == a.selectedProjectID {

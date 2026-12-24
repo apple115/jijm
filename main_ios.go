@@ -27,8 +27,6 @@ func main() {
 		shell   *app.App
 	)
 
-	// Register before Run so URLs that launch the app (jijm://pair?... or
-	// jijm://chat/<id>) are never dropped.
 	mygo.App.OnOpenURL(func(raw string) {
 		mu.Lock()
 		if !ready || shell == nil {

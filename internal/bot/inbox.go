@@ -14,8 +14,6 @@ type inboxState struct {
 	Attempts map[string]int `json:"attempts,omitempty"`
 }
 
-// Batch is one run's claim on the inbox. Groups merge consecutive events for
-// the same chat; raw records are still reported in EventIDs for run records.
 type Batch struct {
 	Groups   []EventGroup `json:"groups"`
 	EventIDs []string     `json:"event_ids,omitempty"`
@@ -23,7 +21,6 @@ type Batch struct {
 	end      int
 }
 
-// Len returns the number of raw events in the batch.
 func (b *Batch) Len() int {
 	n := 0
 	for _, g := range b.Groups {
@@ -32,7 +29,6 @@ func (b *Batch) Len() int {
 	return n
 }
 
-// Events flattens the batch in inbox order.
 func (b *Batch) Events() []Event {
 	out := make([]Event, 0, b.Len())
 	for _, g := range b.Groups {
@@ -41,7 +37,6 @@ func (b *Batch) Events() []Event {
 	return out
 }
 
-// Inbox is an append-only event log with a separately persisted cursor.
 type Inbox struct {
 	mu          sync.Mutex
 	store       store
@@ -53,8 +48,6 @@ type Inbox struct {
 	first       map[string]int
 }
 
-// OpenInbox loads (or creates) the file-backed inbox under root. maxAttempts
-// bounds how many failed runs may retry one event before it is escalated.
 func OpenInbox(root string, clock Clock, maxAttempts int) (*Inbox, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
@@ -106,8 +99,7 @@ func openInbox(s store, clock Clock, maxAttempts int) (*Inbox, error) {
 	if state.Attempts != nil {
 		in.attempts = state.Attempts
 	}
-	// Attempts for records before the cursor, or records that no longer exist,
-	// can no longer affect a run. Dropping them keeps the state small.
+
 	for id := range in.attempts {
 		if in.indexLocked(id) < in.cursor {
 			delete(in.attempts, id)
@@ -133,8 +125,6 @@ func (in *Inbox) saveStateLocked() error {
 	return in.store.saveInboxState(state)
 }
 
-// Append durably appends an event. A duplicate dedupe key is not appended;
-// the first event with that key is returned with appended=false.
 func (in *Inbox) Append(e Event) (Event, bool, error) {
 	if e.Type == "" {
 		return Event{}, false, errors.New("bot: event type is required")
@@ -170,8 +160,6 @@ func (in *Inbox) appendLocked(e Event) (Event, bool, error) {
 	return e.Clone(), true, nil
 }
 
-// Pending returns up to limit unconsumed, non-duplicate, non-abandoned events
-// in log order. It does not move the cursor. limit <= 0 means no limit.
 func (in *Inbox) Pending(limit int) []Event {
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -201,9 +189,6 @@ func (in *Inbox) resolvedLocked(i int) bool {
 	return ok && idx != i
 }
 
-// Claim takes up to limit pending events. The cursor is not advanced past any
-// claimed event; it does move over leading duplicates and abandoned events so
-// they do not block the queue. A successful run must call Complete.
 func (in *Inbox) Claim(limit int) (*Batch, error) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -251,8 +236,6 @@ func (in *Inbox) Claim(limit int) (*Batch, error) {
 	return b, nil
 }
 
-// Complete advances the cursor past the batch. It must only be called after
-// the run reports success.
 func (in *Inbox) Complete(b *Batch) error {
 	if b == nil {
 		return nil
@@ -268,9 +251,6 @@ func (in *Inbox) Complete(b *Batch) error {
 	return in.saveStateLocked()
 }
 
-// Fail records one failed attempt for every event in the batch. When an event
-// reaches maxAttempts an anomaly event is appended once and the original is
-// abandoned; the cursor is never advanced past a failed run.
 func (in *Inbox) Fail(b *Batch, reason string) ([]Event, error) {
 	if b == nil {
 		return nil, nil
@@ -320,21 +300,18 @@ func (in *Inbox) Fail(b *Batch, reason string) ([]Event, error) {
 	return anomalies, nil
 }
 
-// Cursor reports the number of log records already committed.
 func (in *Inbox) Cursor() int {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	return in.cursor
 }
 
-// Len reports the number of parsed records in the log.
 func (in *Inbox) Len() int {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	return len(in.events)
 }
 
-// Attempts reports the recorded failed attempts for an event id.
 func (in *Inbox) Attempts(id string) int {
 	in.mu.Lock()
 	defer in.mu.Unlock()

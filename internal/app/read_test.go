@@ -8,9 +8,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// TestReadLaterQueuesOneFollowUpWhileBusy is the done-output bug: the done
-// state requests a history read while the working state's screen read is
-// still in flight. The request must survive as one follow-up read.
 func TestReadLaterQueuesOneFollowUpWhileBusy(t *testing.T) {
 	old := readTerminal
 	t.Cleanup(func() { readTerminal = old })
@@ -24,7 +21,7 @@ func TestReadLaterQueuesOneFollowUpWhileBusy(t *testing.T) {
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
 	a.hc = &hc.Client{}
-	a.reading["t7"] = true // an earlier screen read is still in flight
+	a.reading["t7"] = true
 	a.outputs["t7"] = &TerminalOutput{}
 	a.runs = []Run{{ID: "run1", Terminal: "t7", Turn: 2, Status: "done"}}
 	a.selectedRun = "run1"
@@ -39,7 +36,6 @@ func TestReadLaterQueuesOneFollowUpWhileBusy(t *testing.T) {
 		t.Fatalf("a read started while one was in flight: %d", n)
 	}
 
-	// The screen read finishes; its follow-up asks for history.
 	a.finishRead("t7", hc.ReadResult{Text: "stale"}, nil)
 	select {
 	case lines := <-calls:

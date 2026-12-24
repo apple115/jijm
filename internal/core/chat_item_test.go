@@ -23,7 +23,6 @@ func TestInsertTurnOrderedItem(t *testing.T) {
 		}
 	}
 
-	// User messages and items without ReplyTo append at the end.
 	items = InsertTurnOrderedItem(items, ChatItem{ID: "u3", DocID: "m3", Kind: ChatUser, Text: "third"})
 	if items[len(items)-1].ID != "u3" {
 		t.Fatalf("last item = %q, want u3", items[len(items)-1].ID)

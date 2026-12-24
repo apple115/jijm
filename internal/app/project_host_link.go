@@ -11,13 +11,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// The project page's host link. Project management needs the host's own
-// filesystem — the path picker's dir.list and the form's path check — but it
-// is not a chat: no chat.open is sent, and the connection lasts only while
-// the page uses it. A project may also be created before any chat exists,
-// which is why the chat-scoped remoteChatLink cannot serve this path.
-
-// projectHostLinkState is one link's visible state on the UI thread.
 type projectHostLinkState int
 
 const (
@@ -27,15 +20,10 @@ const (
 	projectHostLinkOffline
 )
 
-// projectHostCaller is the one method project management needs from a host
-// connection, so a picker test can answer dir.list without a network.
 type projectHostCaller interface {
 	Call(ctx context.Context, method string, params, result any) error
 }
 
-// projectHostLink is the project page's connection to one paired host.
-// Dialing runs off the UI thread; the client is stored for background calls
-// and closed when the modal, editor or target no longer needs it.
 type projectHostLink struct {
 	hostID   string
 	state    projectHostLinkState
@@ -45,8 +33,6 @@ type projectHostLink struct {
 	clientMu sync.Mutex
 	client   core.PairedClient
 
-	// rpc is a test seam. Production leaves it nil and uses the dialed
-	// client.
 	rpc projectHostCaller
 }
 
@@ -70,9 +56,6 @@ func (l *projectHostLink) storeClient(c core.PairedClient) {
 	l.clientMu.Unlock()
 }
 
-// ensureProjectHostLink connects to hostID unless the link is already that
-// host's and has been tried. A failed dial is not retried on every frame;
-// retryProjectHostLink is the explicit retry.
 func (a *App) ensureProjectHostLink(hostID string) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
@@ -86,7 +69,6 @@ func (a *App) ensureProjectHostLink(hostID string) {
 	a.startProjectHostLink(hostID)
 }
 
-// retryProjectHostLink dials hostID again, replacing a failed link.
 func (a *App) retryProjectHostLink(hostID string) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
@@ -98,9 +80,6 @@ func (a *App) retryProjectHostLink(hostID string) {
 	a.startProjectHostLink(hostID)
 }
 
-// startProjectHostLink closes the previous link and dials hostID through the
-// host manager's configured dial, so project management connects exactly the
-// way the sync worker and the chat link do.
 func (a *App) startProjectHostLink(hostID string) {
 	a.closeProjectHostLink()
 	l := &a.projectHost
@@ -137,7 +116,7 @@ func (a *App) startProjectHostLink(hostID string) {
 		a.submit(func() {
 			cur := &a.projectHost
 			if cur.gen != gen || cur.hostID != hostID {
-				// Another host took the link while this dial ran.
+
 				if client != nil {
 					_ = client.Close()
 				}
@@ -155,8 +134,6 @@ func (a *App) startProjectHostLink(hostID string) {
 	}()
 }
 
-// closeProjectHostLink drops the connection. The client closes off the UI
-// thread; a dial still running is canceled and closes what it got.
 func (a *App) closeProjectHostLink() {
 	l := &a.projectHost
 	cancel := l.cancel
@@ -170,8 +147,6 @@ func (a *App) closeProjectHostLink() {
 	}
 }
 
-// releaseProjectHostLinkIfUnused closes the link once no open project
-// surface still names its host.
 func (a *App) releaseProjectHostLinkIfUnused() {
 	l := &a.projectHost
 	if l.hostID == "" {
@@ -191,8 +166,6 @@ func (a *App) releaseProjectHostLinkIfUnused() {
 	a.closeProjectHostLink()
 }
 
-// projectHostCallerFor returns the host connection project management may
-// use for hostID, or nil when the link is not that host's or not online.
 func (a *App) projectHostCallerFor(hostID string) projectHostCaller {
 	l := &a.projectHost
 	if l.hostID != strings.TrimSpace(hostID) {
@@ -210,9 +183,6 @@ func (a *App) projectHostCallerFor(hostID string) projectHostCaller {
 	return nil
 }
 
-// projectHostActionReason says why project management cannot use hostID
-// right now, or "" when it can. The copy is the modal's own, never a
-// fallback to hc.
 func (a *App) projectHostActionReason(hostID string) string {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
@@ -236,7 +206,6 @@ func (a *App) projectHostActionReason(hostID string) string {
 	return i18n.T("Host offline", "host 离线")
 }
 
-// remoteHostStateFor is one paired host's state, if hosts.json has it.
 func (a *App) remoteHostStateFor(hostID string) (RemoteHostState, bool) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
@@ -250,8 +219,6 @@ func (a *App) remoteHostStateFor(hostID string) (RemoteHostState, bool) {
 	return RemoteHostState{}, false
 }
 
-// projectHostBecameOnline reloads whatever was waiting on the new
-// connection: an open picker with no listing yet, or a failed one.
 func (a *App) projectHostBecameOnline(hostID string) {
 	p := &a.pathPicker
 	if p.open && p.hostID == hostID && (p.loading || p.err != "") {
@@ -259,9 +226,6 @@ func (a *App) projectHostBecameOnline(hostID string) {
 	}
 }
 
-// validateProjectPathOnHost proves path is a readable directory on the host.
-// dir.list is the check: it only succeeds when the directory can be opened,
-// and it answers the host's own error otherwise.
 func validateProjectPathOnHost(ctx context.Context, caller projectHostCaller, path string) error {
 	var res remote.DirListResult
 	if err := caller.Call(ctx, "dir.list", map[string]any{"path": path}, &res); err != nil {

@@ -5,20 +5,15 @@ import (
 	"sort"
 )
 
-// State is the GUI's projection of the hc terminal set. It is plain data
-// with no UI types, so the reducer is a pure function and tests need no
-// window (docs/architecture.md 7.2).
 type State struct {
 	Seq       uint64
 	Terminals map[string]Terminal
 }
 
-// EmptyState returns a state with no terminals.
 func EmptyState() State {
 	return State{Terminals: make(map[string]Terminal)}
 }
 
-// StateFrom builds a state from a snapshot or a terminal.list result.
 func StateFrom(seq uint64, terminals []Terminal) State {
 	s := State{Seq: seq, Terminals: make(map[string]Terminal, len(terminals))}
 	for _, t := range terminals {
@@ -30,14 +25,10 @@ func StateFrom(seq uint64, terminals []Terminal) State {
 	return s
 }
 
-// Replace rebuilds the state from a missed notification or a reconcile,
-// discarding the old seq (docs/architecture.md 7.2).
 func (s State) Replace(seq uint64, terminals []Terminal) State {
 	return StateFrom(seq, terminals)
 }
 
-// Apply returns the state after one event. It never mutates the receiver,
-// so a UI goroutine can copy a state and hand it to Window.Update.
 func (s State) Apply(ev Event) State {
 	if s.Terminals == nil {
 		s = EmptyState()
@@ -141,12 +132,9 @@ func (s State) Apply(ev Event) State {
 		next.Terminals[ev.Terminal] = t
 
 	case "size", "keep":
-		// The M0 model does not carry these fields; the event is a no-op
-		// rather than an error.
 
 	default:
-		// Unknown event types are ignored: hc may add one, and the
-		// snapshot and 30s reconcile still keep the list correct.
+
 	}
 	return next
 }
@@ -230,8 +218,6 @@ func decodeLabels(data json.RawMessage) (map[string]string, bool) {
 	return nil, false
 }
 
-// Addresses returns the terminal addresses in a stable order, for views
-// that cannot iterate a map deterministically.
 func (s State) Addresses() []string {
 	out := make([]string, 0, len(s.Terminals))
 	for addr := range s.Terminals {

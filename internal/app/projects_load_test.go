@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// failingDocTransport speaks enough of the hc line protocol to connect and
-// fails every doc.get, which is what a project list load needs.
 type failingDocTransport struct{}
 
 func (failingDocTransport) Connect(context.Context) (io.ReadWriteCloser, error) {
@@ -88,8 +86,6 @@ func TestProjectListFailureToastsOnceAndStaysRetryable(t *testing.T) {
 		t.Fatal("a failed load must stay retryable")
 	}
 
-	// The 30s reconcile calls loadProjects again; the same failure streak
-	// must not repeat the toast.
 	a.loadProjects()
 	wait()
 	if len(a.notices) != 1 {

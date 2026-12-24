@@ -25,9 +25,6 @@ func mustJSON(v any) json.RawMessage {
 	return raw
 }
 
-// TestEnsureProjectBotChatIdempotent checks the create path: the first call
-// adds one chat with role=bot, the bot id, no parent and the bot's name; the
-// second call returns it unchanged; and a reload from the document finds it.
 func TestEnsureProjectBotChatIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "conf", "settings.json"))
@@ -43,8 +40,7 @@ func TestEnsureProjectBotChatIdempotent(t *testing.T) {
 	}}
 	a.projectsLoaded = true
 	a.chatsLoaded = true
-	// New("") installs a startup placeholder; the document would replace it,
-	// so the test starts from the loaded state.
+
 	a.chats = nil
 
 	first, created, err := a.EnsureProjectBotChat("p1")
@@ -88,7 +84,6 @@ func TestEnsureProjectBotChatIdempotent(t *testing.T) {
 		t.Fatalf("persisted bot chats = %d", botChats)
 	}
 
-	// A second App loading the same document must not create a duplicate.
 	other := New("")
 	other.docsOverride = store
 	other.projects = a.projects
@@ -106,8 +101,6 @@ func TestEnsureProjectBotChatIdempotent(t *testing.T) {
 	}
 }
 
-// TestBotPromptAssemblyHasThreePartsAndCappedMemoryCore checks the prompt's
-// shape: all three parts, the memory core labeled as data, and the 8 KiB cap.
 func TestBotPromptAssemblyHasThreePartsAndCappedMemoryCore(t *testing.T) {
 	chats := []BoardChat{
 		{ID: "cccc0001", Title: "修登录", Role: ChatRoleWork, ProjectID: "p1",
@@ -169,8 +162,6 @@ func TestBotPromptAssemblyHasThreePartsAndCappedMemoryCore(t *testing.T) {
 		t.Fatal("the memory core is not labeled as data")
 	}
 
-	// The system prompt keeps the static parts and leaves the batch to the
-	// turn, so a resumed session never carries an older batch.
 	system := botSystemPrompt(snap, parts)
 	for _, want := range []string{"## Instructions", "## Project scene", "## Memory core"} {
 		if !strings.Contains(system, want) {
@@ -182,7 +173,6 @@ func TestBotPromptAssemblyHasThreePartsAndCappedMemoryCore(t *testing.T) {
 	}
 }
 
-// botTestSnapshot is the plain-data capture the prompt tests run against.
 func botTestSnapshot(t *testing.T) BotRunSnapshot {
 	t.Helper()
 	return BotRunSnapshot{
@@ -198,14 +188,6 @@ func botTestSnapshot(t *testing.T) BotRunSnapshot {
 	}
 }
 
-// --- multi-bot lifecycle ----------------------------------------------------
-//
-// The tests below cover Task 2's runtime half: one bot chat per bot, per-bot
-// runtime roots, and the create/rename/delete lifecycle. They use a real
-// projects + chats document in a memory store, so every step can be checked
-// both on the loaded projection and on what was written.
-
-// botLifecycleFixture is one loaded project with an in-memory workspace.
 type botLifecycleFixture struct {
 	app     *App
 	store   *memDocStore
@@ -213,8 +195,6 @@ type botLifecycleFixture struct {
 	project string
 }
 
-// newBotLifecycleFixture saves one project with bots and, when chats is not
-// nil, one chat document, then loads both into an App the way startup does.
 func newBotLifecycleFixture(t *testing.T, bots []Bot, chats []Chat) *botLifecycleFixture {
 	t.Helper()
 	dir := t.TempDir()
@@ -258,15 +238,11 @@ func newBotLifecycleFixture(t *testing.T, bots []Bot, chats []Chat) *botLifecycl
 
 func (f *botLifecycleFixture) ctx() context.Context { return context.Background() }
 
-// secondBotRecord is the non-primary record the multi-bot tests share.
 func secondBotRecord() Bot {
 	return Bot{ID: "b2b2b2b2", ProjectID: "p1", Name: "Bot 2",
 		MemoryScope: BotMemoryScopeProject, ProactiveLevel: BotProactiveQuiet, Created: 200}
 }
 
-// TestEnsureBotChatPerBot checks one bot chat per bot: each bot gets exactly
-// its own chat, the primary wrapper still finds the primary, and an unknown
-// bot id is refused instead of inventing a chat.
 func TestEnsureBotChatPerBot(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -286,7 +262,7 @@ func TestEnsureBotChatPerBot(t *testing.T) {
 		secondChat.Title != second.Name {
 		t.Fatalf("second bot chat = %+v", secondChat)
 	}
-	// A bot chat inherits the record's effort, not the new-chat default.
+
 	if secondChat.Effort != "" {
 		t.Fatalf("bot chat took the new-chat effort: %+v", secondChat)
 	}
@@ -324,9 +300,6 @@ func TestEnsureBotChatPerBot(t *testing.T) {
 	}
 }
 
-// TestEnsureBotChatMigratesDontAskAndLeavesAuto checks the permission-mode
-// migration: an existing dontAsk bot chat becomes auto, an auto chat is not
-// rewritten, and the title is untouched by the ensure path.
 func TestEnsureBotChatMigratesDontAskAndLeavesAuto(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -369,9 +342,6 @@ func TestEnsureBotChatMigratesDontAskAndLeavesAuto(t *testing.T) {
 	}
 }
 
-// TestBotRuntimePathsPerBot checks the per-bot runtime layout: the primary
-// keeps the legacy directory, a second bot gets bots/<id>, and an unsafe bot
-// id is refused.
 func TestBotRuntimePathsPerBot(t *testing.T) {
 	settingsFile(t)
 	primary, err := BotSettingsPaths("p1", "")
@@ -412,9 +382,6 @@ func TestBotRuntimePathsPerBot(t *testing.T) {
 	}
 }
 
-// TestCreateBotDefaultsChatAndRecord checks the create path end to end: the
-// default name, a fresh 8-hex id, the record written to the project row, the
-// bot chat written to the chats row, and the per-bot runtime directory.
 func TestCreateBotDefaultsChatAndRecord(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -447,7 +414,7 @@ func TestCreateBotDefaultsChatAndRecord(t *testing.T) {
 	if third.Name != "我的 Bot" || third.Key() == second.Key() {
 		t.Fatalf("named bot = %+v", third)
 	}
-	// Duplicate names are allowed: the name is not an identity.
+
 	dup, _, err := f.app.CreateBot("p1", "Bot 2")
 	if err != nil {
 		t.Fatalf("duplicate name was refused: %v", err)
@@ -492,14 +459,11 @@ func TestCreateBotDefaultsChatAndRecord(t *testing.T) {
 	}
 }
 
-// TestCreateBotCapAndIDGeneration checks the 16-bot cap and the id rules: an
-// id is unique in the project, differs from the project id and never reuses a
-// directory a deleted bot left behind.
 func TestCreateBotCapAndIDGeneration(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	full := []Bot{primary}
 	for i := 2; i <= projectBotsMax; i++ {
-		// IDs must stay unique, so give each a distinct value.
+
 		full = append(full, Bot{ID: fmt.Sprintf("cap%05d", i), ProjectID: "p1",
 			Name: "Bot", Created: int64(i)})
 	}
@@ -508,11 +472,9 @@ func TestCreateBotCapAndIDGeneration(t *testing.T) {
 		t.Fatal("CreateBot accepted a 17th bot")
 	}
 
-	// A repeated id is retried, and the project id and an existing runtime
-	// directory are both skipped.
 	f = newBotLifecycleFixture(t, []Bot{primary, secondBotRecord()}, nil)
 	settingsFile(t)
-	// A directory left behind by a deleted bot must not be reused.
+
 	collision, err := BotRuntimeRootFor("p1", "c3c3c3c3")
 	if err != nil {
 		t.Fatal(err)
@@ -540,9 +502,6 @@ func TestCreateBotCapAndIDGeneration(t *testing.T) {
 		t.Fatalf("generated id = %q, want d4d4d4d4 after the collisions", created.Key())
 	}
 
-	// A memory directory left behind by a deleted bot must not be reused
-	// either: its goals, entries and pending candidates would read as the
-	// new bot's state.
 	memoryRoot, err := BotMemoryRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -561,8 +520,6 @@ func TestCreateBotCapAndIDGeneration(t *testing.T) {
 	}
 }
 
-// TestCreateBotRollsBackWhenChatCreationFails checks the atomicity of create:
-// if the chat half fails, the saved record is rolled back.
 func TestCreateBotRollsBackWhenChatCreationFails(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	f := newBotLifecycleFixture(t, []Bot{primary}, nil)
@@ -588,8 +545,6 @@ func TestCreateBotRollsBackWhenChatCreationFails(t *testing.T) {
 	}
 }
 
-// TestRenameBotByIDOnlyTouchesItsBot checks the per-bot rename: record and
-// chat title move together, and no other bot is touched.
 func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -649,9 +604,6 @@ func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
 	}
 }
 
-// TestRenameBotRollsBackRecordWhenChatTitleFails checks the rename rollback:
-// the record is written first, and a chat title that cannot be written puts
-// the old name back.
 func TestRenameBotRollsBackRecordWhenChatTitleFails(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -659,7 +611,7 @@ func TestRenameBotRollsBackRecordWhenChatTitleFails(t *testing.T) {
 		Role: ChatRoleBot, BotID: "p1"}}
 	f := newBotLifecycleFixture(t, []Bot{primary}, chats)
 
-	f.app.chatsLoaded = false // renameChat refuses while the list is not loaded
+	f.app.chatsLoaded = false
 
 	if _, err := f.app.RenameBotByID("p1", "p1", "Nope"); err == nil {
 		t.Fatal("RenameBotByID hid a failed chat title write")
@@ -677,10 +629,6 @@ func TestRenameBotRollsBackRecordWhenChatTitleFails(t *testing.T) {
 	}
 }
 
-// TestDeleteBotArchivesItsChatsAndKeepsFiles checks the delete path: the
-// bot's own chat and every work chat it created are archived, the record is
-// removed, other bots and the person's chats are untouched, and its memory
-// directory stays on disk.
 func TestDeleteBotArchivesItsChatsAndKeepsFiles(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	primary.Name = "PM"
@@ -782,8 +730,6 @@ func TestDeleteBotArchivesItsChatsAndKeepsFiles(t *testing.T) {
 	}
 }
 
-// failingBotStore fails one document's writes so a lifecycle rollback can be
-// exercised without a real host.
 type failingBotStore struct {
 	DocStore
 	failProjects bool
@@ -800,9 +746,6 @@ func (s *failingBotStore) DocSet(ctx context.Context, name string, value any, ve
 	return s.DocStore.DocSet(ctx, name, value, version)
 }
 
-// TestDeleteBotRollsBackArchiveWhenRecordSaveFails checks the second half of
-// delete atomicity: chats are archived first, and a record write that fails
-// restores them so no half-deleted state is left.
 func TestDeleteBotRollsBackArchiveWhenRecordSaveFails(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	second := secondBotRecord()
@@ -841,9 +784,6 @@ func TestDeleteBotRollsBackArchiveWhenRecordSaveFails(t *testing.T) {
 	}
 }
 
-// mergedBotStore forces one projects write through a version conflict whose
-// retry reads a remote document that still has the bot, edited so the
-// three-way merge keeps it (the remote copy wins).
 type mergedBotStore struct {
 	DocStore
 	projects *memDocStore
@@ -865,10 +805,6 @@ func (s *mergedBotStore) DocSet(ctx context.Context, name string, value any, ver
 	return s.DocStore.DocSet(ctx, name, value, version)
 }
 
-// TestDeleteBotFailsWhenMergeKeepsTheBot checks the delete's last step: when a
-// concurrent remote edit makes the merged list keep the bot, DeleteBot must
-// not report success with its chats archived. It returns an error, leaves the
-// record, and makes the chats visible again.
 func TestDeleteBotFailsWhenMergeKeepsTheBot(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	second := secondBotRecord()
@@ -925,8 +861,6 @@ func TestDeleteBotFailsWhenMergeKeepsTheBot(t *testing.T) {
 	}
 }
 
-// TestDeleteBotLeavesRecordWhenArchiveFails checks the first half: a chat
-// write that fails leaves the record in place and nothing archived.
 func TestDeleteBotLeavesRecordWhenArchiveFails(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(100, 0))
 	second := secondBotRecord()

@@ -5,9 +5,6 @@ import (
 	"strings"
 )
 
-// ParseChatQuestions parses AskUserQuestion's JSON input (`{"questions": [...]}`)
-// into the UI's question list. Malformed entries are dropped so callers fall
-// back to a generic permission card when no valid question remains.
 func ParseChatQuestions(raw json.RawMessage) []ChatQuestion {
 	if len(raw) == 0 {
 		return nil
@@ -63,8 +60,6 @@ func NewChatQuestionDraft(questions []ChatQuestion) ChatQuestionDraft {
 	}
 }
 
-// Toggle selects or deselects one option. Single-select replaces, a
-// multi-select question toggles.
 func (d *ChatQuestionDraft) Toggle(index int, label string, multi bool) {
 	if index < 0 || index >= len(d.Selected) {
 		return
@@ -82,9 +77,6 @@ func (d *ChatQuestionDraft) Toggle(index int, label string, multi bool) {
 	d.Selected[index] = append(d.Selected[index], label)
 }
 
-// Answer builds one question's answer string. Free text wins for a
-// single-select question and is appended for a multi-select one; multiple
-// labels are comma-separated, as the tool schema expects.
 func (d ChatQuestionDraft) Answer(index int, q ChatQuestion) string {
 	if index < 0 || index >= len(d.Other) {
 		return ""
@@ -102,9 +94,6 @@ func (d ChatQuestionDraft) Answer(index int, q ChatQuestion) string {
 	return ""
 }
 
-// QuestionAnswers returns every answer and whether the card is ready to
-// submit. Every question needs a non-empty answer: the tool treats a
-// missing one as unanswered.
 func (item ChatItem) CollectedAnswers() (map[string]string, bool) {
 	if len(item.Questions) == 0 {
 		return nil, false

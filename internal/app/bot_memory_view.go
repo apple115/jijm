@@ -15,14 +15,7 @@ import (
 	"jijm/internal/i18n"
 )
 
-// The project bot's Memory page reads the same curated files the bot writes
-// under <settings>/memory — project entries, the global entries the core draws
-// from, goals, pending candidates and tombstones — and lets the person add,
-// edit and delete project entries (docs/project-bot.md 5.2, 9).
 const (
-	// The filter keys are the page's internal vocabulary; the labels are its
-	// copy. 事实 and 决策 overlap by design: decisions are data too, so the
-	// decision list is also part of 事实.
 	botMemoryFilterAll      = "all"
 	botMemoryFilterShared   = "shared"
 	botMemoryFilterCore     = "core"
@@ -32,17 +25,13 @@ const (
 	botMemoryFilterPending  = "pending"
 	botMemoryFilterDeleted  = "deleted"
 
-	// botMemoryListWidth is the page's left list pane. The detail takes the
-	// rest, with one hairline between them.
 	botMemoryListWidth float32 = 380
-	// botMemoryFilterHeight is the filter chip row above the list.
+
 	botMemoryFilterHeight float32 = 38
-	// botMemoryFooterHeight is the read-only note under both panes.
+
 	botMemoryFooterHeight float32 = 32
 )
 
-// botMemoryFilterDefs is the chip row's order. 全部 leads because it is the
-// page's default view.
 func botMemoryFilterDefs() []struct{ key, label string } {
 	return []struct{ key, label string }{
 		{botMemoryFilterAll, i18n.T("All", "全部")},
@@ -56,9 +45,6 @@ func botMemoryFilterDefs() []struct{ key, label string } {
 	}
 }
 
-// botMemoryVisible reports whether the Memory page owns the active bot chat's
-// content. The page belongs to one project, so another project's bot chat
-// never shows it.
 func (a *App) botMemoryVisible(chat *chatState) bool {
 	if chat == nil || !a.botSurface.memoryOpen {
 		return false
@@ -69,8 +55,6 @@ func (a *App) botMemoryVisible(chat *chatState) bool {
 	return normalizeChatRef(a.botSurface.memoryBotID) == botChatScopeID(chat)
 }
 
-// openBotMemory opens the Memory page for one project and reads its files
-// once. Opening is the explicit read: the person asked for this page.
 func (a *App) openBotMemory(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -89,7 +73,6 @@ func (a *App) openBotMemory(projectID, botID string) {
 	a.publishUI()
 }
 
-// closeBotMemory returns the page to the conversation.
 func (a *App) closeBotMemory() {
 	a.botSurface.memoryOpen = false
 	a.botSurface.memoryEditing = false
@@ -138,8 +121,6 @@ func botMemorySetFactTag(tags []string, fact bool) []string {
 	return out
 }
 
-// botMemoryEntryEditable confines edits to the selected bot and its projects.
-// Global and truncated entries stay read-only here.
 func (a *App) botMemoryEntryEditable(e memory.Entry) bool {
 	if !e.Active() || e.Scope == memory.ScopeGlobal {
 		return false
@@ -224,7 +205,6 @@ func (a *App) botMemoryCancelEdit() {
 	a.publishUI()
 }
 
-// botMemoryEntryRest drops the title line, which the form edits separately.
 func botMemoryEntryRest(body string) string {
 	if idx := strings.IndexByte(body, '\n'); idx >= 0 {
 		return strings.TrimSpace(body[idx+1:])
@@ -370,9 +350,6 @@ func (a *App) botMemoryConfirmDelete() {
 	a.publishUI()
 }
 
-// loadBotMemory reads every surface the page shows: the project's entries,
-// the global entries 核心 needs, the goals, the pending candidates and the
-// tombstones. The first error stops the read and is shown on the page.
 func (a *App) loadBotMemory(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	s := &a.botSurface
@@ -457,9 +434,6 @@ func (a *App) loadBotMemory(projectID, botID string) {
 	a.publishUI()
 }
 
-// botMemorySetFilter switches the chip row's single selection. A row the new
-// filter does not show no longer drives the detail: the first visible row
-// takes over instead.
 func (a *App) botMemorySetFilter(filter string) {
 	if !botMemoryFilterKnown(filter) {
 		filter = botMemoryFilterAll
@@ -469,7 +443,6 @@ func (a *App) botMemorySetFilter(filter string) {
 	a.publishUI()
 }
 
-// botMemoryEnsureSelection keeps the selected key inside the current list.
 func (a *App) botMemoryEnsureSelection() {
 	groups := a.botMemoryGroups()
 	if botMemoryGroupsContain(groups, a.botSurface.memorySelected) {
@@ -478,26 +451,12 @@ func (a *App) botMemoryEnsureSelection() {
 	a.botSurface.memorySelected = botMemoryFirstKey(groups)
 }
 
-// botMemoryGroups builds the current filter's grouped rows from the loaded
-// state.
 func (a *App) botMemoryGroups() []botMemoryGroup {
 	return botMemoryGroupsFor(a.botSurface.memoryFilter, a.botSurface.memoryProjectID,
 		a.botSurface.memoryBotID, a.botSurface.memoryEntries, a.botSurface.memoryGoals,
 		a.botSurface.memoryPending, a.botSurface.memoryTombstones)
 }
 
-// botMemoryGroupsFor maps one filter onto the memory semantics:
-//
-//	全部   active entries plus goals
-//	核心   IsBehavior — instructions, preferences and goals
-//	事实   IsFact — facts and decisions
-//	决策   KindDecision
-//	目标   the project's goals
-//	待确认 Pending candidates
-//	已删除 tombstones
-//
-// Entries carry their own scope, so project and global rows stay separate.
-// Tombstones of another project are not this project's history.
 func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry, goals []memory.Goal,
 	pending []memory.Candidate, tombstones []memory.Tombstone) []botMemoryGroup {
 	if filter == "" {
@@ -578,7 +537,6 @@ func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry,
 	return botMemoryGroupsOf(groups...)
 }
 
-// botMemoryGroupsOf drops empty groups: a heading with no rows is noise.
 func botMemoryGroupsOf(groups ...botMemoryGroup) []botMemoryGroup {
 	out := make([]botMemoryGroup, 0, len(groups))
 	for _, group := range groups {
@@ -621,8 +579,6 @@ func botMemoryFirstKey(groups []botMemoryGroup) string {
 	return ""
 }
 
-// --- rows ------------------------------------------------------------------
-
 type botMemoryRowKind uint8
 
 const (
@@ -632,8 +588,6 @@ const (
 	botMemoryRowTombstone
 )
 
-// botMemoryRow is one line in the page's list, with the record its detail
-// needs. The key is the selection's identity across frames.
 type botMemoryRow struct {
 	key     string
 	kind    botMemoryRowKind
@@ -707,7 +661,6 @@ func botMemoryTombstoneRow(tomb memory.Tombstone) botMemoryRow {
 	}
 }
 
-// botMemoryEntryTitle is the one line a list row and the detail's title show.
 func botMemoryEntryTitle(e memory.Entry) string {
 	if title := e.Summary(80); title != "" {
 		return title
@@ -715,8 +668,6 @@ func botMemoryEntryTitle(e memory.Entry) string {
 	return e.ID
 }
 
-// botMemoryEntryTag names an entry's kind in the list. A note is a fact only
-// when it carries the fact tag; the rest keeps its kind's name.
 func botMemoryEntryTag(e memory.Entry) string {
 	if e.Kind == memory.KindNote && e.HasTag(memory.TagFact) {
 		return i18n.T("Fact", "事实")
@@ -748,7 +699,6 @@ func botMemoryConfidenceLabel(confidence memory.Confidence) string {
 	return strings.TrimSpace(string(confidence))
 }
 
-// botMemoryOneLine flattens a body to one line for the list.
 func botMemoryOneLine(text string, limit int) string {
 	return truncate(strings.Join(strings.Fields(text), " "), limit)
 }
@@ -760,10 +710,6 @@ func botMemoryTime(at time.Time) string {
 	return at.Local().Format("2006-01-02 15:04")
 }
 
-// --- page ------------------------------------------------------------------
-
-// botMemoryGroupsEqual reports whether two filters' rows show the same
-// records, so a list rebuilds only when its rows did.
 func botMemoryGroupsEqual(x, y []botMemoryGroup) bool {
 	if len(x) != len(y) {
 		return false
@@ -782,8 +728,6 @@ func botMemoryGroupsEqual(x, y []botMemoryGroup) bool {
 	return true
 }
 
-// botMemoryPage is the Memory page's body: the filter chips across the page,
-// then the grouped list and the selected record or form.
 func (a *App) botMemoryPage() {
 	ui.Shortcut(0, ui.KeyEscape, a.closeBotMemory)
 
@@ -813,10 +757,7 @@ func (a *App) botMemoryPage() {
 				selected := sel(a, func() string { return a.botSurface.memorySelected })
 				filter := sel(a, func() string { return a.botSurface.memoryFilter })
 				editing := sel(a, func() bool { return a.botSurface.memoryEditing })
-				// Narrow (phone-width) screens cannot hold the 380-wide list
-				// beside the detail: the list pane alone would leave the
-				// editor a sliver. There the page is one pane at a time —
-				// list, then detail/edit full-width with a back row.
+
 				size := ui.Current().Size()
 				narrow := sel(a, func() bool {
 					return a.mobileMode && size.Get().Width < mobileWideBreakpoint
@@ -898,8 +839,6 @@ func (a *App) botMemoryPage() {
 	a.botMemoryDeleteDialog()
 }
 
-// botMemorySubview switches the memory subpage between the curated Bot
-// memory and the project's read-only memory files.
 func (a *App) botMemorySubview() {
 	project := sel(a, func() bool { return a.botSurface.memoryTab == "project" })
 	ui.Show(project, func() {
@@ -909,9 +848,6 @@ func (a *App) botMemorySubview() {
 	})
 }
 
-// botMemoryEditSig is the form's structure: which record it edits, its scope
-// and kind, and the error it shows. The title and body live in their own
-// signals, so typing never remakes the form.
 type botMemoryEditSig struct {
 	id    string
 	scope memory.Scope
@@ -919,8 +855,6 @@ type botMemoryEditSig struct {
 	err   string
 }
 
-// botMemoryEditForm is the one form for new and edit: type, title, body, save
-// and cancel.
 func (a *App) botMemoryEditForm() {
 	s := &a.botSurface
 	t := ui.Current().Theme()
@@ -1036,7 +970,6 @@ func botMemoryFormRow(label string, field func()) {
 	})
 }
 
-// botMemoryDeleteDialog confirms one project entry's deletion.
 func (a *App) botMemoryDeleteDialog() {
 	c := ui.Current()
 	s := &a.botSurface
@@ -1079,8 +1012,6 @@ func (a *App) botMemoryDeleteDialog() {
 	})
 }
 
-// botMemoryTabControl switches the memory subpage between the bot's curated
-// memory and the project's memory files.
 func (a *App) botMemoryTabControl() {
 	t := ui.Current().Theme()
 	active := sel(a, func() string { return a.botSurface.memoryTab })
@@ -1112,7 +1043,6 @@ func (a *App) botMemoryTabControl() {
 	})
 }
 
-// botMemoryFilterRow is the page's single-select chip row and its new action.
 func (a *App) botMemoryFilterRow() {
 	active := sel(a, func() string { return a.botSurface.memoryFilter })
 	ui.Row().Label("memory filters").Style(style.Width(style.Fill), style.Height(botMemoryFilterHeight), style.Padding(0, jui.Space16), style.NoShrink(true), style.Align(style.Center)).Children(func() {
@@ -1148,7 +1078,6 @@ func (a *App) botMemoryFilterChip(activeFilter, key, label string) {
 	})
 }
 
-// botMemoryGroupView is one heading with its count, then its rows.
 func (a *App) botMemoryGroupView(group botMemoryGroup, tr style.Attr, selected string) {
 	ui.Row().Key("memory-group:"+group.title).Style(tr).
 		Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center), style.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8)).
@@ -1163,8 +1092,6 @@ func (a *App) botMemoryGroupView(group botMemoryGroup, tr style.Attr, selected s
 	}
 }
 
-// botMemoryRowView is one list line: a one-line title, its type tag and a
-// mono source line. Selecting a row drives the detail pane.
 func (a *App) botMemoryRowView(row botMemoryRow, tr style.Attr, selected string) {
 	chosen := selected == row.key
 	tip := row.title + "\n" + row.tag
@@ -1195,7 +1122,6 @@ func (a *App) botMemoryRowView(row botMemoryRow, tr style.Attr, selected string)
 	})
 }
 
-// botMemoryDetail draws the selected record, or the filter's empty state.
 func (a *App) botMemoryDetail() {
 	row, ok := a.botMemorySelectedRow()
 	if !ok {
@@ -1214,7 +1140,6 @@ func (a *App) botMemoryDetail() {
 	}
 }
 
-// botMemorySelectedRow finds the selected row in the current filter's groups.
 func (a *App) botMemorySelectedRow() (botMemoryRow, bool) {
 	for _, group := range a.botMemoryGroups() {
 		for _, row := range group.rows {
@@ -1226,7 +1151,6 @@ func (a *App) botMemorySelectedRow() (botMemoryRow, bool) {
 	return botMemoryRow{}, false
 }
 
-// botMemoryDetailHeader is the detail's title and its type tag.
 func botMemoryDetailHeader(title, tag string) {
 	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 		ui.Text(title).Style(style.FontSize(textSize(textInterface, 1)), style.FontWeight(600), style.TextColor(style.Palette.
@@ -1235,14 +1159,12 @@ func botMemoryDetailHeader(title, tag string) {
 	})
 }
 
-// botMemoryTag is the small bordered kind tag.
 func botMemoryTag(tag string) {
 	ui.Row().Style(style.Padding(jui.SpaceTight, jui.Space8), style.Radius(jui.RadiusXS), style.BorderWidth(0.5), style.BorderColor(style.Palette.Border), style.NoShrink(true), style.Align(style.Center)).Children(func() {
 		ui.Text(tag).Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 	})
 }
 
-// botMemoryMetaLine is one quiet secondary line in the detail.
 func botMemoryMetaLine(text string) {
 	ui.Text(text).Style(style.FontSize(textSize(textInterface, -1)), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill), style.MinWidth(0))
 }
@@ -1256,7 +1178,6 @@ func botMemoryMetaRow(label, value string) {
 	})
 }
 
-// botMemorySourceLine is the mono source pointer every curated record carries.
 func botMemorySourceLine(source string) {
 	if strings.TrimSpace(source) == "" {
 		return
@@ -1269,8 +1190,6 @@ func botMemorySourceLine(source string) {
 	})
 }
 
-// botMemoryEntryDetail is one curated entry: title, kind tag, full body,
-// source, confidence and the two timestamps.
 func (a *App) botMemoryEntryDetail(row botMemoryRow) {
 	e := row.entry
 
@@ -1297,8 +1216,6 @@ func (a *App) botMemoryEntryDetail(row botMemoryRow) {
 	})
 }
 
-// botMemoryGoalDetail is one goal: its status, its plan with the finished
-// steps marked, the open steps it still waits on, and its progress entries.
 func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 	c := ui.Current()
 	goal := row.goal
@@ -1359,7 +1276,6 @@ func (a *App) botMemoryGoalDetail(row botMemoryRow) {
 	})
 }
 
-// botMemoryPendingDetail is one extraction candidate waiting for approval.
 func (a *App) botMemoryPendingDetail(row botMemoryRow) {
 	candidate := row.pending
 	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Label("memory detail " + row.key).Children(func() {
@@ -1372,7 +1288,6 @@ func (a *App) botMemoryPendingDetail(row botMemoryRow) {
 	})
 }
 
-// botMemoryTombstoneDetail is one deletion: what was removed, why, and when.
 func (a *App) botMemoryTombstoneDetail(row botMemoryRow) {
 	tomb := row.tomb
 
@@ -1389,7 +1304,6 @@ func (a *App) botMemoryTombstoneDetail(row botMemoryRow) {
 	})
 }
 
-// botMemoryEmpty is the detail pane when the filter has no rows.
 func (a *App) botMemoryEmpty() {
 	title, detail := botMemoryEmptyCopy(a.botSurface.memoryFilter)
 

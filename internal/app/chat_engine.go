@@ -17,16 +17,10 @@ import (
 	"jijm/internal/remote"
 )
 
-// The chat engine controller. A chat belongs to jijm; each engine keeps its
-// own native session on this host, and switching only changes who runs the
-// next turn. The handoff text covers the turns one engine did not see.
-
 var errChatEngineBusy = errors.New("聊天还在处理上一轮，停稳后再切换引擎")
 
 var errChatEngineBot = errors.New("Bot 与 Work 聊天首版固定使用 Claude")
 
-// findChatEngine is the availability probe for one engine. Tests replace it
-// so a switch decision never depends on installed software.
 var findChatEngine = func(id chatengine.ID, configured string) error {
 	if id == chatengine.Claude {
 		_, err := claude.FindClaude(configured)
@@ -38,8 +32,6 @@ var findChatEngine = func(id chatengine.ID, configured string) error {
 
 var chatEngineChoices = []chatengine.ID{chatengine.Claude, chatengine.Agy, chatengine.Codex, chatengine.Pi}
 
-// chatEngineRef is one engine's native session for one chat, and the row up
-// to which that session has already seen the conversation.
 type chatEngineRef struct {
 	ID      string `json:"id,omitempty"`
 	Through string `json:"through,omitempty"`
@@ -59,8 +51,6 @@ type chatEngineStore struct {
 
 const chatEngineStoreVersion = 2
 
-// chatEngineHandoffLimit bounds the text one switch carries into an engine
-// that has not seen those turns.
 const chatEngineHandoffLimit = 8000
 
 func chatEngineStorePath() string {
@@ -171,7 +161,6 @@ func flushChatEngineStore(ctx context.Context) error {
 	return chatEngineWriter.Flush(ctx)
 }
 
-// record returns the chat's record, creating it when absent.
 func (s *chatEngineStore) record(chatID string) *chatEngineRecord {
 	if s.Chats == nil {
 		s.Chats = map[string]*chatEngineRecord{}
@@ -187,9 +176,6 @@ func (s *chatEngineStore) record(chatID string) *chatEngineRecord {
 	return record
 }
 
-// chatEngineID folds a stored engine name onto a known engine. A row written
-// before engines existed, or one naming an engine this build does not have,
-// reads as Claude Code.
 func chatEngineID(meta Chat) chatengine.ID {
 	switch chatengine.ID(strings.ToLower(strings.TrimSpace(meta.Engine))) {
 	case chatengine.Agy:
@@ -202,8 +188,6 @@ func chatEngineID(meta Chat) chatengine.ID {
 	return chatengine.Claude
 }
 
-// storedChatEngine is the chat document's value for an engine: Claude Code is
-// the empty string, every other engine its own name.
 func storedChatEngine(id chatengine.ID) string {
 	if id == chatengine.Claude {
 		return ""
@@ -211,16 +195,11 @@ func storedChatEngine(id chatengine.ID) string {
 	return string(id)
 }
 
-// isCatalogEngine reports an engine whose model catalog comes from the
-// engine itself and whose empty model value means that engine's default.
 func isCatalogEngine(meta Chat) bool {
 	id := chatEngineID(meta)
 	return id == chatengine.Codex || id == chatengine.Pi
 }
 
-// chatEngineReference reads one engine's saved native session for a chat.
-// Claude's id lives in the chat row; the other engines live in the host's
-// engine store.
 func (a *App) chatEngineReference(c *chatState, id chatengine.ID) chatEngineRef {
 	if c == nil {
 		return chatEngineRef{}
@@ -239,8 +218,6 @@ func (a *App) chatEngineCarry(c *chatState) bool {
 	return !loadChatEngineStore().record(c.meta.ID).CarryOff
 }
 
-// setChatEngineCarry records whether a switch should carry the rows the
-// target engine's session has not seen.
 func (a *App) setChatEngineCarry(c *chatState, carry bool) {
 	if c == nil {
 		return
@@ -252,8 +229,6 @@ func (a *App) setChatEngineCarry(c *chatState, carry bool) {
 	}
 }
 
-// chatEngineLastTextID is the newest assistant row, the point a native
-// session has seen once its turn ends there.
 func chatEngineLastTextID(c *chatState) string {
 	if c == nil {
 		return ""
@@ -267,9 +242,6 @@ func chatEngineLastTextID(c *chatState) string {
 	return ""
 }
 
-// switchChatEngine changes which engine runs the chat's later turns. It
-// keeps chat identity, history and every engine's own session, and only
-// runs while the chat is idle so no queued message can predate the switch.
 func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error {
 	if c == nil {
 		return errors.New("没有打开的聊天")
@@ -288,10 +260,6 @@ func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error
 	return a.writeRemoteChatEngine(c, id)
 }
 
-// writeRemoteChatEngine asks the host to switch engines. The host owns the
-// handoff, the engine probe and the chat document; this side only marks the
-// choice pending until the reply's settings projection reports the engine the
-// host now runs.
 func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 	l, why := a.liveChatLink(c)
 	if l == nil {
@@ -333,9 +301,7 @@ func (a *App) writeRemoteChatEngine(c *chatState, id chatengine.ID) error {
 				return
 			}
 			a.applyChatSettingsProjection(c, settings)
-			// Persist the reported engine like the draft path does:
-			// without this the choice lives only in memory until an
-			// unrelated save happens to carry it.
+
 			a.saveChats()
 			a.mirrorActive(c)
 		})

@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// fakeTransport returns in-memory connections; each dial starts a server
-// goroutine that speaks the same line protocol as hc.
 type fakeTransport struct {
 	dial func(ctx context.Context) (io.ReadWriteCloser, error)
 }
@@ -304,8 +302,7 @@ func TestClientReconnectsEvents(t *testing.T) {
 					"terminals": []Terminal{testTerminal(fmt.Sprintf("t%d", n))},
 				})
 				if n == 1 {
-					// Drop the first events connection after its
-					// snapshot, as a core restart does.
+
 					return
 				}
 			}
@@ -361,7 +358,7 @@ func TestClientHeartbeatWatchdogReconnects(t *testing.T) {
 					"seq":       1,
 					"terminals": []Terminal{testTerminal("t7")},
 				})
-				// Stay silent: no heartbeat.
+
 			}
 		}
 	})

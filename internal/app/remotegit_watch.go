@@ -12,12 +12,7 @@ import (
 	"jijm/internal/remote"
 )
 
-// remoteGitWatchState owns the active remote chat's host-side repository
-// watch. The host watches the filesystem on its own machine (FSEvents on
-// macOS, inotify on Linux) and pushes git.changed; the desktop reloads the
-// same remote Git projection the panel already reads.
 type remoteGitWatchState struct {
-	// UI-thread fields.
 	link        *remoteChatLink
 	stopEvent   func()
 	key         string
@@ -25,14 +20,10 @@ type remoteGitWatchState struct {
 	warning     string
 	detail      string
 
-	// sendMu serializes git.watch calls so a newer target is applied after an
-	// older one, never overwritten by it. seq fences callbacks from old calls.
 	sendMu sync.Mutex
 	seq    atomic.Uint64
 }
 
-// remoteGitLiveSupported reports whether the active remote chat's host
-// advertises the host-side Git watcher and has not rejected it.
 func (a *App) remoteGitLiveSupported(c *chatState) bool {
 	if c == nil {
 		return false
@@ -44,8 +35,6 @@ func (a *App) remoteGitLiveSupported(c *chatState) bool {
 	return !(a.remoteGitWatch.link == link && a.remoteGitWatch.unsupported)
 }
 
-// remoteGitWatchWarning reports the active watch's warning for summary UI.
-// It reads the UI-thread state without copying the struct's mutex.
 func (a *App) remoteGitWatchWarning(link *remoteChatLink) (warning, tip string) {
 	st := &a.remoteGitWatch
 	if st.link == link && st.warning != "" {
@@ -54,11 +43,6 @@ func (a *App) remoteGitWatchWarning(link *remoteChatLink) (warning, tip string) 
 	return "", ""
 }
 
-// gitEffectiveRepo is the one checkout every git surface of this chat
-// reads and watches: the panel's explicit worktree selection when set,
-// otherwise the effective workspace (host-observed checkout unless the
-// person dismissed it, else the saved binding). Empty means the host
-// reads the project root.
 func (a *App) gitEffectiveRepo(c *chatState) string {
 	if target, ok := a.remoteGitPanelTarget(); ok && a.git.worktreeID == remoteGitRunID(target) && a.git.worktreePath != "" {
 		return filepath.Clean(a.git.worktreePath)
@@ -73,7 +57,6 @@ func (a *App) gitEffectiveRepo(c *chatState) string {
 	return ""
 }
 
-// remoteLiveGitRepo is the host-side checkout this remote chat watches.
 func (a *App) remoteLiveGitRepo(c *chatState) string {
 	repo := a.gitEffectiveRepo(c)
 	if repo != "" {
@@ -90,9 +73,6 @@ func (a *App) remoteLiveGitRepo(c *chatState) string {
 	return ""
 }
 
-// syncRemoteLiveGit keeps one host-side Git watch pointed at the active
-// remote chat's workspace. It runs on every publishUI (and on hello events);
-// it only sends RPCs when the desired target changes.
 func (a *App) syncRemoteLiveGit() {
 	c := a.active()
 	if c == nil {
@@ -114,8 +94,7 @@ func (a *App) syncRemoteLiveGit() {
 		st.link = l
 		st.stopEvent = l.onEvent(func(ev remote.Event) { a.onRemoteGitWatchEvent(l, ev) })
 	}
-	// The hello event carries the host's interface version. Wait for it on a
-	// fresh connection instead of calling an older host blindly.
+
 	if link.State() != remoteChatOnline || !link.HelloSeen() {
 		return
 	}
@@ -135,9 +114,6 @@ func (a *App) syncRemoteLiveGit() {
 	st.warning, st.detail = "", ""
 	a.sendRemoteGitWatch(link, target, key, repo)
 
-	// Load the status/stat for the composer chip even when no tools card is
-	// open. Keep the same request guard the remote panel uses so a read
-	// already in flight is not duplicated.
 	readRepo := repo
 	sameReq := a.git.req.runID == remoteGitRunID(target) && a.git.req.on == target.host &&
 		samePathOrBothEmpty(a.git.req.repo, readRepo)
@@ -146,8 +122,6 @@ func (a *App) syncRemoteLiveGit() {
 	}
 }
 
-// sendRemoteGitWatch starts one host-side watch for target. Calls are
-// serialized so the newest target is the one left installed on the host.
 func (a *App) sendRemoteGitWatch(link *remoteChatLink, target remotePanelTarget, key, repo string) {
 	st := &a.remoteGitWatch
 	seq := st.seq.Add(1)
@@ -186,9 +160,6 @@ func (a *App) sendRemoteGitWatch(link *remoteChatLink, target remotePanelTarget,
 	_ = key
 }
 
-// onRemoteGitWatchEvent handles the host's pushed Git watch events for the
-// active link. "hello" means a new connection, so the previous watch died with
-// it and must be armed again.
 func (a *App) onRemoteGitWatchEvent(link *remoteChatLink, ev remote.Event) {
 	st := &a.remoteGitWatch
 	if st.link != link {
@@ -226,10 +197,7 @@ func (a *App) onRemoteGitWatchEvent(link *remoteChatLink, ev remote.Event) {
 		if !samePathOrBothEmpty(payload.Repo, a.remoteLiveGitRepo(c)) {
 			return
 		}
-		// The host watches every tree of the repository and names the one
-		// that changed. A change in another tree does not refresh the
-		// checkout on screen; when the agent's observed move lands, the
-		// watch re-arms on the new tree and this chat reloads there.
+
 		if payload.Tree != "" && !samePath(payload.Tree, a.remoteLiveGitRepo(c)) {
 			return
 		}
@@ -244,8 +212,6 @@ func (a *App) onRemoteGitWatchEvent(link *remoteChatLink, ev remote.Event) {
 	}
 }
 
-// stopRemoteGitWatch detaches the event subscription and best-effort unwatches
-// the old link when the chat changes host or returns to a local project.
 func (a *App) stopRemoteGitWatch() {
 	st := &a.remoteGitWatch
 	if st.link == nil && st.stopEvent == nil && st.key == "" && !st.unsupported && st.warning == "" {

@@ -11,8 +11,6 @@ var legacyMigrationDeviceFor = localstore.LegacyMigrationDevice
 
 const legacyMigrationTimeout = localstore.LegacyMigrationTimeout
 
-// legacyDocStore is the read-only hc document store the migration reads.
-// Production uses the live hc client; a test installs a fake.
 func (a *App) legacyDocStore() DocStore {
 	if a.legacyDocs != nil {
 		return a.legacyDocs
@@ -20,9 +18,6 @@ func (a *App) legacyDocStore() DocStore {
 	return a.hc
 }
 
-// maybeMigrateLegacy starts the one-time import when the local service is
-// open and the marker is absent. One attempt runs at a time; a failed
-// attempt leaves the marker absent, so the next hc connection retries it.
 func (a *App) maybeMigrateLegacy() {
 	service := a.localStore()
 	if service == nil || a.legacyMigrationRunning {
@@ -36,8 +31,6 @@ func (a *App) maybeMigrateLegacy() {
 	go a.runLegacyMigration(store, service, service.WorkspaceID(), service.DeviceID(), a.cwd)
 }
 
-// runLegacyMigration performs one attempt off the UI thread and reports the
-// outcome there.
 func (a *App) runLegacyMigration(store DocStore, service *localDocsService, workspaceID, deviceID, cwd string) {
 	if service.MigrationDone() {
 		a.submit(func() { a.legacyMigrationRunning = false })
@@ -60,19 +53,12 @@ func (a *App) runLegacyMigration(store DocStore, service *localDocsService, work
 	})
 }
 
-// applyMigratedDocuments installs the imported workspace projection and
-// replays every chat from its document. It runs on the UI thread once the
-// marker exists.
 func (a *App) applyMigratedDocuments() {
 	service := a.localDocs
 	if service == nil {
 		return
 	}
-	// A document read that started before the import would install the
-	// empty pre-migration lists over the migrated ones; supersede it. The
-	// same goes for a list write captured before the import: its callback
-	// must not install the old version, and the local service's moved CAS
-	// token makes the write itself merge instead of replace.
+
 	a.projectsEpoch++
 	a.projectsLoading = false
 	a.projectSaving = false

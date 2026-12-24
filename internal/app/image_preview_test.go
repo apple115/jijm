@@ -7,8 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// previewTester builds a chat with one decoded assistant picture already
-// in the cache. It returns the tester and the picture's path.
 func previewTester(t *testing.T) (*App, *ui.Tester, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -32,10 +30,6 @@ func previewTester(t *testing.T) (*App, *ui.Tester, string) {
 	return a, tt, path
 }
 
-// TestClickingAChatPictureOpensThePreview is the entry point: the cached
-// picture is shown over the chat from its decoded source alone. The file
-// is removed before the preview frame to prove no read or decode happens
-// on the way in.
 func TestClickingAChatPictureOpensThePreview(t *testing.T) {
 	a, tt, path := previewTester(t)
 
@@ -55,8 +49,6 @@ func TestClickingAChatPictureOpensThePreview(t *testing.T) {
 	}
 }
 
-// TestClickingASentPictureOpensThePreview covers the person's own bubble,
-// whose Source was decoded when the picture entered the draft.
 func TestClickingASentPictureOpensThePreview(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -83,9 +75,6 @@ func TestClickingASentPictureOpensThePreview(t *testing.T) {
 	}
 }
 
-// TestPreviewEscapeClosesAndKeepsTheDraft types into the composer, opens
-// the preview over it, and presses Esc: the draft survives and the
-// composer takes the keyboard again once the dialog is gone.
 func TestPreviewEscapeClosesAndKeepsTheDraft(t *testing.T) {
 	a := New("")
 	c := activeChat(t, a)
@@ -127,8 +116,6 @@ func TestPreviewEscapeClosesAndKeepsTheDraft(t *testing.T) {
 	}
 }
 
-// TestClickingThePreviewCloseButton covers the pointer's ways out: the
-// independent close button and the dim margin beside the image viewport.
 func TestClickingThePreviewCloseButton(t *testing.T) {
 	a, tt, path := previewTester(t)
 	if err := tt.Click("image " + path); err != nil {
@@ -147,7 +134,6 @@ func TestClickingThePreviewCloseButton(t *testing.T) {
 		t.Fatal("the preview close button did not close it")
 	}
 
-	// The dim margin beside the picture closes it too.
 	if err := tt.Click("image " + path); err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +148,6 @@ func TestClickingThePreviewCloseButton(t *testing.T) {
 	}
 }
 
-// TestPlaceholderPictureDoesNotOpenThePreview keeps pictures with no
-// decoded source inert: a replayed image is a glyph, not a button.
 func TestPlaceholderPictureDoesNotOpenThePreview(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -193,8 +177,6 @@ func TestPlaceholderPictureDoesNotOpenThePreview(t *testing.T) {
 	}
 }
 
-// draftChipTester puts one decoded picture in the composer and returns
-// the tester and that picture's source.
 func draftChipTester(t *testing.T) (*App, *ui.Tester, ui.ImageSource) {
 	t.Helper()
 	a := New("")
@@ -218,9 +200,6 @@ func draftChipTester(t *testing.T) (*App, *ui.Tester, ui.ImageSource) {
 	return a, tt, src
 }
 
-// TestDraftChipOpensThePreview covers the composer's attachment: the
-// picture the person is about to send enlarges too, from its decoded
-// source.
 func TestDraftChipOpensThePreview(t *testing.T) {
 	a, tt, src := draftChipTester(t)
 	if err := tt.Click("attachment 1 shot.png"); err != nil {
@@ -236,8 +215,6 @@ func TestDraftChipOpensThePreview(t *testing.T) {
 	}
 }
 
-// TestDraftChipRemoveStillRemoves keeps the X its own action: it drops the
-// attachment and does not enlarge anything.
 func TestDraftChipRemoveStillRemoves(t *testing.T) {
 	a, tt, _ := draftChipTester(t)
 	if err := tt.Click("remove image attachment 1 shot.png"); err != nil {
@@ -253,9 +230,6 @@ func TestDraftChipRemoveStillRemoves(t *testing.T) {
 	}
 }
 
-// TestDraftPreviewClosesWithoutTouchingTheDraft presses Escape and then the
-// close button: each closes it, and the composer keeps its text
-// and attachment.
 func TestDraftPreviewClosesWithoutTouchingTheDraft(t *testing.T) {
 	a, tt, _ := draftChipTester(t)
 
@@ -289,8 +263,6 @@ func TestDraftPreviewClosesWithoutTouchingTheDraft(t *testing.T) {
 	}
 }
 
-// TestNilSourceDraftChipDoesNotOpen keeps a replay or placeholder chip
-// inert.
 func TestNilSourceDraftChipDoesNotOpen(t *testing.T) {
 	a := New("")
 	c := activeChat(t, a)
@@ -311,9 +283,6 @@ func TestNilSourceDraftChipDoesNotOpen(t *testing.T) {
 	}
 }
 
-// TestPreviewOpenAndCloseKeepTheRowLayout checks that the overlay is not
-// part of the row: the thumbnail returns to the same place after a click
-// opens the preview and Escape closes it.
 func TestPreviewOpenAndCloseKeepTheRowLayout(t *testing.T) {
 	_, tt, path := previewTester(t)
 

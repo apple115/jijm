@@ -24,8 +24,7 @@ type chatGitSummary struct {
 func (a *App) chatGitSummary() chatGitSummary {
 	summary := chatGitSummary{name: "Git", open: a.chatToolsVisible(), tool: a.inspector.tab}
 	summary.repo, summary.worktree = a.chatWorkspaceCrumbs()
-	// The card has no title of its own, so the chip beside the composer
-	// names what is in it.
+
 	switch a.inspector.tab {
 	case inspectorFiles:
 		summary.name = i18n.T("Files", "文件")
@@ -66,10 +65,6 @@ func (a *App) chatGitSummary() chatGitSummary {
 	return summary
 }
 
-// syncIPadToolsDrawer mirrors the desktop tools card's visibility into
-// the iPad stage's drawer flag, so the shared toggles (Git, Changes)
-// open and close the iPad drawer exactly as they open and close the
-// desktop card. On phones the flag is unused.
 func (a *App) syncIPadToolsDrawer() {
 	if a.mobileMode {
 		a.mobileUI.ipadShowTools = a.chatToolsVisible()
@@ -90,9 +85,7 @@ func (a *App) chatToolHeader(label string, controls func()) {
 }
 
 func (a *App) chatTools() {
-	// The card holds one tool at a time and says which one itself: Git
-	// opens on its branch, Terminal on its session, Files on its path. A
-	// strip of tab titles above them would only repeat that.
+
 	tab := sel(a, func() inspectorTab { return a.inspector.tab })
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
 		ui.DynamicOn(tab.Get, func(current inspectorTab) {
@@ -204,9 +197,6 @@ func (a *App) chatGitPanel() {
 	})
 }
 
-// chatGitChangesPane is the card's lightweight change list: plain file rows
-// with the selected file's patch flowing directly under its row, no filter
-// bar, bulk bar, commit box or enclosing diff card.
 func (a *App) chatGitChangesPane() {
 	c := ui.Current()
 	t := c.Theme()
@@ -237,17 +227,12 @@ func (a *App) chatGitChangesPane() {
 	})
 }
 
-// chatGitInlinePatch is one file's patch under its row in the chat card:
-// no outer card and no repeated filename band, just the hunks.
 func (a *App) chatGitInlinePatch(path string) {
 	ui.Column().Style(s.Width(s.Fill)).Label("git change diff " + path).Children(func() {
 		a.gitPatchSectionsWithOptions(path, true)
 	})
 }
 
-// chatGitHistoryPane is the card's history: collapsed by default, one
-// scroll. A commit expands to its changed files under its row; a file
-// expands to its patch under the file row.
 func (a *App) chatGitHistoryPane() {
 	items := selFunc(a, func() []gitLogListItem {
 		return gitLogListItems(slices.Clone(a.git.data.Log.Commits), time.Now())
@@ -416,7 +401,6 @@ func (a *App) toggleChatGitCommitFile(index int) {
 	a.git.selectedCommitFile = key
 }
 
-// openChatTools shows the tools card on one tab, whatever the desk was on.
 func (a *App) openChatTools(tab inspectorTab) {
 	a.settingsOpen = false
 	if a.archive.open {

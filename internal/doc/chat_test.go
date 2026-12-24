@@ -25,14 +25,14 @@ func TestChatApplyItemsTextAndExec(t *testing.T) {
 	apply("a", 2, HLC{MS: 101}, "item.text", map[string]any{
 		"id": "i1", "device": "a", "seq": uint64(1), "hlc": HLC{MS: 101}, "text": "hello ",
 	})
-	// The third chunk arrives before the second; materialization must sort.
+
 	apply("a", 3, HLC{MS: 103}, "item.text", map[string]any{
 		"id": "i1", "device": "a", "seq": uint64(3), "hlc": HLC{MS: 103}, "text": "world",
 	})
 	apply("a", 4, HLC{MS: 102}, "item.text", map[string]any{
 		"id": "i1", "device": "a", "seq": uint64(2), "hlc": HLC{MS: 102}, "text": "there ",
 	})
-	// Same chunk (device, seq) through a different op seq is a no-op.
+
 	apply("a", 5, HLC{MS: 104}, "item.text", map[string]any{
 		"id": "i1", "device": "a", "seq": uint64(3), "hlc": HLC{MS: 103}, "text": "world",
 	})
@@ -76,7 +76,6 @@ func TestChatApplyItemsTextAndExec(t *testing.T) {
 		t.Fatalf("exec after retry = %+v, want queued attempt 2", got)
 	}
 
-	// Device b's text arrives before its item.add and must wait for seq 1.
 	apply("b", 2, HLC{MS: 200}, "item.text", map[string]any{
 		"id": "i2", "device": "b", "seq": uint64(1), "hlc": HLC{MS: 200}, "text": "later",
 	})
@@ -121,9 +120,6 @@ func TestChatFieldNumberCanonicalization(t *testing.T) {
 	}
 }
 
-// TestChatReferencedBlobIDsIncludesBufferedOps covers the eviction scan's
-// view: a materialized item.blob counts, and so does one waiting on a
-// sequence gap, because its bytes must survive until the row appears.
 func TestChatReferencedBlobIDsIncludesBufferedOps(t *testing.T) {
 	c := NewChatDoc("c1")
 	apply := func(typ string, payload any) {
@@ -139,7 +135,7 @@ func TestChatReferencedBlobIDsIncludesBufferedOps(t *testing.T) {
 	apply("item.add", map[string]any{"id": "i1", "kind": "user"})
 	apply("item.blob", map[string]any{"id": "i1", "blob_id": "b1"})
 	apply("item.blob", map[string]any{"id": "i1", "blob_id": "b1"})
-	// Device b's blob op arrives before b's first op, so it stays buffered.
+
 	op, err := NewOp("chat-c1", "b", 2, HLC{MS: 200}, "item.blob", map[string]any{
 		"id": "i2", "blob_id": "b2",
 	})

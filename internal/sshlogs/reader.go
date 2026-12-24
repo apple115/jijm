@@ -33,13 +33,10 @@ const (
 	maxTimeoutSeconds = 30
 )
 
-// Target is defined in internal/model; aliased here.
 type Target = model.SSHTarget
 
-// Source is defined in internal/model; aliased here.
 type Source = model.SSHSource
 
-// DockerPolicy is defined in internal/model; aliased here.
 type DockerPolicy = model.SSHDockerPolicy
 
 func validateDockerPolicy(d DockerPolicy) error {
@@ -70,7 +67,6 @@ func dockerAllowsContainer(d DockerPolicy, name string) bool {
 	return false
 }
 
-// Container is defined in internal/model; aliased here.
 type Container = model.SSHContainer
 
 type DockerLogQuery struct {
@@ -95,8 +91,6 @@ type Result struct {
 
 var readers = make(chan struct{}, 4)
 
-// Read fetches only the source chosen by the host and requires an explicitly
-// pinned SSH host key before password authentication can proceed.
 func Read(ctx context.Context, target Target, password string, source Source, query Query, timeout time.Duration, maxOutput int) (Result, error) {
 	if query.Lines < 1 || query.Lines > maxQueryLines || timeout <= 0 || timeout > maxTimeoutSeconds*time.Second || maxOutput < 1 || maxOutput > maxOutputKiBLimit<<10 {
 		return Result{}, errors.New("invalid SSH log limits")
@@ -115,8 +109,6 @@ func Read(ctx context.Context, target Target, password string, source Source, qu
 	return filterSnapshot(data, query, maxOutput), nil
 }
 
-// ListContainers executes a fixed read-only `docker ps -a` and filters the
-// results against the server's DockerPolicy.
 func ListContainers(ctx context.Context, target Target, password string, policy DockerPolicy, timeout time.Duration) ([]Container, error) {
 	if !policy.Enabled {
 		return nil, errDockerDenied
@@ -164,8 +156,6 @@ func parseContainers(data []byte, policy DockerPolicy) []Container {
 	return containers
 }
 
-// ReadDockerLogs executes a fixed read-only `docker logs --tail N` (capturing
-// both stdout and stderr) for an approved container.
 func ReadDockerLogs(ctx context.Context, target Target, password string, policy DockerPolicy, query DockerLogQuery, timeout time.Duration, maxOutput int) (Result, error) {
 	if !policy.Enabled {
 		return Result{}, errDockerDenied
@@ -420,8 +410,6 @@ func validDockerTime(value string) bool {
 	return true
 }
 
-// ProbeFingerprint stops at SSH host authentication, before presenting
-// any account credential. The operator confirms the returned fingerprint.
 func ProbeFingerprint(ctx context.Context, address, user string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -11,8 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The delete confirmation anchors on the row that asked for it: no centered
-// dialog, and the popover opens beside that row instead of mid-screen.
 func TestConfirmDeleteAnchorsBesideChatRow(t *testing.T) {
 	a := New("")
 	a.deleteDwell = 0

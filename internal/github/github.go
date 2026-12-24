@@ -1,7 +1,3 @@
-// Package github reads the GitHub state jijm's inspector shows. It resolves
-// the gh and git executables the way a Finder-launched app must, runs them
-// with argv slices (never a shell), and turns gh's JSON into small Go
-// models. It is read-only: nothing here creates, merges or comments.
 package github
 
 import (
@@ -21,27 +17,18 @@ import (
 	"jijm/internal/model"
 )
 
-// DefaultTimeout bounds every gh and git command.
 const DefaultTimeout = 15 * time.Second
 
-// ErrNotLoggedIn says gh is installed but has no authenticated account.
-// Callers show the exact `gh auth login` command.
-// ErrNotLoggedIn is defined in internal/model; aliased here.
 var ErrNotLoggedIn = model.ErrNotLoggedIn
 
-// Result is defined in internal/model; aliased here.
 type Result = model.GitHubCmdResult
 
-// Runner runs argv[0] with argv[1:] in dir. No shell is involved.
 type Runner interface {
 	Run(ctx context.Context, dir string, argv []string) (Result, error)
 }
 
-// ExecRunner is the production Runner.
 type ExecRunner struct{}
 
-// Run starts one process directly. A non-zero exit is a Result, not an
-// error, so callers can distinguish "no origin" from "git is missing".
 func (ExecRunner) Run(ctx context.Context, dir string, argv []string) (Result, error) {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return Result{Code: -1}, errors.New("空命令")
@@ -73,7 +60,6 @@ func (ExecRunner) Run(ctx context.Context, dir string, argv []string) (Result, e
 	return res, err
 }
 
-// Lookup seams; tests describe a machine without touching the filesystem.
 var (
 	ghFileExists = func(p string) bool {
 		info, err := os.Stat(p)
@@ -90,10 +76,6 @@ var (
 	gitUserHomeDir = os.UserHomeDir
 )
 
-// FindGH resolves gh: the configured path, then PATH, then the fixed
-// directories a Finder- or launchd-started app does not inherit. An
-// explicit path that does not exist is an error instead of a silent
-// fallback.
 func FindGH(configured string) (string, error) {
 	return fileutil.FindExecutable(fileutil.ExecutableSpec{
 		Name:        "gh",
@@ -110,7 +92,6 @@ func FindGH(configured string) (string, error) {
 	})
 }
 
-// FindGit resolves git the same way, without a settings field.
 func FindGit() (string, error) {
 	return fileutil.FindExecutable(fileutil.ExecutableSpec{
 		Name:        "git",
@@ -123,10 +104,6 @@ func FindGit() (string, error) {
 	})
 }
 
-// ParseRemote reads the three remote spellings jijm supports:
-// https://github.com/owner/repo.git, git@github.com:owner/repo.git and
-// ssh://git@ssh.github.com:443/owner/repo.git. Anything else, including a
-// GitHub URL with more path segments, is not a repository remote.
 func ParseRemote(raw string) (Remote, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -175,9 +152,6 @@ func splitRemotePath(rest string) (string, string) {
 	return parts[0], parts[1]
 }
 
-// InspectRepo reads one checkout's origin URL and current branch. Missing
-// git or a failed command leaves the field empty instead of hiding the
-// repository; its directory name is still useful.
 func (c *Client) InspectRepo(ctx context.Context, path string) Repo {
 	name := filepath.Base(filepath.Clean(path))
 	repo := Repo{Name: name, Path: filepath.Clean(path)}
@@ -199,10 +173,6 @@ func (c *Client) InspectRepo(ctx context.Context, path string) Repo {
 	return repo
 }
 
-// DiscoverRepos scans the immediate subdirectories of root for a .git
-// entry, then inspects each one. Files and directories without .git are
-// skipped. Root itself is not a candidate, matching the repos-folder
-// contract.
 func (c *Client) DiscoverRepos(ctx context.Context, root string) ([]Repo, error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
@@ -233,8 +203,6 @@ func (c *Client) DiscoverRepos(ctx context.Context, root string) ([]Repo, error)
 	return repos, nil
 }
 
-// DiscoverRepos scans root through c. It is the package form of the
-// method, kept for callers that think in terms of the function.
 func DiscoverRepos(ctx context.Context, c *Client, root string) ([]Repo, error) {
 	if c == nil {
 		return nil, errors.New("未找到 git")
@@ -242,9 +210,6 @@ func DiscoverRepos(ctx context.Context, c *Client, root string) ([]Repo, error) 
 	return c.DiscoverRepos(ctx, root)
 }
 
-// Client runs gh and git through one Runner with one command timeout.
-// GHPath and GitPath are absolute executables; a missing GitPath only
-// disables the branch-pushed check.
 type Client struct {
 	GHPath  string
 	GitPath string
@@ -252,7 +217,6 @@ type Client struct {
 	Timeout time.Duration
 }
 
-// SetGHPath records the resolved gh executable.
 func (c *Client) SetGHPath(path string) { c.GHPath = path }
 
 func (c *Client) runner() Runner {
@@ -275,12 +239,8 @@ func (c *Client) run(ctx context.Context, dir string, argv []string) (Result, er
 	return c.runner().Run(ctx, dir, argv)
 }
 
-// Snapshot is defined in internal/model; aliased here.
 type Snapshot = model.GitHubSnapshot
 
-// Login returns the account gh authenticated as. A failed command is
-// classified: authentication text becomes ErrNotLoggedIn, anything else
-// keeps gh's stderr.
 func (c *Client) Login(ctx context.Context) (string, error) {
 	res, err := c.run(ctx, "", []string{c.GHPath, "api", "user"})
 	if err != nil {
@@ -292,10 +252,6 @@ func (c *Client) Login(ctx context.Context) (string, error) {
 	return ParseLogin([]byte(res.Stdout))
 }
 
-// Snapshot reads login first, then the pull request and its checks, or
-// the branch's pushed state when there is no PR, then Actions and Issues.
-// Only a login failure aborts the snapshot; section failures stay in their
-// fields.
 func (c *Client) Snapshot(ctx context.Context, dir string, remote Remote, branch string) (Snapshot, error) {
 	var snap Snapshot
 	if c == nil || strings.TrimSpace(c.GHPath) == "" {
@@ -365,9 +321,6 @@ func (c *Client) Snapshot(ctx context.Context, dir string, remote Remote, branch
 	return snap, nil
 }
 
-// prChecks reads the detailed check rows. gh exits 8 while checks are
-// pending, and exits 1 with "no checks reported" when there are none; both
-// still describe a usable state rather than a failed read.
 func (c *Client) prChecks(ctx context.Context, dir string, remote Remote, number int) ([]Check, error) {
 	res, err := c.run(ctx, dir, []string{c.GHPath, "pr", "checks", strconv.Itoa(number),
 		"--repo", remote.String(), "--json", "name,state,bucket,event,workflow,link"})
@@ -535,8 +488,6 @@ func bucketForState(state string) string {
 	}
 }
 
-// ParsePullRequests reads gh pr list --json. The checks rollup is kept as
-// a fallback so a failed detailed checks read still shows a summary.
 func ParsePullRequests(raw []byte) ([]PullRequest, error) {
 	var rows []pullRequestJSON
 	if err := json.Unmarshal(raw, &rows); err != nil {
@@ -549,7 +500,6 @@ func ParsePullRequests(raw []byte) ([]PullRequest, error) {
 	return out, nil
 }
 
-// model maps one gh PR row onto the shared model.
 func (row pullRequestJSON) model() PullRequest {
 	pr := PullRequest{
 		Number: row.Number, Title: row.Title, State: row.State, IsDraft: row.IsDraft,
@@ -563,7 +513,6 @@ func (row pullRequestJSON) model() PullRequest {
 	return pr
 }
 
-// ParseChecks reads gh pr checks --json.
 func ParseChecks(raw []byte) ([]Check, error) {
 	var rows []checkJSON
 	if err := json.Unmarshal(raw, &rows); err != nil {
@@ -589,7 +538,6 @@ type runJSON struct {
 	URL          string `json:"url"`
 }
 
-// ParseRuns reads gh run list --json.
 func ParseRuns(raw []byte) ([]WorkflowRun, error) {
 	var rows []runJSON
 	if err := json.Unmarshal(raw, &rows); err != nil {
@@ -623,8 +571,6 @@ type issueLabel struct {
 	Name string `json:"name"`
 }
 
-// commentCount accepts gh's array of comments, a plain count, or GitHub's
-// totalCount object.
 type commentCount int
 
 func (c *commentCount) UnmarshalJSON(raw []byte) error {
@@ -649,7 +595,6 @@ func (c *commentCount) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// ParseIssues reads gh issue list --json.
 func ParseIssues(raw []byte) ([]Issue, error) {
 	var rows []issueJSON
 	if err := json.Unmarshal(raw, &rows); err != nil {
@@ -669,7 +614,6 @@ func ParseIssues(raw []byte) ([]Issue, error) {
 	return out, nil
 }
 
-// ParseLogin reads gh api user's login.
 func ParseLogin(raw []byte) (string, error) {
 	var user struct {
 		Login string `json:"login"`

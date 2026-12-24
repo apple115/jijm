@@ -125,8 +125,6 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 	})
 }
 
-// A model chosen on a local draft while its host link is not up yet must not
-// be replaced by the row defaults when the first send materializes the chat.
 func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	t.Cleanup(waitSettings)
@@ -172,7 +170,7 @@ func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 		a.applyLoadedChats(nil, 1)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		chatID = a.active().meta.ID
-		// No link yet: the choice stays in the local projection only.
+
 		a.setChatModel(a.active(), "fixture/run")
 	})
 	waitFor(t, "the draft model choice to land in the local projection", 5*time.Second, func() bool {

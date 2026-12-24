@@ -8,8 +8,6 @@ import (
 	"jijm/internal/chatengine"
 )
 
-// Every engine reports a session it no longer has in its own words. The
-// runtimes decide from these two, so the words are pinned here.
 func TestSessionMissingCoversEveryEngine(t *testing.T) {
 	missing := []error{
 		fmt.Errorf("%w: Codex thread/resume: no rollout found for thread id x", chatengine.ErrSessionNotFound),
@@ -23,8 +21,7 @@ func TestSessionMissingCoversEveryEngine(t *testing.T) {
 			t.Fatalf("%v is not read as a lost session", err)
 		}
 	}
-	// A resume that failed for another reason must keep its id: clearing it
-	// would throw away a conversation the engine still has.
+
 	for _, err := range []error{
 		nil,
 		errors.New("Codex thread/resume: timed out reading rollout"),

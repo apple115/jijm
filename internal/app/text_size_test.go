@@ -23,7 +23,7 @@ func TestTextSizeDefaultsAndExplicitOffsets(t *testing.T) {
 			t.Fatalf("standard %d=%v, want %v", tc.category, got, tc.base)
 		}
 	}
-	// Explicit tiers keep their distance from the interface default.
+
 	for offset, want := range map[float32]float32{-2: 10, -1.5: 10.5, -1: 11, 0: 12, 1: 13, 4: 16} {
 		if got := textSizeWith(standard, textInterface, offset); got != want {
 			t.Fatalf("interface offset %v=%v, want %v", offset, got, want)

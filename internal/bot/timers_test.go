@@ -71,7 +71,6 @@ func TestFollowUpTimerFiresIntoInbox(t *testing.T) {
 		t.Fatalf("pending after timer run = %v", got)
 	}
 
-	// Firing is durable: a restart must not resurrect the timer.
 	reopened, err := Open(root, runner, WithClock(clock))
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +261,7 @@ func TestCronTimerDoesNotRepeatAfterInboxWriteAndRestart(t *testing.T) {
 	if _, err := engine.Timers().FireDue(clock.Now(), engine.Inbox()); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a crash after the inbox write and before the timer file update.
+
 	if err := os.WriteFile(timerFile, before, 0600); err != nil {
 		t.Fatal(err)
 	}

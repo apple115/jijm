@@ -10,33 +10,21 @@ import (
 	"path/filepath"
 )
 
-// TailRepairStrategy controls how RepairTail, AppendJSONLine, and ReadJSONLines
-// handle a partial or malformed line in a JSONL file.
 type TailRepairStrategy int
 
 const (
-	// TailIsolate (used by bot) skips malformed lines on read and prepends a
-	// newline before appending if the file does not end with '\n', isolating any
-	// crash-truncated remainder on its own ignored line.
 	TailIsolate TailRepairStrategy = iota
 
-	// TailTruncate (used by doc) drops a partial final line (when the file does
-	// not end with '\n') on read or before appending, while returning an error
-	// on any complete line that fails to unmarshal.
 	TailTruncate
 )
 
-// AtomicWriteOptions configures atomic file and JSON writes.
 type AtomicWriteOptions struct {
 	Perm    fs.FileMode
-	DirPerm fs.FileMode // If non-zero, creates parent directories with os.MkdirAll.
-	Fixed   bool        // Use path+".tmp" instead of os.CreateTemp in the parent dir.
-	NoSync  bool        // Skip f.Sync() before close/rename when caller intentionally omits fsync.
+	DirPerm fs.FileMode
+	Fixed   bool
+	NoSync  bool
 }
 
-// WriteFileAtomic writes data to path via a sibling temporary file and renames
-// it into place. By default it creates a temp file in filepath.Dir(path), sets
-// mode 0600 (or opts.Perm), fsyncs, closes, and renames.
 func WriteFileAtomic(path string, data []byte, opts AtomicWriteOptions) error {
 	perm := opts.Perm
 	if perm == 0 {
@@ -90,8 +78,6 @@ func WriteFileAtomic(path string, data []byte, opts AtomicWriteOptions) error {
 	return nil
 }
 
-// EncodeJSON marshals v as indented JSON with a trailing newline and HTML
-// escaping disabled.
 func EncodeJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -103,8 +89,6 @@ func EncodeJSON(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// WriteJSONAtomic encodes v as indented JSON and writes it atomically to path
-// with fsync enabled.
 func WriteJSONAtomic(path string, perm fs.FileMode, v any) error {
 	return WriteJSONAtomicWithOptions(path, v, AtomicWriteOptions{
 		Perm:    perm,
@@ -112,8 +96,6 @@ func WriteJSONAtomic(path string, perm fs.FileMode, v any) error {
 	})
 }
 
-// WriteJSONAtomicWithOptions encodes v as indented JSON and writes it atomically
-// to path using opts.
 func WriteJSONAtomicWithOptions(path string, v any, opts AtomicWriteOptions) error {
 	data, err := EncodeJSON(v)
 	if err != nil {
@@ -122,9 +104,6 @@ func WriteJSONAtomicWithOptions(path string, v any, opts AtomicWriteOptions) err
 	return WriteFileAtomic(path, data, opts)
 }
 
-// RepairTail repairs a crash-interrupted tail of a JSONL file according to strategy:
-//   - TailTruncate truncates any trailing line that does not end with '\n'.
-//   - TailIsolate appends a '\n' if the file is non-empty and does not end with '\n'.
 func RepairTail(path string, strategy TailRepairStrategy) error {
 	switch strategy {
 	case TailTruncate:
@@ -168,11 +147,6 @@ func RepairTail(path string, strategy TailRepairStrategy) error {
 	}
 }
 
-// ReadJSONLines reads one JSON value per line from path. Missing files return
-// (nil, nil). Behavior on malformed lines depends on strategy:
-//   - TailIsolate skips any line that fails to unmarshal.
-//   - TailTruncate ignores a malformed final line only when the file does not
-//     end with '\n', and returns an error on any other malformed line.
 func ReadJSONLines[T any](path string, strategy TailRepairStrategy) ([]T, error) {
 	return ReadJSONLinesWithDecoder[T](path, strategy, json.Unmarshal)
 }
@@ -220,8 +194,6 @@ func ReadJSONLinesWithDecoder[T any](path string, strategy TailRepairStrategy, d
 	return out, nil
 }
 
-// AppendJSONLine appends a single JSON value to path, repairing any partial
-// tail according to strategy, and fsyncs the file before closing.
 func AppendJSONLine(path string, v any, strategy TailRepairStrategy) error {
 	return AppendJSONLines(path, []any{v}, strategy)
 }

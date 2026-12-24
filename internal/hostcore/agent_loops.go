@@ -14,10 +14,6 @@ import (
 	"jijm/internal/model"
 )
 
-// The engine's loop projection is in-memory, but a Claude Code cron job keeps
-// running in the resumed session after a host restart. Persisting the last
-// known loops lets the host warm those chats again and keep them from being
-// hibernated before their next fire.
 const runtimeLoopStoreVersion = 1
 
 type runtimeLoopStore struct {
@@ -115,10 +111,6 @@ func sameLoopActivities(x, y []model.ChatActivity) bool {
 	return slices.EqualFunc(x, y, sameLoopActivity)
 }
 
-// persistLoops writes the chat's durable loops (the ones Claude Code persists
-// to .claude/scheduled_tasks.json and restores on --resume), pruning expired
-// entries at the same time. Session-only CronCreate jobs and ScheduleWakeup
-// die when Claude exits, so they stay in memory only while the process lives.
 func (r *ChatRuntime) persistLoops(c *runtimeSession) {
 	if r == nil || c == nil || c.meta.ID == "" {
 		return
@@ -150,9 +142,6 @@ func (r *ChatRuntime) clearPersistedLoops(chatID string) {
 	_ = saveRuntimeLoops(r.loopStorePath(), r.loopStore)
 }
 
-// resumePersistedLoops warms every chat whose Claude session may still own a
-// scheduled loop. Claude Code restores session and durable cron jobs on
-// --resume; the resumed process needs to stay alive for them to fire.
 func (r *ChatRuntime) resumePersistedLoops() {
 	if r == nil || len(r.loopStore) == 0 {
 		return

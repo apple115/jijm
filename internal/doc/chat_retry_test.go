@@ -2,10 +2,6 @@ package doc
 
 import "testing"
 
-// TestChatItemRetryAttemptRules pins the item.retry semantics the desktop and
-// phone share (spec 7.6/9): the op re-queues the row with the attempt the
-// writer chose, an older attempt cannot resurrect a newer one, and a replay of
-// the same attempt leaves the row where the host moved it.
 func TestChatItemRetryAttemptRules(t *testing.T) {
 	c := NewChatDoc("c1")
 	apply := func(device string, seq uint64, hlc HLC, typ string, payload any) {
@@ -26,8 +22,6 @@ func TestChatItemRetryAttemptRules(t *testing.T) {
 		"item_id": "i1", "state": "error", "host_id": "host", "attempt": 1, "error": "boom",
 	})
 
-	// The person's retry lands in the same millisecond as the failure. The
-	// attempt counter, not the wall clock, decides: it becomes queued at 2.
 	apply("phone", 1, HLC{MS: 101}, "item.retry", map[string]any{
 		"item_id": "i1", "attempt": 2,
 	})
@@ -38,7 +32,6 @@ func TestChatItemRetryAttemptRules(t *testing.T) {
 		t.Fatalf("retry dropped the failure reason: %q", got)
 	}
 
-	// An older attempt (a replayed op from before the retry) is ignored.
 	apply("phone", 2, HLC{MS: 200}, "item.retry", map[string]any{
 		"item_id": "i1", "attempt": 1,
 	})
@@ -46,8 +39,6 @@ func TestChatItemRetryAttemptRules(t *testing.T) {
 		t.Fatalf("a stale attempt re-queued the row: %+v", got)
 	}
 
-	// The same attempt with an older stamp is a replay and changes nothing;
-	// a newer stamp for the same attempt is a fresh op and still applies.
 	apply("phone", 3, HLC{MS: 90}, "item.retry", map[string]any{
 		"item_id": "i1", "attempt": 2,
 	})
@@ -61,7 +52,6 @@ func TestChatItemRetryAttemptRules(t *testing.T) {
 		t.Fatalf("a fresh retry did not apply: %+v", got)
 	}
 
-	// The next attempt supersedes it regardless of the clock.
 	apply("phone", 5, HLC{MS: 150}, "item.retry", map[string]any{
 		"item_id": "i1", "attempt": 3,
 	})

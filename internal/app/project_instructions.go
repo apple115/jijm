@@ -10,21 +10,11 @@ import (
 )
 
 const (
-	// projectInstructionsTimeout bounds the one machine.exec that reads a
-	// remote project's instruction files.
 	projectInstructionsTimeout = 5 * time.Second
-	// projectInstructionsMaxBytes is the total stdout budget of that read.
-	// The script enforces it too; the Go side re-checks so a misbehaving
-	// remote head cannot grow the system prompt without bound.
+
 	projectInstructionsMaxBytes = 64 * 1024
 )
 
-// projectInstructionsScript reads the candidate instruction files below the
-// project cwd. It only names fixed relative paths: the project path travels
-// as ExecSpec.Cwd and is never interpolated into the shell line. Each file is
-// cut at 16 KiB, the whole output at 64 KiB, and every cut is annotated. The
-// script exits 0 even when no candidate exists; empty output means "none".
-// $LC_ALL=C makes the rules glob sort by filename bytes instead of by locale.
 const projectInstructionsScript = `LC_ALL=C
 export LC_ALL
 total=0
@@ -68,16 +58,6 @@ if [ "$omitted" = 1 ]; then
 fi
 `
 
-// readRemoteProjectInstructions reads the instruction files a remote project
-// keeps on its own machine and turns them into the Project instructions
-// section of the supervisor prompt. The sidecar always runs locally and the
-// Claude SDK loads CLAUDE.md only from its own cwd, so a remote project's
-// files would otherwise never reach the orchestrator.
-//
-// It never returns an error. A missing hc, a transport failure, a timeout, a
-// nonzero exit or a truncated read all become a readable prompt note: none of
-// them may keep the sidecar from starting. A local project returns "" without
-// running anything; the SDK already loads its files from the project cwd.
 func readRemoteProjectInstructions(ctx context.Context, exec execCaller, p Project) string {
 	machine := strings.TrimSpace(p.Machine)
 	path := strings.TrimSpace(p.Path)

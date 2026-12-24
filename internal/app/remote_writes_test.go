@@ -8,10 +8,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestRemoteFilesSaveCrossesTheHost is the Files write contract: an editable
-// remote document saves through files.save with the chat's project, the
-// project-relative path and the revision the read carried, and the reply's new
-// revision becomes the document's own.
 func TestRemoteFilesSaveCrossesTheHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
@@ -34,7 +30,6 @@ func TestRemoteFilesSaveCrossesTheHost(t *testing.T) {
 		return a.files.data.file != "" && a.files.data.text == "# hello" && !a.files.loading
 	})
 
-	// The read's revision is what makes the document editable at all.
 	f.ui.do(t, func() { f.app.files.workspace.document.text = "# hello\nmore\n" })
 	f.ui.do(t, func() { f.app.saveFilesDocument() })
 	waitFor(t, "the host's files.save reply", 10*time.Second, func() bool {
@@ -67,8 +62,6 @@ func TestRemoteFilesSaveCrossesTheHost(t *testing.T) {
 	}
 }
 
-// TestRemoteFilesSaveShowsTheHostsRefusal pins the failure side: the host's
-// own conflict text reaches the workspace, and the draft stays open.
 func TestRemoteFilesSaveShowsTheHostsRefusal(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
@@ -112,7 +105,6 @@ func TestRemoteFilesSaveShowsTheHostsRefusal(t *testing.T) {
 	}
 }
 
-// errConflictTest is the host's save refusal text for the failure test.
 var errConflictTest = &filesSaveConflictError{}
 
 type filesSaveConflictError struct{}

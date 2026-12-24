@@ -10,8 +10,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// fakeFilesRPC answers the Files panel's two hc calls without a
-// connection.
 type fakeFilesRPC struct {
 	execSpecs []hc.ExecSpec
 	execRes   hc.ExecResult
@@ -26,7 +24,7 @@ type fakeFilesRPC struct {
 
 func (f *fakeFilesRPC) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
 	f.execSpecs = append(f.execSpecs, spec)
-	// listPathDir probes with a silent test -d before every listing.
+
 	if len(spec.Argv) == 3 && spec.Argv[0] == "test" && spec.Argv[1] == "-d" {
 		return okExec(""), nil
 	}
@@ -54,9 +52,7 @@ func TestFetchFilesListsOnTheTargetMachine(t *testing.T) {
 	if !slices.Equal(data.entries, want) {
 		t.Fatalf("entries = %+v, want %+v", data.entries, want)
 	}
-	// A silent directory probe runs first; the plain listing finds the
-	// entries and a followed one classifies symlinks to directories, which
-	// ls -p leaves unmarked.
+
 	if len(fake.execSpecs) != 3 {
 		t.Fatalf("exec calls = %d, want probe and two listings", len(fake.execSpecs))
 	}
@@ -175,7 +171,7 @@ func TestFilesEnterAndUpChangeTheRequest(t *testing.T) {
 	}
 
 	before := a.files.seq
-	a.filesUp() // already at the run cwd
+	a.filesUp()
 	if a.files.seq != before || a.files.req.dir != "/srv/app" {
 		t.Fatalf("root up moved: %+v seq %d", a.files.req, a.files.seq)
 	}
@@ -280,15 +276,12 @@ func TestRetryFilesRepeatsTheLastRequest(t *testing.T) {
 	if a.files.req.dir != "/srv/app/web" || a.files.req.file != "" {
 		t.Fatalf("retried request = %+v", a.files.req)
 	}
-	// No connection: the retry fails visibly instead of leaving the old
-	// error in place.
+
 	if !strings.Contains(a.files.data.err, "hc") {
 		t.Fatalf("err = %q", a.files.data.err)
 	}
 }
 
-// filesPanelApp is the Files tab bound to /srv/app with the given
-// listing, rendered in a window tall enough for about thirty rows.
 func filesPanelApp(entries []pathEntry) *App {
 	a := New("")
 	a.git.open = true
@@ -304,14 +297,12 @@ func filesPanelApp(entries []pathEntry) *App {
 func fakeEntries(n int) []pathEntry {
 	entries := make([]pathEntry, n)
 	for i := range entries {
-		// Every other entry is a directory; the names sort as listed.
+
 		entries[i] = pathEntry{Name: fmt.Sprintf("entry-%05d", i), Dir: i%2 == 0}
 	}
 	return entries
 }
 
-// The rows are joined once per listing, not on every frame, and a new
-// listing replaces them.
 func TestFilesRowsAreCachedUntilTheListingChanges(t *testing.T) {
 	a := filesPanelApp([]pathEntry{{Name: "a"}, {Name: "b", Dir: true}})
 	first := a.filesRows()

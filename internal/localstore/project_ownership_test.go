@@ -66,7 +66,6 @@ func TestProjectOwnershipRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Save a clear against a stale version after an unrelated rename and bot edit.
 	remote, remoteVersion := load(svc)
 	remote[0].Name = "Renamed"
 	save(svc, remote, remoteVersion, nil)

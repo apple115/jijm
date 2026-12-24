@@ -19,16 +19,13 @@ import (
 	"jijm/internal/remote"
 )
 
-// fakeWorkerAPI records the run-card controls' hc calls. It is safe for
-// the goroutines the controls start.
 type fakeWorkerAPI struct {
 	mu sync.Mutex
 
 	sendTexts  []string
 	sendForces []bool
 	sendErr    error
-	// sendStarted is signalled once when Send is entered; sendBlock, when
-	// non-nil, holds Send until the test closes it.
+
 	sendStarted chan struct{}
 	sendBlock   chan struct{}
 
@@ -52,8 +49,7 @@ type fakeWorkerAPI struct {
 	listErr  error
 	seq      uint64
 	terminal []hc.Terminal
-	// listStarted is signalled once when List is entered; listBlock, when
-	// non-nil, holds List until the test closes it.
+
 	listStarted chan struct{}
 	listBlock   chan struct{}
 }
@@ -160,7 +156,6 @@ func (f *fakeWorkerAPI) lastForce() bool {
 	return f.sendForces[len(f.sendForces)-1]
 }
 
-// workerTestApp makes an App with one run and a fake hc behind its card.
 func workerTestApp(t *testing.T, term hc.Terminal) (*App, *fakeWorkerAPI, chan func()) {
 	t.Helper()
 	a := New("")
@@ -175,7 +170,6 @@ func workerTestApp(t *testing.T, term hc.Terminal) (*App, *fakeWorkerAPI, chan f
 	return a, fake, posted
 }
 
-// runPosted runs one UI-thread callback the controls posted.
 func runWorkerPost(t *testing.T, posted chan func()) {
 	t.Helper()
 	select {
@@ -194,7 +188,7 @@ func TestWorkerSendSuccessUsesNoForceAndReconciles(t *testing.T) {
 	a.openWorkerSend(r)
 	a.worker.send.text = "  fix the login  "
 	a.sendWorkerMessage()
-	runWorkerPost(t, posted) // the send's outcome
+	runWorkerPost(t, posted)
 
 	sends, _, _, _, _ := fake.counts()
 	if sends != 1 {
@@ -216,7 +210,7 @@ func TestWorkerSendSuccessUsesNoForceAndReconciles(t *testing.T) {
 		t.Fatalf("notices %+v", a.notices)
 	}
 
-	runWorkerPost(t, posted) // the reconcile's snapshot
+	runWorkerPost(t, posted)
 	if _, _, _, _, lists := fake.counts(); lists != 1 {
 		t.Fatalf("reconcile calls %d", lists)
 	}
@@ -257,7 +251,7 @@ func TestWorkerSendBlockedShowsRawErrorAndKeepsPopup(t *testing.T) {
 		!strings.Contains(a.notices[0].text, blocked.Error()) {
 		t.Fatalf("notices %+v", a.notices)
 	}
-	// The refusal did not change force for a retry either.
+
 	a.sendWorkerMessage()
 	runWorkerPost(t, posted)
 	if fake.lastForce() {
@@ -287,7 +281,7 @@ func TestWorkerSendPopupEnterSendsAndEscapeCancels(t *testing.T) {
 	if a.worker.send.runID != "" {
 		t.Fatal("Enter should put the composer away after sending")
 	}
-	runWorkerPost(t, posted) // reconcile
+	runWorkerPost(t, posted)
 
 	a.openWorkerSend(a.runs[0])
 	tt.Frame()
@@ -321,11 +315,9 @@ func TestInterruptRunShowsOutcome(t *testing.T) {
 	if !ok || line.isErr || !strings.Contains(line.text, "stopped") {
 		t.Fatalf("line %+v", line)
 	}
-	runWorkerPost(t, posted) // reconcile
+	runWorkerPost(t, posted)
 }
 
-// TestPressRunKeysForwardsShortcutToLiveRun covers the run card's shortcut
-// buttons: the live run's worker receives exactly the named keys.
 func TestPressRunKeysForwardsShortcutToLiveRun(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, fake, posted := workerTestApp(t, term)
@@ -334,7 +326,7 @@ func TestPressRunKeysForwardsShortcutToLiveRun(t *testing.T) {
 	if err := a.pressRunKeys(a.runs[0], "esc", "ctrl+c"); err != nil {
 		t.Fatalf("pressRunKeys: %v", err)
 	}
-	runWorkerPost(t, posted) // the keys' outcome
+	runWorkerPost(t, posted)
 
 	fake.mu.Lock()
 	got := append([]string(nil), fake.keysCalls...)
@@ -345,11 +337,9 @@ func TestPressRunKeysForwardsShortcutToLiveRun(t *testing.T) {
 	if line, ok := a.workerLine(runID); ok {
 		t.Fatalf("a successful press left a line: %+v", line)
 	}
-	runWorkerPost(t, posted) // reconcile
+	runWorkerPost(t, posted)
 }
 
-// TestPressRunKeysRejectsNonLiveRun covers runs that can no longer be typed
-// into: hc must not be called.
 func TestPressRunKeysRejectsNonLiveRun(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	term.State = "finished"
@@ -397,7 +387,7 @@ func TestKillNeedsConfirmationAndCancelCallsNothing(t *testing.T) {
 	if !ok || line.isErr || !strings.Contains(line.text, "finished") {
 		t.Fatalf("line %+v", line)
 	}
-	runWorkerPost(t, posted) // reconcile
+	runWorkerPost(t, posted)
 }
 
 func TestRemoveIsDisabledWhileLive(t *testing.T) {
@@ -439,7 +429,7 @@ func TestRemoveFinishedNeedsConfirmation(t *testing.T) {
 	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "t7") {
 		t.Fatalf("notices %+v", a.notices)
 	}
-	runWorkerPost(t, posted) // reconcile
+	runWorkerPost(t, posted)
 }
 
 func TestWorkerActionFailuresAreNotSilent(t *testing.T) {
@@ -464,7 +454,7 @@ func TestWorkerActionFailuresAreNotSilent(t *testing.T) {
 		t.Fatalf("notices %+v", a.notices)
 	}
 
-	runWorkerPost(t, posted) // the failed reconcile
+	runWorkerPost(t, posted)
 	found := false
 	for _, n := range a.notices {
 		if n.isErr && strings.Contains(n.text, "Failed to refresh run list") {
@@ -490,8 +480,7 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 			t.Errorf("missing control %q in %q", label, tt.Texts())
 		}
 	}
-	// Destructive and terminal actions live in the More menu now, not on
-	// the card's action row.
+
 	for _, gone := range []string{
 		"kill worker", "remove worker", "remove needs kill", "open worker terminal",
 		"enter worker", "escape worker",
@@ -518,9 +507,6 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 	tip("more worker actions", "More actions")
 }
 
-// TestReconcileRunsDropsStaleSnapshot covers the control's run-list
-// refresh: a list older than the projection must not replace it, while a
-// newer one does.
 func TestReconcileRunsDropsStaleSnapshot(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, fake, posted := workerTestApp(t, term)
@@ -528,7 +514,7 @@ func TestReconcileRunsDropsStaleSnapshot(t *testing.T) {
 	stale := workingTerminal("t9", "stale", "claude", "fedcba9876543210")
 	stale.State = "finished"
 	fake.mu.Lock()
-	fake.seq = 0 // older than the seq 1 the fixture applied
+	fake.seq = 0
 	fake.terminal = []hc.Terminal{stale}
 	fake.mu.Unlock()
 
@@ -562,8 +548,6 @@ func TestReconcileRunsDropsStaleSnapshot(t *testing.T) {
 	}
 }
 
-// TestReconcileRunsDropsResultFromReplacedClient covers a reconnect that
-// replaces the client while a control's list is in flight.
 func TestReconcileRunsDropsResultFromReplacedClient(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, fake, posted := workerTestApp(t, term)
@@ -582,7 +566,6 @@ func TestReconcileRunsDropsResultFromReplacedClient(t *testing.T) {
 		t.Fatal("the list never started")
 	}
 
-	// The client is replaced while the old one's list is outstanding.
 	a.hcWorker = &fakeWorkerAPI{seq: 9}
 	close(block)
 	runWorkerPost(t, posted)
@@ -595,8 +578,6 @@ func TestReconcileRunsDropsResultFromReplacedClient(t *testing.T) {
 	}
 }
 
-// listTransport answers terminal.list with a configurable snapshot so a
-// test can drive the periodic reconcile with a real hc client.
 type listTransport struct {
 	mu        sync.Mutex
 	seq       uint64
@@ -656,9 +637,6 @@ func (f *listTransport) respondError(conn net.Conn, id uint64, message string) {
 	_, _ = conn.Write(append(line, '\n'))
 }
 
-// drainWorkerPosts runs every queued UI callback and waits for a quiet
-// moment, so refresh goroutines from one reconcile cannot be mistaken for
-// the next one's snapshot.
 func drainWorkerPosts(posted chan func()) {
 	for {
 		select {
@@ -670,8 +648,6 @@ func drainWorkerPosts(posted chan func()) {
 	}
 }
 
-// TestReconcileTickDropsStaleSnapshot covers the 30s loop's tick: older
-// and out-of-order lists are dropped, newer ones are applied.
 func TestReconcileTickDropsStaleSnapshot(t *testing.T) {
 	tr := &listTransport{}
 	client := startFakeHC(t, tr)
@@ -715,9 +691,6 @@ func TestReconcileTickDropsStaleSnapshot(t *testing.T) {
 	}
 }
 
-// TestWorkerSendStaysBusyUntilRPCResolves covers Escape while the send RPC
-// is outstanding: the composer closes, but the run's lock stays held so no
-// other control can race the send.
 func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, fake, posted := workerTestApp(t, term)
@@ -754,14 +727,13 @@ func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
 		t.Fatal("closing the composer cleared the in-flight lock")
 	}
 
-	// A concurrent kill must be refused while the send is outstanding.
 	a.killRun(r)
 	if _, _, kills, _, _ := fake.counts(); kills != 0 {
 		t.Fatalf("kill ran during a send: %d", kills)
 	}
 
 	close(block)
-	runWorkerPost(t, posted) // the send's outcome
+	runWorkerPost(t, posted)
 
 	if a.workerBusy(r.ID) {
 		t.Fatal("the lock must clear when the RPC resolves")
@@ -773,11 +745,9 @@ func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
 		!strings.Contains(a.notices[0].text, "Message sent") {
 		t.Fatalf("notices %+v", a.notices)
 	}
-	runWorkerPost(t, posted) // reconcile
+	runWorkerPost(t, posted)
 }
 
-// TestKillConfirmationReportsRunNoLongerLive covers a run that leaves live
-// between the confirmation and the click: the click must not vanish.
 func TestKillConfirmationReportsRunNoLongerLive(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, fake, _ := workerTestApp(t, term)
@@ -807,8 +777,6 @@ func TestKillConfirmationReportsRunNoLongerLive(t *testing.T) {
 	}
 }
 
-// TestRemoveConfirmationReportsRunStillLive covers a run that comes back
-// live between the confirmation and the click.
 func TestRemoveConfirmationReportsRunStillLive(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	term.State = "finished"
@@ -841,9 +809,6 @@ func TestRemoveConfirmationReportsRunStillLive(t *testing.T) {
 	}
 }
 
-// TestWorkerReconcileIsNotAReconnect covers the run-list refresh after a
-// control: it replaces the terminal projection only. Treating it as a
-// reconnect would re-read both documents and reset the notification seed.
 func TestWorkerReconcileIsNotAReconnect(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, _, posted := workerTestApp(t, term)
@@ -856,14 +821,13 @@ func TestWorkerReconcileIsNotAReconnect(t *testing.T) {
 	a.openWorkerSend(r)
 	a.worker.send.text = "fix the login"
 	a.sendWorkerMessage()
-	runWorkerPost(t, posted) // the control's outcome
-	runWorkerPost(t, posted) // the reconcile snapshot
+	runWorkerPost(t, posted)
+	runWorkerPost(t, posted)
 
 	if _, ok := a.notified["t7|1|done"]; !ok {
 		t.Fatal("the reconcile reset the notification seed like a reconnect")
 	}
-	// A reconnect would have started project and chat reads; give their
-	// goroutines a chance to reach the store before checking.
+
 	time.Sleep(50 * time.Millisecond)
 	if gets := docs.getCount(); gets != 0 {
 		t.Fatalf("the reconcile re-read %d documents like a reconnect", gets)

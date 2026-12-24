@@ -17,8 +17,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// legacyFixture mirrors the two hc documents the desktop wrote before the
-// local-first documents existed.
 type legacyFixture struct {
 	Projects []Project `json:"projects"`
 	Chats    []Chat    `json:"chats"`
@@ -69,8 +67,6 @@ func applyChat(t *testing.T, chatID string, ops []doc.Op) *doc.ChatDoc {
 	return c
 }
 
-// orderedItems mirrors the projection order Task 2 uses: HLC, then id. All
-// migrated items come from one device, so the device tie-break is constant.
 func orderedItems(t *testing.T, c *doc.ChatDoc) []*doc.Item {
 	t.Helper()
 	items := make([]*doc.Item, 0, len(c.Items))
@@ -122,7 +118,6 @@ func snapshot(t *testing.T, v any) string {
 	return string(raw)
 }
 
-// sha16 is the item id rule: sha256 over NUL-separated parts, first 16 hex.
 func sha16(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])[:16]
@@ -133,8 +128,6 @@ func testSha256Hex(parts ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// testLineHash is the hash of one line as the no-uuid id rule sees it: the
-// trimmed line, so a trailing newline cannot change the id.
 func testLineHash(line string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(line)))
 	return hex.EncodeToString(sum[:])
@@ -193,11 +186,6 @@ func TestBuildLegacyFixture(t *testing.T) {
 		t.Errorf("local project host = %q, want device id %q", p1.HostID, in.DeviceID)
 	}
 
-	// Every migrated project is bound to this machine (spec 10.2), even a
-	// project the legacy list named after another machine: a synthetic host id
-	// would leave the chat unrunnable and unsyncable because no paired device
-	// can ever match it. The machine name itself survives as the project's hc
-	// machine, which the sidecar, Files and Git read.
 	p2 := ws.Projects["p2"]
 	if p2 == nil {
 		t.Fatal("project p2 missing")
@@ -280,7 +268,6 @@ func TestBuildLegacyFixture(t *testing.T) {
 		}
 	}
 
-	// The no-uuid line falls back to session, byte offset and line hash.
 	raw, err := os.ReadFile(in.TranscriptPath["c1"])
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
@@ -325,15 +312,10 @@ func TestBuildLegacyFixture(t *testing.T) {
 		seen[it.ID] = true
 	}
 
-	// Imported user history is authored by the chat's bound host, not the
-	// migration's op author. On a local chat that is this device, so the
-	// executor's "not my author" rule cannot mistake old history for a queued
-	// remote message (spec 8.4/9).
 	if items[0].Author != in.DeviceID || items[0].CreatedMS != time.Date(2026, 11, 4, 8, 22, 56, 87_000_000, time.UTC).UnixMilli() {
 		t.Errorf("user row = %+v, want author %q", items[0], in.DeviceID)
 	}
-	// The text chunk keeps its migration-device key so a retried import of a
-	// moved transcript window appends no second copy.
+
 	if len(items[0].Text) != 1 || items[0].Text[0].Device != in.LegacyDeviceID || items[0].Text[0].Seq != 1 {
 		t.Errorf("user text chunks = %+v, want device %q seq 1", items[0].Text, in.LegacyDeviceID)
 	}
@@ -451,8 +433,6 @@ func TestBuildTailCap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The cut lands inside cutLine, so the importer must skip its fragment
-	// and start on the kept line.
 	capBytes := int64(len(cutLine)+len(keptLine)) - 7
 	in := Input{
 		WorkspaceID:    "w",
@@ -503,9 +483,6 @@ func TestBuildMissingTranscript(t *testing.T) {
 	}
 }
 
-// TestBuildSkipsUnreadableTranscript covers one chat whose transcript cannot
-// be read (a directory here, a permission error in the field): it must not
-// abort the import of every other chat.
 func TestBuildSkipsUnreadableTranscript(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "good.jsonl")
@@ -573,10 +550,6 @@ func TestBuildSkipsMalformedLine(t *testing.T) {
 	}
 }
 
-// TestBuildBindsMachineProjectsToLocalDevice pins spec 10.2: a legacy project
-// that named another machine, and every chat under it, is imported as this
-// machine's work. The named machine has no paired host id on this device, and
-// a synthetic one could neither run the chat nor receive its document.
 func TestBuildBindsMachineProjectsToLocalDevice(t *testing.T) {
 	in := Input{
 		WorkspaceID:    "w",
@@ -613,8 +586,6 @@ func TestBuildBindsMachineProjectsToLocalDevice(t *testing.T) {
 	}
 }
 
-// TestBuildProjectMachineOp pins the migrated project op: the machine name
-// travels as its own field, while the host id stays this device (spec 10.2).
 func TestBuildProjectMachineOp(t *testing.T) {
 	in := Input{
 		WorkspaceID:    "w",

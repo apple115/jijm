@@ -12,9 +12,6 @@ import (
 	"jijm/internal/host"
 )
 
-// heldGitExec blocks every command until the test releases it, then answers
-// one local working-tree state. It is the local read whose reply must not
-// land in a remote panel.
 type heldGitExec struct {
 	started chan struct{}
 	release chan struct{}
@@ -53,9 +50,6 @@ func (e *heldGitExec) Exec(ctx context.Context, spec hc.ExecSpec) (hc.ExecResult
 	}
 }
 
-// TestGitLogTruncationReachesPanel pins the split truncation flags on the
-// app side: the panel's history banner follows the log command, the status
-// warning follows the working-tree read.
 func TestGitLogTruncationReachesPanel(t *testing.T) {
 	ctx := context.Background()
 	runner := fakeGitRunner{fn: func(argv []string) git.Result {
@@ -81,9 +75,6 @@ func TestGitLogTruncationReachesPanel(t *testing.T) {
 	}
 }
 
-// TestTruncatedWorktreeDiffReachesPanel covers the panel's "not every change
-// is shown" state: the transport flag maps into the diff and renders one
-// quiet truncated section after the parts that did arrive.
 func TestTruncatedWorktreeDiffReachesPanel(t *testing.T) {
 	fd, errText := gitFileDiffFromHost(host.FileDiffResult{
 		Work:      host.Text{Text: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n"},
@@ -108,9 +99,6 @@ func TestTruncatedWorktreeDiffReachesPanel(t *testing.T) {
 	}
 }
 
-// TestHostRefusesProjectBoundToAnotherHost covers the server-side project
-// binding: a remote request naming a project bound to a different host is
-// answered as an unknown project for every domain, before any read runs.
 func TestHostRefusesProjectBoundToAnotherHost(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	const projectID = "bound01"
@@ -145,8 +133,6 @@ func TestHostRefusesProjectBoundToAnotherHost(t *testing.T) {
 		t.Fatalf("github snapshot err = %v, want ErrUnknownProject", err)
 	}
 
-	// Returning the project to this device makes the same host serve it
-	// again: the binding, not the project row, was the refusal.
 	if _, err := svc.RebindProjectHost(projectID, svc.DeviceID()); err != nil {
 		t.Fatalf("RebindProjectHost local: %v", err)
 	}

@@ -11,8 +11,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// botHistoryDocBuilder applies chat ops with one running sequence, which is
-// what a document's version vector requires: ops may not skip a sequence.
 type botHistoryDocBuilder struct {
 	t    *testing.T
 	chat *doc.ChatDoc
@@ -33,7 +31,6 @@ func (b *botHistoryDocBuilder) op(typ, docName string, payload map[string]any) {
 	}
 }
 
-// add writes one item and, when given, its text and fields.
 func (b *botHistoryDocBuilder) add(docName, id, kind, text string, createdMS int64, fields map[string]any) {
 	b.t.Helper()
 	b.op("item.add", docName, map[string]any{"id": id, "kind": kind, "created_ms": createdMS})
@@ -45,16 +42,10 @@ func (b *botHistoryDocBuilder) add(docName, id, kind, text string, createdMS int
 	}
 }
 
-// botHistoryTestRow is one row built by hand, so the search can be tested
-// without a document.
 func botHistoryTestRow(chatID, itemID, role, text string, at time.Time) botHistoryRow {
 	return botHistoryRow{ChatID: chatID, ItemID: itemID, Role: role, Text: text, Time: at}
 }
 
-// TestBotHistoryChineseMidSentence keeps the property the SQLite FTS index was
-// built for: a Chinese word in the middle of a sentence matches, because both
-// sides are tokenized into characters and character pairs by one shared
-// tokenizer.
 func TestBotHistoryChineseMidSentence(t *testing.T) {
 	at := time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC)
 	rows := []botHistoryRow{
@@ -68,9 +59,7 @@ func TestBotHistoryChineseMidSentence(t *testing.T) {
 	if len(hits) != 1 || hits[0].ItemID != "doc:a" {
 		t.Fatalf("hits = %+v", hits)
 	}
-	// A longer query is the AND of its character pairs, exactly as the FTS
-	// expression was, so a phrase whose pairs are not adjacent in the text
-	// does not match even when its characters all appear.
+
 	hits, err = searchBotHistory(rows, botHistoryQuery{Terms: "记忆的存储"})
 	if err != nil {
 		t.Fatal(err)
@@ -94,9 +83,6 @@ func TestBotHistoryChineseMidSentence(t *testing.T) {
 	}
 }
 
-// TestBotHistoryRankingAndTies checks the ordering rule: more matches rank
-// higher, and an equal score falls back to the newest row first, which is what
-// the index's bm25-then-time query produced.
 func TestBotHistoryRankingAndTies(t *testing.T) {
 	base := time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC)
 	rows := []botHistoryRow{
@@ -125,8 +111,6 @@ func TestBotHistoryRankingAndTies(t *testing.T) {
 	}
 }
 
-// TestBotHistoryEmptyQuery checks the policy the tool reports: terms with no
-// searchable characters are refused instead of returning everything.
 func TestBotHistoryEmptyQuery(t *testing.T) {
 	rows := []botHistoryRow{botHistoryTestRow("c", "doc:a", "user", "anything", time.Now())}
 	for _, terms := range []string{"", "   ", "!!!", "，。"} {
@@ -139,8 +123,6 @@ func TestBotHistoryEmptyQuery(t *testing.T) {
 	}
 }
 
-// TestBotHistoryFiltersAndLimit checks the bounds: a chat filter narrows, a
-// time window is inclusive, an absent limit defaults and a large one caps.
 func TestBotHistoryFiltersAndLimit(t *testing.T) {
 	at := time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC)
 	rows := []botHistoryRow{
@@ -188,9 +170,6 @@ func TestBotHistoryFiltersAndLimit(t *testing.T) {
 	}
 }
 
-// TestBotHistorySnippetWindow checks the snippet rule: a window around the
-// match, whitespace collapsed, ellipses where the window is cut, and a bounded
-// head when the term only matched by prefix.
 func TestBotHistorySnippetWindow(t *testing.T) {
 	body := strings.Repeat("前面的话。", 40) + "命中关键词" + strings.Repeat("后面的话。", 40)
 	snippet := botHistorySnippet(body, "命中关键词")
@@ -212,9 +191,6 @@ func TestBotHistorySnippetWindow(t *testing.T) {
 	}
 }
 
-// TestBotHistoryToolProjection checks a tool row: the name and the raw input
-// are searchable, the result is searchable, and the result is cut at the byte
-// budget the index used.
 func TestBotHistoryToolProjection(t *testing.T) {
 	const docName = "chat-cccc0001"
 	b := newBotHistoryDocBuilder(t, "cccc0001")
@@ -258,9 +234,6 @@ func TestBotHistoryToolProjection(t *testing.T) {
 	}
 }
 
-// TestBotHistoryRowsFromDocScope checks what the document projection keeps: a
-// person's and the assistant's rows are searchable, while a subagent row, a
-// notice, a run card and a permission card are not.
 func TestBotHistoryRowsFromDocScope(t *testing.T) {
 	const docName = "chat-cccc0001"
 	b := newBotHistoryDocBuilder(t, "cccc0001")
@@ -280,16 +253,12 @@ func TestBotHistoryRowsFromDocScope(t *testing.T) {
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
 		t.Fatalf("rows = %v, want %v", ids, want)
 	}
-	// A citation names the chat document's item, which is also the id
-	// chat_read reports for the row.
+
 	if got := bottools.HistoryCitation(botHistoryHit{ChatID: "cccc0001", ItemID: "doc:u1"}); got != "jijm://chat/cccc0001/message/doc:u1" {
 		t.Fatalf("citation = %q", got)
 	}
 }
 
-// TestBotHistorySubstringPrefilterIsSound checks the fast reject: a term that
-// appears only inside a longer word still reaches the exact matcher, and one
-// that appears nowhere is dropped without changing the answer.
 func TestBotHistorySubstringPrefilterIsSound(t *testing.T) {
 	rows := []botHistoryRow{
 		botHistoryTestRow("c", "doc:prefix", "user", "the login page", time.Now()),
@@ -304,8 +273,6 @@ func TestBotHistorySubstringPrefilterIsSound(t *testing.T) {
 	}
 }
 
-// BenchmarkBotHistorySearch measures one search over a project-sized corpus:
-// 5,000 rows of about 200 characters, which is a few hundred long chats.
 func BenchmarkBotHistorySearch(b *testing.B) {
 	base := time.Date(2026, 11, 4, 8, 0, 0, 0, time.UTC)
 	rows := make([]botHistoryRow, 5000)
@@ -327,9 +294,6 @@ func BenchmarkBotHistorySearch(b *testing.B) {
 	}
 }
 
-// TestBotHistoryRowsScopeToBotChats checks the service-side scope: only the
-// chats this bot owns in this project are searchable. A person's chat, another
-// bot's chat, another project's chat and a deleted chat are all out.
 func TestBotHistoryRowsScopeToBotChats(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	metas := []Chat{

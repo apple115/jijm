@@ -4,8 +4,6 @@ import (
 	s "github.com/egoist/mygo/style"
 )
 
-// listExitTransition is the style of a row that collapses and fades as it
-// leaves, while its siblings take its room.
 func (a *App) listExitTransition(listID string, keys []string, base s.Attr) s.Attr {
 	return base
 }

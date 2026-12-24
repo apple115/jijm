@@ -11,9 +11,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// runAgeLabel draws the run card's relative age, with the absolute time in
-// its tooltip. A run whose terminal reported no creation time draws
-// nothing rather than inventing a date.
 func runAgeLabel(r Run, now time.Time) {
 	age := runAge(r, now)
 	if age == "" {
@@ -23,8 +20,6 @@ func runAgeLabel(r Run, now time.Time) {
 		Label("run age " + r.ID).Tooltip(runAgeTip(r))
 }
 
-// runActionButton is a run control as a quiet glyph. The tooltip sits on
-// an enabled wrapper, so it stays readable while the button is disabled.
 func runActionButton(ic *ui.SVG, label, tip, reason string, disabled bool, fn func()) ui.Element {
 	shown := tip
 	if disabled && reason != "" {
@@ -52,18 +47,11 @@ type runActionView struct {
 	line    string
 	lineErr bool
 	hasLine bool
-	// send is this card's inline composer being open, and sendErr is hc's
-	// refusal inside it: the composer carries its own error so the card line
-	// underneath does not repeat it.
+
 	send    bool
 	sendErr string
 }
 
-// runActionRow draws the run card's person controls: the three frequent
-// actions stay visible as icons, and the rest wait in a More menu. Kill
-// and remove are the menu's last group, after a separator, and still open
-// the existing confirmation row before anything happens. runActions in
-// view.go is the call site.
 func (a *App) runActionRow(r Run) {
 	view := sel(a, func() runActionView {
 		line, ok := a.workerLine(r.ID)
@@ -105,8 +93,7 @@ func (a *App) runActionRow(r Run) {
 
 		ui.Row().Style(s.Gap(jui.Space4), s.Padding(jui.SpaceTight, 0, 0, 0)).Children(func() {
 			runActionButton(jui.IconRefresh, "refresh worker screen", i18n.T("Read screen", "读取屏幕"), reason, !ops, refreshScreen)
-			// The same glyph opens and puts the composer away, so a second click
-			// never throws away what is being typed.
+
 			sendOpen := v.send
 			sendTip := i18n.T("Send message", "发送消息")
 			if sendOpen {
@@ -157,8 +144,7 @@ func (a *App) runActionRow(r Run) {
 					a.requestRunKill(r)
 					a.publishUI()
 				})
-				// A native menu cannot show a tooltip, so the label says why
-				// remove is unavailable before the item is chosen.
+
 				rmLabel := i18n.T("Remove worker…", "移除 worker…")
 				switch {
 				case live:

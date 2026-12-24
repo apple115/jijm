@@ -11,22 +11,16 @@ import (
 	"unicode/utf8"
 )
 
-// Scope says which memory a curated entry belongs to. Global memory is the
-// user's and travels across projects; project memory belongs to exactly one
-// project and is never promoted to global.
 type Scope string
 
 const (
 	ScopeGlobal        Scope = "global"
 	ScopeProject       Scope = "project"
 	ScopeProjectShared Scope = "project_shared"
-	// ScopeBot is one bot's own preferences. It lives with the bot's home
-	// project and follows the bot into every project it works on, so it is
-	// kept apart from that home project's memory.
+
 	ScopeBot Scope = "bot"
 )
 
-// ParseScope parses a scope name.
 func ParseScope(raw string) (Scope, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case string(ScopeGlobal):
@@ -42,22 +36,18 @@ func ParseScope(raw string) (Scope, error) {
 	}
 }
 
-// Kind is the type of a curated entry.
 type Kind string
 
 const (
-	// KindInstruction is behavior: how the user wants the bot to work.
 	KindInstruction Kind = "instruction"
-	// KindNote is a user note: a preference, or a fact when tagged TagFact.
+
 	KindNote Kind = "note"
-	// KindDecision is a settled decision. Decisions are retrieved, never
-	// injected into the core.
+
 	KindDecision Kind = "decision"
-	// KindGoal is an active goal or an open commitment.
+
 	KindGoal Kind = "goal"
 )
 
-// ParseKind parses an entry kind.
 func ParseKind(raw string) (Kind, error) {
 	switch Kind(strings.ToLower(strings.TrimSpace(raw))) {
 	case KindInstruction:
@@ -73,28 +63,21 @@ func ParseKind(raw string) (Kind, error) {
 	}
 }
 
-// Confidence says how an entry was recorded.
 type Confidence string
 
 const (
-	// ConfidenceExplicit means the user said it and it was written directly.
 	ConfidenceExplicit Confidence = "explicit"
-	// ConfidenceExtracted means it came out of an extraction pass.
+
 	ConfidenceExtracted Confidence = "extracted"
 )
 
-// TagFact marks a note as a stable fact instead of a preference. Facts stay
-// searchable but are never part of the memory core.
 const TagFact = "fact"
 
-// Entry is one curated memory with its frontmatter.
 type Entry struct {
 	ID        string
 	Scope     Scope
 	ProjectID string
-	// BotID says which bot of the project owns the entry. Empty means the
-	// primary bot (and is what a record written before per-bot memory reads
-	// as); a new bot stores its explicit id.
+
 	BotID        string
 	Kind         Kind
 	Created      time.Time
@@ -105,20 +88,14 @@ type Entry struct {
 	Confidence   Confidence
 	Tags         []string
 	Body         string
-	// Extra keeps frontmatter fields this package does not know about, so a
-	// hand edit survives a rewrite. Keys are lowercased.
+
 	Extra map[string]string
 }
 
-// Active reports whether the entry belongs to the current view: it was not
-// superseded and has not expired.
 func (e Entry) Active() bool {
 	return e.SupersededBy == "" && (e.ValidTo == nil || e.ValidTo.IsZero())
 }
 
-// IsFact reports whether the entry is data rather than behavior. Facts are
-// stable conclusions (project facts carry TagFact) and decisions are always
-// data; neither is ever injected into the core.
 func (e Entry) IsFact() bool {
 	if e.Kind == KindDecision {
 		return true
@@ -126,9 +103,6 @@ func (e Entry) IsFact() bool {
 	return e.Kind == KindNote && e.HasTag(TagFact)
 }
 
-// IsBehavior reports whether the entry is behavior memory: instructions,
-// preferences, goals and open commitments. Facts and decisions are excluded by
-// construction, not by a caller-supplied filter.
 func (e Entry) IsBehavior() bool {
 	switch e.Kind {
 	case KindInstruction, KindGoal:
@@ -140,7 +114,6 @@ func (e Entry) IsBehavior() bool {
 	}
 }
 
-// HasTag reports whether the entry carries tag (case-insensitive).
 func (e Entry) HasTag(tag string) bool {
 	tag = strings.ToLower(strings.TrimSpace(tag))
 	for _, t := range e.Tags {
@@ -151,8 +124,6 @@ func (e Entry) HasTag(tag string) bool {
 	return false
 }
 
-// Summary returns the first line of the body, whitespace collapsed and cut to
-// limit runes. It is what index.md shows.
 func (e Entry) Summary(limit int) string {
 	line := strings.TrimSpace(e.Body)
 	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
@@ -162,9 +133,6 @@ func (e Entry) Summary(limit int) string {
 	return truncateRunes(line, limit)
 }
 
-// Validate refuses an entry that must not be written. source is mandatory: a
-// curated conclusion that cannot be traced back to the transcript is just the
-// model's opinion at that moment, not a project fact.
 func (e Entry) Validate() error {
 	if e.Scope != ScopeGlobal && e.Scope != ScopeProject && e.Scope != ScopeProjectShared && e.Scope != ScopeBot {
 		return &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", e.Scope)}
@@ -222,8 +190,6 @@ func (e Entry) Validate() error {
 	return nil
 }
 
-// normalize fills defaults from the entry itself. It runs before Validate on
-// every write so callers only have to supply the fields they care about.
 func (e *Entry) normalize(now time.Time) {
 	e.Scope = Scope(strings.ToLower(strings.TrimSpace(string(e.Scope))))
 	if e.Scope == "" {
@@ -323,8 +289,6 @@ func mergeExtra(a, b map[string]string) map[string]string {
 	return out
 }
 
-// validateProjectID rejects values that would escape the projects directory or
-// make an unreadable path.
 func validateProjectID(projectID string) error {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -342,7 +306,6 @@ func validateProjectID(projectID string) error {
 	return nil
 }
 
-// validateID keeps ids safe to use as file names.
 func validateID(field, id string) error {
 	if id == "" {
 		return &ValidationError{Field: field, Reason: "id is required"}
@@ -364,13 +327,8 @@ func validateID(field, id string) error {
 	return nil
 }
 
-// validExistingID reports whether an id read from disk is usable as a file
-// name. Ids from disk are only used to build paths inside the memory root.
 func validExistingID(id string) bool { return validateID("id", id) == nil }
 
-// newID builds the next free id for a directory using the documented shape
-// m-2026-11-16-01 (or g-... for goals). taken reports ids that must not be
-// reused, such as tombstoned ones.
 func newID(prefix string, at time.Time, dir string, taken func(string) (bool, error)) (string, error) {
 	base := fmt.Sprintf("%s-%s", prefix, at.UTC().Format("2006-01-02"))
 	for n := 1; n <= 999; n++ {
@@ -394,21 +352,12 @@ func newID(prefix string, at time.Time, dir string, taken func(string) (bool, er
 	return "", fmt.Errorf("memory: exhausted ids for %s", base)
 }
 
-// --- frontmatter -----------------------------------------------------------
-
-// document is a parsed Markdown file: the frontmatter fields plus the body.
 type document struct {
 	fields  map[string]string
 	unknown map[string]string
 	body    string
 }
 
-// parseDocument understands exactly the frontmatter schema this package writes
-// and nothing more: "key: scalar" lines, optional list values, null, quoted
-// strings and indented continuations. Anything else is kept verbatim under
-// unknown so a rewrite does not lose a hand-added field. If the file has no
-// frontmatter, or the closing delimiter is missing, the whole file is the body:
-// a broken edit must not make the entry unreadable.
 func parseDocument(data []byte) document {
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
@@ -471,7 +420,6 @@ func (d document) unknownMap() map[string]string {
 	return d.unknown
 }
 
-// renderEntry writes an entry back out in exactly the documented shape.
 func renderEntry(e Entry) []byte {
 	var b strings.Builder
 	b.WriteString("---\n")
@@ -533,9 +481,6 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-// encodeValue writes a scalar. Empty means null, and anything that would be
-// ambiguous to the parser (leading indicators, ": ", trailing colon, quotes)
-// is quoted. The parser understands quoted scalars.
 func encodeValue(v string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -566,7 +511,6 @@ func needsQuote(v string) bool {
 	return strings.Contains(v, ": ") || strings.HasSuffix(v, ":") || strings.Contains(v, " #")
 }
 
-// decodeValue reverses encodeValue, tolerating whatever a human typed.
 func decodeValue(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -588,8 +532,6 @@ func decodeValue(raw string) string {
 	return raw
 }
 
-// encodeList writes a inline list. An empty list is written as [] so the field
-// is visibly present in the file.
 func encodeList(values []string) string {
 	if len(values) == 0 {
 		return "[]"
@@ -609,7 +551,6 @@ func encodeList(values []string) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-// decodeList parses an inline list, a bare scalar, or the empty/null forms.
 func decodeList(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -659,8 +600,6 @@ func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-// parseTime accepts the shapes a person or another tool might write and
-// returns the zero time for null/empty/unparseable values.
 func parseTime(raw string) time.Time {
 	value := decodeValue(raw)
 	if value == "" {
@@ -681,11 +620,6 @@ func parseTime(raw string) time.Time {
 	return time.Time{}
 }
 
-// --- reading one file ------------------------------------------------------
-
-// entryFromFile reads one entry file. scope and projectID come from the
-// directory the file was found in, so a hand edit that drops those fields still
-// yields a usable entry.
 func entryFromFile(path string, scope Scope, projectID, botID string) (Entry, error) {
 	data, err := readFile(path)
 	if err != nil {
@@ -696,8 +630,7 @@ func entryFromFile(path string, scope Scope, projectID, botID string) (Entry, er
 		ID:        decodeValue(doc.fields["id"]),
 		Scope:     scope,
 		ProjectID: projectID,
-		// The directory is authoritative: a hand edit that drops bot_id
-		// cannot move the entry to another bot.
+
 		BotID:        entryBotID(scope, projectID, botID),
 		Kind:         Kind(strings.ToLower(decodeValue(doc.fields["kind"]))),
 		Created:      parseTime(doc.fields["created"]),
@@ -724,8 +657,6 @@ func entryFromFile(path string, scope Scope, projectID, botID string) (Entry, er
 	return e, nil
 }
 
-// --- text helpers ----------------------------------------------------------
-
 func truncateRunes(s string, limit int) string {
 	if limit <= 0 {
 		return s
@@ -737,7 +668,6 @@ func truncateRunes(s string, limit int) string {
 	return strings.TrimSpace(string(runes[:limit])) + "…"
 }
 
-// truncateBytes cuts s to at most limit bytes on a rune boundary.
 func truncateBytes(s string, limit int) string {
 	if limit <= 0 {
 		return ""
@@ -752,7 +682,6 @@ func truncateBytes(s string, limit int) string {
 	return cut
 }
 
-// collapse flattens multi-line text into one line for index and core output.
 func collapse(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	parts := make([]string, 0, len(lines))
@@ -764,8 +693,6 @@ func collapse(s string) string {
 	return strings.Join(parts, " ")
 }
 
-// entryBotID is the bot an entry read from a directory belongs to. Project
-// scope collapses the primary to empty; bot scope always names its bot.
 func entryBotID(scope Scope, projectID, botID string) string {
 	if scope == ScopeBot {
 		return strings.TrimSpace(botID)

@@ -12,9 +12,6 @@ import (
 	"jijm/internal/claude"
 )
 
-// A chat created now starts on the product default engine, with the default
-// effort; chatEngineID reads the stored row value, which is what the composer
-// chip and the start path both use.
 func TestNewChatStartsOnTheDefaultEngine(t *testing.T) {
 	old := newChatEngine
 	newChatEngine = defaultChatEngine

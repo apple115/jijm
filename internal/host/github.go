@@ -12,14 +12,11 @@ import (
 	"time"
 )
 
-// The GitHub domain's own budgets. One gh or git command is bounded first;
-// one snapshot runs five reads, so its budget is the larger figure.
 const (
 	GitHubCommandTimeout = 15 * time.Second
 	GitHubLoadTimeout    = model.GitHubLoadTimeout
 )
 
-// GitHub is defined in internal/core; aliased here.
 type GitHub = core.GitHubPort
 
 type PullRequestQuery = model.HostPullRequestQuery
@@ -40,7 +37,6 @@ type GitHubError = model.GitHubError
 
 type GitHubRepo = model.GitHubRepo
 
-// GitHubCheck is one CI check or status context.
 type GitHubCheck = model.Check
 
 type GitHubPullRequest = model.GitHubPullRequest
@@ -51,18 +47,10 @@ type GitHubIssue = model.GitHubIssue
 
 type GitHubSnapshotResult = model.GitHubSnapshotResult
 
-// GitHubDeps is the machine the local GitHub read runs on. A nil Runner
-// factory uses the direct-exec runner; FindGH and FindGit default to the
-// github package's own resolution, which is what a desktop panel wants.
-// GitHubRunner runs one gh/git command. *github.Client's runner and the
-// hc-backed runner both satisfy it.
 type GitHubRunner interface {
 	Run(ctx context.Context, dir string, argv []string) (model.GitHubCmdResult, error)
 }
 
-// GitHubClient is the gh/git read surface the GitHub domain needs. The
-// concrete client lives in internal/github; composition roots supply it
-// through GitHubDeps.NewClient.
 type GitHubClient interface {
 	InspectRepo(ctx context.Context, path string) model.Repo
 	Snapshot(ctx context.Context, dir string, remote model.Remote, branch string) (model.GitHubSnapshot, error)
@@ -74,31 +62,20 @@ type GitHubClient interface {
 }
 
 type GitHubDeps struct {
-	// Runner builds the command runner for one machine; an empty On is this
-	// machine. A nil return means the direct-exec runner.
 	Runner func(on string) GitHubRunner
-	// NewClient builds the concrete gh/git client. Nil disables GitHub
-	// reads with a gh_missing result; composition roots supply it.
+
 	NewClient func(gitPath string, runner GitHubRunner, timeout time.Duration) GitHubClient
-	// FindGH and FindGit resolve this host's executables. They are consulted
-	// only for this machine; another machine resolves bare names.
+
 	FindGH  func(configured string) (string, error)
 	FindGit func() (string, error)
-	// Timeout bounds one gh or git command. Zero keeps the default.
+
 	Timeout time.Duration
 }
 
-// localGitHub implements GitHub with the host's own gh and git, from the same
-// logic the desktop GitHub tab and the server have always used.
 type localGitHub struct {
 	host *LocalHost
 }
 
-// Snapshot reads one checkout's GitHub state. The project path is resolved on
-// this host; repo, when set, must be an absolute repository root under it.
-// A missing gh or git, a project path this host cannot read, an
-// unauthenticated gh and a checkout without a GitHub remote are reported in
-// ErrCode, not as errors.
 func (g localGitHub) Snapshot(ctx context.Context, project ProjectRef, repo string) (GitHubSnapshotResult, error) {
 	deps := g.host.github
 	target, err := g.host.githubTarget(ctx, project)
@@ -128,9 +105,6 @@ func (g localGitHub) Snapshot(ctx context.Context, project ProjectRef, repo stri
 	root := target.Cwd
 	remoteTarget := strings.TrimSpace(target.On) != ""
 
-	// The host's own executables. This process's paths need not exist on
-	// another machine, so a project on one runs bare names and that machine
-	// resolves them; only this host's own projects use FindGit/FindGH.
 	gitPath := "git"
 	if remoteTarget {
 		if !hostGitHubRunOK(ctx, runner, "git", "--version") {
@@ -145,7 +119,6 @@ func (g localGitHub) Snapshot(ctx context.Context, project ProjectRef, repo stri
 		}
 	}
 
-	// The checkout is the project root, or the named repository under it.
 	cwd := root
 	if strings.TrimSpace(repo) != "" {
 		gitRunner := g.host.runner
@@ -160,7 +133,7 @@ func (g localGitHub) Snapshot(ctx context.Context, project ProjectRef, repo stri
 			if errors.Is(err, ErrGitRepoInvalid) {
 				return GitHubSnapshotResult{}, err
 			}
-			// Git itself ran; the project path is what it could not enter.
+
 			if !hostGitHubDirReadable(ctx, runner, gitPath, root) {
 				return hostGitHubFatal(result, target.On, "project_missing",
 					"无法读取项目目录 "+root+"；请检查该路径是否存在且可读")
@@ -177,7 +150,7 @@ func (g localGitHub) Snapshot(ctx context.Context, project ProjectRef, repo stri
 	inspected := client.InspectRepo(ctx, cwd)
 	result.Repo = hostGitHubRepo(inspected)
 	if inspected.Remote.String() == "" {
-		// A directory git cannot enter is not a checkout without an origin.
+
 		if !hostGitHubDirReadable(ctx, runner, gitPath, root) {
 			return hostGitHubFatal(result, target.On, "project_missing",
 				"无法读取项目目录 "+root+"；请检查该路径是否存在且可读")
@@ -232,9 +205,6 @@ func (g localGitHub) Snapshot(ctx context.Context, project ProjectRef, repo stri
 	return result, nil
 }
 
-// githubRead resolves one checkout's client, path and remote for the
-// repo-level reads. It mirrors Snapshot's resolution; a fatal state is a
-// coded GitHubError so the caller gets the same code a snapshot carries.
 func (g localGitHub) githubRead(ctx context.Context, project ProjectRef, repo string) (GitHubClient, string, model.Remote, error) {
 	deps := g.host.github
 	target, err := g.host.githubTarget(ctx, project)
@@ -346,7 +316,6 @@ func (g localGitHub) githubRead(ctx context.Context, project ProjectRef, repo st
 	return client, cwd, inspected.Remote, nil
 }
 
-// SearchPullRequests lists one repository's PRs for a review queue.
 func (g localGitHub) SearchPullRequests(ctx context.Context, project ProjectRef, repo string, q PullRequestQuery) ([]GitHubPullRequest, error) {
 	client, cwd, remote, err := g.githubRead(ctx, project, repo)
 	if err != nil {
@@ -367,7 +336,6 @@ func (g localGitHub) SearchPullRequests(ctx context.Context, project ProjectRef,
 	return out, nil
 }
 
-// PullRequestChecks reads one PR's detailed checks.
 func (g localGitHub) PullRequestChecks(ctx context.Context, project ProjectRef, repo string, number int) ([]GitHubCheck, error) {
 	client, cwd, remote, err := g.githubRead(ctx, project, repo)
 	if err != nil {
@@ -380,7 +348,6 @@ func (g localGitHub) PullRequestChecks(ctx context.Context, project ProjectRef, 
 	return hostGitHubChecks(checks), nil
 }
 
-// PullRequestForCommit finds the PR one commit belongs to.
 func (g localGitHub) PullRequestForCommit(ctx context.Context, project ProjectRef, repo, hash string) (*GitHubPullRequest, error) {
 	client, cwd, remote, err := g.githubRead(ctx, project, repo)
 	if err != nil {
@@ -393,7 +360,6 @@ func (g localGitHub) PullRequestForCommit(ctx context.Context, project ProjectRe
 	return hostGitHubPullRequest(pr), nil
 }
 
-// PullRequestActivity reads one PR's checks, reviews and comments.
 func (g localGitHub) PullRequestActivity(ctx context.Context, project ProjectRef, repo string, number int) (GitHubActivity, error) {
 	client, cwd, remote, err := g.githubRead(ctx, project, repo)
 	if err != nil {
@@ -423,8 +389,6 @@ func (g localGitHub) PullRequestActivity(ctx context.Context, project ProjectRef
 	return out, nil
 }
 
-// githubExtrasError maps the client's fatal states onto the same codes a
-// snapshot carries.
 func githubExtrasError(err error) error {
 	if err == nil {
 		return nil
@@ -438,10 +402,6 @@ func githubExtrasError(err error) error {
 	return err
 }
 
-// hostGitHubLabel names the machine a read ran on for error text: the
-// project's machine, or the host itself. This process is the host a client
-// reads, so its own projects still speak as "主机", never as "本机": that is
-// the client's word for its own Mac.
 func hostGitHubLabel(on string) string {
 	if name := strings.TrimSpace(on); name != "" {
 		return name
@@ -449,8 +409,6 @@ func hostGitHubLabel(on string) string {
 	return "主机"
 }
 
-// hostGitHubText prefixes a host-specific sentence with its machine, so a
-// client never mistakes a host failure for one on its own Mac.
 func hostGitHubText(on, text string) string {
 	if strings.TrimSpace(on) == "" {
 		return hostGitHubLabel(on) + "上" + text
@@ -458,21 +416,15 @@ func hostGitHubText(on, text string) string {
 	return hostGitHubLabel(on) + " 上" + text
 }
 
-// hostGitHubRunOK runs one command on the target and reports a clean exit.
 func hostGitHubRunOK(ctx context.Context, runner GitHubRunner, argv ...string) bool {
 	res, err := runner.Run(ctx, "", argv)
 	return err == nil && res.Code == 0
 }
 
-// hostGitHubDirReadable asks git to enter dir without requiring a repository:
-// `git -C dir --version` changes directory first, so a path the target cannot
-// enter fails while a plain non-repository directory passes.
 func hostGitHubDirReadable(ctx context.Context, runner GitHubRunner, gitPath, dir string) bool {
 	return hostGitHubRunOK(ctx, runner, gitPath, "-C", dir, "--version")
 }
 
-// hostGitHubToolMissing reports whether a failed gh command means the target
-// has no gh at all.
 func hostGitHubToolMissing(err error) bool {
 	if err == nil {
 		return false
@@ -482,8 +434,6 @@ func hostGitHubToolMissing(err error) bool {
 		strings.Contains(text, "command not found")
 }
 
-// hostGitHubFatal puts one actionable host state in the result: the client
-// renders it instead of pretending the checkout has no GitHub remote.
 func hostGitHubFatal(result GitHubSnapshotResult, on, code, text string) (GitHubSnapshotResult, error) {
 	result.ErrCode = code
 	result.Error = hostGitHubText(on, text)
@@ -555,8 +505,6 @@ func hostGitHubIssues(issues []model.Issue) []GitHubIssue {
 	return out
 }
 
-// directGitHubRunner is the direct-exec GitHubRunner used when no runner
-// was injected; it mirrors internal/github's ExecRunner.
 type directGitHubRunner struct{}
 
 func (directGitHubRunner) Run(ctx context.Context, dir string, argv []string) (model.GitHubCmdResult, error) {
@@ -590,9 +538,6 @@ func (directGitHubRunner) Run(ctx context.Context, dir string, argv []string) (m
 	return res, err
 }
 
-// defaultFindGH/defaultFindGit are the fallbacks when GitHubDeps carries
-// no finder. Production wiring injects internal/github's seam-aware
-// finders; these keep the same PATH + fixed-directory search via fileutil.
 func defaultFindGH(configured string) (string, error) {
 	return fileutil.FindExecutable(fileutil.ExecutableSpec{Name: "gh", Configured: configured, LookPath: exec.LookPath})
 }

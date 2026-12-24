@@ -21,7 +21,6 @@ func TestNotifyKeyOnlyTracksWorkerBlockers(t *testing.T) {
 	}
 }
 
-// closeRecorderSidecar reports Close so a force restart can be observed.
 type closeRecorderSidecar struct {
 	closed chan struct{}
 	once   sync.Once
@@ -35,7 +34,6 @@ func (o *closeRecorderSidecar) Close() error {
 	return nil
 }
 
-// failingTurnSidecar fails every Turn, like a closed stdin pipe.
 type failingTurnSidecar struct {
 	err error
 }
@@ -45,8 +43,6 @@ func (f *failingTurnSidecar) Interrupt(context.Context) error                   
 func (f *failingTurnSidecar) Close() error                                        { return nil }
 func (f *failingTurnSidecar) Events() <-chan claude.Message                       { return nil }
 
-// gatedTurnSidecar holds Turn until the test releases it, so a restart
-// can hit while the turn is still in flight.
 type gatedTurnSidecar struct {
 	entered chan struct{}
 	release chan struct{}
@@ -63,7 +59,6 @@ func (g *gatedTurnSidecar) Interrupt(context.Context) error { return nil }
 func (g *gatedTurnSidecar) Close() error                    { return nil }
 func (g *gatedTurnSidecar) Events() <-chan claude.Message   { return nil }
 
-// undeliveredRow finds the user row a pending turn came from.
 func undeliveredRow(c *chatState, id string) *ChatItem {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
@@ -73,9 +68,6 @@ func undeliveredRow(c *chatState, id string) *ChatItem {
 	return nil
 }
 
-// gatedRecordingSidecar records each turn and blocks the first one until
-// the test releases it, so a send or a restart can hit a flush in flight.
-// failAt fails the turns after that many successes.
 type gatedRecordingSidecar struct {
 	mu      sync.Mutex
 	turns   []string
@@ -112,9 +104,6 @@ func (g *gatedRecordingSidecar) sent() []string {
 	return append([]string(nil), g.turns...)
 }
 
-// flushProbeSidecar records each Turn and holds it until the test sends a
-// token on gate, so a test can see whether a restored turn starts a second
-// concurrent call. failFrom makes that turn and every later one fail.
 type flushProbeSidecar struct {
 	mu         sync.Mutex
 	turns      []string
@@ -161,10 +150,8 @@ func (f *flushProbeSidecar) Interrupt(context.Context) error { return nil }
 func (f *flushProbeSidecar) Close() error                    { return nil }
 func (f *flushProbeSidecar) Events() <-chan claude.Message   { return nil }
 
-// release lets one held turn finish.
 func (f *flushProbeSidecar) release() { f.gate <- struct{}{} }
 
-// waitEntered waits for the named turn to reach the sidecar.
 func (f *flushProbeSidecar) waitEntered(t *testing.T, want string) {
 	t.Helper()
 	select {
@@ -189,8 +176,6 @@ func (f *flushProbeSidecar) peak() int {
 	return f.maxBlocked
 }
 
-// flushTest is one chat whose sidecar is live, with a user row for each
-// text and a UI post channel the test drives.
 type flushTest struct {
 	app    *App
 	chat   *chatState

@@ -13,47 +13,25 @@ import (
 	"jijm/internal/remote"
 )
 
-// remoteGitLoadTimeout bounds one host-side Git read for the callers that
-// still go through the older target helper.
 const remoteGitLoadTimeout = gitLoadTimeout
 
-// The GitHub tab's remote loader. A chat bound to another host has no local
-// checkout or gh: the tab discovers the host project's repositories through
-// git.repos and reads the selected one through github.snapshot. The host
-// resolves the project path itself, so nothing here joins a local path, and
-// the selection stays in memory rather than in this machine's settings.
-
-// remoteGitHubPanel is the GitHub tab's remote-loader bookkeeping. The
-// panel's own seq already drops replies from another target; these fields
-// only decide when a read is needed and whether what is on screen came over a
-// live link. busy and pending are separate from the local loader's: the two
-// never share a connection, and a local reply must not release a remote slot.
 type remoteGitHubPanel struct {
 	target  remotePanelTarget
 	known   bool
 	online  bool
-	started bool // a read for target was issued while the link was online
-	loaded  bool // data for target arrived over a live link
+	started bool
+	loaded  bool
 
-	// reposLoaded says git.repos answered for target, successfully or not;
-	// reposBusy says a discovery is in flight. A target change or a reconnect
-	// clears both, so the list is read once per online epoch.
 	reposLoaded bool
 	reposBusy   bool
 
-	root string // the host project root git.repos resolved
+	root string
 }
 
-// remoteGitHubActive reports whether the GitHub tab must read another host:
-// the active chat runs remotely and names a project the host serves. It reads
-// the chat by id rather than through active(), which would repoint the
-// selection as a side effect.
 func (a *App) remoteGitHubActive() bool {
 	return a.remoteChatProject(a.chatByID(a.activeChatID)) != ""
 }
 
-// remoteGitHubPanelTarget is the active chat's GitHub source. It is
-// unavailable until the live link exists and the chat names a project.
 func (a *App) remoteGitHubPanelTarget() (remotePanelTarget, bool) {
 	if !a.remoteGitHubActive() {
 		return remotePanelTarget{}, false
@@ -61,8 +39,6 @@ func (a *App) remoteGitHubPanelTarget() (remotePanelTarget, bool) {
 	return a.remoteGitPanelTarget()
 }
 
-// remoteGitHubOffline reports the state the panel should draw while a remote
-// chat has no live link: connecting, dropped, or never opened.
 func (a *App) remoteGitHubOffline() bool {
 	if !a.remoteGitHubActive() {
 		return false
@@ -73,9 +49,6 @@ func (a *App) remoteGitHubOffline() bool {
 	return !a.github.remote.online
 }
 
-// syncRemoteGitHubPanel follows the active chat's link: it starts the first
-// read, drops data when the link leaves, and reloads once when it returns.
-// It runs on the UI loop as the panel draws; it never polls on a timer.
 func (a *App) syncRemoteGitHubPanel() {
 	if !a.remoteGitHubActive() {
 		if a.github.remote.known {
@@ -97,8 +70,7 @@ func (a *App) syncRemoteGitHubPanel() {
 	wasOnline := a.github.remote.known && a.github.remote.online
 	a.github.remote.target, a.github.remote.known, a.github.remote.online = target, true, online
 	if !online {
-		// A dropped link and a different target both clear what is on
-		// screen, including the repository list the switcher shows.
+
 		if !same || a.github.remote.loaded || a.github.loading ||
 			len(a.github.repos) > 0 || a.github.selected.Path != "" {
 			a.dropRemoteGitHubData()
@@ -111,7 +83,7 @@ func (a *App) syncRemoteGitHubPanel() {
 	}
 	if same && a.github.remote.started {
 		if !wasOnline {
-			// The link came back: read the host again once.
+
 			a.loadRemoteGitHub()
 		}
 		return
@@ -119,9 +91,6 @@ func (a *App) syncRemoteGitHubPanel() {
 	a.loadRemoteGitHub()
 }
 
-// loadRemoteGitHub starts or queues one read for the active remote chat. The
-// repository list comes first because it decides which working tree the
-// snapshot targets.
 func (a *App) loadRemoteGitHub() {
 	target, ok := a.remoteGitHubPanelTarget()
 	if !ok {
@@ -132,7 +101,7 @@ func (a *App) loadRemoteGitHub() {
 		return
 	}
 	if !a.github.remote.known || a.github.remote.target != target {
-		// Another chat or project has nothing in common with this one.
+
 		a.resetRemoteGitHubData()
 	}
 	a.github.remote.target = target
@@ -156,9 +125,6 @@ func (a *App) loadRemoteGitHub() {
 	a.loadGitHub(false)
 }
 
-// remoteGitHubSnapshotRepo is the repository the next snapshot reads: the
-// in-memory selection when it belongs to the host's list, else the project
-// root (empty repo).
 func (a *App) remoteGitHubSnapshotRepo() string {
 	path := strings.TrimSpace(a.github.selected.Path)
 	if path == "" {
@@ -170,8 +136,6 @@ func (a *App) remoteGitHubSnapshotRepo() string {
 	return path
 }
 
-// startRemoteGitHubReposLoad runs one git.repos on the link. It never holds a
-// ui.Element; the result comes back as plain data through submit.
 func (a *App) startRemoteGitHubReposLoad() {
 	if a.github.remote.reposBusy {
 		return
@@ -199,9 +163,6 @@ func (a *App) startRemoteGitHubReposLoad() {
 	}()
 }
 
-// applyRemoteGitHubReposResult installs one host discovery for the target it
-// was read for. A host that predates git.repos answers unsupported; the
-// snapshot then reads the project root exactly as before.
 func (a *App) applyRemoteGitHubReposResult(seq int, target remotePanelTarget, res remote.GitReposResult, err error) {
 	if seq != a.github.reposSeq {
 		return
@@ -223,9 +184,7 @@ func (a *App) applyRemoteGitHubReposResult(seq int, target remotePanelTarget, re
 	if err != nil {
 		var protocolErr *remote.ProtocolError
 		if !errors.As(err, &protocolErr) || protocolErr.Code != "unsupported" {
-			// A failed discovery is not "no repositories". Keep its error on
-			// screen instead of reading the project root as a guess, which
-			// would replace the failure with a misleading no_remote state.
+
 			text := remoteGitHubDiscoveryErrorText(target.host, err)
 			a.github.reposErr = text
 			a.github.data = githubData{
@@ -234,7 +193,7 @@ func (a *App) applyRemoteGitHubReposResult(seq int, target remotePanelTarget, re
 			}
 			return
 		}
-		// An older host has no git.repos; the root read below still works.
+
 	}
 	if err == nil {
 		root := strings.TrimSpace(res.Root)
@@ -245,8 +204,7 @@ func (a *App) applyRemoteGitHubReposResult(seq int, target remotePanelTarget, re
 		if res.Error != "" {
 			a.github.reposErr = res.Error
 		}
-		// Keep only repositories at or under the project root, so a stray
-		// host answer cannot point the panel at a parent repository.
+
 		repos := make([]githubpkg.Repo, 0, len(res.Paths))
 		for _, path := range res.Paths {
 			if strings.TrimSpace(path) == "" {
@@ -268,9 +226,6 @@ func (a *App) applyRemoteGitHubReposResult(seq int, target remotePanelTarget, re
 		a.github.repos = repos
 	}
 
-	// The active project's root repository is the default; otherwise the
-	// first host repository wins. The previous selection is kept when it is
-	// still in the list, so a refresh does not move the page.
 	previous := a.github.selected.Path
 	a.github.selected = githubpkg.Repo{}
 	if previous != "" {
@@ -289,14 +244,10 @@ func (a *App) applyRemoteGitHubReposResult(seq int, target remotePanelTarget, re
 	a.loadRemoteGitHub()
 }
 
-// remoteGitHubRequestKey identifies one host read; the prefix keeps it from
-// ever matching a local cache key.
 func remoteGitHubRequestKey(target remotePanelTarget, repo string) string {
 	return "remote-github:" + remoteGitRunID(target) + "\x00" + repo
 }
 
-// installRemoteGitHubRepo folds the host-inspected fields into the switcher's
-// list, adding the repository when discovery did not name it.
 func (a *App) installRemoteGitHubRepo(repo githubpkg.Repo) {
 	for i := range a.github.repos {
 		if samePath(a.github.repos[i].Path, repo.Path) {
@@ -307,8 +258,6 @@ func (a *App) installRemoteGitHubRepo(repo githubpkg.Repo) {
 	a.github.repos = append(a.github.repos, repo)
 }
 
-// resetRemoteGitHubData clears what the panel showed for another target.
-// Target and link bookkeeping stay with the caller.
 func (a *App) resetRemoteGitHubData() {
 	a.github.seq++
 	a.github.reposSeq++
@@ -329,14 +278,10 @@ func (a *App) resetRemoteGitHubData() {
 	a.github.remote.root = ""
 }
 
-// dropRemoteGitHubData clears the panel when the live link is gone, so
-// nothing on screen claims to be the host's current state.
 func (a *App) dropRemoteGitHubData() {
 	a.resetRemoteGitHubData()
 }
 
-// githubReadErrorText is the panel's wording for a failed snapshot: a host
-// read names the host it was sent to, a local one keeps the error verbatim.
 func githubReadErrorText(host string, err error) string {
 	name := strings.TrimSpace(host)
 	if name == "" {
@@ -349,9 +294,6 @@ func githubReadErrorText(host string, err error) string {
 	return name + " 上读取 GitHub 失败：" + err.Error()
 }
 
-// remoteGitHubDiscoveryErrorText is the client-side wording for a failed
-// repository discovery. A discovery failure is not "no repositories", so it
-// names the step that failed instead of reusing the snapshot's wording.
 func remoteGitHubDiscoveryErrorText(host string, err error) string {
 	name := strings.TrimSpace(host)
 	if name == "" {
@@ -360,10 +302,6 @@ func remoteGitHubDiscoveryErrorText(host string, err error) string {
 	return name + " 上读取仓库列表失败：" + err.Error()
 }
 
-// githubDataFromHost maps one host snapshot into the panel's data. The same
-// mapping serves a local and a remote target, so a fixture yields one panel
-// state. Fatal host states become the panel's error kinds; section errors
-// stay in their own fields.
 func githubDataFromHost(res host.GitHubSnapshotResult, err error, hostName, key string) githubData {
 	data := githubData{
 		login:        res.Login,
@@ -392,9 +330,7 @@ func githubDataFromHost(res host.GitHubSnapshotResult, err error, hostName, key 
 		data.errKind = githubErrNotLoggedIn
 		data.errText = res.Error
 	case "no_remote":
-		// The selected repository has no GitHub remote; the body's no-remote
-		// state renders it, as the local panel does. Keep the host's text so
-		// the state can name why the checkout was rejected.
+
 		data.errText = res.Error
 	default:
 		if res.Error != "" {
@@ -493,8 +429,6 @@ func githubIssuesFromHost(issues []remote.GitHubIssue) []githubpkg.Issue {
 	return out
 }
 
-// githubReposGroupTitle is the switcher group's heading: a host's
-// repositories are not this machine's local checkouts.
 func (a *App) githubReposGroupTitle() string {
 	if a.github.remote.known {
 		return "主机仓库"
@@ -509,9 +443,6 @@ func (a *App) githubReposLoadingText() string {
 	return "正在扫描仓库…"
 }
 
-// githubRepoSubtitleText is the row's second line. A host repository list is
-// not inspected until its row is read, so an unknown remote is shown as
-// unknown rather than as "no remote".
 func (a *App) githubRepoSubtitleText(repo githubpkg.Repo) string {
 	if !a.github.remote.known {
 		return githubRepoSubtitle(repo)

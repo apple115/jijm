@@ -10,13 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The chat archive menu's evidence frames. They draw the real view offscreen
-// and save the PNGs under build/chat-archive-menu-shots, so a reviewer can
-// see the menu entry, its refusal text and the sidebar after an archive. The
-// test writes into the repository, so it runs only when JIJM_SHOTS=1.
-
-// chatArchiveShotDir resolves build/chat-archive-menu-shots from this test's
-// own path, not from the working directory.
 func chatArchiveShotDir(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
@@ -31,8 +24,6 @@ func chatArchiveShotDir(t *testing.T) string {
 	return dir
 }
 
-// chatArchiveShotFixture is one project with three conversations and a short
-// exchange in the active one.
 func chatArchiveShotFixture(t *testing.T) (*App, []*chatState) {
 	t.Helper()
 	a := New("")
@@ -63,10 +54,6 @@ func chatArchiveShotFixture(t *testing.T) (*App, []*chatState) {
 	return a, chats
 }
 
-// TestChatArchiveMenuShots saves the light and dark context menus, the busy
-// status beside a running chat, and the sidebar before and after an archive.
-// The menu is drawn by the window itself, so it appears in the frame the
-// Tester captures.
 func TestChatArchiveMenuShots(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the chat archive menu screenshots")
@@ -78,8 +65,7 @@ func TestChatArchiveMenuShots(t *testing.T) {
 		tt := ui.NewTester(a.View, float32(1400), float32(900))
 		tt.SetScale(shotScale)
 		tt.Frame()
-		// The tester's clock stands still, so an enter transition would be
-		// photographed at its first frame; run past one.
+
 		tt.Advance(time.Second)
 		tt.Frame()
 		saveShot(t, filepath.Join(dir, "sidebar-before-archive.png"), tt)

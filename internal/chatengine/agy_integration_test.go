@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-// TestAgyIntegrationRealCLI is the drift check for the installed agy CLI: the
-// fixture tests encode its current ACP handshake and frame shapes, and this
-// one proves the real binary still accepts them, including interactive
-// permission approval via session/request_permission.
 func TestAgyIntegrationRealCLI(t *testing.T) {
 	if os.Getenv("JIJM_AGY_INTEGRATION") != "1" {
 		t.Skip("set JIJM_AGY_INTEGRATION=1 to run against the installed agy")
@@ -22,8 +18,7 @@ func TestAgyIntegrationRealCLI(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	// Leave PermissionMode empty ("default") so run_command triggers a real
-	// session/request_permission round-trip, which agySession auto-approves.
+
 	session, err := (AgyEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)

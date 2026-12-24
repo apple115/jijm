@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// TestStaleProjectListKeepsChatBinding is the data-loss guard. A chat whose
-// project is missing from this replica's loaded list must keep its binding:
-// the list can predate the project (the host that wiped 9a1b401f had not
-// refreshed since it started), while the workspace document still has the
-// live row. Only a document tombstone may unbind a chat.
 func TestStaleProjectListKeepsChatBinding(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -22,7 +17,7 @@ func TestStaleProjectListKeepsChatBinding(t *testing.T) {
 
 	a := New("")
 	a.localDocs = svc
-	// The list was read before the project existed; the document has it.
+
 	a.projectsLoaded = true
 	a.chatsLoaded = true
 	c := newChatState("上传了", projectID)
@@ -38,7 +33,7 @@ func TestStaleProjectListKeepsChatBinding(t *testing.T) {
 	if c.meta.ProjectID != projectID {
 		t.Fatalf("a stale list wiped the chat's binding: %q", c.meta.ProjectID)
 	}
-	// The unknown id asked for a document read; the reload installs the row.
+
 	waitPosted(t, posted, func() bool { return len(a.projects) == 1 })
 	if a.projects[0].HostID != svc.DeviceID() {
 		t.Fatalf("the reloaded project = %+v, want its host binding", a.projects[0])
@@ -48,9 +43,6 @@ func TestStaleProjectListKeepsChatBinding(t *testing.T) {
 	}
 }
 
-// TestReconcileTickRefreshesProjectsAndChats locks in that the 30s pass
-// re-reads both lists. A project list that stopped being refreshed was one
-// half of the binding loss; the routine reconcile must heal it too.
 func TestReconcileTickRefreshesProjectsAndChats(t *testing.T) {
 	tr := &listTransport{}
 	client := startFakeHC(t, tr)
@@ -80,9 +72,6 @@ func TestReconcileTickRefreshesProjectsAndChats(t *testing.T) {
 	}
 }
 
-// TestTombstonedProjectClearsChatBinding is the other side of the rule: when
-// the workspace document itself marks the project deleted, the chat is
-// unbound and the empty project_id is written.
 func TestTombstonedProjectClearsChatBinding(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -92,7 +81,7 @@ func TestTombstonedProjectClearsChatBinding(t *testing.T) {
 	)
 	writeLocalProjects(t, svc, []Project{{ID: projectID, Name: "Work", Path: "/home/u/Work"}})
 	writeLocalChats(t, svc, []Chat{{ID: chatID, Title: "上传了", ProjectID: projectID}})
-	// The person deleted the project; the document keeps a tombstone.
+
 	writeLocalProjects(t, svc, nil)
 
 	a := New("")

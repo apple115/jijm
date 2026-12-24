@@ -7,8 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// artboardSidebarFixture has one project, one chat and one run so every
-// sidebar section draws.
 func artboardSidebarFixture(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	a, chat, tt := composerFixture(t)

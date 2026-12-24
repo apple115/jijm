@@ -10,8 +10,6 @@ import (
 const ResultSchemaVersion = 1
 const MaxResultBytes = 1 << 20
 
-// Result is analysis of one immutable snapshot, never a verdict on live files.
-// Task is assigned by the host; a model cannot choose its destination.
 type Result struct {
 	SchemaVersion int              `json:"schemaVersion"`
 	SnapshotID    string           `json:"snapshotID,omitempty"`
@@ -34,16 +32,14 @@ type Explanation struct {
 
 type Finding struct {
 	ID           string   `json:"id"`
-	Severity     string   `json:"severity"` // critical / high / medium / low
+	Severity     string   `json:"severity"`
 	Claim        string   `json:"claim"`
 	Trigger      string   `json:"trigger"`
 	Impact       string   `json:"impact"`
 	EvidenceIDs  []string `json:"evidenceIDs"`
-	Verification string   `json:"verification"` // unverified: this runner never executes tests
+	Verification string   `json:"verification"`
 }
 
-// Hunk is a zero-based index in File.Hunks; -1 denotes captured source outside
-// a displayed hunk. Path is the selected side's path, including old rename paths.
 type ResultEvidence struct {
 	EvidenceRef
 	Path string `json:"path"`
@@ -62,8 +58,6 @@ type AnalysisError struct {
 	Message string `json:"message"`
 }
 
-// DecodeResult rejects trailing output, unknown fields, and oversized frames.
-// Evidence and task checks still require ValidateResult and the expected task.
 func DecodeResult(raw []byte) (Result, error) {
 	var result Result
 	if len(raw) > MaxResultBytes {
@@ -80,8 +74,6 @@ func DecodeResult(raw []byte) (Result, error) {
 	return result, nil
 }
 
-// ValidateResult rejects the whole result on invalid evidence. It never turns
-// unlocated model claims into findings or repairs cross-snapshot references.
 func ValidateResult(snapshot ReviewSnapshot, result Result) error {
 	if result.SchemaVersion != ResultSchemaVersion {
 		return fmt.Errorf("unsupported review result schema")

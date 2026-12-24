@@ -10,8 +10,6 @@ import (
 	"jijm/internal/host"
 )
 
-// localSocketPath keeps the socket path under the kernel's ~104-byte limit;
-// the generated test name in t.TempDir is already longer than that.
 func localSocketPath(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "jijm-")
@@ -22,9 +20,6 @@ func localSocketPath(t *testing.T) string {
 	return filepath.Join(dir, "host.sock")
 }
 
-// TestLocalUnixSocketServesCallsWithoutPairing is the local transport's whole
-// contract: a same-user socket accepts a client with no certificate and no
-// PSK, answers a call, and delivers the same hello event a paired host does.
 func TestLocalUnixSocketServesCallsWithoutPairing(t *testing.T) {
 	srv := New(Config{HostAPI: host.HostAPIVersion, Domains: host.DomainsAll}, newFakeBackend(), func(fn func()) { fn() })
 	path := localSocketPath(t)
@@ -92,8 +87,6 @@ func TestLocalUnixSocketDoesNotReplaceRunningHost(t *testing.T) {
 	}
 }
 
-// TestLocalUnixSocketIsOwnerOnly pins the access boundary the client relies on:
-// the socket file is readable and connectable only by its owner.
 func TestLocalUnixSocketIsOwnerOnly(t *testing.T) {
 	srv := New(Config{}, newFakeBackend(), func(fn func()) { fn() })
 	path := localSocketPath(t)
@@ -111,8 +104,6 @@ func TestLocalUnixSocketIsOwnerOnly(t *testing.T) {
 	}
 }
 
-// TestLocalUnixSocketRejectsForeignUID proves the acceptor checks peer
-// credentials rather than trusting any process that can open the socket path.
 func TestLocalUnixSocketRejectsForeignUID(t *testing.T) {
 	srv := New(Config{}, newFakeBackend(), func(fn func()) { fn() })
 	path := localSocketPath(t)

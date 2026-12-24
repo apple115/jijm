@@ -17,26 +17,11 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The Agent changes panel is the conversation's own change journal: every
-// file-writing tool call this chat made, in the order it made them, with
-// the whole file around each edit. It is deliberately not the Git panel:
-// Git answers what the working tree looks like now (staged, unstaged and
-// manual edits included), while this answers what the Agent did in this
-// conversation. The two sit behind separate toggles and never share a tab.
-//
-// Rebuilding the before-text needs no git history: the current file is
-// read once, then this chat's edits are inverted newest-first (a replace
-// swaps its new text back for the old, a patch reverses its hunks). Any
-// edit that cannot be inverted exactly — a write over a file this chat
-// did not create, a pure deletion whose insertion point is lost — makes
-// the row fall back to the edits' own snippets instead of guessing at a
-// context it does not have.
-
 const agentChangeMaxBytes = 512 * 1024
 
 type agentChangeFile struct {
-	Path           string // project-relative, slash-separated, as chatChangePath names it
-	Abs            string // resolved path on the origin's machine (local targets only)
+	Path           string
+	Abs            string
 	Origin         chatFileOrigin
 	Ops            []chatFileEdit
 	BeforeSnapshot string
@@ -51,10 +36,6 @@ func (f agentChangeFile) key() string {
 	return f.Origin.ChatID + "\x00" + f.Abs + "\x00" + f.Path
 }
 
-// agentChangeKeyFor names a changed file the way the journal keys it, for
-// a row that holds only the row's project-relative path: the chat, then
-// the resolved absolute path. It is the one place the two presentations
-// of this chat's changes agree on a file's identity.
 func agentChangeKeyFor(origin chatFileOrigin, rel string) string {
 	abs := rel
 	if !isRemoteFilesTarget(origin.Target) {
@@ -63,9 +44,6 @@ func agentChangeKeyFor(origin chatFileOrigin, rel string) string {
 	return origin.ChatID + "\x00" + abs + "\x00" + rel
 }
 
-// openAgentChangeFileInPanel opens the Agent changes journal with one
-// file expanded and its current text loading: the row under a reply
-// lands here, on the whole-file diff around that file's edits.
 func (a *App) openAgentChangeFileInPanel(origin chatFileOrigin, rel string) {
 	key := agentChangeKeyFor(origin, rel)
 	st := &a.agentChanges
@@ -138,11 +116,6 @@ func (st *agentChangesState) ensure() {
 	}
 }
 
-// agentChangeFiles aggregates this conversation's completed file-writing
-// tool calls by file, in first-touch order. Edits are reparsed from each
-// call's raw input so rows restored from the document (whose persisted
-// file chips carry no ops) rebuild the same journal; a call whose input
-// no longer parses falls back to the ops its result already recorded.
 func (a *App) agentChangeFiles() []agentChangeFile {
 	items := a.chat
 	if len(items) == 0 {
@@ -164,9 +137,7 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 			if len(refs) == 0 {
 				refs = completedChatFiles(item)
 			} else if item.ToolDone && !item.ToolOK {
-				// A finished-and-failed call changed nothing we may claim.
-				// Missing completion (older Pi chats) still carries the
-				// edits the agent asked to apply; show those candidates.
+
 				refs = nil
 			}
 		}
@@ -196,8 +167,7 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 			if len(ref.Ops) > 0 {
 				out[at].Ops = append(out[at].Ops, ref.Ops...)
 			} else if ref.Tool && strings.TrimSpace(ref.Patch) != "" {
-				// The host's real-time file monitor records shell-written
-				// files as before/after patches; they are the same op shape.
+
 				out[at].Ops = append(out[at].Ops, chatFileEdit{Kind: "patch", Patch: ref.Patch})
 			}
 			if ref.BeforeSnapshot != "" && ref.AfterSnapshot != "" {
@@ -220,10 +190,6 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 	return out
 }
 
-// observedChatFiles are the patches the host's real-time file monitor
-// recorded for this call. Unlike a tool's proposed input, they describe
-// bytes that actually changed on disk, so they stay valid even when the
-// tool's completion event was lost or the command exited non-zero.
 func observedChatFiles(item ChatItem) []chatFileRef {
 	var out []chatFileRef
 	for _, ref := range item.Files {
@@ -283,10 +249,6 @@ func (a *App) agentChangeSummary() agentChangeSummary {
 	return sum
 }
 
-// agentChangeCounts memoizes one file's line totals by its content signature.
-// The summary is selected on every UI publish (one per frame while an agent
-// streams), and diffing an unchanged snapshot again on each frame saturates
-// the UI thread.
 func (a *App) agentChangeCounts(f agentChangeFile) (added, deleted int) {
 	st := &a.agentChanges
 	st.ensure()
@@ -303,15 +265,10 @@ func (a *App) agentChangeCounts(f agentChangeFile) (added, deleted int) {
 	return added, deleted
 }
 
-// agentOpsCounts totals an edit list's own line changes. A write counts
-// only its additions: what it overwrote is not in the input.
 func agentOpsCounts(ops []chatFileEdit) (added, deleted int) {
 	return core.CountFileEditLines(ops)
 }
 
-// agentChangeBeforeAfter inverts this chat's edits, newest first, against
-// the file's current text. ok is false when any step cannot be inverted
-// exactly; the caller then shows the snippets instead of a reconstruction.
 func agentChangeBeforeAfter(current string, ops []chatFileEdit) (before string, ok bool) {
 	cur := current
 	for i := len(ops) - 1; i >= 0; i-- {
@@ -322,7 +279,7 @@ func agentChangeBeforeAfter(current string, ops []chatFileEdit) (before string, 
 				return "", false
 			}
 			if i == 0 && !op.Overwrite {
-				// The chat created the file with this write.
+
 				return "", true
 			}
 			return "", false
@@ -352,9 +309,6 @@ func agentChangeBeforeAfter(current string, ops []chatFileEdit) (before string, 
 	return cur, true
 }
 
-// reverseAgentReplace puts oldText back where newText now sits. A pure
-// deletion (empty newText) has lost its insertion point and cannot be
-// inverted; a repeated newText is ambiguous and falls back to snippets.
 func reverseAgentReplace(text, oldText, newText string, all bool) (string, bool) {
 	if newText == "" {
 		return "", false
@@ -372,8 +326,6 @@ func reverseAgentReplace(text, oldText, newText string, all bool) (string, bool)
 	return text[:at] + oldText + text[at+len(newText):], true
 }
 
-// agentChangesOpen reports whether the right card is showing the Agent
-// journal: chat desk only, never the Git workbench page, never a bot chat.
 func (a *App) agentChangesOpen() bool {
 	if a.workbenchPage == pageGit || !a.chatDeskVisible() {
 		return false
@@ -384,9 +336,6 @@ func (a *App) agentChangesOpen() bool {
 	return a.git.open && a.inspector.tab == inspectorAgentChanges
 }
 
-// openAgentChanges shows the journal in the right card. Git's own state
-// is left alone: the tab switch is the whole move, so returning to Git
-// finds its selection and loading untouched.
 func (a *App) openAgentChanges() {
 	if a.workbenchPage != pageChat {
 		a.setWorkbenchPage(pageChat)
@@ -402,13 +351,9 @@ func (a *App) openAgentChanges() {
 	}
 }
 
-// toggleAgentChanges opens the journal, or closes the card when it is
-// already showing it. Closing goes through the Git panel's own close so
-// its in-flight loads are invalidated the same way as from its toggle.
 func (a *App) toggleAgentChanges() {
 	if a.agentChangesOpen() {
-		// The Git panel's own close invalidates its in-flight loads;
-		// the journal shares that card, so it shares the teardown.
+
 		a.toggleChatTools()
 		return
 	}
@@ -421,9 +366,6 @@ func (a *App) loadAgentChangeFiles() {
 	}
 }
 
-// loadAgentChangeFile reads one changed file's current text on its own
-// machine, through the same host Files source the Files tab reads. The
-// reply lands only when this chat still shows that file version.
 func (a *App) loadAgentChangeFile(f agentChangeFile) {
 	st := &a.agentChanges
 	st.ensure()
@@ -471,10 +413,6 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 	}()
 }
 
-// agentChangeReader resolves the host read for one changed file: a remote
-// chat reads its host project by relative path, a local chat reads its
-// resolved absolute path through its files source. The returned reader
-// captures only plain values, so the goroutine holds no UI state.
 func (a *App) agentChangeReader(f agentChangeFile) (func() (string, string), bool) {
 	if isRemoteFilesTarget(f.Origin.Target) {
 		files, ref, ok := a.agentChangeRemoteSource()
@@ -519,9 +457,6 @@ func agentChangeReadErr(err error) string {
 	return i18n.T("Could not read the file", "无法读取文件")
 }
 
-// agentChangeToggle is the composer's Agent changes action, beside the
-// panel and terminal toggles: icon, the word 改动 and how many files this
-// conversation touched. One click opens or closes the journal card.
 func (a *App) agentChangeToggle() {
 	sum := sel(a, a.agentChangeSummary)
 	open := sel(a, a.agentChangesOpen)
@@ -555,15 +490,6 @@ func (a *App) agentChangeToggle() {
 	})
 }
 
-// agentChangesPanel is the right card's Agent journal: one row per file
-// the Agent touched in this conversation, newest activity last, each
-// expanding to the whole file's before/after diff (unchanged lines
-// collapsed and expandable in place) or, when the before-text cannot be
-// rebuilt exactly, to the edits' own snippets with an honest note.
-// agentChangesSnapshot is everything the panel draws from in one memo:
-// the journal's files plus each file's expansion, whole-file choice and
-// loaded or loading state, so a click or a finished read repaints the
-// list without a publish round-trip of its own.
 type agentChangesSnapshot struct {
 	files    []agentChangeFile
 	contents map[string]agentChangeContent
@@ -764,8 +690,6 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 	})
 }
 
-// agentChangeSnippets is the honest fallback: the edits' own old/new
-// spans, when the file's before-text cannot be rebuilt exactly.
 func (a *App) agentChangeSnippets(f agentChangeFile, note string) {
 	if note == "" {
 		note = i18n.T("The file changed outside these edits, so only the edits themselves can be shown", "该文件在此之外还有改动，这里只显示编辑本身")
@@ -800,8 +724,6 @@ func (a *App) agentChangeSnippetText(text string, color s.Color) {
 	ui.TextArea(ui.NewSignal(text)).ReadOnly(true).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(jui.SpaceTight, jui.Space8))
 }
 
-// openAgentChangeFile opens the changed file in the Files tab at its
-// first edited line, through the same navigation a chat file link uses.
 func (a *App) openAgentChangeFile(f agentChangeFile) {
 	line := 0
 	for _, op := range f.Ops {
@@ -825,9 +747,6 @@ func (a *App) openAgentChangeFile(f agentChangeFile) {
 	a.openChatFile(f.Origin, ref, nil)
 }
 
-// reverseAgentPatch applies a patch backwards to the current text,
-// verifying every context and added line it walks past. An unnumbered
-// hunk is located by unique context match instead of a stale line number.
 func reverseAgentPatch(patch, cur string) (string, bool) {
 	hunks := core.ParsePatchHunks(patch)
 	if len(hunks) == 0 {
@@ -865,7 +784,7 @@ func reverseAgentHunk(lines []string, h core.PatchHunk) ([]string, bool) {
 		}
 	}
 	if len(wantNew) == 0 {
-		// Pure deletion with no context lost its insertion point.
+
 		return nil, false
 	}
 	at := -1

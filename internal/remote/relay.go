@@ -20,18 +20,11 @@ import (
 	"github.com/coder/websocket"
 )
 
-// Relay protocol limits (spec §8.3, §8.4, §9.2). A host message is at most
-// relayMaxBinaryMessage of payload plus the 4-byte connection id; the send
-// side coalesces writes up to that bound or relayCoalesceWindow, whichever
-// comes first. A virtual stream buffers at most relayReceiveBuffer of
-// device bytes and queues at most relaySendQueueSize writes before it is
-// closed, so one stalled phone never starves the others.
 const (
 	relayMaxBinaryMessage = 64 << 10
 	relayReceiveBuffer    = 1 << 20
 	relaySendQueueSize    = 256
-	// Screen video is real-time: queue only a couple of outgoing fragments so
-	// the capture loop absorbs slow links instead of building latency.
+
 	relayScreenCastQueueLimit = 2
 	relayCoalesceWindow       = 50 * time.Millisecond
 	relayWriteTimeout         = 20 * time.Second
@@ -42,15 +35,10 @@ const (
 	relayRoomPrefixLen        = 8
 )
 
-// errRelayQueueFull closes one virtual stream whose send queue cannot keep
-// up. It never takes down the host socket or another device's stream.
 var errRelayQueueFull = errors.New("remote: relay stream send queue full")
 
 type RelayConfig = core.RelayConfig
 
-// Relay is the host-side WSS client. It dials the worker, keeps the host
-// registration alive, and turns DO control frames into virtual streams that
-// Server.ServeStream consumes.
 type Relay struct {
 	cfg  RelayConfig
 	logf func(string, ...any)
@@ -74,13 +62,11 @@ type Relay struct {
 	pumpWG   sync.WaitGroup
 }
 
-// relayOutgoing is one binary fragment waiting for the sender goroutine.
 type relayOutgoing struct {
 	id   uint32
 	data []byte
 }
 
-// NewRelay builds a relay client. Nothing connects until Start.
 func NewRelay(cfg RelayConfig, logf func(string, ...any)) *Relay {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -96,8 +82,6 @@ func NewRelay(cfg RelayConfig, logf func(string, ...any)) *Relay {
 	}
 }
 
-// Start validates the config and launches the reconnect loop. serve receives
-// one virtual stream per DO open frame.
 func (r *Relay) Start(serve func(stream streamConn, remoteAddr string, closeFn func())) error {
 	if r == nil {
 		return errors.New("remote: nil relay")
@@ -129,8 +113,6 @@ func (r *Relay) Start(serve func(stream streamConn, remoteAddr string, closeFn f
 	return nil
 }
 
-// Stop ends the connection and every virtual stream. It is idempotent and
-// safe on a relay that never started.
 func (r *Relay) Stop() {
 	if r == nil {
 		return
@@ -154,7 +136,6 @@ func (r *Relay) Stop() {
 	})
 }
 
-// Connected reports whether the host socket is currently registered.
 func (r *Relay) Connected() bool {
 	if r == nil {
 		return false
@@ -164,7 +145,6 @@ func (r *Relay) Connected() bool {
 	return r.connected
 }
 
-// LastError reports the last connection error, already stripped of secrets.
 func (r *Relay) LastError() string {
 	if r == nil {
 		return ""
@@ -190,8 +170,6 @@ func validateRelayConfig(cfg RelayConfig) error {
 	return nil
 }
 
-// relayDialURL turns the configured worker base into the host endpoint. An
-// https base becomes wss; http (the loopback fixture) becomes ws.
 func relayDialURL(cfg RelayConfig) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(cfg.URL))
 	if err != nil || u.Host == "" {
@@ -219,7 +197,6 @@ var GenerateRelayRoom = model.GenerateRelayRoom
 
 var GenerateRelayHostKey = model.GenerateRelayHostKey
 
-// roomPrefix is the only part of the room that may reach a log line.
 func (r *Relay) roomPrefix() string {
 	room := r.cfg.Room
 	if len(room) > relayRoomPrefixLen {
@@ -228,8 +205,6 @@ func (r *Relay) roomPrefix() string {
 	return room
 }
 
-// sanitizeError strips the full room and the host key from an error message
-// before it is logged or shown, in case a transport wrapped the URL.
 func (r *Relay) sanitizeError(err error) string {
 	if err == nil {
 		return ""
@@ -252,7 +227,7 @@ func (r *Relay) setLastError(err error) {
 		return
 	}
 	msg := r.sanitizeError(err)
-	// A context cancellation is our own Stop, not a fault worth showing.
+
 	if errors.Is(err, context.Canceled) && r.stopping() {
 		return
 	}
@@ -268,7 +243,6 @@ func (r *Relay) stopping() bool {
 	}
 }
 
-// run reconnects with the spec's 0.5 → 30 s ladder plus jitter until Stop.
 func (r *Relay) run() {
 	defer close(r.stopped)
 	steps := [...]time.Duration{
@@ -312,8 +286,6 @@ func (r *Relay) run() {
 	}
 }
 
-// connectOnce dials the worker and serves one host socket until it fails.
-// established reports that the socket came up, which resets the backoff.
 func (r *Relay) connectOnce() (established bool, err error) {
 	dialCtx, cancelDial := context.WithTimeout(r.ctx, relayDialTimeout)
 	ws, resp, err := websocket.Dial(dialCtx, mustRelayDialURL(r.cfg), &websocket.DialOptions{
@@ -363,8 +335,7 @@ func (r *Relay) connectOnce() (established bool, err error) {
 	first := <-errs
 	cancelConn()
 	_ = ws.CloseNow()
-	// handleOpen runs on the read loop. Wait for it to return before ending
-	// streams so no stream can be registered halfway through the teardown.
+
 	<-readDone
 	r.endConnection()
 	<-errs
@@ -377,13 +348,12 @@ func (r *Relay) connectOnce() (established bool, err error) {
 func mustRelayDialURL(cfg RelayConfig) string {
 	u, err := relayDialURL(cfg)
 	if err != nil {
-		// Start validates the same config, so this is unreachable.
+
 		return cfg.URL
 	}
 	return u
 }
 
-// readLoop demultiplexes DO control and binary frames.
 func (r *Relay) readLoop(ctx context.Context, ws *websocket.Conn) error {
 	for {
 		typ, data, err := ws.Read(ctx)
@@ -410,7 +380,6 @@ func (r *Relay) readLoop(ctx context.Context, ws *websocket.Conn) error {
 	}
 }
 
-// relayControl is one DO → host text frame.
 type relayControl struct {
 	T    string `json:"t"`
 	ID   uint32 `json:"id"`
@@ -448,8 +417,7 @@ func (r *Relay) handleOpen(id uint32, ip string) {
 	var stream *relayStream
 	if serve != nil {
 		delete(r.streams, id)
-		// Registering the pump under the same lock that endConnection uses
-		// to stop accepting is what keeps pumpWG.Add from racing Wait.
+
 		stream = newRelayStream(r, id)
 		r.streams[id] = stream
 	}
@@ -462,16 +430,12 @@ func (r *Relay) handleOpen(id uint32, ip string) {
 	}
 	addr := strings.TrimSpace(ip)
 	if addr == "" {
-		// The DO did not pass CF-Connecting-IP; the conn id is the rate
-		// bucket key the spec names for that case.
+
 		addr = fmt.Sprintf("relay-%d", id)
 	}
 	go serve(stream, addr, func() { _ = stream.Close() })
 }
 
-// endConnection stops accepting virtual streams, closes the ones this host
-// connection carried, and waits for their pumps. Stream registration and this
-// teardown share r.mu, so every pumpWG.Add is ordered before the Wait.
 func (r *Relay) endConnection() {
 	r.mu.Lock()
 	r.accepting = false
@@ -485,8 +449,6 @@ func (r *Relay) endConnection() {
 	r.drainQueues()
 }
 
-// drainQueues drops fragments left from the previous connection so they are
-// never written with stale conn ids on the next one.
 func (r *Relay) drainQueues() {
 	for {
 		select {
@@ -506,8 +468,6 @@ func (r *Relay) removeStream(id uint32, stream *relayStream) {
 	r.mu.Unlock()
 }
 
-// sendControl queues one text frame. Control frames never block a connection
-// teardown: when the queue is full the socket is about to be torn down too.
 func (r *Relay) sendControl(msg []byte) {
 	select {
 	case <-r.done:
@@ -532,9 +492,6 @@ func relayCloseControl(id uint32) []byte {
 	return raw
 }
 
-// sendLoop is the only writer on the host socket. It gives control frames
-// priority, then coalesces consecutive fragments of one stream into messages
-// of at most relayMaxBinaryMessage within relayCoalesceWindow.
 func (r *Relay) sendLoop(ctx context.Context, ws *websocket.Conn) error {
 	var pending *relayOutgoing
 	for {
@@ -607,9 +564,6 @@ func writeRelayFrame(ctx context.Context, ws *websocket.Conn, typ websocket.Mess
 	return ws.Write(writeCtx, typ, data)
 }
 
-// pingLoop notices a silently dead socket; the read loop cannot. Two
-// consecutive failures are required so a single transient blip does not drop
-// the host socket and kick every device out of the relay room.
 func (r *Relay) pingLoop(ctx context.Context, ws *websocket.Conn) {
 	ticker := time.NewTicker(relayPingInterval)
 	defer ticker.Stop()
@@ -635,8 +589,6 @@ func (r *Relay) pingLoop(ctx context.Context, ws *websocket.Conn) {
 	}
 }
 
-// relayStream is one device connection multiplexed over the host socket. It
-// is a streamConn: the server's handshake and frame loop use it unchanged.
 type relayStream struct {
 	r  *Relay
 	id uint32
@@ -665,8 +617,6 @@ func newRelayStream(r *Relay, id uint32) *relayStream {
 	return s
 }
 
-// pump forwards this stream's queued writes to the shared sender. The queue
-// is per stream, so a blocked socket only fills the stream that caused it.
 func (s *relayStream) pump() {
 	for {
 		select {
@@ -682,11 +632,6 @@ func (s *relayStream) pump() {
 	}
 }
 
-// WriteScreenCastFrame delivers one video frame with backpressure instead of
-// closing the stream when the socket cannot keep up. The shared outbound
-// queue is kept nearly empty for video, so a slow link blocks the capture loop
-// (which drops raw frames before encoding) rather than accumulating stale
-// frames until the per-stream queue overflows.
 func (s *relayStream) WriteScreenCastFrame(ctx context.Context, p []byte) error {
 	if len(p) == 0 {
 		return nil
@@ -766,8 +711,6 @@ func (s *relayStream) Close() error {
 	return nil
 }
 
-// closeLocal ends the stream and wakes its readers. A host-initiated close
-// echoes a close control to the DO; a DO-initiated one does not.
 func (s *relayStream) closeLocal(sendControl bool) {
 	s.closeOnce.Do(func() {
 		if sendControl {
@@ -779,8 +722,6 @@ func (s *relayStream) closeLocal(sendControl bool) {
 	})
 }
 
-// deliver appends device bytes to the receive buffer, closing the stream if
-// the bounded buffer would overflow.
 func (s *relayStream) deliver(payload []byte) {
 	if !s.bufferIncoming(payload) {
 		s.r.logf("relay: stream receive buffer full room=%s id=%d", s.r.roomPrefix(), s.id)

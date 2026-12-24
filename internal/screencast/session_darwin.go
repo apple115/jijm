@@ -51,9 +51,6 @@ var loadSession = sync.OnceValues(func() (*sessionAPI, error) {
 	return api, nil
 })
 
-// ScreenLocked reports whether the logged-in macOS session currently shows
-// the lock screen. A failure to read the console state is treated as unlocked
-// so callers never capture input based on a guessed lock state.
 func ScreenLocked() bool {
 	api, err := loadSession()
 	if err != nil {

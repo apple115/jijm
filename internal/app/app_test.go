@@ -309,8 +309,6 @@ func TestNotificationsSeedAndDedupe(t *testing.T) {
 	blocked := workingTerminal("t7", "fix", "claude", "0123456789abcdef")
 	blocked.Status = &hc.Status{State: "blocked", Kind: "permission"}
 
-	// The first snapshot only seeds: an already-blocked worker is not
-	// news at startup (docs/architecture.md 9.3).
 	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{blocked}})
 	if !a.notifySeeded || !a.notified[notifyKey(a.runs[0])] {
 		t.Fatalf("seed %+v", a.notified)
@@ -320,7 +318,7 @@ func TestNotificationsSeedAndDedupe(t *testing.T) {
 	done.Status = &hc.Status{State: "done"}
 	done.Turn = 1
 	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{blocked, done}})
-	// A worker finishing a turn gets no key and is not remembered as notified.
+
 	if key := notifyKey(Run{Terminal: "t8", Turn: 1, Status: "done"}); key != "" {
 		t.Fatalf("done worker has a dedupe key: %q", key)
 	}

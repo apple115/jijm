@@ -14,8 +14,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// stubClipboardImage replaces the pasteboard reader for one test, so the
-// paste path runs without mygo's app or the person's clipboard.
 func stubClipboardImage(t *testing.T, data []byte, err error) {
 	t.Helper()
 	old := readClipboardImage
@@ -23,8 +21,6 @@ func stubClipboardImage(t *testing.T, data []byte, err error) {
 	t.Cleanup(func() { readClipboardImage = old })
 }
 
-// stubClipboardCommand replaces the platform helper runner for one test.
-// Nothing is executed, so the person's pasteboard is never read.
 func stubClipboardCommand(t *testing.T, fn func(context.Context, string, ...string) ([]byte, error)) {
 	t.Helper()
 	old := runClipboardCommand
@@ -32,16 +28,12 @@ func stubClipboardCommand(t *testing.T, fn func(context.Context, string, ...stri
 	t.Cleanup(func() { runClipboardCommand = old })
 }
 
-// pastePost installs the test seam background clipboard results come back
-// through.
 func pastePost(a *App) chan func() {
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
 	return posted
 }
 
-// nextPost runs the next result a background clipboard read posted, or
-// fails the test when none arrives.
 func nextPost(t *testing.T, posted chan func()) {
 	t.Helper()
 	select {
@@ -63,7 +55,7 @@ func TestPasteImageAddsChipAndTakesPaste(t *testing.T) {
 	if !tt.Focused("message") {
 		t.Fatalf("composer is not focused: %q", tt.Texts())
 	}
-	// Text on the clipboard must not also land in the draft.
+
 	tt.SetClipboard("not text")
 	tt.Command("paste")
 	nextPost(t, posted)
@@ -88,9 +80,6 @@ func TestPasteImageAddsChipAndTakesPaste(t *testing.T) {
 	}
 }
 
-// TestPastedScreenshotsShareTheUploadBudget pastes two large screenshots one
-// after another. The second is compressed into the bytes the first left, so
-// the composer stays ready instead of failing at send time.
 func TestPastedScreenshotsShareTheUploadBudget(t *testing.T) {
 	a := New("")
 	c := activeChat(t, a)
@@ -220,10 +209,6 @@ func TestPasteNonImageContentLeavesTextPaste(t *testing.T) {
 	}
 }
 
-// TestPasteFallsBackToOSAScript is the chain mygo could not finish: with no
-// picture from mygo, the osascript helper writes the pasteboard's PNG to a
-// temporary file, and that picture is attached after the UI thread takes
-// the result. The file is gone by then.
 func TestPasteFallsBackToOSAScript(t *testing.T) {
 	a := New("")
 	c := activeChat(t, a)
@@ -271,8 +256,6 @@ func TestPasteFallsBackToOSAScript(t *testing.T) {
 	}
 }
 
-// TestPasteFallbackAllFailLeavesTextPaste: a clipboard with text never
-// waits on a helper, and a failed helper never turns into a toast.
 func TestPasteFallbackAllFailLeavesTextPaste(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -299,8 +282,6 @@ func TestPasteFallbackAllFailLeavesTextPaste(t *testing.T) {
 	}
 }
 
-// TestPasteFallbackNothingFoundIsSilent: an image-only paste whose readers
-// all fail leaves the composer as it was and reports nothing.
 func TestPasteFallbackNothingFoundIsSilent(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -323,8 +304,6 @@ func TestPasteFallbackNothingFoundIsSilent(t *testing.T) {
 	}
 }
 
-// TestPasteFallbackTimesOut: a helper that never answers is cut off at the
-// deadline and the read still reports back.
 func TestPasteFallbackTimesOut(t *testing.T) {
 	oldTimeout := clipboardImageTimeout
 	clipboardImageTimeout = 40 * time.Millisecond
@@ -362,8 +341,6 @@ func TestPasteFallbackTimesOut(t *testing.T) {
 	}
 }
 
-// TestCmdVPastesTextWhenComposerFocused: the window shortcut must leave the
-// key to a focused input, so plain text still pastes as it always did.
 func TestCmdVPastesTextWhenComposerFocused(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -390,8 +367,6 @@ func TestCmdVPastesTextWhenComposerFocused(t *testing.T) {
 	}
 }
 
-// TestClipboardShortcutAttachesImage: the same handler the window shortcut
-// runs attaches a picture, for when no text input holds the keyboard.
 func TestClipboardShortcutAttachesImage(t *testing.T) {
 	a := New("")
 	c := activeChat(t, a)

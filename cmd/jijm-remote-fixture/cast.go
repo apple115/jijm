@@ -9,11 +9,6 @@ import (
 	"jijm/internal/screencast"
 )
 
-// castFixtureBackend wraps the fixture backend with the real macOS screen
-// capture backend so the simulator smoke flow can exercise live casting
-// (capture, pacing, HEVC, viewer statistics) against the fixture's canned
-// chats. It is only wired in with -cast; without the flag the fixture
-// advertises no screen-cast capability, exactly as before.
 type castFixtureBackend struct {
 	*fixtureBackend
 }
@@ -47,7 +42,6 @@ func (b *castFixtureBackend) ScreenCastWindows(ctx context.Context) ([]screencas
 	return screencast.Windows(ctx)
 }
 
-// maybeCastBackend selects the cast-capable wrapper when -cast is set.
 func maybeCastBackend(b *fixtureBackend, enabled bool) remote.Backend {
 	if !enabled {
 		return b

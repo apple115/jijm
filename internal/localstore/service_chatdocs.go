@@ -13,14 +13,10 @@ import (
 	"jijm/internal/doc"
 )
 
-// newDocItemID is the 16-hex id of one item in a chat document.
 func newDocItemID() string { return NewLocalHexID() }
 
-// ChatSummary is defined in internal/model; aliased here.
 type ChatSummary = model.ChatSummary
 
-// ChatSummary returns the compact preview, non-subagent assistant turn count,
-// and latest exec error for one chat without populating chat_items or FTS.
 func (s *Service) ChatSummary(chatID string) (ChatSummary, bool) {
 	if s == nil || chatID == "" {
 		return ChatSummary{}, false
@@ -65,9 +61,6 @@ func (s *Service) ChatSummary(chatID string) (ChatSummary, bool) {
 	return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr, ExecRunning: execRunning}, true
 }
 
-// LoadChatItems rebuilds the conversation from one chat document. Items are
-// ordered by (HLC, author, id), the document's own event order. It never
-// reads a transcript.
 func (s *Service) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 	s.mu.Lock()
 	if s.closed {
@@ -169,9 +162,6 @@ func chatItemsFromDoc(chat *doc.ChatDoc) []core.ChatItem {
 	return out
 }
 
-// chatItemFromDoc maps one document item onto the UI row. A permission card
-// that was still pending when the process stopped becomes expired: only the
-// live sidecar generation could have accepted the answer.
 func chatItemFromDoc(id string, item *doc.Item) core.ChatItem {
 	out := core.ChatItem{
 		ID:    core.DocRowPrefix + id,
@@ -267,22 +257,17 @@ func chatItemFromDoc(id string, item *doc.Item) core.ChatItem {
 	return out
 }
 
-// AppendChatItem writes one new row and its text, blobs and fields. The
-// returned id is the document item id; item.DocID is reused when set.
 func (s *Service) AppendChatItem(chatID string, item core.ChatItem) (string, error) {
 	s.mu.Lock()
 	docID, _, err := s.appendChatItemLocked(chatID, item)
 	s.mu.Unlock()
 	if err == nil {
-		// Notify listeners (both the local executor and paired-host sync) that
-		// this chat document has new local ops ready to push immediately.
+
 		s.docChanged("chat-" + chatID)
 	}
 	return docID, err
 }
 
-// appendChatItemLocked is AppendChatItem under the service lock. stored
-// reports that picture bytes were written to the blob store.
 func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (string, bool, error) {
 	if s.closed {
 		return "", false, ErrClosed
@@ -291,15 +276,13 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 	if docID == "" {
 		docID = newDocItemID()
 	}
-	// Store the bytes before any document op: a row must never reference a
-	// picture this machine cannot produce. A full disk therefore rejects the
-	// whole row instead of silently dropping the attachment.
+
 	blobIDs := make([]string, len(item.Images))
 	storedBytes := false
 	for i, image := range item.Images {
 		blobIDs[i] = ChatBlobID(image, i)
 		if image.BlobID != "" {
-			// A referenced blob is already stored before its row references it.
+
 			continue
 		}
 		if len(image.Data) == 0 || s.blobs == nil {
@@ -396,11 +379,7 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 		batch = append(batch, fieldOps...)
 	}
 	if item.Kind == core.ChatUser && (item.ExecState == "queued" || item.ExecState == "waiting_blob") {
-		// A caller depositing a message for the bound host's executor (the
-		// chat doc channel) stamps the initial exec state inline, in the
-		// same op batch, so a crash cannot leave an unqueued row behind:
-		// an own-authored row without a queued state is history to the
-		// executor and would never run.
+
 		execOp, err := s.applyChatOpLocked(chatID, "item.exec", chatExecPayload{
 			ItemID: docID, State: item.ExecState, Attempt: item.ExecAttempt,
 		})
@@ -416,9 +395,6 @@ func (s *Service) appendChatItemLocked(chatID string, item core.ChatItem) (strin
 	return docID, storedBytes, nil
 }
 
-// Blob returns the durable bytes one chat attachment this machine stores.
-// The document holds only the content address; the bytes live in the blob
-// store next to it.
 func (s *Service) Blob(blobID string) ([]byte, error) {
 	s.mu.Lock()
 	blobs := s.blobs
@@ -433,7 +409,6 @@ func (s *Service) Blob(blobID string) ([]byte, error) {
 	return blobs.Get(blobID)
 }
 
-// BlobSize returns the stored byte length of one attachment.
 func (s *Service) BlobSize(blobID string) (int64, error) {
 	s.mu.Lock()
 	blobs := s.blobs
@@ -448,8 +423,6 @@ func (s *Service) BlobSize(blobID string) (int64, error) {
 	return blobs.Size(blobID)
 }
 
-// MaterializeBlob writes one stored attachment to dest atomically so the
-// host's engine can read the original file from a real path.
 func (s *Service) MaterializeBlob(blobID, dest string) error {
 	s.mu.Lock()
 	blobs := s.blobs
@@ -464,9 +437,6 @@ func (s *Service) MaterializeBlob(blobID, dest string) error {
 	return blobs.CopyTo(blobID, dest)
 }
 
-// SetChatItemText updates one item's text. A growing text appends only the
-// suffix chunk; any other change writes the full text as the LWW
-// text_override field, so a rewritten assistant block is not duplicated.
 func (s *Service) SetChatItemText(chatID, itemID, text string) error {
 	s.mu.Lock()
 	changed, err := s.setChatItemTextLocked(chatID, itemID, text)
@@ -513,8 +483,6 @@ func (s *Service) setChatItemTextLocked(chatID, itemID, text string) (bool, erro
 	return err == nil, err
 }
 
-// SetChatItemFields updates several LWW fields in one batch: one lock and
-// one goroutine-free call, not one write per field.
 func (s *Service) SetChatItemFields(chatID, itemID string, fields map[string]any) error {
 	s.mu.Lock()
 	if s.closed {
@@ -538,7 +506,6 @@ func (s *Service) SetChatItemFields(chatID, itemID string, fields map[string]any
 	return err
 }
 
-// chatExecPayload is the item.exec payload the document core decodes.
 type chatExecPayload struct {
 	ItemID  string `json:"item_id"`
 	State   string `json:"state"`
@@ -546,15 +513,11 @@ type chatExecPayload struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// chatRetryPayload is the item.retry payload the document core decodes.
 type chatRetryPayload struct {
 	ItemID  string `json:"item_id"`
 	Attempt int    `json:"attempt"`
 }
 
-// SetChatItemExec writes the host-owned execution state of one item. This
-// desktop is the bound host for its chats, so it is the only writer of
-// item.exec; the phone projects the state onto the row.
 func (s *Service) SetChatItemExec(chatID, itemID, state string, attempt int, errText string) error {
 	s.mu.Lock()
 	if s.closed {
@@ -580,26 +543,17 @@ func (s *Service) SetChatItemExec(chatID, itemID, state string, attempt int, err
 	return err
 }
 
-// RetryChatItem writes an explicit item.retry for one person's row, which is
-// the only way a failed or interrupted turn becomes runnable again (spec 9).
-// A client and the bound host may both write it (spec 7.6); the op carries the
-// next attempt so the host can tell a retry from a replay. The returned attempt
-// is zero when nothing was written: the row is missing, is not one person's
-// message, or is not in a terminal failure, so a double click or a stale row
-// cannot queue a second turn for the same item.
 func (s *Service) RetryChatItem(chatID, itemID string) (int, error) {
 	s.mu.Lock()
 	attempt, wrote, err := s.retryChatItemLocked(chatID, itemID)
 	s.mu.Unlock()
 	if err == nil && wrote {
-		// The op is the trigger: the bound host consumes it on its next
-		// session, and this device's projections catch up at the same time.
+
 		s.docChanged("chat-" + chatID)
 	}
 	return attempt, err
 }
 
-// retryChatItemLocked is RetryChatItem under the service lock.
 func (s *Service) retryChatItemLocked(chatID, itemID string) (attempt int, wrote bool, err error) {
 	if s.closed {
 		return 0, false, ErrClosed
@@ -618,8 +572,7 @@ func (s *Service) retryChatItemLocked(chatID, itemID string) (attempt int, wrote
 	switch item.Exec.State {
 	case "error", "interrupted":
 	default:
-		// queued, waiting_blob, running and done are already in the host's
-		// hands; a retry there would duplicate work.
+
 		return 0, false, nil
 	}
 	attempt = item.Exec.Attempt + 1
@@ -634,17 +587,11 @@ func (s *Service) retryChatItemLocked(chatID, itemID string) (attempt int, wrote
 	return attempt, true, nil
 }
 
-// MarkRunningItemsInterrupted turns every running item into interrupted at
-// startup: the sidecar generation that owned it is gone, and the person must
-// press retry instead of the host silently running it twice (spec 9). It is
-// the recovery half of the startup scan.
 func (s *Service) MarkRunningItemsInterrupted() error {
 	_, err := s.StartupChatExecScan()
 	return err
 }
 
-// ChatItemExec reports whether a chat document holds an item and its exec
-// state ("" when it was never queued).
 func (s *Service) ChatItemExec(chatID, itemID string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -783,9 +730,6 @@ func (s *Service) ChatDoc(chatID string) (*doc.ChatDoc, error) {
 	return chat.CloneSnapshot(), nil
 }
 
-// chatItemDocFields is the initial LWW field set of one row. Zero values are
-// omitted; a field that later changes is written explicitly by its update
-// path.
 func chatItemDocFields(item core.ChatItem) map[string]any {
 	fields := make(map[string]any)
 	switch item.Kind {
@@ -848,8 +792,7 @@ func chatItemDocFields(item core.ChatItem) map[string]any {
 		fields["undelivered"] = true
 	}
 	if item.Subagent {
-		// The row is kept; the tag tells every view it belongs to a
-		// subagent's conversation.
+
 		fields["subagent"] = true
 	}
 	if item.ReplyTo != "" {
@@ -858,7 +801,6 @@ func chatItemDocFields(item core.ChatItem) map[string]any {
 	return fields
 }
 
-// nextChatTextSeq is the next per-item chunk sequence for one device.
 func nextChatTextSeq(item *doc.Item, device string) uint64 {
 	var max uint64
 	for _, chunk := range item.Text {
@@ -869,7 +811,6 @@ func nextChatTextSeq(item *doc.Item, device string) uint64 {
 	return max + 1
 }
 
-// ChatBlobID is defined in internal/model; aliased here.
 var ChatBlobID = core.ChatBlobID
 
 func docIntField(item *doc.Item, name string) (int, bool) {
@@ -895,9 +836,7 @@ func docRawField(item *doc.Item, name string) json.RawMessage {
 	if !ok {
 		return nil
 	}
-	// A live write stores the decoded value; a migrated transcript stores
-	// the raw JSON text as a string. Both must come back as JSON bytes or a
-	// migrated tool row loses its detail and file chips.
+
 	if text, ok := field.Value.(string); ok {
 		if raw := json.RawMessage(strings.TrimSpace(text)); json.Valid(raw) {
 			return raw
@@ -998,9 +937,6 @@ func docAnswersField(item *doc.Item, name string) map[string]string {
 	return answers
 }
 
-// SameChatFileRefs compares two file chip lists element by element.
-// Ops are not persisted, so they never take part: only the stored
-// fields of each chip are compared.
 func SameChatFileRefs(a, b []core.ChatFileRef) bool {
 	if len(a) != len(b) {
 		return false
@@ -1018,10 +954,8 @@ func SameChatFileRefs(a, b []core.ChatFileRef) bool {
 	return true
 }
 
-// ChatFilesFieldValue is defined in internal/model; aliased here.
 var ChatFilesFieldValue = core.ChatFilesFieldValue
 
-// The persisted payloads below are the doc package's chat op shapes.
 type chatItemAdd struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
@@ -1052,7 +986,6 @@ type chatBlobPayload struct {
 
 type chatFileRefJSON = model.ChatFileRefJSON
 
-// chatQuestionJSON is the persisted form of one AskUserQuestion question.
 type chatQuestionJSON struct {
 	Header      string                   `json:"header"`
 	Question    string                   `json:"question"`

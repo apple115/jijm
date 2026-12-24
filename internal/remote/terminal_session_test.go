@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// bothFamiliesBackend serves the personal shell and one run's terminal on the
-// same host, which is what the merged session interface has to keep apart.
 type bothFamiliesBackend struct {
 	*fakeBackend
 	shellFrameBackend
@@ -24,9 +22,6 @@ func newBothFamiliesBackend() *bothFamiliesBackend {
 	}
 }
 
-// TestServerTerminalFamiliesShareOneConnection is the merged key space: one
-// connection streams the personal shell ("") and a run at the same time, each
-// in its own event name, and detaching one leaves the other untouched.
 func TestServerTerminalFamiliesShareOneConnection(t *testing.T) {
 	shortFrameInterval(t)
 	backend := newBothFamiliesBackend()
@@ -48,7 +43,6 @@ func TestServerTerminalFamiliesShareOneConnection(t *testing.T) {
 		t.Fatalf("terminal.attach failed: %+v", resp.Error)
 	}
 
-	// One Publish tick fills both screens; each travels in its own event.
 	backend.queueFrame([]byte("shell"), 90, 30)
 	backend.setFrame(ShellFrame{Data: []byte("run")})
 	time.Sleep(2 * time.Millisecond)
@@ -63,8 +57,6 @@ func TestServerTerminalFamiliesShareOneConnection(t *testing.T) {
 		t.Fatalf("terminal.frame = %+v", run)
 	}
 
-	// Detaching the shell frees only the shell: the run is still attached and
-	// still streams, and the host was not told to detach the run.
 	if resp := client.request(t, "shell.detach", nil); !resp.OK {
 		t.Fatalf("shell.detach failed: %+v", resp.Error)
 	}
@@ -81,8 +73,6 @@ func TestServerTerminalFamiliesShareOneConnection(t *testing.T) {
 		t.Fatalf("terminal.frame after the shell detach = %+v", got)
 	}
 
-	// And the other way round: a run detach leaves the shell attachable and
-	// silent about the run.
 	if resp := client.request(t, "terminal.detach", map[string]any{"run_id": "run-1"}); !resp.OK {
 		t.Fatalf("terminal.detach failed: %+v", resp.Error)
 	}
@@ -96,7 +86,6 @@ func TestServerTerminalFamiliesShareOneConnection(t *testing.T) {
 		t.Fatal("a detached run still pushed a frame")
 	}
 
-	// Re-attaching the shell works on the same connection.
 	if resp := client.request(t, "shell.attach", map[string]any{"cols": 90, "rows": 30}); !resp.OK {
 		t.Fatalf("second shell.attach failed: %+v", resp.Error)
 	}
@@ -133,7 +122,6 @@ func TestServerTerminalPublishDropsFrameFromReplacedAttachment(t *testing.T) {
 	}
 }
 
-// readTerminalFrame reads one frame event of the named family.
 func readTerminalFrame(t *testing.T, client *testClient, event string) ShellFrame {
 	t.Helper()
 	var frame ShellFrame
@@ -144,9 +132,6 @@ func readTerminalFrame(t *testing.T, client *testClient, event string) ShellFram
 	return frame
 }
 
-// TestServerShellAttachIgnoresRunID keeps the old alias exact: shell.attach is
-// the personal shell whatever extra fields a client sends, because the shell
-// family has no run id on the wire.
 func TestServerShellAttachIgnoresRunID(t *testing.T) {
 	shortFrameInterval(t)
 	backend := newBothFamiliesBackend()
@@ -170,7 +155,6 @@ func TestServerShellAttachIgnoresRunID(t *testing.T) {
 		t.Fatalf("shell.attach attached %d run terminals, want 0", got)
 	}
 
-	// The frame still travels as shell.frame with no run id.
 	backend.queueFrame([]byte("mirror"), 90, 30)
 	time.Sleep(2 * time.Millisecond)
 	srv.Publish()
@@ -180,10 +164,6 @@ func TestServerShellAttachIgnoresRunID(t *testing.T) {
 	}
 }
 
-// TestServerTerminalFamiliesAreServedSeparately checks the per-family answer a
-// client shows: a host that streams only the shell still refuses terminal.*
-// with the run-terminal reason, and a host that streams only runs refuses
-// shell.* with the shell reason.
 func TestServerTerminalFamiliesAreServedSeparately(t *testing.T) {
 	shellOnly := &shellFrameBackend{fakeBackend: newFakeBackend()}
 	srv, device, certPEM := newTestServerWith(t, shellOnly)
@@ -222,8 +202,6 @@ func TestServerTerminalFamiliesAreServedSeparately(t *testing.T) {
 	}
 }
 
-// TestServerTerminalFamiliesRejectBadRequests keeps each family's own error
-// text for a malformed request, which a client shows verbatim.
 func TestServerTerminalFamiliesRejectBadRequests(t *testing.T) {
 	shortFrameInterval(t)
 	backend := newBothFamiliesBackend()
@@ -257,8 +235,6 @@ func TestServerTerminalFamiliesRejectBadRequests(t *testing.T) {
 		}
 	}
 
-	// A frame split across events still names the size only on the first one
-	// and the end only on the last, for both families.
 	big := bytes.Repeat([]byte("r"), MaxShellFrameBytes+5)
 	if resp := client.request(t, "terminal.attach", map[string]any{"run_id": "run-1", "cols": 100, "rows": 40}); !resp.OK {
 		t.Fatalf("terminal.attach failed: %+v", resp.Error)
@@ -288,10 +264,6 @@ func TestServerTerminalFamiliesRejectBadRequests(t *testing.T) {
 	}
 }
 
-// TestServerTerminalRawChecksTheRunBeforeThePayload keeps the validation order
-// a client's error text depends on: a terminal.raw without a run id says so
-// even when its payload is also empty, exactly as before the two families were
-// merged.
 func TestServerTerminalRawChecksTheRunBeforeThePayload(t *testing.T) {
 	backend := newBothFamiliesBackend()
 	srv, device, certPEM := newTestServerWith(t, backend)
@@ -306,8 +278,7 @@ func TestServerTerminalRawChecksTheRunBeforeThePayload(t *testing.T) {
 	if resp.OK || resp.Error == nil || resp.Error.Message != "run_id required" {
 		t.Fatalf("terminal.raw without a run id = %+v", resp)
 	}
-	// The shell family has no run id, so an empty payload is the malformed
-	// part and says so.
+
 	resp = client.request(t, "shell.raw", map[string]any{"data": []byte{}})
 	if resp.OK || resp.Error == nil || resp.Error.Message != "malformed params" {
 		t.Fatalf("shell.raw with an empty payload = %+v", resp)

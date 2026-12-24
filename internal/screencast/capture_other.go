@@ -4,7 +4,6 @@ package screencast
 
 import "context"
 
-// Available reports whether the current process can capture a display.
 func Available() bool { return false }
 
 func capture(context.Context, Config, func(context.Context, Frame) error) error {

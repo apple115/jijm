@@ -13,23 +13,13 @@ import (
 	"sync"
 )
 
-// The framed mode of the hc protocol (herdr-core schema/README.md, protocol
-// generation 1). A connection starts as newline-delimited JSON-RPC; hello
-// with framed: true switches it after the reply. From then on every message
-// is a frame:
-//
-//	[channel u32 LE][kind u8][len u32 LE][payload]
-//
-// Channel 0 carries JSON-RPC both ways. terminal.attach returns a channel
-// where DATA is terminal output, and RESIZE, FOCUS, FACTS, CREDIT and CLOSE
-// control the stream.
 const (
-	frameData   byte = 0 // channel 0: JSON-RPC; other channels: stream bytes
-	frameCredit byte = 1 // u32 LE bytes the receiver consumed
-	frameClose  byte = 2 // the channel is over; from the core, a JSON reason
-	frameResize byte = 3 // u16 LE cols, u16 LE rows
-	frameFocus  byte = 4 // 1 gained focus, 0 lost it
-	frameFacts  byte = 5 // JSON Display facts
+	frameData   byte = 0
+	frameCredit byte = 1
+	frameClose  byte = 2
+	frameResize byte = 3
+	frameFocus  byte = 4
+	frameFacts  byte = 5
 
 	frameHeader     = 9
 	maxFramePayload = 16 << 20
@@ -37,33 +27,22 @@ const (
 	helloJSONRPCID  = 0
 )
 
-// AttachOptions is defined in internal/model; aliased here.
 type AttachOptions = model.AttachOptions
 
 var (
-	// ErrObserveOnly is returned by Write and Resize on an observe stream.
 	ErrObserveOnly = errors.New("hc: attach stream is observe-only")
-	// ErrStreamClosed is returned by Write and Resize after Close or the
-	// core's CLOSE.
+
 	ErrStreamClosed = errors.New("hc: attach stream closed")
 )
 
-// AttachCloseError is defined in internal/model; aliased here.
 type AttachCloseError = model.AttachCloseError
 
-// AttachStream is one terminal.attach stream: terminal output in Read,
-// keys in Write, and its size in Resize. It is safe for concurrent use.
-//
-// A viewer feeds the bytes Read returns to a terminal emulator, and sends
-// what its emulator produces with Write. Credit is returned as bytes are
-// read, so the core never sends more than the initial 256 KiB ahead of what
-// the caller consumed.
 type AttachStream struct {
 	rwc      io.ReadWriteCloser
 	cancel   context.CancelFunc
 	observe  bool
 	channel  uint32
-	resizeNt bool // the core confirmed RESIZE before replacement paints
+	resizeNt bool
 
 	writeMu sync.Mutex
 
@@ -83,11 +62,6 @@ type AttachStream struct {
 	hook   func(cols, rows uint16)
 }
 
-// Attach opens a framed connection of its own (the RPC and events
-// connections stay in line mode) and attaches address on it. The context
-// governs the stream's lifetime: canceling it closes the stream. Connect
-// and the handshake have a separate bounded deadline, so a half-open hc
-// reports an error instead of blocking the caller forever.
 func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions) (*AttachStream, error) {
 	if opts.Cols == 0 || opts.Rows == 0 {
 		return nil, errors.New("hc: attach needs cols and rows")
@@ -96,9 +70,6 @@ func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions)
 		return nil, ErrHCPath
 	}
 
-	// ExecTransport keeps its process tied to Connect's context. Give it the
-	// stream lifetime, and cancel that only if the separate handshake deadline
-	// expires. Canceling a successful handshake must not kill hc connect.
 	handshakeCtx := ctx
 	cancel := func() {}
 	if timeout := c.opts.AttachHandshakeTimeout; timeout > 0 {
@@ -130,9 +101,7 @@ func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions)
 	s.cond = sync.NewCond(&s.mu)
 
 	br := bufio.NewReaderSize(rwc, 64<<10)
-	// The handshake reads block on the transport, which has no deadline of
-	// its own; run it beside the deadline and close the connection to
-	// unblock it.
+
 	handshakeDone := make(chan error, 1)
 	go func() { handshakeDone <- s.handshake(br, address, opts) }()
 	select {
@@ -160,8 +129,6 @@ func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions)
 	return s, nil
 }
 
-// handshake asks for framed mode, then sends terminal.attach on channel 0
-// and reads its reply, before any stream frame arrives.
 func (s *AttachStream) handshake(br *bufio.Reader, address string, opts AttachOptions) error {
 	hello, err := json.Marshal(wireRequest{
 		JSONRPC: "2.0",
@@ -265,53 +232,32 @@ func (s *AttachStream) handshake(br *bufio.Reader, address string, opts AttachOp
 	return nil
 }
 
-// Channel is the stream's channel on the framed connection.
 func (s *AttachStream) Channel() uint32 { return s.channel }
 
-// ResizeNotifications reports whether the core confirmed that it sends
-// RESIZE before replacement paints. An observer that gets false must track
-// the size through the events connection instead.
 func (s *AttachStream) ResizeNotifications() bool { return s.resizeNt }
 
-// Size returns the latest grid size, from the attach reply or the last
-// RESIZE frame.
 func (s *AttachStream) Size() (cols, rows uint16) {
 	s.sizeMu.Lock()
 	defer s.sizeMu.Unlock()
 	return s.size[0], s.size[1]
 }
 
-// ResizeChan receives the latest remote size whenever it changes. It holds
-// one value, so intermediate sizes coalesce. A UI that must apply a resize
-// before consuming the DATA that follows should use SetResizeHook instead:
-// the hook runs on the reader goroutine, before those bytes reach Read.
 func (s *AttachStream) ResizeChan() <-chan [2]uint16 { return s.resize }
 
-// SetResizeHook installs fn, called on the reader goroutine for every
-// RESIZE frame and before the DATA that follows it is handed to Read.
-// Keep fn quick: it runs before further frames are read.
 func (s *AttachStream) SetResizeHook(fn func(cols, rows uint16)) {
 	s.sizeMu.Lock()
 	s.hook = fn
 	s.sizeMu.Unlock()
 }
 
-// Done closes when the stream ends: the core's CLOSE, a connection error,
-// Close, or the context's cancellation.
 func (s *AttachStream) Done() <-chan struct{} { return s.doneCh }
 
-// Err is the reason the stream ended: an *AttachCloseError for the core's
-// reason, a connection error, context.Canceled, or nil after a clean Close.
 func (s *AttachStream) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.err
 }
 
-// Read returns terminal output. It sends CREDIT for exactly the bytes it
-// returns, so a caller that stops reading stalls the stream at the initial
-// credit instead of buffering without bound. After the stream ends, the
-// buffered bytes come first and then Err, or io.EOF after a clean Close.
 func (s *AttachStream) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -333,16 +279,15 @@ func (s *AttachStream) Read(p []byte) (int, error) {
 	if len(s.buf) == 0 {
 		s.buf = s.buf[:0]
 	}
-	ended := s.ended // a closed stream needs no credit
+	ended := s.ended
 	s.mu.Unlock()
 
 	if !ended {
-		_ = s.sendCredit(uint32(n)) // a failure ends the stream; Read reports it next
+		_ = s.sendCredit(uint32(n))
 	}
 	return n, nil
 }
 
-// Write sends p to the program as typed input (DATA on the stream channel).
 func (s *AttachStream) Write(p []byte) (int, error) {
 	if s.observe {
 		return 0, ErrObserveOnly
@@ -357,8 +302,6 @@ func (s *AttachStream) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Resize tells the core the viewer's size in cells. An observe stream
-// never resizes, like hc attach --observe.
 func (s *AttachStream) Resize(cols, rows int) error {
 	if s.observe {
 		return ErrObserveOnly
@@ -379,8 +322,6 @@ func (s *AttachStream) Resize(cols, rows int) error {
 	return nil
 }
 
-// Close detaches: it sends CLOSE, closes the connection, and ends the
-// stream with no error. It is idempotent.
 func (s *AttachStream) Close() error {
 	s.closeOnce.Do(func() {
 		_ = s.writeFrame(s.channel, frameClose, nil)
@@ -395,7 +336,6 @@ func (s *AttachStream) isEnded() bool {
 	return s.ended
 }
 
-// end records the first reason and wakes Read; later ends do nothing.
 func (s *AttachStream) end(err error) {
 	s.endOnce.Do(func() {
 		s.mu.Lock()
@@ -412,7 +352,6 @@ func (s *AttachStream) end(err error) {
 	})
 }
 
-// watch ends the stream when its context is canceled.
 func (s *AttachStream) watch(ctx context.Context) {
 	select {
 	case <-ctx.Done():
@@ -437,16 +376,12 @@ func (s *AttachStream) writeFrame(channel uint32, kind byte, payload []byte) err
 	return writeFrame(s.rwc, channel, kind, payload)
 }
 
-// writeRaw writes handshake bytes before the connection is framed.
 func (s *AttachStream) writeRaw(p []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return writeAll(s.rwc, p)
 }
 
-// readLoop reads frames until the connection ends. DATA goes to Read; the
-// control frames of the stream update size or end it. JSON-RPC on channel 0
-// after the attach reply is not stream data and is ignored.
 func (s *AttachStream) readLoop(br *bufio.Reader) {
 	for {
 		channel, kind, payload, err := readFrame(br)
@@ -495,12 +430,10 @@ func (s *AttachStream) noteResize(cols, rows uint16) {
 	}
 	select {
 	case s.resize <- [2]uint16{cols, rows}:
-	default: // the caller only needs the latest size
+	default:
 	}
 }
 
-// closeReasonError turns the core's CLOSE payload into an error. A payload
-// that is not JSON is reported as text; an empty CLOSE is a clean end.
 func closeReasonError(payload []byte) error {
 	payload = bytes.TrimSpace(payload)
 	if len(payload) == 0 {
@@ -517,7 +450,6 @@ func closeReasonError(payload []byte) error {
 	return &AttachCloseError{Reason: reason.Reason, ExitCode: reason.ExitCode, Signal: reason.Signal}
 }
 
-// readFrame reads one framed message.
 func readFrame(r io.Reader) (channel uint32, kind byte, payload []byte, err error) {
 	var header [frameHeader]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -536,7 +468,6 @@ func readFrame(r io.Reader) (channel uint32, kind byte, payload []byte, err erro
 	return channel, kind, payload, nil
 }
 
-// writeFrame writes one framed message.
 func writeFrame(w io.Writer, channel uint32, kind byte, payload []byte) error {
 	if len(payload) > maxFramePayload {
 		return fmt.Errorf("hc: frame payload %d exceeds %d", len(payload), maxFramePayload)

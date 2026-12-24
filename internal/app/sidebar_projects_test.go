@@ -14,18 +14,16 @@ func TestSidebarProjectGroupsKeepSavedOwnershipAndMissingProjects(t *testing.T) 
 	second := newChatState("release", "p2")
 	legacy := newChatState("legacy", "")
 	missing := newChatState("retained", "missing")
-	// Group chats are ordered recent-first, so pin the timestamps the
-	// expectation below uses instead of relying on when the test ran.
+
 	legacy.meta.Updated, missing.meta.Updated = 2_000, 1_000
-	// The document order is deliberately interleaved. Neither title nor active
-	// project may be used to infer ownership.
+
 	a.chats = []*chatState{second, legacy, first, missing}
 	before := a.ChatMetas()
 	for _, sample := range []struct {
 		query string
 		want  [][]string
 	}{
-		// The General group leads the list, ahead of every project.
+
 		{"", [][]string{{"", legacy.meta.ID, missing.meta.ID}, {"p1", first.meta.ID}, {"p2", second.meta.ID}, {"p3"}}},
 		{"review", [][]string{{"p1", first.meta.ID}}},
 		{"Work", [][]string{{"p2", second.meta.ID}}},

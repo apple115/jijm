@@ -48,9 +48,7 @@ func readJSONFile(path string, v any) error {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil
 	}
-	// A snapshot cut off by a crash or a manual edit must not make the bot
-	// unopenable. The caller starts from empty state; append-only logs are
-	// handled by readJSONLines instead.
+
 	if err := json.Unmarshal(data, v); err != nil {
 		return nil
 	}
@@ -65,9 +63,6 @@ func appendJSONLine(path string, v any) error {
 	return fileutil.AppendJSONLine(path, v, fileutil.TailIsolate)
 }
 
-// store is the durable backing for one Engine. The in-memory algorithms in
-// Inbox, Timers, Outbox and Runs are shared by every backend, so the file and
-// SQLite implementations preserve the same runtime semantics.
 type store interface {
 	loadInbox() ([]Event, inboxState, error)
 	appendEvent(Event) error
@@ -81,9 +76,6 @@ type store interface {
 	close() error
 }
 
-// fileStore is the historical JSON/JSONL layout. Engine.Open keeps it for
-// tests and for reading state written by older builds; production opens the
-// SQLite store instead.
 type fileStore struct {
 	root string
 }

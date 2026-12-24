@@ -15,9 +15,6 @@ import (
 
 const botToolCallTimeout = 30 * time.Second
 
-// BotRunner runs isolated bot turns on demand: each Turn spawns a fresh
-// `claude -p` process for that turn's JSON tool loop and exits when done,
-// leaving zero processes running while idle.
 type BotRunner struct {
 	opts       Options
 	claudeBin  string
@@ -54,8 +51,6 @@ type botCLIResult struct {
 	raw     json.RawMessage
 }
 
-// StartBot initializes a TurnRunner-backed bot session using Claude Code.
-// No claude subprocess is spawned until Turn is called.
 func StartBot(_ context.Context, opts Options) (*BotRunner, error) {
 	bin, err := FindClaude(opts.ClaudePath)
 	if err != nil {
@@ -66,8 +61,7 @@ func StartBot(_ context.Context, opts Options) (*BotRunner, error) {
 		return nil, fmt.Errorf("%w: 创建 bot 隔离目录失败：%v", ErrUnavailable, err)
 	}
 	args := buildBotArgs(opts)
-	// --setting-sources "" skips ~/.claude/settings.json, so forward its
-	// env block explicitly to preserve ANTHROPIC_BASE_URL / auth routing.
+
 	settings, inheritedEffort := settingsEnvForCLI()
 	if opts.Effort == "" && inheritedEffort != "" {
 		args = append(args, "--effort", inheritedEffort)
@@ -116,7 +110,6 @@ func buildBotArgs(opts Options) []string {
 	return args
 }
 
-// Turn queues one bot turn for execution.
 func (r *BotRunner) Turn(ctx context.Context, text string, images ...Image) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -132,13 +125,10 @@ func (r *BotRunner) Turn(ctx context.Context, text string, images ...Image) erro
 	}
 }
 
-// SetModel is a no-op stub for engineSession compatibility.
 func (r *BotRunner) SetModel(_ string, _ int) error { return nil }
 
-// Events returns the Message stream. It closes when the runner shuts down.
 func (r *BotRunner) Events() <-chan Message { return r.events }
 
-// Interrupt cancels the currently running bot turn and its subprocess.
 func (r *BotRunner) Interrupt(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -160,7 +150,6 @@ func (r *BotRunner) Interrupt(ctx context.Context) error {
 	return nil
 }
 
-// BotResult delivers the host's result for a pending bot_request frame.
 func (r *BotRunner) BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
 	r.mu.Lock()
 	if r.closed {
@@ -179,7 +168,6 @@ func (r *BotRunner) BotResult(requestID int, ok bool, payload json.RawMessage, e
 	return nil
 }
 
-// Close shuts down the bot runner and any active turn subprocess.
 func (r *BotRunner) Close() error {
 	r.closeOnce.Do(func() {
 		r.mu.Lock()
@@ -415,8 +403,6 @@ func (r *BotRunner) executeTurn(turn botQueuedTurn) bool {
 			return true
 		}
 
-		// If the bot included a short acknowledgement before calling tools,
-		// surface it immediately so the user sees progress.
 		if pre := strings.TrimSpace(env.Reply); pre != "" {
 			r.emit(Message{
 				Type:  "event",

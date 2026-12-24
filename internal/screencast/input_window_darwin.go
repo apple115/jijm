@@ -139,9 +139,6 @@ func (w *windowInput) acceptsKeys() (matches bool) {
 	return matches
 }
 
-// FrontmostWindow returns the frontmost capturable normal app window on the
-// physical main display. It is used to make a new virtual desktop immediately
-// usable instead of requiring the viewer to pick an app first.
 func FrontmostWindow() (Window, error) {
 	api, err := loadWindowInput()
 	if err != nil {
@@ -231,8 +228,7 @@ func FrontmostWindow() (Window, error) {
 
 func (w *windowInput) post(api *inputAPI, event unsafe.Pointer, point *screenPoint, bounds cgRect) {
 	if point != nil {
-		// Route mouse events to the selected window without activating the app
-		// or sending events to the physical desktop's HID event tap.
+
 		const windowNumber, windowUnderPointer, windowCanHandleEvent = 51, 91, 92
 		for _, field := range []uint32{windowNumber, windowUnderPointer, windowCanHandleEvent} {
 			api.setInteger(event, field, int64(w.id))
@@ -253,9 +249,6 @@ type movedWindow struct {
 	hasSize     bool
 }
 
-// showWindowOnDisplay moves the chosen app window onto the virtual display and
-// brings the app forward, so selecting an app in the phone's virtual screen is
-// a single tap rather than a desktop drag across displays.
 func showWindowOnDisplay(windowID uint32, bounds cgRect) (*movedWindow, error) {
 	if windowID == 0 {
 		return nil, errors.New("invalid screen cast window")
@@ -332,9 +325,6 @@ func showWindowOnDisplay(windowID uint32, bounds cgRect) (*movedWindow, error) {
 			}
 		}
 
-		// Fill the phone-shaped display below the macOS menu bar. Most apps
-		// accept AXSize; position is applied first so even fixed-size windows
-		// land fully on the virtual display.
 		const menuBarHeight = 28.0
 		width := bounds.Width
 		height := bounds.Height - menuBarHeight
@@ -362,8 +352,7 @@ func showWindowOnDisplay(windowID uint32, bounds cgRect) (*movedWindow, error) {
 			objc.RegisterName("runningApplicationWithProcessIdentifier:"), target.pid,
 		)
 		if running != 0 {
-			// IgnoringOtherApps only; activating all windows would pull every
-			// window of the app toward the user's desktop/display.
+
 			running.Send(objc.RegisterName("activateWithOptions:"), uint64(2))
 		}
 	})
@@ -373,9 +362,6 @@ func showWindowOnDisplay(windowID uint32, bounds cgRect) (*movedWindow, error) {
 	return record, nil
 }
 
-// focusWindow brings the selected app to the front and makes its window key.
-// The window lives on the secondary virtual display; without making it the
-// focused window, routed keyboard events have no first responder.
 func focusWindow(pid int32, windowID uint32) {
 	if pid <= 0 || windowID == 0 {
 		return
@@ -426,10 +412,6 @@ func focusWindow(pid int32, windowID uint32) {
 	})
 }
 
-// windowAtPoint returns the frontmost normal window containing socketPoint.
-// The virtual display is usually a secondary display; synthetic HID clicks at
-// its coordinates are ignored by WindowServer there, so pointer events are
-// routed straight to the window under the pointer instead.
 func windowAtPoint(screenPoint cgPoint) (uint32, bool) {
 	api, err := loadWindowInput()
 	if err != nil {
@@ -481,9 +463,6 @@ func windowAtPoint(screenPoint cgPoint) (uint32, bool) {
 	return id, id != 0
 }
 
-// windowForPIDOnDisplay returns the frontmost normal window owned by pid whose
-// center lies on display. It is used after opening an app to find the window
-// macOS created on the main display before moving it to the virtual display.
 func windowForPIDOnDisplay(pid int32, display cgRect) (uint32, bool) {
 	if pid <= 0 || display.Width <= 1 || display.Height <= 1 {
 		return 0, false
@@ -539,9 +518,6 @@ func windowForPIDOnDisplay(pid int32, display cgRect) (uint32, bool) {
 	return id, id != 0
 }
 
-// restoreMovedWindow puts a previously selected app window back on the
-// physical desktop with its original frame, so switching apps in the phone's
-// picker leaves only the newly selected window on the virtual display.
 func restoreMovedWindow(record movedWindow) error {
 	if record.id == 0 || (!record.hasPosition && !record.hasSize) {
 		return nil

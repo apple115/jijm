@@ -12,16 +12,12 @@ import (
 	"jijm/internal/localsync"
 )
 
-// blobTestID returns the content address the tests use for data.
 func blobTestID(t *testing.T, data []byte) string {
 	t.Helper()
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
-// TestBlobCheckReportsKnownAndMissing covers blob.check: the backend sees the
-// requested ids in order and the response names exactly the ones it does not
-// hold.
 func TestBlobCheckReportsKnownAndMissing(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -47,8 +43,6 @@ func TestBlobCheckReportsKnownAndMissing(t *testing.T) {
 	}
 }
 
-// TestBlobPutReassemblesChunks covers blob.put: two chunks are assembled per
-// connection and transfer id, then handed to the backend as one blob.
 func TestBlobPutReassemblesChunks(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -93,9 +87,6 @@ func TestBlobPutReassemblesChunks(t *testing.T) {
 	}
 }
 
-// TestBlobPutRejectsTooManyChunks covers the chunk-count bound: the byte cap
-// alone lets a client accumulate unbounded one-byte map entries, so a
-// transfer past its chunk cap is refused and dropped.
 func TestBlobPutRejectsTooManyChunks(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -125,8 +116,6 @@ func TestBlobPutRejectsTooManyChunks(t *testing.T) {
 	}
 }
 
-// TestBlobPutAcceptsFullSizeTransfer is the other side of the chunk bound: a
-// legitimate 32 MiB upload in 512 KiB chunks still assembles and stores.
 func TestBlobPutAcceptsFullSizeTransfer(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -156,9 +145,6 @@ func TestBlobPutAcceptsFullSizeTransfer(t *testing.T) {
 	}
 }
 
-// TestBlobPutOutOfOrderAndDuplicateAreSafe covers hostile or retried chunk
-// order: a later chunk may arrive first, an identical duplicate is a no-op,
-// and a final chunk with a gap is refused until the gap is filled.
 func TestBlobPutOutOfOrderAndDuplicateAreSafe(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -174,21 +160,19 @@ func TestBlobPutOutOfOrderAndDuplicateAreSafe(t *testing.T) {
 		}
 	}
 
-	// The second chunk arrives before the first.
 	if resp := client.request(t, "blob.put", params("t-order", 1, false, second)); !resp.OK {
 		t.Fatalf("out-of-order chunk failed: %+v", resp.Error)
 	}
-	// Retrying the same chunk is idempotent.
+
 	if resp := client.request(t, "blob.put", params("t-order", 1, false, second)); !resp.OK {
 		t.Fatalf("duplicate chunk failed: %+v", resp.Error)
 	}
-	// The same sequence with different bytes is a contradiction.
+
 	resp := client.request(t, "blob.put", params("t-order", 1, false, []byte("different bytes!")))
 	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
 		t.Fatalf("conflicting duplicate = %+v, want bad_request", resp.Error)
 	}
-	// A final chunk below an already received sequence cannot be the end; the
-	// contradictory transfer is dropped and the client starts another one.
+
 	resp = client.request(t, "blob.put", params("t-order", 0, true, first))
 	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
 		t.Fatalf("early final = %+v, want bad_request", resp.Error)
@@ -208,9 +192,6 @@ func TestBlobPutOutOfOrderAndDuplicateAreSafe(t *testing.T) {
 	}
 }
 
-// TestBlobPutFinalWithGapIsRefused covers a final chunk that arrives before
-// the chunks it ends: the transfer stays open so the client can fill the gap
-// and repeat the final chunk.
 func TestBlobPutFinalWithGapIsRefused(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -250,9 +231,6 @@ func TestBlobPutFinalWithGapIsRefused(t *testing.T) {
 	}
 }
 
-// TestBlobGetClampsOnePage covers blob.get's stateless paging: the server
-// clamps max to MaxBlobGetBytes before the backend read and returns the next
-// offset the client must ask for.
 func TestBlobGetClampsOnePage(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -294,8 +272,6 @@ func TestBlobGetClampsOnePage(t *testing.T) {
 	}
 }
 
-// TestBlobMethodsRejectInvalidIDs covers the id guard on every blob method:
-// anything that is not one SHA-256 in lowercase hex is bad_request.
 func TestBlobMethodsRejectInvalidIDs(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -318,8 +294,6 @@ func TestBlobMethodsRejectInvalidIDs(t *testing.T) {
 	}
 }
 
-// TestBlobStorageFullMapsToWireCode covers the typed backend error: a full
-// store answers storage_full, not internal.
 func TestBlobStorageFullMapsToWireCode(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -338,9 +312,6 @@ func TestBlobStorageFullMapsToWireCode(t *testing.T) {
 	}
 }
 
-// TestPushBlobWantedReachesTheAuthor covers the event: the host tells the
-// connection that announced the author's document device id which ids it
-// needs, and no other connection hears it.
 func TestPushBlobWantedReachesTheAuthor(t *testing.T) {
 	srv, _, _, certPEM := newTestServer(t)
 	author, err := NewDevice("author phone")
@@ -350,8 +321,7 @@ func TestPushBlobWantedReachesTheAuthor(t *testing.T) {
 	srv.SetDevices([]Device{author})
 
 	client := dialTestClient(t, srv.Addr().String(), certPEM, author)
-	// Announce the document device id through sync.hello, the id the author
-	// writes onto item rows. It differs from the pairing device id.
+
 	hello, err := localsync.NewMessage(localsync.TypeHello, localsync.Hello{
 		Schema: 1, WorkspaceID: "1111111111111111", DeviceID: "doc-author-1",
 	})

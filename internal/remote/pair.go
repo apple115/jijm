@@ -12,23 +12,15 @@ import (
 	"time"
 )
 
-// Protocol and pairing constants.
 const (
-	// ProtocolVersion is the pairing-link version. It stays 1: the PSK is
-	// still the pairing credential.
 	ProtocolVersion = model.ProtocolVersion
-	// HandshakeVersion is the application-layer hello/welcome version that
-	// both peers must announce. Version 2 adds one X25519 key pair per
-	// connection to the PSK proof, so recorded traffic stays undecryptable
-	// after the static PSK leaks. A peer that does not announce it is
-	// rejected, never downgraded to v1.
+
 	HandshakeVersion = model.HandshakeVersion
 	DefaultPort      = model.DefaultPort
 	MinPort          = model.MinPort
 	MaxPort          = model.MaxPort
 	PSKSize          = model.PSKSize
 
-	// PendingPairingTTL is how long a freshly created pairing stays valid.
 	PendingPairingTTL = model.PendingPairingTTL
 )
 
@@ -44,7 +36,6 @@ type deviceJSON struct {
 
 var NewDevice = model.NewDevice
 
-// newDeviceID returns a random RFC 4122 version 4 UUID.
 func newDeviceID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -55,7 +46,6 @@ func newDeviceID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
-// PendingPairing tracks a pairing created recently enough to accept.
 type PendingPairing struct {
 	DeviceID  string
 	CreatedAt time.Time
@@ -65,16 +55,12 @@ func NewPendingPairing(deviceID string, now time.Time) PendingPairing {
 	return PendingPairing{DeviceID: deviceID, CreatedAt: now}
 }
 
-// Expired reports whether the pairing is older than PendingPairingTTL.
 func (p PendingPairing) Expired(now time.Time) bool {
 	return !now.Before(p.CreatedAt.Add(PendingPairingTTL))
 }
 
 type Pairing = model.Pairing
 
-// Host kinds a pairing link may name. A Mac and a Linux host both execute;
-// vps is the same Linux build deployed remotely. Keep this list aligned with
-// the spec's host roles.
 var pairingHostKinds = map[string]bool{"macos": true, "linux": true, "vps": true}
 
 func validatePairing(p Pairing) error {
@@ -133,12 +119,6 @@ func validatePairing(p Pairing) error {
 	return nil
 }
 
-// isDocumentHostID reports whether a host-list value is a document host id
-// rather than a transport address. The new link carries the id under both
-// host_id and the first host value, so an older parser that only knows host
-// still sees it; a 16-lowercase-hex value next to workspace/kind is the id.
-// Old links have neither workspace nor kind, so their host values are always
-// addresses.
 func isDocumentHostID(v string) bool {
 	if len(v) != 16 {
 		return false
@@ -158,11 +138,6 @@ func validFingerprint(fp string) bool {
 
 var ValidRelayRoom = model.ValidRelayRoom
 
-// canonicalRelayBase renders a relay base in the form a pairing link
-// carries: the phone's transport is a WebSocket, so https becomes wss and
-// http becomes ws (the loopback fixture). The desktop setting stays https;
-// only the link and the parsed pairing model are canonical. A value that
-// does not parse is returned unchanged for validation to reject.
 func canonicalRelayBase(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -183,9 +158,6 @@ func canonicalRelayBase(raw string) string {
 	return u.String()
 }
 
-// validateRelayBase accepts the URL forms a pairing may carry for a relay.
-// Production settings only allow https (see mobileRelayConfig); ws:// and
-// http:// exist for the loopback fixture the iOS smoke drives.
 func validateRelayBase(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {

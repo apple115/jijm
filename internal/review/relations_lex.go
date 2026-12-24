@@ -9,18 +9,15 @@ import (
 
 type relationToken struct {
 	text       string
-	kind       byte // i identifier, s string, p punctuation, n newline
+	kind       byte
 	start, end int
 }
 
-// This lexer deliberately rejects ambiguous JavaScript syntax rather than
-// treating a regex, JSX text, or template interpolation as executable source.
-// Python raw/triple strings are opaque; interpolated strings are rejected.
 func relationLex(text string, python bool) ([]relationToken, error) {
 	tokens := make([]relationToken, 0)
 	line := 1
 	i := 0
-	// Node and Python both accept a UTF-8 BOM at the start of a file.
+
 	if strings.HasPrefix(text, "\xef\xbb\xbf") {
 		i = 3
 	}
@@ -89,8 +86,7 @@ func relationLex(text string, python bool) ([]relationToken, error) {
 					if i >= len(text) {
 						break
 					}
-					// A backslash continues the line over LF or CRLF; both
-					// bytes of CRLF belong to the escape, not to the string.
+
 					if text[i] == '\r' && i+1 < len(text) && text[i+1] == '\n' {
 						i += 2
 						line++
@@ -170,8 +166,6 @@ func relationDottedName(tokens []relationToken, at int) (string, int) {
 	return name.String(), at
 }
 
-// relationPythonName rejects Python keywords. JavaScript-only words such as
-// "default" and "export" remain valid Python module names.
 func relationPythonName(tok relationToken) bool {
 	if tok.kind != 'i' {
 		return false
@@ -187,9 +181,6 @@ func relationPythonName(tok relationToken) bool {
 	return true
 }
 
-// relationJSBindingName rejects ECMAScript reserved words and strict-mode
-// binding names. Contextual words such as assert, async, as, from, and, or,
-// not, None, True and False remain ordinary binding identifiers.
 func relationJSBindingName(tok relationToken) bool {
 	if tok.kind != 'i' {
 		return false
@@ -207,9 +198,6 @@ func relationJSBindingName(tok relationToken) bool {
 	return true
 }
 
-// relationJSName applies binding-identifier rules to import targets and
-// IdentifierName rules to export names, where reserved words such as default
-// are legal.
 func relationJSName(tok relationToken, export bool) bool {
 	if export {
 		return tok.kind == 'i'

@@ -11,8 +11,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// terminalPanelTheme makes the emulator's surface follow the app's own
-// light or dark appearance instead of mygo's default white page.
 func terminalPanelTheme(base *ui.Theme) *terminal.Theme {
 	th := terminal.LightTheme()
 	if base.Dark {
@@ -29,30 +27,20 @@ var (
 	terminalDarkTheme  = terminalPanelTheme(jui.DarkAppearance)
 )
 
-// terminalScreen is the emulator the panel shows. *terminal.Terminal
-// satisfies it; a test injects a fake so the lifecycle needs no native
-// library.
 type terminalScreen interface {
 	Resize(cols, rows int)
 	Size() (cols, rows int)
-	// Text is the screen's plain text, used only by the mobile Shell
-	// projection; the desktop view keeps using View.
+
 	Text() string
 	Done() <-chan struct{}
 	Close() error
 	View() ui.Element
 }
 
-// termScreen adapts mygo's terminal to terminalScreen, adding the view
-// builder the panel draws.
 type termScreen struct{ *terminal.Terminal }
 
 func (s termScreen) View() ui.Element { return terminal.View(s.Terminal) }
 
-// terminalOptions is the one emulator configuration this app builds: the
-// inspector's Terminal tab and the person's own terminal page share the
-// scrollback and the light/dark theme pair, so the two surfaces never draw the
-// same screen in different colours.
 func terminalOptions(conn io.ReadWriteCloser, observe bool) terminal.Options {
 	return terminal.Options{
 		Conn:         conn,
@@ -63,7 +51,6 @@ func terminalOptions(conn io.ReadWriteCloser, observe bool) terminal.Options {
 	}
 }
 
-// appTerminalScreen builds one emulator with terminalOptions.
 func appTerminalScreen(conn io.ReadWriteCloser, observe bool) (terminalScreen, error) {
 	term, err := terminal.New(terminalOptions(conn, observe))
 	if err != nil {
@@ -77,8 +64,7 @@ func newRunTerminalEmulator(conn io.ReadWriteCloser) (terminalScreen, error) {
 }
 
 func newRemoteTerminalEmulator(conn io.ReadWriteCloser) (terminalScreen, error) {
-	// The host's frames carry the size, so the view draws at the size the
-	// frames set instead of resizing the run's pty to its own layout.
+
 	term, err := terminal.New(terminal.Options{Conn: conn, ResizeByConn: true})
 	if err != nil {
 		return nil, err

@@ -234,8 +234,6 @@ func TestEnsureBundledHostSkipsUpToDateOrManualHost(t *testing.T) {
 		return nil
 	}
 
-	// Up-to-date running host only checks whether its managed job points at
-	// the current binary; with no matching plist it is left alone.
 	if err := ensureBundledHost(
 		t.Context(), bin,
 		func(context.Context) (string, bool) { return "0.1.1-preview.884", true },
@@ -249,7 +247,6 @@ func TestEnsureBundledHostSkipsUpToDateOrManualHost(t *testing.T) {
 	}
 	called = 0
 
-	// Stale running host with no launchd job (manually started) is left alone.
 	if err := ensureBundledHost(
 		t.Context(), bin,
 		func(context.Context) (string, bool) { return "0.1.1-preview.870", true },

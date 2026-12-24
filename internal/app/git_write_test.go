@@ -14,20 +14,17 @@ import (
 	"jijm/internal/hc"
 )
 
-// gitWriteExec answers the panel's reads with empty output and records every
-// write, so a test can see the machine, directory and argv a write used.
 type gitWriteExec struct {
 	mu     sync.Mutex
 	writes []hc.ExecSpec
 	called chan hc.ExecSpec
-	fail   map[string]string // subcommand -> stderr
+	fail   map[string]string
 }
 
 func newGitWriteExec() *gitWriteExec {
 	return &gitWriteExec{called: make(chan hc.ExecSpec, 8), fail: map[string]string{}}
 }
 
-// gitWriteSubcommands are the argv[6] subcommands the panel writes with.
 var gitWriteSubcommands = []string{"add", "restore", "reset", "commit", "stash", "fetch", "pull", "push"}
 
 func (f *gitWriteExec) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
@@ -85,8 +82,6 @@ func (f *gitWriteExec) writeCount() int {
 	return len(f.writes)
 }
 
-// gitWriteFixture is the wide panel fixture with a write capture and a
-// posted-callback queue, so a test drives the UI thread by hand.
 func gitWriteFixture(t *testing.T) (*App, *gitWriteExec, chan func()) {
 	t.Helper()
 	a := gitWideFixture()
@@ -217,7 +212,7 @@ var gitStashMessage = regexp.MustCompile(`^jijm: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\
 
 func TestGitDiscardNeverOffersUntracked(t *testing.T) {
 	a := gitWideFixture()
-	a.requestGitDiscard("README.md") // untracked in the fixture
+	a.requestGitDiscard("README.md")
 	if a.git.discardConfirm || a.git.discardPath != "" {
 		t.Errorf("untracked discard confirmed: %v %q", a.git.discardConfirm, a.git.discardPath)
 	}

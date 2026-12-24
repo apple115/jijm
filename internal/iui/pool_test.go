@@ -57,7 +57,6 @@ func TestPoolCoalesceMigrateDropAndLRU(t *testing.T) {
 		t.Fatal("slider missing")
 	}
 
-	// Burst slider updates; last value wins.
 	for i := 1; i <= 50; i++ {
 		pool.Dispatch(k1, sl.HandlerID, float64(i))
 	}
@@ -66,7 +65,6 @@ func TestPoolCoalesceMigrateDropAndLRU(t *testing.T) {
 		return n != nil && n.NumValue == 50
 	})
 
-	// Migrate streaming item ID -> committed ID keeps state!
 	k1New := BlockKey{ChatID: "c1", ItemID: "doc:abc", Ordinal: 0}
 	pool.MigrateItem("c1", "stream:1", "doc:abc")
 	pool.Update(k1New, src, false)
@@ -76,7 +74,6 @@ func TestPoolCoalesceMigrateDropAndLRU(t *testing.T) {
 		return n != nil && n.NumValue == 0 && !s.Dirty
 	})
 
-	// LRU eviction caps live instances at 2.
 	for i := 2; i <= 4; i++ {
 		k := BlockKey{ChatID: "c2", ItemID: fmt.Sprintf("i%d", i), Ordinal: 0}
 		pool.Update(k, `<Text>ok</Text>`, false)
@@ -89,7 +86,6 @@ func TestPoolCoalesceMigrateDropAndLRU(t *testing.T) {
 		t.Fatalf("expected at most 2 live instances, got %d", live)
 	}
 
-	// DropChat clears c2 cleanly.
 	pool.DropChat("c2")
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {

@@ -7,9 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestWorkerConfirmUsesSharedDangerActions replaces the old icon-only
-// inline row: the confirmation names 取消 and the danger verb, and the
-// neutral cancel takes the initial focus.
 func TestWorkerConfirmUsesSharedDangerActions(t *testing.T) {
 	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
 	a, _, _ := workerTestApp(t, term)
@@ -17,8 +14,7 @@ func TestWorkerConfirmUsesSharedDangerActions(t *testing.T) {
 	if err := tt.Click("run card fix-auth"); err != nil {
 		t.Fatal(err)
 	}
-	// The card's panel opens with an animation; its controls have no
-	// visible area until it settles.
+
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 	if err := tt.Click("more worker actions"); err != nil {

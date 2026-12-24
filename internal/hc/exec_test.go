@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// startExecClient starts a test client and hands each machine.exec request
-// to exec. It returns the decoded params of every call on a channel.
 func startExecClient(t *testing.T, exec func(req wireRequest, c *fakeConn)) (*Client, context.Context, <-chan map[string]any) {
 	t.Helper()
 	params := make(chan map[string]any, 4)

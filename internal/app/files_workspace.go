@@ -13,17 +13,12 @@ type filesDocument struct {
 	path, original, text, revision string
 }
 
-// filesEditorKey names the document an editor shows. A different path, a
-// read-only preview, or another appearance starts the editor over.
 type filesEditorKey struct {
 	path     string
 	readOnly bool
 	dark     bool
 }
 
-// filesEditor is the code editor of the open document and the text it last
-// handed the app, so external changes (discard, reload) reset the buffer and
-// its own edits flow back into the draft.
 type filesEditor struct {
 	filesEditorViewState
 	key     filesEditorKey
@@ -31,9 +26,6 @@ type filesEditor struct {
 	version uint64
 }
 
-// filesDiscardPrompt is a dirty discard waiting for its confirmation. It
-// names the document it was asked about, so a save, a reload, or another
-// file retires a question that no longer applies.
 type filesDiscardPrompt struct {
 	target   filesTarget
 	path     string
@@ -56,24 +48,18 @@ type filesWorkspace struct {
 	searchErr                    string
 	hits                         []filesHit
 	selected                     int
-	// resultRow is the chosen row of the search page's list. Group headers
-	// are rows too, so it is not the hit index selected holds.
+
 	resultRow int
 	filesWorkspaceViewState
 	jumpPath string
 	jumpLine int
-	// editor is the code view of the open document; focusSearch asks the
-	// next frame to put the keyboard in the search field, and searchWide
-	// says whether this frame laid the search row out.
+
 	editor      filesEditor
 	focusSearch bool
 	searchWide  bool
-	// markdownSource shows a Markdown document's source instead of its
-	// rendered preview. A request with a line starts here, so the line
-	// jump still reaches the editor.
+
 	markdownSource bool
-	// markdownAnchor is the heading a preview link scrolled to, and the
-	// version asks the view to scroll there again for a repeated click.
+
 	markdownAnchor        string
 	markdownAnchorVersion uint64
 }
@@ -86,8 +72,7 @@ func (a *App) saveFilesDocument() {
 	if w.saving || !w.dirty() || doc.revision == "" {
 		return
 	}
-	// Writing is a host capability, not a per-panel exception: a remote tab
-	// never reaches this machine's filesystem.
+
 	if !a.filesCanWrite() {
 		w.saveErr = "远端 host 的文件只读"
 		return
@@ -117,7 +102,7 @@ func (a *App) saveFilesDocument() {
 
 func (a *App) applyFilesSave(doc filesDocument, reply host.FilesSaveResult, err error) {
 	w := &a.files.workspace
-	// Completion belongs to the captured document, never the current run.
+
 	if w.document.target != doc.target || w.document.path != doc.path || w.document.revision != doc.revision {
 		return
 	}
@@ -173,8 +158,6 @@ func (a *App) discardFilesDocument() {
 	}
 }
 
-// filesSearchRow is one row of the search page: a file's group head, or
-// one hit under it. hit is the index into filesWorkspace.hits.
 type filesSearchRow struct {
 	header bool
 	key    any

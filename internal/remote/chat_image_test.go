@@ -41,9 +41,6 @@ func TestServerChatImage(t *testing.T) {
 	}
 }
 
-// TestServerChatImageFitsOneFrame sends the largest payload the app may
-// produce. The client read path rejects a frame over MaxFrameSize, so a
-// successful response proves the sealed frame stayed under the cap.
 func TestServerChatImageFitsOneFrame(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -66,8 +63,7 @@ func TestServerChatImageFitsOneFrame(t *testing.T) {
 	if len(result.Data) != MaxChatImageBytes {
 		t.Fatalf("data = %d bytes, want %d", len(result.Data), MaxChatImageBytes)
 	}
-	// The response itself must remain sealable: plaintext plus the AEAD tag
-	// has to fit one frame.
+
 	raw, err := json.Marshal(response{ID: 1, OK: true, Result: result})
 	if err != nil {
 		t.Fatal(err)
@@ -91,8 +87,6 @@ func TestServerChatImageErrors(t *testing.T) {
 		t.Fatalf("unknown image response = %+v", resp)
 	}
 
-	// A backend that ignores the byte budget must not produce a frame Seal
-	// would drop.
 	backend.mu.Lock()
 	backend.chatImageErr = nil
 	backend.chatImage = ChatImageResult{Data: make([]byte, MaxChatImageBytes+1)}

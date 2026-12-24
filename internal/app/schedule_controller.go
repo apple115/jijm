@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// scheduleTask, scheduleRequest and scheduleResponse alias the schedule and
-// host wire types so schedule_ui.go (a mygo/ui file) names only the aliases;
-// the concrete imports live here in a non-UI controller file.
 type scheduleTask = schedule.Task
 type scheduleRequest = host.ScheduleRequest
 type scheduleResponse = host.ScheduleResponse

@@ -13,5 +13,4 @@ type ChatControl interface {
 
 type FilesSearchResult = model.FilesSearchResult
 
-// FileSearch is defined in internal/core; aliased here.
 type FileSearch = core.FileSearchPort

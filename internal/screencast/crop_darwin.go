@@ -63,8 +63,7 @@ func (c *windowCropper) close() {
 }
 
 func (c *windowCropper) crop(frame pixelFrame, region Region) (pixelFrame, *Region, error) {
-	// NV12 has one chroma row per two luma rows. Round outward to keep
-	// the requested area and preserve even origins for both planes.
+
 	x := int(region.X*float64(frame.width)) &^ 1
 	y := int(region.Y*float64(frame.height)) &^ 1
 	endX := min(frame.width&^1, (int(math.Ceil((region.X+region.Width)*float64(frame.width)))+1)&^1)

@@ -18,6 +18,4 @@ type gitReviewViewState struct {
 	fileScroll *ui.ScrollState
 }
 
-// gitReviewRefreshConfirm is shown when replacing a snapshot would cancel
-// a running analysis or discard an existing result.
 const gitReviewRefreshConfirm = "刷新会取消当前分析并替换现有结果。再次点击“刷新快照”确认。"

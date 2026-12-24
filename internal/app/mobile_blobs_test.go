@@ -9,12 +9,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestMobileQueuedImageBlobReachesPairedHost is the phone-blobs end-to-end:
-// a message with an in-memory picture is queued offline-style into the
-// phone document library (the blob bytes land in the local blob store and
-// the row carries the blob reference), and after a sync session against
-// the real paired server the host library holds the same blob id with the
-// same bytes.
 func TestMobileQueuedImageBlobReachesPairedHost(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostID := hostSvc.DeviceID()
@@ -72,8 +66,6 @@ func TestMobileQueuedImageBlobReachesPairedHost(t *testing.T) {
 		t.Fatalf("phone chat HostID = %q, want synced binding %q", c.meta.HostID, hostID)
 	}
 
-	// Queue a picture message into the phone library: the row must carry a
-	// blob reference and the bytes must be readable back locally.
 	png := []byte("\x89PNG\r\n\x1a\nmobile-blob-e2e-bytes")
 	loop.do(t, func() {
 		a.sendRemoteTurn(c, "with a picture", []ChatImage{{
@@ -101,8 +93,6 @@ func TestMobileQueuedImageBlobReachesPairedHost(t *testing.T) {
 		t.Fatal("host already holds the blob before any post-queue sync; the test would prove nothing")
 	}
 
-	// Wake the sync worker: the document delta and the blob transfer ride
-	// the paired session to the host.
 	if err := a.remoteHosts.syncNow(hostID); err != nil {
 		t.Fatalf("syncNow: %v", err)
 	}

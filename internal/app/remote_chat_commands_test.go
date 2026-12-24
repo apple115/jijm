@@ -175,10 +175,6 @@ func TestRemoteChatCommandsPushUpdatesWithoutRPC(t *testing.T) {
 	}
 }
 
-// TestRemoteChatCommandsOfflineReportsWithoutPanic pins the offline answer:
-// a chat whose host link is not up reports that plainly instead of asking a
-// host that cannot answer. Every chat executes on a host, so there is no
-// local fallback left that could be started by the palette.
 func TestRemoteChatCommandsOfflineReportsWithoutPanic(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	var state remoteChatCommandsState
@@ -194,9 +190,6 @@ func TestRemoteChatCommandsOfflineReportsWithoutPanic(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator pins that typing a
-// slash in a remote chat only asks the host for its command list: the local
-// palette is never marked loaded and reports no error while it waits.
 func TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -217,8 +210,6 @@ func TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator(t *testing.T) {
 	})
 }
 
-// TestSendKeepsSlashTextVerbatim pins that a slash message reaches the host
-// exactly as typed: the composer must not strip or rewrite the command.
 func TestSendKeepsSlashTextVerbatim(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	t.Cleanup(waitSettings)
@@ -309,7 +300,7 @@ func TestRemoteChatCommandsUIRenderClockDoesNotThrottleRPCAndCachesByScope(t *te
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
 		c.meta.ProjectID = "proj-1"
-		// Simulate UI render clock setting st.started before Commands() runs.
+
 		st := f.app.chatCommands(c)
 		st.started = time.Now()
 		f.app.syncRemoteChatLink()
@@ -330,14 +321,11 @@ func TestRemoteChatCommandsUIRenderClockDoesNotThrottleRPCAndCachesByScope(t *te
 		f.backend.mu.Unlock()
 	})
 
-	// Must not be throttled by st.started; must fall back to project scope for unsent new chat.
 	readRemoteChatCommands(t, f)
 	waitFor(t, "project-scoped commands to load and cache", 10*time.Second, func() bool {
 		return readRemoteChatCommands(t, f).loaded
 	})
 
-	// A new chat in the same scope starts uncached (the projection
-	// commands cache retired with the store) and loads live.
 	var offlineID string
 	f.ui.do(t, func() {
 		offlineChat := newChatState("offline chat", "proj-1")

@@ -1,8 +1,6 @@
 package app
 
-// The engine frames the app still reads: a tool result's content and the
 // line a tool row shows. The host parses the engine's own frames; only these
-// two shapes of data reach this side, inside a projected chat row.
 
 import (
 	"bytes"
@@ -29,8 +27,6 @@ func (a *App) appendNoticeFor(c *chatState, text string, isErr bool) {
 	})
 }
 
-// logTurnUsage appends one grep-able line per result frame to the sidecar log.
-
 type sdkBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
@@ -48,8 +44,6 @@ func decodeBlocks(raw json.RawMessage) []sdkBlock {
 	return blocks
 }
 
-// contentText reads a tool_result content, which is either a string or
-// an array of text blocks.
 func contentText(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
@@ -67,8 +61,6 @@ func contentText(raw json.RawMessage) string {
 	return strings.Join(parts, "\n")
 }
 
-// toolCommand is the line the human needs: the actual command for Bash,
-// compact JSON for anything else.
 func toolCommand(name string, input json.RawMessage) string {
 	if name == "Bash" {
 		var v struct {
@@ -93,6 +85,3 @@ func truncate(s string, limit int) string {
 	}
 	return string(r[:limit]) + "…"
 }
-
-// sidecarLog is the file the sidecars write their stderr to. Opening is
-// lazy so a test with a stubbed sidecar never touches the log directory;

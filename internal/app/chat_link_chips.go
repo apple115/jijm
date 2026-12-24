@@ -11,14 +11,9 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// chatLinkLimit bounds one assistant row's link chips; chatLinkTextLimit
-// bounds one URL. A chip is a page the reply names in inline code, so only
-// http(s) addresses with a host qualify.
 const chatLinkLimit = 6
 const chatLinkTextLimit = 2048
 
-// chatLinkLabelRunes truncates the visible label. The tooltip keeps the
-// whole address, so a long path costs no width and still stays readable.
 const chatLinkLabelRunes = 48
 
 type chatLinkRef struct {
@@ -26,9 +21,6 @@ type chatLinkRef struct {
 	label string
 }
 
-// chatTextLinks mines inline code for http(s) URLs. Bare URLs in prose are
-// GFM autolinks the body already opens, and links are body references, so
-// neither grows a chip: only code spans do, and each URL appears once.
 func chatTextLinks(text string) []chatLinkRef {
 	if len(text) > chatFileTextLimit {
 		return nil
@@ -69,8 +61,6 @@ func chatTextLinks(text string) []chatLinkRef {
 	return refs
 }
 
-// chatLinkLabel is the host and path the chip shows, shortened to fit one
-// quiet row.
 func chatLinkLabel(u *url.URL) string {
 	label := u.Host
 	if p := u.EscapedPath(); p != "" && p != "/" {
@@ -83,9 +73,6 @@ func chatLinkLabel(u *url.URL) string {
 	return label
 }
 
-// chatAssistantLinks is a bot chat's own words, which never become links:
-// the bot is talking, and a URL in its prose is already a body link. Work
-// chats and the person's chat mine their assistant rows.
 func chatAssistantLinks(c *chatState, text string) []chatLinkRef {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
 		return nil
@@ -93,9 +80,6 @@ func chatAssistantLinks(c *chatState, text string) []chatLinkRef {
 	return chatTextLinks(text)
 }
 
-// assistantLinkRows draws the pages an assistant reply named in inline code.
-// Chips are derived from the text at render time, so no row state and no
-// document field is involved.
 func (a *App) assistantLinkRows(item ChatItem) {
 	c := ui.Current()
 	chat := a.chatByID(item.FileOrigin.ChatID)

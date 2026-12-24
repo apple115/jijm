@@ -5,17 +5,10 @@ import (
 	"strings"
 )
 
-// shellRunID keys the host's personal shell in the attachment map. An empty
-// string names it everywhere else on the wire (a shell.attach carries no run
-// id), so the key is the same empty string; this constant exists to make its
-// two meanings explicit at the call sites that also handle runs.
 const shellRunID = ""
 
 type TerminalSessionBackend = core.TerminalSessionBackend
 
-// TerminalSessions adapts a backend's attachment interfaces to the session
-// interface the server drives. It reports false when the backend serves neither
-// family, which is how a minimal fixture answers both with unsupported.
 func TerminalSessions(backend Backend) (TerminalSessionBackend, bool) {
 	shell, _ := backend.(ShellBackend)
 	runs, _ := backend.(RunTerminalBackend)
@@ -25,9 +18,6 @@ func TerminalSessions(backend Backend) (TerminalSessionBackend, bool) {
 	return terminalSessions{shell: shell, runs: runs}, true
 }
 
-// terminalSessions routes one key space onto the host's two implementations.
-// A key is served only by the family that implements it, so a host with one
-// family still names the other's absence with its own reason.
 type terminalSessions struct {
 	shell ShellBackend
 	runs  RunTerminalBackend
@@ -76,15 +66,8 @@ func (t terminalSessions) Detach(connID, runID string) {
 	t.runs.RunTerminalDetach(connID, runID)
 }
 
-// terminalAttachRunsOffUI reports whether attaching this family may block. The
-// personal shell mirrors the screen the desktop already draws, so its attach
-// only touches UI-thread state and must run there. A run's terminal opens an hc
-// attach, which is a network round trip, so the connection's read loop keeps
-// serving while it is in flight.
 func terminalAttachRunsOffUI(runID string) bool { return runID != "" }
 
-// terminalUnsupported recounts why a family cannot be streamed, per family:
-// the client shows this text for the tab it was drawing.
 func terminalUnsupported(runID string) string {
 	if runID == "" {
 		return "the host does not stream its shell terminal"
@@ -92,9 +75,6 @@ func terminalUnsupported(runID string) string {
 	return "the host does not stream run terminals"
 }
 
-// terminalFrameEvent names the event one family's frames travel in. The two
-// names are part of the client protocol and stay distinct: a client that only
-// knows shell.frame keeps working against a host that also streams runs.
 func terminalFrameEvent(runID string) string {
 	if runID == "" {
 		return "shell.frame"
@@ -102,10 +82,6 @@ func terminalFrameEvent(runID string) string {
 	return "terminal.frame"
 }
 
-// terminalAttachParams decodes one attach request and names the family it
-// addresses. The two wire methods validate differently — a terminal.attach
-// names a run, a shell.attach names only a size — and each keeps the message it
-// always answered with, so a client's error text does not change.
 type terminalAttachParams struct {
 	RunID string `json:"run_id"`
 	Cols  int    `json:"cols"`
@@ -135,9 +111,6 @@ func (c *conn) terminalAttachParams(req request) (string, terminalAttachParams, 
 	return params.RunID, params, true
 }
 
-// terminalRunID names the attachment a raw/resize/detach request addresses.
-// The shell family has no run id on the wire and ignores one if a client sends
-// it; a terminal request without one is refused before any backend call.
 func (c *conn) terminalRunID(req request, runID string) (string, bool) {
 	if !strings.HasPrefix(req.Method, "terminal.") {
 		return shellRunID, true

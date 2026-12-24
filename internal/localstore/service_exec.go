@@ -9,24 +9,8 @@ import (
 	"jijm/internal/doc"
 )
 
-// This file is the document half of the host executor: it answers which user
-// items a chat bound to this host still owes a turn, and claims one item
-// atomically before a turn starts. The App half (chat_executor.go) drives the
-// turn through the normal chat.send orchestration.
-
-// ChatExecItem is the document view of one user item the executor may run.
 type ChatExecItem = core.ChatExecItem
 
-// execRunnableLocked is the executor's only admission rule: a user row
-// is runnable exactly when it carries an explicit queued exec state.
-// A deposit stamps item.exec=queued (or waiting_blob) in the same
-// operation batch as item.add — every sending client does this, and the
-// host doc channel enforces it for RPC deposits. The author is never
-// consulted: the store stamps the appending device as author, so author
-// cannot distinguish a deposit from history, and routing is decided by
-// the chat binding the callers check, not by the row. Rows with no exec
-// record (history, live-delivered turns) and rows in terminal states
-// are never runnable; item.retry is the only way back to queued.
 func (s *Service) execRunnableLocked(item *doc.Item) bool {
 	if item == nil || item.Kind != "user" || item.Exec == nil {
 		return false
@@ -34,9 +18,6 @@ func (s *Service) execRunnableLocked(item *doc.Item) bool {
 	return item.Exec.State == "queued" || item.Exec.State == "waiting_blob"
 }
 
-// chatExecBoundLocked reports whether this device runs the chat. An empty
-// host id is a legacy row created before host binding existed and belongs to
-// the local host (spec 7.6/8.4).
 func (s *Service) chatExecBoundLocked(chatID string) bool {
 	meta := s.workspace.Chats[chatID]
 	if meta == nil || meta.Deleted {
@@ -45,11 +26,6 @@ func (s *Service) chatExecBoundLocked(chatID string) bool {
 	return meta.HostID == "" || meta.HostID == s.deviceID
 }
 
-// chatExecRecoverableLocked reports whether startup recovery may rewrite the
-// running items of one chat as interrupted. Unlike execution, recovery also
-// covers a chat document that has no workspace row yet: the row is written
-// after the document, so a crash in between leaves an orphan doc only this
-// device could have been running.
 func (s *Service) chatExecRecoverableLocked(chatID string) bool {
 	meta := s.workspace.Chats[chatID]
 	if meta == nil {
@@ -61,9 +37,6 @@ func (s *Service) chatExecRecoverableLocked(chatID string) bool {
 	return meta.HostID == "" || meta.HostID == s.deviceID
 }
 
-// ChatExecCandidates returns the user items of one bound chat that are
-// waiting for a turn. bound is false when this device does not own the chat,
-// in which case nothing may be queued or run. The executor orders them.
 func (s *Service) ChatExecCandidates(chatID string) (items []ChatExecItem, bound bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,8 +46,6 @@ func (s *Service) ChatExecCandidates(chatID string) (items []ChatExecItem, bound
 	return s.ChatExecCandidatesLocked(chatID)
 }
 
-// ChatExecCandidatesLocked is ChatExecCandidates under the service lock, so
-// the startup scan can share the same runnable-item rule (design 5.3).
 func (s *Service) ChatExecCandidatesLocked(chatID string) (items []ChatExecItem, bound bool, err error) {
 	if !s.chatExecBoundLocked(chatID) {
 		return nil, false, nil
@@ -123,9 +94,6 @@ func (s *Service) ChatExecCandidatesLocked(chatID string) (items []ChatExecItem,
 	return out, true, nil
 }
 
-// ClaimChatExec re-checks the host binding, the item and its exec state, then
-// writes item.exec=running under the same lock. A concurrent chat.send for
-// the same item id sees running and does not start a second turn.
 func (s *Service) ClaimChatExec(chatID, itemID string, wantAttempt int) (ChatExecItem, int, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -167,11 +135,6 @@ func (s *Service) ClaimChatExec(chatID, itemID string, wantAttempt int) (ChatExe
 	}, attempt, true, nil
 }
 
-// ChatExecItem re-reads one runnable item. The blob timeout uses it to
-// decide, at the deadline, whether the item still waits for bytes and
-// which bytes it names. ok is false when the item vanished, is not a
-// queued user row (see execRunnableLocked), or the chat is bound to
-// another host.
 func (s *Service) ChatExecItem(chatID, itemID string) (ChatExecItem, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -205,9 +168,6 @@ func (s *Service) ChatExecItem(chatID, itemID string) (ChatExecItem, bool, error
 	}, true, nil
 }
 
-// ExecChatIDs lists the chats this device runs, sorted. It is the open-time
-// scan: items that arrived while the process was down are queued from here,
-// not by polling the filesystem.
 func (s *Service) ExecChatIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -228,11 +188,6 @@ func (s *Service) ExecChatIDs() []string {
 	return out
 }
 
-// StartupChatExecScan is the open-time walk of the chat documents: it turns
-// every running item this host owns into interrupted, reports documents that
-// cannot be read, and returns the chats that still have runnable items for
-// the executor pump. Documents load one at a time through chatDocLocked, so
-// the resident set never exceeds maxLoadedChatDocs even here (design 5.3).
 func (s *Service) StartupChatExecScan() ([]string, error) {
 	chatIDs, err := localChatDocIDs(s.dir)
 	if err != nil {
@@ -296,9 +251,7 @@ func (s *Service) StartupChatExecScan() ([]string, error) {
 		s.mu.Unlock()
 	}
 	if len(unreadable) > 0 {
-		// One damaged chat must not take down the workspace and every other
-		// chat. The document stays out of s.chats, so a later access still
-		// reports the error instead of starting an empty replacement.
+
 		s.mu.Lock()
 		if !s.closed {
 			s.loadWarning = fmt.Errorf("app: unreadable chat documents: %s", strings.Join(unreadable, "; "))
@@ -308,7 +261,6 @@ func (s *Service) StartupChatExecScan() ([]string, error) {
 	return candidates, firstErr
 }
 
-// ChatMeta returns one live chat row as the UI uses it.
 func (s *Service) ChatMeta(chatID string) (core.Chat, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -319,16 +271,11 @@ func (s *Service) ChatMeta(chatID string) (core.Chat, bool) {
 	return s.chatProjectionLocked(chatID, meta), true
 }
 
-// HasBlob reports whether the local blob store holds one attachment. An
-// invalid id cannot name a stored blob and is reported as absent.
 func (s *Service) HasBlob(blobID string) bool {
 	ok, err := s.BlobStored(blobID)
 	return err == nil && ok
 }
 
-// PutChatBlobs stores picture bytes that arrived through the live
-// chat.send/chat.image path. It writes no document ops; the chat scan is
-// re-triggered when bytes were stored so an item in waiting_blob can run.
 func (s *Service) PutChatBlobs(chatID string, images []core.ChatImage) error {
 	if len(images) == 0 {
 		return nil
@@ -338,10 +285,7 @@ func (s *Service) PutChatBlobs(chatID string, images []core.ChatImage) error {
 		if len(image.Data) == 0 {
 			continue
 		}
-		// PutBlob announces new bytes to the App, which clears the picture's
-		// "missing" mark so a row already drawn as a placeholder repaints.
-		// Writing through the store directly left that mark in place and the
-		// bubble stayed an icon until the chat was shown again.
+
 		if _, err := s.PutBlob(image.Data); err != nil {
 			return err
 		}
@@ -353,15 +297,12 @@ func (s *Service) PutChatBlobs(chatID string, images []core.ChatImage) error {
 	return nil
 }
 
-// SetDocumentChangeHook installs the one App callback that turns document
-// writes into executor work. It is called without the service lock.
 func (s *Service) SetDocumentChangeHook(fn func(docID string)) {
 	s.mu.Lock()
 	s.docChangeHook = fn
 	s.mu.Unlock()
 }
 
-// docChanged invokes the installed hook outside the service lock.
 func (s *Service) docChanged(docID string) {
 	s.mu.Lock()
 	hook := s.docChangeHook

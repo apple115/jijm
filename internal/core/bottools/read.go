@@ -13,8 +13,6 @@ import (
 	"jijm/internal/core"
 )
 
-// ProjectBoard reads this project's board. It is read-only and builds the same
-// deterministic groups the UI draws from chat and run state alone.
 func ProjectBoard(r Reader, scope Scope, raw json.RawMessage) (BoardResult, error) {
 	var args struct {
 		ProjectID string `json:"project_id"`
@@ -53,8 +51,6 @@ func ProjectBoard(r Reader, scope Scope, raw json.RawMessage) (BoardResult, erro
 	return out, nil
 }
 
-// ChatList lists all chats in this bot's project, including user chats, other
-// bots' chats and unstarted chats.
 func ChatList(r Reader, scope Scope, raw json.RawMessage) (ChatListResult, error) {
 	args, err := ParseChatListArgs(raw)
 	if err != nil {
@@ -127,8 +123,6 @@ func ChatList(r Reader, scope Scope, raw json.RawMessage) (ChatListResult, error
 	}, nil
 }
 
-// ChatRead reads one chat's recent messages and current run status. It is
-// read-only and only resolves chats in this bot's project.
 func ChatRead(r Reader, scope Scope, raw json.RawMessage) (ChatReadResult, error) {
 	args, err := ParseChatReadArgs(raw)
 	if err != nil {
@@ -165,8 +159,6 @@ func ChatRead(r Reader, scope Scope, raw json.RawMessage) (ChatReadResult, error
 	}, nil
 }
 
-// ChatMessages keeps the last limit conversation rows. Run cards are left out:
-// runs are reported separately as state, not as messages.
 func ChatMessages(items []core.ChatItem, limit int) []ChatMessage {
 	limit = NormalizeLimit(limit, ChatReadDefaultLimit, ChatReadMaxLimit)
 	rows := make([]ChatMessage, 0, limit)
@@ -188,14 +180,13 @@ func ChatMessages(items []core.ChatItem, limit int) []ChatMessage {
 			PermissionState: item.PermissionState,
 		})
 	}
-	// The rows were gathered newest-first; a reader expects oldest-first.
+
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
 	return rows
 }
 
-// ChatRunStates projects the runs of one chat, newest first.
 func ChatRunStates(runs []core.Run, chatID string) []RunState {
 	out := make([]RunState, 0, 2)
 	for i := len(runs) - 1; i >= 0; i-- {
@@ -217,9 +208,6 @@ func ChatRunStates(runs []core.Run, chatID string) []RunState {
 	return out
 }
 
-// HistorySearch searches this project's raw history. It reads the bot's chat
-// documents, which already hold the conversation, so the search needs no
-// derived index: nothing is ingested, rebuilt or written.
 func HistorySearch(ctx context.Context, r Reader, scope Scope, raw json.RawMessage) (HistoryResult, error) {
 	query, args, err := ParseHistoryArgs(raw)
 	if err != nil {
@@ -303,8 +291,6 @@ func ftsSafeTerms(terms string) bool {
 	return true
 }
 
-// HistoryCitation is the jump-back target of one hit:
-// jijm://chat/<chat>/message/<item>.
 func HistoryCitation(hit core.BotHistoryHit) string {
 	return "jijm://chat/" + url.PathEscape(hit.ChatID) + "/message/" + url.PathEscape(hit.ItemID)
 }

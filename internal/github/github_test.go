@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// fakeRunner answers commands by their joined argv. A result with Err is
-// returned as a runner error; a nil result means the command is unexpected.
 type fakeRunner struct {
 	calls  [][]string
 	answer func(argv []string) (Result, error)
@@ -133,7 +131,7 @@ func TestDiscoverReposReadsRemotesAndBranches(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "beta"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A .git file is a worktree or submodule checkout, still a repository.
+
 	if err := os.WriteFile(filepath.Join(root, "beta", ".git"), []byte("gitdir: ../git/beta\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -16,9 +16,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// fakeDiagramPane stands in for the window's WebView. The test drives the
-// page's load event and scripts the render result, so no window or WebKit is
-// needed.
 type fakeDiagramPane struct {
 	mu        sync.Mutex
 	loadPath  string
@@ -161,8 +158,6 @@ func (f *diagramFixture) entries() int {
 
 func mermaidFence(code string) string { return "```mermaid\n" + code + "\n```" }
 
-// A closed mermaid fence creates one pane and, once the page reports its
-// size, shows that pane instead of the code block.
 func TestChatDiagramClosedFenceRenders(t *testing.T) {
 	f := newDiagramFixture(t, []string{mermaidFence("flowchart TD\n  A-->B")}, []string{"as:1"}, 900)
 	f.tester.Frame()
@@ -196,8 +191,6 @@ func paneCountEvals(p *fakeDiagramPane) int {
 	return len(p.evalCalls)
 }
 
-// An unclosed fence is still streaming: it must stay a code block and never
-// create a page.
 func TestChatDiagramOpenFenceFallsBack(t *testing.T) {
 	f := newDiagramFixture(t, []string{"```mermaid\nflowchart TD\n  A-->"}, []string{"as:1"}, 900)
 	f.tester.Frame()
@@ -210,7 +203,6 @@ func TestChatDiagramOpenFenceFallsBack(t *testing.T) {
 	}
 }
 
-// A closed fence keeps the pane across frames and does not render twice.
 func TestChatDiagramCacheHit(t *testing.T) {
 	f := newDiagramFixture(t, []string{mermaidFence("sequenceDiagram\n  A->>B: hi")}, []string{"as:1"}, 900)
 	f.tester.Frame()
@@ -229,8 +221,6 @@ func TestChatDiagramCacheHit(t *testing.T) {
 	}
 }
 
-// The cache keeps at most max entries, destroying the least recently used
-// pane.
 func TestChatDiagramLRUEvicts(t *testing.T) {
 	f := newDiagramFixture(t, nil, nil, 900)
 	f.app.diagrams.max = 2
@@ -261,8 +251,6 @@ func TestChatDiagramLRUEvicts(t *testing.T) {
 	}
 }
 
-// A dark theme or a new width bucket is a different rendering, so it gets a
-// new pane; with max 2 the old one is evicted.
 func TestChatDiagramThemeAndWidthKeys(t *testing.T) {
 	text := mermaidFence("flowchart TD\n A-->B")
 	f := newDiagramFixture(t, []string{text}, []string{"as:1"}, 600)
@@ -280,8 +268,6 @@ func TestChatDiagramThemeAndWidthKeys(t *testing.T) {
 		t.Fatalf("dark theme made %d panes, want 2", got)
 	}
 
-	// The chat column is capped at chatContentWidth, so the resize has to
-	// happen below that cap for the width bucket to change at all.
 	f.tester.Resize(float32(700), float32(700))
 	f.tester.Frame()
 	f.pump(t)
@@ -293,7 +279,6 @@ func TestChatDiagramThemeAndWidthKeys(t *testing.T) {
 	}
 }
 
-// Code past the bound stays a normal code block; the page is never made.
 func TestChatDiagramOversizeFallsBack(t *testing.T) {
 	f := newDiagramFixture(t, []string{mermaidFence(strings.Repeat("x", diagramMaxCode+1))}, []string{"as:1"}, 900)
 	f.tester.Frame()
@@ -307,7 +292,6 @@ func TestChatDiagramOversizeFallsBack(t *testing.T) {
 	}
 }
 
-// Without a window (no factory) the hook leaves the code block in place.
 func TestChatDiagramNoWindowFallsBack(t *testing.T) {
 	a := New("")
 	a.diagrams.factory = nil
@@ -322,8 +306,6 @@ func TestChatDiagramNoWindowFallsBack(t *testing.T) {
 	}
 }
 
-// A page that reports a parse error falls back to the code block and keeps
-// the readable error in the entry.
 func TestChatDiagramRenderErrorFallsBack(t *testing.T) {
 	f := newDiagramFixture(t, []string{mermaidFence("flowchart TD\n A-->")}, []string{"as:1"}, 900)
 	f.panes = nil
@@ -355,7 +337,6 @@ func TestChatDiagramRenderErrorFallsBack(t *testing.T) {
 	}
 }
 
-// A load failure is an error entry, not a pane that waits forever.
 func TestChatDiagramLoadErrorFallsBack(t *testing.T) {
 	f := newDiagramFixture(t, []string{mermaidFence("flowchart TD\n A-->B")}, []string{"as:1"}, 900)
 	f.panes = nil
@@ -377,7 +358,6 @@ func TestChatDiagramLoadErrorFallsBack(t *testing.T) {
 	}
 }
 
-// Closing the app or deleting its chat destroys every page the cache owns.
 func TestChatDiagramDestroy(t *testing.T) {
 	text := mermaidFence("flowchart TD\n A-->B")
 	f := newDiagramFixture(t, []string{text, text}, []string{"as:1", "as:2"}, 900)
@@ -398,8 +378,6 @@ func TestChatDiagramDestroy(t *testing.T) {
 	}
 }
 
-// A chat deleted before its queued page starts must not create that page
-// afterwards.
 func TestChatDiagramDropCancelsPending(t *testing.T) {
 	text := mermaidFence("flowchart TD\n A-->B")
 	f := newDiagramFixture(t, []string{text}, []string{"as:1"}, 600)
@@ -428,8 +406,6 @@ func TestChatDiagramStopDestroys(t *testing.T) {
 	}
 }
 
-// The diagram header offers an enlarged view. It renders the same source in
-// a page of its own, at the size the page reports.
 func TestChatDiagramViewRenders(t *testing.T) {
 	text := mermaidFence("flowchart TD\n  A-->B")
 	f := newDiagramFixture(t, nil, nil, 900)
@@ -473,10 +449,6 @@ func TestChatDiagramViewRenders(t *testing.T) {
 	}
 }
 
-// A wide diagram keeps its natural size in the larger view: the page lays
-// out as wide as the diagram needs, so Mermaid keeps the text at its
-// authored size, and the dialog scrolls a page wider than itself. Fitting
-// the graph to the dialog is what leaves a 5045-px diagram at 3.7-px text.
 func TestChatDiagramViewKeepsNaturalSize(t *testing.T) {
 	text := mermaidFence("flowchart LR\n  A-->B")
 	f := newDiagramFixture(t, nil, nil, 900)
@@ -531,7 +503,6 @@ func TestChatDiagramViewKeepsNaturalSize(t *testing.T) {
 	}
 }
 
-// Closing the larger view destroys its page and leaves the inline one alone.
 func TestChatDiagramViewCloseDestroys(t *testing.T) {
 	text := mermaidFence("sequenceDiagram\n  A->>B: hi")
 	f := newDiagramFixture(t, nil, nil, 900)
@@ -574,8 +545,6 @@ func TestChatDiagramViewCloseDestroys(t *testing.T) {
 	}
 }
 
-// A parse error in the larger view is shown without a page and remains
-// closable.
 func TestChatDiagramViewRenderError(t *testing.T) {
 	text := mermaidFence("flowchart TD\n  A-->")
 	f := newDiagramFixture(t, nil, nil, 900)
@@ -633,8 +602,6 @@ func TestChatDiagramViewRenderError(t *testing.T) {
 	}
 }
 
-// The page names its own entries; the script must call them and never touch a
-// renderer API directly.
 func TestDiagramRenderScriptCallsPage(t *testing.T) {
 	js := diagramRenderJS("flowchart TD\n  A-->\"B\"", 912.2, true, `My "Font"`)
 	for _, want := range []string{"window.jijmRender(", "913", "true", `\"Font\"`} {
@@ -657,8 +624,6 @@ func TestDiagramViewScriptCallsPage(t *testing.T) {
 	}
 }
 
-// The packaged page is what a release loads; a missing or stale asset would
-// silently fall back to code blocks in every chat.
 func TestDiagramPageAssetsPresent(t *testing.T) {
 	index := filepath.Join("..", "..", "resources", "pele", "index.html")
 	page, err := os.ReadFile(index)

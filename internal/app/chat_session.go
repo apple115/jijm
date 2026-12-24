@@ -12,9 +12,6 @@ const remoteCommandsUnsupported = "host 版本不支持斜杠命令，请在 hos
 
 const remoteCommandsCooldown = 3 * time.Second
 
-// chatSessionCaps says which live controls one chat can carry. It is
-// advisory: a local sidecar starts lazily, so a capability can be true before
-// the process exists.
 type chatSessionCaps struct {
 	LiveModel      bool
 	LiveEffort     bool
@@ -22,29 +19,19 @@ type chatSessionCaps struct {
 	Commands       bool
 }
 
-// chatSessionFor is the one way the chat UI reaches a conversation. Every
-// chat executes on its bound host, so this always names the remote session;
-// the chat document is the queue for turns and live controls travel over the
-// host's chat link.
 func (a *App) chatSessionFor(c *chatState) remoteChatSession {
 	return remoteChatSession{app: a, chat: c}
 }
 
-// remoteChatSession runs a chat on its paired host. The chat document is the
-// queue for turns; live controls travel over the host's chat link.
 type remoteChatSession struct {
 	app  *App
 	chat *chatState
 }
 
-// link returns the chat's live link only while it watches this exact chat
-// and is online. The second result is the readable reason otherwise.
 func (s remoteChatSession) link() (*remoteChatLink, string) {
 	return s.app.liveChatLink(s.chat)
 }
 
-// liveChatLink is the remote-session link check every control shares: a link
-// that watches another chat, or is not online, cannot carry a live write.
 func (a *App) liveChatLink(c *chatState) (*remoteChatLink, string) {
 	if c == nil {
 		return nil, "没有打开的聊天"
@@ -81,9 +68,7 @@ func (s remoteChatSession) SetModel(value string) {
 	c.modelPending = true
 	c.modelError = ""
 	s.app.mirrorActive(c)
-	// Chain writes in selection order so a slow request cannot let an older
-	// choice reach the host last. The seq guard may still discard a response
-	// when a newer click exists.
+
 	previous := c.modelWriteDone
 	done := make(chan struct{})
 	c.modelWriteDone = done
@@ -133,9 +118,7 @@ func (s remoteChatSession) SetEffort(value string) {
 	c.effortPending = true
 	c.effortError = ""
 	s.app.mirrorActive(c)
-	// Chain writes in selection order so a slow request cannot let an older
-	// choice reach the host last. The seq guard may still discard a response
-	// when a newer click exists.
+
 	previous := c.effortWriteDone
 	done := make(chan struct{})
 	c.effortWriteDone = done
@@ -170,9 +153,7 @@ func (s remoteChatSession) SetEffort(value string) {
 }
 
 func (s remoteChatSession) SetPermission(value string) {
-	// The existing remote path already persists the choice before sending,
-	// keeps pending until the host acknowledges the exact mode, and retries
-	// when the link comes back.
+
 	s.app.writeRemoteChatPermissionMode(s.chat, value)
 }
 

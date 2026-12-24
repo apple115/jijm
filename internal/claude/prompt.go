@@ -4,8 +4,6 @@ import (
 	"jijm/internal/core"
 )
 
-// SupervisorPrompt and EnvironmentPrompt are defined in internal/core
-// (chat orchestration policy); aliased here for existing callers.
 const SupervisorPrompt = core.SupervisorPrompt
 
 var EnvironmentPrompt = core.EnvironmentPrompt

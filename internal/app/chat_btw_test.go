@@ -77,7 +77,6 @@ func TestChatBtwUIAndHostBackend(t *testing.T) {
 		{ID: "btw-2", Question: "退避时间多少？", Answer: "100ms 起步"},
 	}
 
-	// Verify UI renders floating card, collapsed turn, expand button, and /btw composer mode.
 	tt := ui.NewTester(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			a.chatBtwCard()

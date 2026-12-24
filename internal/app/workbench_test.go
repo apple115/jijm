@@ -33,9 +33,6 @@ func openProjectRail(t *testing.T, tt *ui.Tester) {
 	tt.Frame()
 }
 
-// A work chat the bot opened carries its source tag on the single title line.
-// The newest message lives in the hover card now: a resting row shows only
-// dot, title and age, and a chat with no text keeps the placeholder there.
 func TestWorkbenchChatRowShowsBotSourceAndPreviewInHoverCard(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	iosBot := Bot{
@@ -87,9 +84,6 @@ func TestWorkbenchChatRowShowsBotSourceAndPreviewInHoverCard(t *testing.T) {
 	}
 }
 
-// The workbench composer keeps the turn's agent, model, effort and permission
-// controls on the Chat page: the inspector shell's meta row is the only place
-// they were drawn, and the new shell removed the inspector.
 func TestWorkbenchComposerKeepsAgentModelEffortPermission(t *testing.T) {
 	_, tt := workbenchFixture(t)
 	tt.Frame()
@@ -107,9 +101,6 @@ func TestWorkbenchComposerKeepsAgentModelEffortPermission(t *testing.T) {
 	}
 }
 
-// A host-bound chat still offers engine switching. The desktop runs as a GUI
-// client with a bundled host, so every chat is remote to this process; hiding
-// the chip there left the control unreachable everywhere.
 func TestWorkbenchComposerEngineChipOnHostChat(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	a.active().meta.HostID = "host-1"
@@ -168,10 +159,6 @@ func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
 	}
 }
 
-// TestWorkbenchChatRowHibernatedDrawsNoDot covers the sleeping row under
-// the quiet-default rule: an idle chat whose engine the host reclaimed
-// draws no trailing mark at all (nor does a plain idle chat), and a
-// running chat still draws its green dot even with a reclaimed engine.
 func TestWorkbenchChatRowHibernatedDrawsNoDot(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	chat := a.active()
@@ -191,7 +178,6 @@ func TestWorkbenchChatRowHibernatedDrawsNoDot(t *testing.T) {
 		t.Fatalf("the sleeping chat row drew a status dot: %q", tt.Texts())
 	}
 
-	// Running outranks hibernation: a working chat keeps its green dot.
 	a.remoteChats["host-1"].hostChats[chat.meta.ID] = remote.ChatSummary{Status: "running", Hibernated: true}
 	tt.Frame()
 	dot, ok := tt.Find(label)
@@ -304,8 +290,7 @@ func TestWorkbenchActivityChipGroupsChatsAndNeedsCount(t *testing.T) {
 
 	approval.items[0].PermissionState = "allowed"
 	approval.touchItems()
-	// The background chat still has a cached question after another device
-	// answered it; once the host says it is running it moves out of Needs you.
+
 	background.items = question.items
 	background.touchItems()
 	link.applyHostChats([]remote.ChatSummary{{ID: background.meta.ID, Status: "running"}})
@@ -358,9 +343,7 @@ func TestWorkbenchActivityClickDefersReadUntilInboxCloses(t *testing.T) {
 	if !a.workbenchActivity {
 		t.Fatal("clicking an Activity row left the Activity inbox")
 	}
-	// While the inbox is still on screen the looked-at row keeps its
-	// unread state and its place: marking it read here would make the
-	// row vanish from Updates and jump the list under the reader.
+
 	if !a.chatUnread(other.meta.ID) {
 		t.Fatal("opening the update from Activity marked it read while the inbox was still open")
 	}
@@ -370,7 +353,7 @@ func TestWorkbenchActivityClickDefersReadUntilInboxCloses(t *testing.T) {
 	if _, ok := tt.Find("chat row " + other.meta.ID); ok {
 		t.Fatalf("clicking an Activity row replaced the inbox with the chat list: %q", tt.Texts())
 	}
-	// Leaving the inbox is the finish: the deferred read mark lands then.
+
 	clickActivityChip(t, tt)
 	if a.workbenchActivity {
 		t.Fatal("clicking the chip did not close the Activity inbox")
@@ -428,8 +411,6 @@ func TestWorkbenchActivityMarkAllSeenKeepsNeedsAndRunning(t *testing.T) {
 	}
 }
 
-// A turn that ended in an error keeps the chat in Activity's Needs you group,
-// with the error dot, until the person answers it.
 func TestWorkbenchErroredChatStaysInActivityUntilAnswered(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
@@ -469,7 +450,6 @@ func TestWorkbenchErroredChatStaysInActivityUntilAnswered(t *testing.T) {
 		t.Fatalf("the errored row's dot = %v, want the danger crimson %v", px, s.Hex(jui.CrimsonMuji))
 	}
 
-	// Answering it starts a new turn, which clears the state.
 	errored.items = append(errored.items, ChatItem{ID: "u3", Kind: ChatUser, Text: "retry on the cheaper model"})
 	errored.touchItems()
 	a.publishUI()
@@ -518,8 +498,6 @@ func TestWorkbenchChatRowUnreadIsHollowRingUntilOpened(t *testing.T) {
 	}
 }
 
-// The chat the person is in stays in the list under the text filter: a row
-// they are reading is never the one a filter hides.
 func TestWorkbenchHistoryKeepsTheOpenChatUnderAFilter(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
@@ -529,7 +507,6 @@ func TestWorkbenchHistoryKeepsTheOpenChatUnderAFilter(t *testing.T) {
 	a.setChatUnread(other.meta.ID, true)
 	tt.Frame()
 
-	// A text filter that matches nothing else still shows the open chat.
 	if err := tt.Click("workbench chat filter button"); err != nil {
 		t.Fatal(err)
 	}
@@ -583,14 +560,12 @@ func TestLocalChatCompletionMarksUnreadEvenWhenHangingInFront(t *testing.T) {
 		t.Fatal("active foreground chat was not marked unread on turn completion")
 	}
 
-	// Passive hover or lone modifier press does not clear unread.
 	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerUp})
 	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyUnknown, Mods: ui.Cmd})
 	if !a.chatUnread(chat.meta.ID) {
 		t.Fatal("passive hover, lone modifier, or momentum scroll cleared unread")
 	}
 
-	// Explicit pointer press in the chat pane clears unread.
 	a.observeActiveChatInput(ui.InputEvent{Kind: ui.InputPointerDown})
 	if a.chatUnread(chat.meta.ID) {
 		t.Fatal("pointer press in chat pane did not clear unread")
@@ -609,19 +584,16 @@ func TestRemoteChatUnreadFollowsHostSummary(t *testing.T) {
 	}
 	a.remoteChats = map[string]*remoteChatLink{"host-1": l}
 
-	// Host announces unread directly (even without a preceding running frame).
 	l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: "idle", Unread: true}})
 	if !a.chatUnread(chat.meta.ID) {
 		t.Fatal("remote chat did not reflect host Unread=true")
 	}
 
-	// Another client reads it on the host; host pushes Unread=false.
 	l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: "idle", Unread: false}})
 	if a.chatUnread(chat.meta.ID) {
 		t.Fatal("remote chat stayed unread after host pushed Unread=false")
 	}
 
-	// Status transitions without host Unread=true do not invent local unread.
 	l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: "running", Unread: false}})
 	l.applyHostChats([]remote.ChatSummary{{ID: chat.meta.ID, Status: "done", Unread: false}})
 	if a.chatUnread(chat.meta.ID) {
@@ -925,9 +897,6 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 	}
 }
 
-// TestWorkbenchChatRowStatusDotTrailsAtRightEdge covers the chat row's
-// trailing mark: an idle row draws none, and when the chat starts working
-// the 6x6 dot appears at the row's right edge, after the age.
 func TestWorkbenchChatRowStatusDotTrailsAtRightEdge(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	tt.Frame()
@@ -958,8 +927,6 @@ func TestWorkbenchChatRowStatusDotTrailsAtRightEdge(t *testing.T) {
 	}
 }
 
-// TestWorkbenchChatRowRunningDotStaysGreenOverUnread covers precedence: a
-// chat that is both unread and running on its host shows the running state.
 func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
@@ -982,9 +949,6 @@ func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
 	waitSettings()
 }
 
-// TestWorkbenchComposerDrawsStopWhileRunning covers the workbench composer:
-// an idle chat draws no stop control, and a chat with a turn running on its
-// host draws one left of and centred with send, which interrupts that turn.
 func TestWorkbenchComposerDrawsStopWhileRunning(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() {
@@ -1039,9 +1003,6 @@ func TestWorkbenchComposerDrawsStopWhileRunning(t *testing.T) {
 	})
 }
 
-// The hover card belongs to the chat row: resting on the row opens one white
-// card to its right with the row's details, the pointer can move into it to
-// keep it open, and leaving closes it. The row's old title tooltip is gone.
 func TestWorkbenchChatRowHoverCardShowsChatDetails(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	chat := a.active()
@@ -1079,7 +1040,6 @@ func TestWorkbenchChatRowHoverCardShowsChatDetails(t *testing.T) {
 		}
 	}
 
-	// The pointer can move from the row into the card across the gap.
 	tt.MoveTo(ui.Point{X: row.X + row.W + 8 + 152, Y: row.Y + row.H/2})
 	tt.Advance(450 * time.Millisecond)
 	if !tt.HasText("game-server · main worktree") {
@@ -1092,8 +1052,6 @@ func TestWorkbenchChatRowHoverCardShowsChatDetails(t *testing.T) {
 		t.Fatalf("the hover card stayed after the pointer left: %q", tt.Texts())
 	}
 
-	// Resting on the title opens the same card and adds no second tooltip:
-	// the full title appears twice, once in the row and once in the card.
 	title, ok := tt.Find(chat.meta.Title)
 	if !ok {
 		t.Fatalf("the chat title is missing: %q", tt.Texts())

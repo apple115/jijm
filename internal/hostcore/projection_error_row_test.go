@@ -6,8 +6,6 @@ import (
 	"jijm/internal/core"
 )
 
-// The desktop decides whether a chat still needs the person from the rows it
-// receives, so a notice's error mark must survive the wire.
 func TestProjectedNoticeKeepsItsErrorMark(t *testing.T) {
 	row := projectChatItem(core.ChatItem{Kind: core.ChatNotice, Text: "magpie API error (429)", IsErr: true})
 	if !row.IsErr {

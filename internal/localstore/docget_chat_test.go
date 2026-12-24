@@ -9,10 +9,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// TestDocGetChatDocumentServesSnapshot covers the chat- branch of
-// DocGet that the desktop proxy's LoadChatItems rides: a live chat
-// returns its ChatDoc snapshot JSON, an unknown chat is not_found,
-// and the list documents are unaffected.
 func TestDocGetChatDocumentServesSnapshot(t *testing.T) {
 	svc, err := OpenService(t.TempDir())
 	if err != nil {

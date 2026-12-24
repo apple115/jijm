@@ -6,9 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestArchivePageListsOnlyArchivedChatsAndRestores pins the page's job: the
-// archived chat is a row, an ordinary chat is not, and 恢复 brings the chat
-// back to the sidebar list.
 func TestArchivePageListsOnlyArchivedChatsAndRestores(t *testing.T) {
 	f := newArchiveFixture(t)
 	if _, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil {
@@ -45,8 +42,6 @@ func TestArchivePageListsOnlyArchivedChatsAndRestores(t *testing.T) {
 		t.Fatalf("empty state missing after restore: %q", tt.Texts())
 	}
 
-	// The page switches to Settings in one click; the chat header's gear is
-	// not drawn while the archive page owns the column.
 	if _, ok := tt.Find("open settings from archive"); !ok {
 		t.Fatalf("settings entry missing from the archive header: %q", tt.Texts())
 	}
@@ -58,8 +53,6 @@ func TestArchivePageListsOnlyArchivedChatsAndRestores(t *testing.T) {
 	}
 }
 
-// TestArchivePageEmptyStateAndSearch covers the empty page and the query
-// narrowing the list to matching archived chats.
 func TestArchivePageEmptyStateAndSearch(t *testing.T) {
 	f := newArchiveFixture(t)
 	f.app.openArchive()

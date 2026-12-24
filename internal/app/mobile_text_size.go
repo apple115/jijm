@@ -10,14 +10,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// Mobile chrome grew its own sizes instead of going through textSize, so
-// the four text-size preferences did nothing on the phone. These helpers
-// keep every mobile size exactly as it was at a zero offset and let the
-// preferences move it: mobileFontSize follows the interface preference,
-// mobileMonoFontSize (monospace rows: counts, ages, paths) follows code.
-// Icons keep their fixed glyph sizes on purpose, like textSize's tiers.
-// Both helpers return a style attr so call sites read like the FontSize
-// they replace; the base is today's hardcoded size.
 func mobileFontSize(base float32) s.Attr {
 	return s.FontSize(mobileInterfaceSize(base))
 }
@@ -34,13 +26,8 @@ func mobileCodeSize(base float32) float32 {
 	return max(8, base+currentTextSizes.offset(textCode))
 }
 
-// mobileTextSizeStep is how far one tap of the +/- stepper moves a size:
-// fine enough to actually tune, coarse enough not to need typing.
 const mobileTextSizeStep float32 = 0.5
 
-// mobileAdjustTextSize moves one category by delta, snapped to the step
-// and clamped to the same bounds the desktop numeric input enforces
-// (interface 9-16, the rest 9-24), then persists via the shared path.
 func (a *App) mobileAdjustTextSize(category textCategory, delta float32) {
 	lo, hi := textSizeBounds(category)
 	size := textSizeWith(a.cfg.Sizes, category, 0) + delta
@@ -49,10 +36,6 @@ func (a *App) mobileAdjustTextSize(category textCategory, delta float32) {
 	a.applySettingsTextSize(category, size)
 }
 
-// mobileTextSizeSettings is the phone settings block for the four
-// text-size preferences (the same cfg.Sizes the desktop numeric inputs
-// edit). Each row shows the exact current size in px with a -/+ stepper,
-// and a sample rendered at that size so the effect is visible in place.
 func (a *App) mobileTextSizeSettings() {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12)).Children(func() {
 		ui.Text(i18n.T("Text size", "文字大小")).Style(mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
@@ -78,8 +61,7 @@ func (a *App) mobileTextSizeSettings() {
 							s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
 						).Label(row.label + " text size sample")
 					})
-					// One borderless track per category: the stepper reads as a single
-					// control instead of two separately bordered buttons.
+
 					ui.Row().Style(s.Gap(jui.SpaceTight), s.Align(s.Center), s.NoShrink(true), s.Padding(jui.SpaceTight), s.Radius(jui.RadiusSM), s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) })).Children(func() {
 						a.mobilePillButton("-", "settings.textSize."+row.label+".decrease", false, func() {
 							a.mobileAdjustTextSize(category, -mobileTextSizeStep)

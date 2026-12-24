@@ -66,7 +66,6 @@ func TestDuplicateAndReorderedOps(t *testing.T) {
 		t.Fatalf("p1 name = %q, want beta", got)
 	}
 
-	// Duplicates and a reordered replay are no-ops.
 	ack = pushOps(t, engine, "workspace", []doc.Op{first[2], first[0], first[1], first[1]})
 	if !sameVV(ack.VV, doc.VV{"dev-a": 3}) {
 		t.Fatalf("duplicate push ack vv = %v, want dev-a:3", ack.VV)
@@ -75,7 +74,6 @@ func TestDuplicateAndReorderedOps(t *testing.T) {
 		t.Fatalf("p1 name after duplicates = %q, want beta", got)
 	}
 
-	// A gap is buffered and changes nothing until the missing op arrives.
 	fifth := workspaceOp(t, "dev-a", 5, 1004, "project.upsert", map[string]any{
 		"id": "p4", "name": "epsilon", "created_at": int64(5),
 	})
@@ -98,7 +96,6 @@ func TestDuplicateAndReorderedOps(t *testing.T) {
 		t.Fatal("gap fill did not drain the buffered op")
 	}
 
-	// Replaying the buffered op after it applied is still a no-op.
 	ack = pushOps(t, engine, "workspace", []doc.Op{fifth})
 	if !sameVV(ack.VV, doc.VV{"dev-a": 5}) {
 		t.Fatalf("replayed buffered op ack vv = %v, want dev-a:5", ack.VV)
@@ -263,7 +260,6 @@ func TestSnapshotRejectedWhenItDoesNotCoverLocalVV(t *testing.T) {
 		t.Fatalf("rejection ack vv = %v, want dev-b:1", ack.VV)
 	}
 
-	// The rejected snapshot must not have replaced local state.
 	if !sameVV(bStore.vv("workspace"), doc.VV{"dev-b": 1}) {
 		t.Fatalf("rejected snapshot changed vv to %v", bStore.vv("workspace"))
 	}
@@ -297,7 +293,6 @@ func TestSnapshotHandshakeAfterCompaction(t *testing.T) {
 		t.Fatalf("plan = %+v, want a snapshot for workspace", plan.Docs)
 	}
 
-	// The first snapshot does not cover B's offline op, so B rejects it.
 	out := handle(t, a, message(t, localsync.TypePull, localsync.Pull{
 		Doc: "workspace",
 		VV:  bStore.vv("workspace"),
@@ -315,8 +310,6 @@ func TestSnapshotHandshakeAfterCompaction(t *testing.T) {
 		t.Fatal("rejected first snapshot applied remote state")
 	}
 
-	// B pushes what the snapshot lacked, then retries the pull. The snapshot
-	// VV is A's vector, so it names exactly the B ops A does not have.
 	ops, complete, err := bStore.OpsSince("workspace", first.VV)
 	if err != nil {
 		t.Fatal(err)
@@ -356,8 +349,6 @@ func TestPlanModes(t *testing.T) {
 	aStore := newFakeStore()
 	bStore := newFakeStore()
 
-	// workspace: both have state, but A compacted, so B's covered vv still
-	// cannot be served as a delta.
 	aStore.apply(t,
 		workspaceOp(t, "dev-a", 1, 1000, "project.upsert", map[string]any{"id": "p1", "name": "alpha", "created_at": int64(1)}),
 		workspaceOp(t, "dev-a", 2, 1001, "project.upsert", map[string]any{"id": "p2", "name": "beta", "created_at": int64(2)}),
@@ -368,24 +359,20 @@ func TestPlanModes(t *testing.T) {
 		"id": "h1", "name": "box", "kind": "mac",
 	}))
 
-	// chat-c1 exists only on A: B needs a snapshot.
 	aStore.apply(t, chatOp(t, "c1", "dev-a", 1, 1003, "item.add", map[string]any{
 		"id": "m1", "kind": "user", "author": "dev-a", "created_ms": int64(1003),
 	}))
 
-	// chat-c2 is on both sides and B is behind with a complete log: updates.
 	shared := chatOp(t, "c2", "dev-a", 1, 1004, "item.add", map[string]any{
 		"id": "m2", "kind": "user", "author": "dev-a", "created_ms": int64(1004),
 	})
 	aStore.apply(t, shared)
 	bStore.apply(t, shared)
 
-	// chat-c3 exists only on B: A needs a snapshot from B.
 	bStore.apply(t, chatOp(t, "c3", "dev-b", 1, 2001, "item.add", map[string]any{
 		"id": "m3", "kind": "user", "author": "dev-b", "created_ms": int64(2001),
 	}))
 
-	// chat-c4 is covered but compacted: snapshot even though B's vv is old.
 	aStore.apply(t,
 		chatOp(t, "c4", "dev-a", 1, 1005, "item.add", map[string]any{"id": "m4", "kind": "user", "author": "dev-a", "created_ms": int64(1005)}),
 		chatOp(t, "c4", "dev-a", 2, 1006, "item.text", map[string]any{"id": "m4", "text": "hi"}),
@@ -560,9 +547,6 @@ func TestLocalOpsChunksLargeBatch(t *testing.T) {
 	}
 }
 
-// TestPlanListsWorkspaceBeforeChats pins the plan order: the workspace carries
-// chat metadata, so it must arrive before the chat documents that depend on a
-// workspace row.
 func TestPlanListsWorkspaceBeforeChats(t *testing.T) {
 	aStore := newFakeStore()
 	aStore.apply(t,
@@ -588,10 +572,6 @@ func TestPlanListsWorkspaceBeforeChats(t *testing.T) {
 	}
 }
 
-// TestSnapshotImportRaceReturnsAck covers a local write landing between the
-// engine's coverage check and the store's import: the store reports
-// doc.ErrSnapshotNotCovered, and the engine must reject the snapshot with an
-// Ack carrying the current vector instead of failing the session.
 func TestSnapshotImportRaceReturnsAck(t *testing.T) {
 	senderStore := newFakeStore()
 	senderStore.apply(t, workspaceOp(t, "dev-a", 1, 1000, "project.upsert", map[string]any{
@@ -655,18 +635,11 @@ func bothCompactedWorkspaceStores(t *testing.T) (*fakeStore, *fakeStore) {
 	return aStore, bStore
 }
 
-// TestBothCompactedDivergenceIsTyped covers the recovery limit for a store
-// that cannot merge snapshots: when both peers compacted after divergent
-// writes, neither snapshot covers the other, neither op log can serve the
-// missing delta, and the attempt must return the typed divergence error
-// immediately instead of acking forever.
 func TestBothCompactedDivergenceIsTyped(t *testing.T) {
 	aStore, bStore := bothCompactedWorkspaceStores(t)
 	a := newEngine(aStore, "dev-a")
 	b := newEngine(plainStore{Store: bStore}, "dev-b")
 
-	// A serves its snapshot for B's vector. One handling step must report the
-	// divergence; there is no op either side can still send.
 	out := handle(t, a, message(t, localsync.TypePull, localsync.Pull{
 		Doc: "workspace", VV: bStore.vv("workspace"),
 	}))
@@ -793,9 +766,6 @@ func TestBothCompactedChatSnapshotsMerge(t *testing.T) {
 	assertChatsConverged(t, aStore, bStore)
 }
 
-// TestDeletedDocumentIsAcked covers a chat tombstoned on this device while a
-// peer still plans to sync it: pull, push and snapshot must acknowledge with
-// an empty vector instead of failing the session.
 func TestDeletedDocumentIsAcked(t *testing.T) {
 	store := newFakeStore()
 	store.gone = map[string]bool{"chat-gone": true}

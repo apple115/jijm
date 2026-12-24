@@ -1,4 +1,3 @@
-// Package review defines frozen inputs shared by Git, native readers and analysis.
 package review
 
 import (
@@ -30,13 +29,12 @@ type Request struct {
 	Owner     Owner    `json:"owner"`
 	Mode      Mode     `json:"mode"`
 	Commit    string   `json:"commit,omitempty"`
-	Paths     []string `json:"paths,omitempty"` // literal repo-relative paths; empty means all
-	Base      string   `json:"base,omitempty"`  // range: selected ref or commit
+	Paths     []string `json:"paths,omitempty"`
+	Base      string   `json:"base,omitempty"`
 	Target    string   `json:"target,omitempty"`
-	MergeBase bool     `json:"mergeBase,omitempty"` // range: common ancestor to target
+	MergeBase bool     `json:"mergeBase,omitempty"`
 }
 
-// Version contains only captured bytes. Complete false forbids line evidence.
 type Version struct {
 	Path     string `json:"path"`
 	Mode     string `json:"mode"`
@@ -68,8 +66,8 @@ type File struct {
 	Patch         string  `json:"patch"`
 	Hunks         []Hunk  `json:"hunks,omitempty"`
 	PatchComplete bool    `json:"patchComplete"`
-	PatchOmission string  `json:"patchOmission,omitempty"` // display limit; complete source may still be cited
-	Omission      string  `json:"omission,omitempty"`      // excluded file; forbids evidence
+	PatchOmission string  `json:"patchOmission,omitempty"`
+	Omission      string  `json:"omission,omitempty"`
 }
 
 func (f File) Path() string {
@@ -79,9 +77,6 @@ func (f File) Path() string {
 	return f.Old.Path
 }
 
-// Covered reports whether every captured byte of both versions is reviewable
-// text. A display-truncated patch is not an omission: the frozen source is
-// still complete and may be cited; Version.Complete gates line evidence.
 func (f File) Covered() bool {
 	return f.Omission == "" && f.Old.Omission == "" && f.New.Omission == "" && f.Old.Complete && f.New.Complete && !f.Old.Binary && !f.New.Binary
 }
@@ -96,8 +91,6 @@ type Coverage struct {
 	Omitted  []Omission `json:"omitted,omitempty"`
 }
 
-// ReviewSnapshot is immutable after publication. Refresh creates a new value.
-// ID hashes scope and inputs; CapturedAt is not part of the identity.
 type ReviewSnapshot struct {
 	ID          string    `json:"id"`
 	Request     Request   `json:"request"`
@@ -117,7 +110,6 @@ const (
 	New Side = "new"
 )
 
-// EvidenceRef always uses original, 1-based, inclusive source line numbers.
 type EvidenceRef struct {
 	ID             string `json:"id"`
 	SnapshotID     string `json:"snapshotID"`
@@ -130,7 +122,6 @@ type EvidenceRef struct {
 	ExcerptHash    string `json:"excerptHash"`
 }
 
-// Task identifies one generation; callbacks must match every field.
 type Task struct {
 	ID         string `json:"id"`
 	SnapshotID string `json:"snapshotID"`

@@ -55,7 +55,6 @@ func loadConfig(filename string) (policy, error) {
 	return cfg, nil
 }
 
-// Save updates a resource owned solely by the current project.
 func Save(filename, project, id, password string, resource Resource) error {
 	if project == "" || !validAlias(id) {
 		return errors.New("请输入有效的服务器别名")
@@ -188,8 +187,6 @@ func resourceTimeout(r Resource) time.Duration {
 	return time.Duration(min(maxTimeoutSeconds, r.TimeoutSeconds)) * time.Second
 }
 
-// Delete removes a project-scoped SSH resource and cleans up its password file
-// when no other resource references it.
 func Delete(filename, project, id string) error {
 	if project == "" || !validAlias(id) {
 		return errors.New("请输入有效的服务器别名")
@@ -227,7 +224,6 @@ func Delete(filename, project, id string) error {
 	return nil
 }
 
-// TestDocker verifies SSH connectivity and read-only Docker container listing.
 func TestDocker(ctx context.Context, filename, project, id string) ([]Container, error) {
 	resources, err := List(filename, project)
 	if err != nil {
@@ -244,7 +240,6 @@ func TestDocker(ctx context.Context, filename, project, id string) ([]Container,
 	return ListContainers(ctx, resource.SSHTarget, password, resource.Docker, resourceTimeout(resource))
 }
 
-// TestSource verifies a manually selected source without exposing log text.
 func TestSource(ctx context.Context, filename, project, id, sourceID string) error {
 	resources, err := List(filename, project)
 	if err != nil {

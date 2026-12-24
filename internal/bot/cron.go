@@ -29,7 +29,6 @@ type CronEvent struct {
 	Instruction string    `json:"instruction"`
 }
 
-// SaveCron creates a rule or replaces an existing rule belonging to this bot.
 func (t *Timers) SaveCron(id, chatID string, spec CronSchedule) (Timer, error) {
 	spec.Title = strings.TrimSpace(spec.Title)
 	spec.Instruction = strings.TrimSpace(spec.Instruction)

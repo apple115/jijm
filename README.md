@@ -93,7 +93,6 @@ make chat-e2e   # 端到端聊天（-tags=e2e）
 
 - 部署无窗口 host（Linux/macOS）、配对与排障：[docs/headless-host.md](docs/headless-host.md)
 - CI/CD 与发布渠道、高风险 RPC 的存储契约：[docs/ci-cd.md](docs/ci-cd.md)
-- Bot 看板与记忆：[docs/project-bot.md](docs/project-bot.md)
 - 形式化模型：[docs/formal/local-first-offline](docs/formal/local-first-offline/README.md)、
   [docs/formal/chat-interrupt](docs/formal/chat-interrupt/README.md)、
   [docs/formal/transport-sharing](docs/formal/transport-sharing/README.md)

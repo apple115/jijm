@@ -28,11 +28,6 @@ type scheduleDialog struct {
 	remove  bool
 }
 
-// projectSchedulesButton is the history header's one quiet action: the
-// project's schedules open in the desk's middle card. A project whose host
-// has no schedule service gets no button, so the header stays honest.
-// projectHasSchedules reports whether that project's host offers the
-// schedule service: the history header shows its clock only then.
 func (a *App) projectHasSchedules(project Project) bool {
 	link := a.remoteChatLinkForHost(project.HostID)
 	return link != nil && link.Caps().HasSchedules()
@@ -60,8 +55,6 @@ func (a *App) projectSchedulesButton(projectID string) {
 	})
 }
 
-// scheduleDeskPage is the schedules card of the desk: one head line with the
-// way back, then the project's tasks.
 func (a *App) scheduleDeskPage() {
 	d := a.schedules
 	name := i18n.T("Scheduled tasks", "定时任务")
@@ -293,7 +286,7 @@ func (a *App) scheduleRow(d *scheduleDialog, task scheduleTask) {
 		playBtn := jui.IconButton(jui.IconPlay, "run schedule", i18n.T("Run now", "立即发起"), d.busy, func() {
 			a.scheduleAction(d, "schedule.run", task)
 		})
-		// Optically shift the play triangle slightly right (~1/6 icon width).
+
 		playBtn.Style(s.Padding(jui.Space4, jui.Space4, jui.Space4, jui.Space8))
 	})
 }
@@ -344,7 +337,7 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 	wideFields := sel(a, func() bool { return ui.Current().Size().Get().Width >= 460 })
 	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, jui.Space12, 0), s.Gap(jui.Space16)).Children(func() {
-			// Group 1: AI natural-language draft.
+
 			ui.Column().Style(
 				s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.Space8),
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
@@ -364,7 +357,6 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 				})
 			})
 
-			// Group 2: Task definition.
 			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 				a.scheduleInput(i18n.T("Task name", "任务名称"), &task.Title, d.busy)
 				ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
@@ -376,7 +368,6 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 				})
 			})
 
-			// Group 3: Timing & permissions.
 			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(jui.Space8)).Children(func() {
 					for _, preset := range []struct{ label, expression string }{

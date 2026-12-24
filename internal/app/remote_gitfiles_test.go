@@ -16,11 +16,6 @@ const (
 	remoteGitFilesChatID    = "abcdef21"
 )
 
-// remoteGitFilesTestBackend answers the host's Git and Files RPCs with fixed
-// fixtures and records every request, so a test can assert what crossed the
-// wire without a project on this machine. It embeds the live-link test
-// backend, whose sync/chat methods keep the link and manager working; the
-// embedded remote.Backend is nil, so any other method would panic if called.
 type remoteGitFilesTestBackend struct {
 	*remoteHostTestBackend
 
@@ -97,7 +92,6 @@ type remoteGitFilesDiffCall struct {
 	Entry     remote.GitEntry
 }
 
-// remoteGitFilesCommitCall is one git.commit request as the host saw it.
 type remoteGitFilesCommitCall struct {
 	ProjectID string
 	Repo      string
@@ -115,14 +109,12 @@ type remoteGitFilesReadCall struct {
 	Path      string
 }
 
-// remoteGitFilesWriteCall is one git.write request as the host saw it.
 type remoteGitFilesWriteCall struct {
 	ProjectID string
 	Repo      string
 	Op        host.WriteOp
 }
 
-// remoteGitFilesSaveCall is one files.save request as the host saw it.
 type remoteGitFilesSaveCall struct {
 	ProjectID string
 	Path      string
@@ -130,8 +122,6 @@ type remoteGitFilesSaveCall struct {
 	Revision  string
 }
 
-// remoteGitFilesSnapshotCall is one github.snapshot request as the host saw
-// it. Repo is empty when the client asked for the project root.
 type remoteGitFilesSnapshotCall struct {
 	ProjectID string
 	Repo      string
@@ -180,23 +170,18 @@ func (b *remoteGitFilesTestBackend) gitWatchStops() int {
 	return b.watchStopCalls
 }
 
-// setGitWriteError makes the next git.write fail with err as the host's
-// answer, which is how an RPC-level refusal travels.
 func (b *remoteGitFilesTestBackend) setGitWriteError(err error) {
 	b.panelMu.Lock()
 	b.writeErr = err
 	b.panelMu.Unlock()
 }
 
-// setFilesSaveError makes the next files.save fail with err.
 func (b *remoteGitFilesTestBackend) setFilesSaveError(err error) {
 	b.panelMu.Lock()
 	b.saveErr = err
 	b.panelMu.Unlock()
 }
 
-// GitWrite records one git.write request and answers with the fixture's
-// refusals: a set error, or git's own stderr text through WriteResult.Error.
 func (b *remoteGitFilesTestBackend) GitWrite(projectID, repo string, op host.WriteOp) (host.WriteResult, error) {
 	b.panelMu.Lock()
 	b.writes = append(b.writes, remoteGitFilesWriteCall{ProjectID: projectID, Repo: repo, Op: op})
@@ -217,8 +202,6 @@ func (b *remoteGitFilesTestBackend) writeRequests() []remoteGitFilesWriteCall {
 	return append([]remoteGitFilesWriteCall(nil), b.writes...)
 }
 
-// FilesSave records one files.save request and answers with a revision for
-// the bytes it received.
 func (b *remoteGitFilesTestBackend) FilesSave(projectID, path, text, revision string) (host.FilesSaveResult, error) {
 	b.panelMu.Lock()
 	b.saves = append(b.saves, remoteGitFilesSaveCall{ProjectID: projectID, Path: path, Text: text, Revision: revision})
@@ -248,8 +231,6 @@ func (b *remoteGitFilesTestBackend) reposRequests() []string {
 	return append([]string(nil), b.reposCalls...)
 }
 
-// holdGitRepos makes the next git.repos wait in the host handler until the
-// returned release is called, so a test can close the panel mid-discovery.
 func (b *remoteGitFilesTestBackend) holdGitRepos() func() {
 	release := make(chan struct{})
 	b.panelMu.Lock()
@@ -272,8 +253,6 @@ func (b *remoteGitFilesTestBackend) setGitStatus(status remote.GitStatusResult) 
 	b.panelMu.Unlock()
 }
 
-// holdGitStatus makes the next git.status wait in the host handler until the
-// returned release is called, so a test can install the reply after a switch.
 func (b *remoteGitFilesTestBackend) holdGitStatus() func() {
 	release := make(chan struct{})
 	b.panelMu.Lock()
@@ -302,17 +281,12 @@ func (b *remoteGitFilesTestBackend) setGitCommit(hash string, commit remote.GitC
 	b.panelMu.Unlock()
 }
 
-// setGitCommitErr makes git.commit for hash fail with err; ErrUnsupported is
-// how a host that predates the method answers it.
 func (b *remoteGitFilesTestBackend) setGitCommitErr(hash string, err error) {
 	b.panelMu.Lock()
 	b.commitErr[hash] = err
 	b.panelMu.Unlock()
 }
 
-// holdGitCommit makes the next git.commit wait in the host handler until the
-// returned release is called, so a test can race a slow patch against a
-// target switch.
 func (b *remoteGitFilesTestBackend) holdGitCommit() func() {
 	release := make(chan struct{})
 	b.panelMu.Lock()
@@ -329,8 +303,6 @@ func (b *remoteGitFilesTestBackend) holdGitCommit() func() {
 	}
 }
 
-// setGitReposErr makes the next git.repos fail with err; ErrUnsupported is
-// how an older host answers the method.
 func (b *remoteGitFilesTestBackend) setGitReposErr(err error) {
 	b.panelMu.Lock()
 	b.reposErr = err
@@ -349,9 +321,6 @@ func (b *remoteGitFilesTestBackend) setGitHubSnapshotErr(repo string, err error)
 	b.panelMu.Unlock()
 }
 
-// holdGitHubSnapshot makes the next github.snapshot wait in the host handler
-// until the returned release is called, so a test can install a reply after
-// the panel moved to another chat.
 func (b *remoteGitFilesTestBackend) holdGitHubSnapshot() func() {
 	release := make(chan struct{})
 	b.panelMu.Lock()
@@ -579,9 +548,6 @@ func (b *remoteGitFilesTestBackend) GitStatusRepo(projectID, repo string, limit 
 	return pageGitStatus(b.status, limit), b.statusErr
 }
 
-// pageGitStatus emulates the host's history page: a request for a smaller
-// page returns that many commits, so "load more" has to raise the limit to
-// see more rows, exactly as repo.Log does on the host.
 func pageGitStatus(status remote.GitStatusResult, limit int) remote.GitStatusResult {
 	if limit <= 0 || limit >= len(status.Log) {
 		return status
@@ -690,8 +656,6 @@ func (b *remoteGitFilesTestBackend) readRequests() []remoteGitFilesReadCall {
 	return append([]remoteGitFilesReadCall(nil), b.readCalls...)
 }
 
-// remoteGitFilesTestFixture is the live-link fixture with a fake host that
-// can answer git.status, git.diff, files.list and files.read.
 type remoteGitFilesTestFixture struct {
 	t         *testing.T
 	app       *App
@@ -704,16 +668,11 @@ type remoteGitFilesTestFixture struct {
 	cancel    context.CancelFunc
 }
 
-// newRemoteGitFilesTestFixture starts a host on addr and pairs one client
-// with it, with the active chat bound to the host and to a project id.
 func newRemoteGitFilesTestFixture(t *testing.T, addr string) *remoteGitFilesTestFixture {
 	t.Helper()
 	return newRemoteGitFilesTestFixtureHostAPI(t, addr, 0)
 }
 
-// newRemoteGitFilesTestFixtureHostAPI is the same fixture with the host's
-// hello host_api chosen by the test. A negative value omits the field, the
-// way a host from before the field answers.
 func newRemoteGitFilesTestFixtureHostAPI(t *testing.T, addr string, hostAPI int) *remoteGitFilesTestFixture {
 	t.Helper()
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
@@ -770,8 +729,6 @@ func newRemoteGitFilesTestFixtureHostAPI(t *testing.T, addr string, hostAPI int)
 	return f
 }
 
-// startRemoteGitFilesTestServer starts a real listener whose backend is the
-// panel fake, so the link's RPCs reach fixed fixtures.
 func startRemoteGitFilesTestServer(t *testing.T, svc *localDocsService, backend remote.Backend, device remote.Device, addr string, hostAPI int) (*remote.Server, []byte) {
 	t.Helper()
 	certPEM, keyPEM, err := remote.GenerateCertificate()
@@ -796,14 +753,12 @@ func startRemoteGitFilesTestServer(t *testing.T, svc *localDocsService, backend 
 	return srv, certPEM
 }
 
-// online opens the live link and waits for it.
 func (f *remoteGitFilesTestFixture) online() *remoteChatLink {
 	f.t.Helper()
 	f.ui.do(f.t, func() { f.app.syncRemoteChatLink() })
 	return f.waitOnline()
 }
 
-// waitOnline waits for the active chat's link to reach online.
 func (f *remoteGitFilesTestFixture) waitOnline() *remoteChatLink {
 	f.t.Helper()
 	var online *remoteChatLink
@@ -822,7 +777,6 @@ func (f *remoteGitFilesTestFixture) waitOnline() *remoteChatLink {
 	return online
 }
 
-// waitOffline waits for the active chat's link to stop claiming a connection.
 func (f *remoteGitFilesTestFixture) waitOffline() {
 	f.t.Helper()
 	waitFor(f.t, "the remote chat link to read offline", 10*time.Second, func() bool {
@@ -835,7 +789,6 @@ func (f *remoteGitFilesTestFixture) waitOffline() {
 	})
 }
 
-// waitGit polls one condition against the Git panel on the UI loop.
 func (f *remoteGitFilesTestFixture) waitGit(what string, cond func(*App) bool) {
 	f.t.Helper()
 	waitFor(f.t, what, 10*time.Second, func() bool {
@@ -845,7 +798,6 @@ func (f *remoteGitFilesTestFixture) waitGit(what string, cond func(*App) bool) {
 	})
 }
 
-// waitFiles polls one condition against the Files panel on the UI loop.
 func (f *remoteGitFilesTestFixture) waitFiles(what string, cond func(*App) bool) {
 	f.t.Helper()
 	waitFor(f.t, what, 10*time.Second, func() bool {
@@ -855,14 +807,12 @@ func (f *remoteGitFilesTestFixture) waitFiles(what string, cond func(*App) bool)
 	})
 }
 
-// gitData copies the Git panel's data on the UI loop.
 func (f *remoteGitFilesTestFixture) gitData() gitData {
 	var data gitData
 	f.ui.do(f.t, func() { data = copyGitFilesData(f.app.git.data) })
 	return data
 }
 
-// gitDiffState copies the inline patch's state on the UI loop.
 func (f *remoteGitFilesTestFixture) gitDiffState() (git.FileDiff, int, string, bool, string) {
 	var diff git.FileDiff
 	var sections int
@@ -879,7 +829,6 @@ func (f *remoteGitFilesTestFixture) gitDiffState() (git.FileDiff, int, string, b
 	return diff, sections, errText, loading, selected
 }
 
-// filesData copies the Files panel's data on the UI loop.
 func (f *remoteGitFilesTestFixture) filesData() filesData {
 	var data filesData
 	f.ui.do(f.t, func() {
@@ -889,7 +838,6 @@ func (f *remoteGitFilesTestFixture) filesData() filesData {
 	return data
 }
 
-// copyGitFilesData deep-copies the slices a test reads outside the UI loop.
 func copyGitFilesData(data gitData) gitData {
 	data.Status.Entries = append([]git.Entry(nil), data.Status.Entries...)
 	data.Log.Commits = append([]git.Commit(nil), data.Log.Commits...)

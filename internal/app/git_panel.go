@@ -19,68 +19,47 @@ const (
 	gitPanelWidth  = 380
 	gitExecTimeout = 20 * time.Second
 	gitLoadTimeout = 45 * time.Second
-	// gitLogLimit is the first page of history. Loading more adds one
-	// gitLogLimit at a time, up to gitLogMax.
+
 	gitLogLimit = 20
 	gitLogMax   = 200
-	// gitDiffContextDefault is git's own unified context height. Choosing
-	// it stores zero, leaving default invocations unchanged.
+
 	gitDiffContextDefault = 3
 )
 
-// gitDiffContextOptions is the inline patch's context menu: git's default
-// plus three wider reads that stay readable in the page's scroll.
 var gitDiffContextOptions = []int{3, 10, 30, 100}
 
-// The three sync actions the header's popup offers. They are the popup
-// items' values and the names syncBusy keeps while one runs.
 const (
 	gitSyncFetch = "fetch"
 	gitSyncPull  = "pull"
 	gitSyncPush  = "push"
 )
 
-// gitRequest names the run and machine one panel load reads from. seq
-// invalidates results from an earlier request.
 type gitRequest struct {
 	seq   int
 	runID string
 	on    string
 	cwd   string
-	// repo is the host-side repository root a remote read targets; empty
-	// reads the project root as before.
+
 	repo string
 }
 
-// gitData is one complete panel load. Err is the first command error's
-// text, which is git's stderr verbatim; the other sections still load.
 type gitData struct {
 	Status git.Status
 	Stat   git.Diff
 	Log    git.Log
-	// Worktrees is every worktree of the repository, the main one first.
-	// A failed command leaves it empty, which hides the selector without
-	// touching the other sections.
+
 	Worktrees []git.Worktree
-	// Branches is every local branch, the current one marked. It is best
-	// effort as Worktrees is: a failed command leaves it empty, and the
-	// header keeps its read-only branch line.
+
 	Branches []git.Branch
 	Err      string
 }
 
-// gitWriteState is the small state machine behind the panel's write
-// actions. busy allows one command at a time, seq invalidates a reply from
-// a write whose target or dialog the panel has left, and err keeps a
-// failure's git stderr until the notice is dismissed.
 type gitWriteState struct {
 	busy bool
 	seq  int
 	err  string
 }
 
-// gitLogRequest is one page of history, read independently of the panel
-// load so "load more" keeps the rows already shown.
 type gitLogRequest struct {
 	seq   int
 	runID string
@@ -90,10 +69,6 @@ type gitLogRequest struct {
 	limit int
 }
 
-// gitDiffRequest names the patch one load reads: a status entry, or the
-// commit whose hash is set. The two are exclusive, as their selections are.
-// Its seq is separate from the panel load's so a file or commit switch only
-// invalidates the patch.
 type gitDiffRequest struct {
 	seq    int
 	runID  string
@@ -102,24 +77,17 @@ type gitDiffRequest struct {
 	repo   string
 	entry  git.Entry
 	commit string
-	// context is the unified diff context height; zero keeps git's default.
+
 	context int
-	// allChanges asks for every change in the working tree instead of one
-	// status entry's or one commit's patch.
+
 	allChanges bool
 }
 
-// gitDiffSection is one file of a patch: its staged changes, its
-// working-tree changes, an untracked file's addition, or one file of a
-// commit's patch. Exactly one of state, raw and note is used: a parsed
-// DiffView, the original text when no hunk could be parsed, or a short
-// explanation of a change with nothing to show, as a binary file or a
-// pure rename.
 type gitDiffSection struct {
 	label string
-	// path is the file the section shows, as the patch header named it.
+
 	path string
-	// fold is the .gitattributes mark that starts this section closed.
+
 	fold      string
 	note      string
 	raw       string
@@ -128,142 +96,87 @@ type gitDiffSection struct {
 	gitDiffSectionViewState
 }
 
-// gitPanelState is the inspector's plain data. It lives on the UI thread
-// only; background loads hand results back through submit.
 type gitPanelState struct {
 	review       gitReviewState
 	repositories gitRepositories
 	historyTab   bool
-	// chatTree is the chat tools card's read-only Tree pane. It sits beside
-	// historyTab so selecting Tree never changes History's selected commit;
-	// treeSearch and treeLocate are cleared whenever Tree stops showing.
+
 	chatTree      bool
 	treeSearch    string
 	treeLocate    string
 	treeLocateSeq int
 	split         bool
-	moreOpen      bool // the header's overflow menu is open
+	moreOpen      bool
 	open          bool
 	loading       bool
-	pending       bool // a newer request waited while one was in flight
-	busy          bool // a background load is running
+	pending       bool
+	busy          bool
 	seq           int
 	req           gitRequest
 	data          gitData
-	// remote is the remote-chat loader's bookkeeping. It lives beside the
-	// local fields because the panel shows one target at a time.
+
 	remote remoteGitPanel
-	// folds is the whole-tree diff's unfolded sections, keyed by section
-	// label. A marked section starts closed, so opening one is the only
-	// state worth remembering.
+
 	folds           map[string]bool
 	railFolded      map[string]bool
 	worktreesFolded map[string]bool
 
 	gitPanelViewState
 
-	// selectedPath is the status entry whose patch the list shows, and
-	// selectedRow its index for statusList.Selected (-1 for none). The
-	// path survives a refresh; a changed run or a closed panel clears it.
 	selectedPath string
 	selectedRow  int
 
-	// selectedCommit is the log commit whose patch the panel shows, and
-	// selectedCommitRow its index for logList.Selected (-1 for none). It
-	// and selectedPath are mutually exclusive: selecting either clears the
-	// other, so the panel never shows two patches at once.
 	selectedCommit    git.Commit
 	selectedCommitRow int
-	// selectedCommitFile is the 1-based section index expanded under the
-	// selected commit in the chat tools history; 0 keeps it collapsed.
+
 	selectedCommitFile int
 
-	// allChanges shows the whole working tree's patch, the staged and the
-	// unstaged parts. It is the third exclusive choice beside a file and
-	// a commit.
 	allChanges bool
 
-	// contextLines is the unified diff context height the inline patch
-	// asks git for. Zero keeps git's default of three lines.
 	contextLines int
 
-	// worktreePath overrides the target cwd when the panel follows another
-	// worktree of the same repository. worktreeID is the base target the
-	// choice belongs to; another run or machine drops it.
 	worktreePath string
 	worktreeID   string
 
-	// branchSwitching is true while a git switch runs; the header's branch
-	// trigger stays disabled and shows a spinner. branchSeq invalidates a
-	// reply from a switch the panel has moved on from. actionErr keeps a
-	// failed switch's git stderr until the notice is dismissed.
 	branchSwitching bool
 	branchSeq       int
 	actionErr       string
 
-	// write is the write-state machine: one stage, unstage, commit, stash
-	// or discard runs at a time, and seq drops a reply from a write the
-	// panel has moved on from. Its err is git's stderr for a failed write
-	// that has no dialog of its own; the notice shows it until dismissed.
 	write gitWriteState
 
-	// syncOpen is the header's sync popup. syncBusy names the fetch, pull
-	// or push running, so that row shows the spinner while every action
-	// stays disabled; pullConfirm and pushConfirm hold the two questions a
-	// fetch does not need.
 	syncOpen    bool
 	syncBusy    string
 	pullConfirm bool
 	pushConfirm bool
 
-	// commitOpen, commitMessage and commitErr hold the commit dialog. The
-	// message survives a cancel; a failure keeps the dialog open with git's
-	// stderr inside it.
 	commitOpen    bool
 	commitMessage string
 	commitErr     string
 
-	// stashConfirm and discardConfirm open the two confirmation dialogs;
-	// discardPath is the one file the discard names.
 	stashConfirm   bool
 	discardConfirm bool
 	discardPath    string
 
-	// branchCreateOpen, branchCreateName and branchCreateErr hold the new
-	// branch dialog. A failure keeps it open with git's stderr inside it.
 	branchCreateOpen bool
 	branchCreateName string
 	branchCreateErr  string
 
-	// branchDeleteOpen names the branch the confirmation would delete.
-	// branchDeleteErr is git's refusal; branchDeleteForce shows the second
-	// question a forced delete asks, and branchDeleteNoForce marks a
-	// refusal force cannot fix, as a branch checked out elsewhere.
 	branchDeleteOpen    bool
 	branchDeleteName    string
 	branchDeleteErr     string
 	branchDeleteForce   bool
 	branchDeleteNoForce bool
 
-	// worktreeCreateOpen and worktreeCreateErr hold the new worktree
-	// dialog. worktreeCreateChoice is an existing branch name or the sentinel
-	// that means a new branch, whose name is worktreeCreateName.
 	worktreeCreateOpen   bool
 	worktreeCreateChoice string
 	worktreeCreateName   string
 	worktreeCreateErr    string
 
-	// worktreeRemoveOpen names the worktree the confirmation would remove.
-	// worktreeRemoveErr is git's refusal; worktreeRemoveForce shows the
-	// second question a forced removal asks.
 	worktreeRemoveOpen  bool
 	worktreeRemovePath  string
 	worktreeRemoveErr   string
 	worktreeRemoveForce bool
 
-	// logLimit is how many commits the next log read asks for. A separate
-	// request reads it so "load more" keeps the rows already shown, with
-	// the same seq rule: an older page is dropped.
 	logLimit   int
 	logSeq     int
 	logReq     gitLogRequest
@@ -272,10 +185,6 @@ type gitPanelState struct {
 	logLoading bool
 	logErr     string
 
-	// diff is the selected file's load and commitDiff the selected
-	// commit's. Their seq is independent of the panel load's, so a file or
-	// commit switch replaces just the patch, and it is shared so a reply
-	// from the superseded selection is dropped either way.
 	diffSeq     int
 	diffReq     gitDiffRequest
 	diffBusy    bool
@@ -285,13 +194,9 @@ type gitPanelState struct {
 	commitDiff  git.Diff
 	diffErr     string
 	sections    []gitDiffSection
-	// commitNote is a quiet reason the history page shows in place of a
-	// commit patch, as when the host predates git.commit. It is muted text,
-	// not the patch's error band, and the next selection clears it.
+
 	commitNote string
 
-	// Godiff-style viewer preferences, filtering, viewed tracking, inline
-	// review comments, and sidebar commit composer.
 	diffSplit           bool
 	diffNoWrap          bool
 	viewed              map[string]bool
@@ -307,12 +212,6 @@ type gitPanelState struct {
 	inlineCommitSubject string
 }
 
-// toggleGitPanel opens or closes the inspector. Opening returns to the
-// Git tab and reads both Git and the Files root; closing invalidates
-// in-flight results from either tab.
-// gitToolsShown reports the desk showing the full Git workspace: the Git
-// views draw their wide, mouse-first layout only there, never in the narrow
-// tools card beside a conversation.
 func (a *App) gitToolsShown() bool {
 	return a.workbenchPage == pageGit && a.git.open
 }
@@ -353,8 +252,6 @@ func (a *App) toggleGitPanel() {
 	a.resetFiles()
 }
 
-// gitBaseTarget binds the panel to the active project first, because a
-// project is itself a directory; without one it follows the selected run.
 func (a *App) gitBaseTarget() (gitRequest, bool) {
 	if p, ok := a.selectedProject(); ok {
 		return gitRequest{runID: "project:" + p.ID, on: p.Machine, cwd: p.Path}, true
@@ -362,8 +259,7 @@ func (a *App) gitBaseTarget() (gitRequest, bool) {
 	if r, ok := a.selected(); ok {
 		return gitRequest{runID: r.ID, on: r.Host, cwd: r.Cwd}, true
 	}
-	// A projectless chat follows its own agent harness run even when no run
-	// card is explicitly selected, so the chip and Git read name its cwd.
+
 	if c := a.active(); c != nil && strings.TrimSpace(c.meta.ProjectID) == "" && ChatRoleOf(c.meta) != ChatRoleBot {
 		if r, ok := a.agentHarnessRun(c); ok && strings.TrimSpace(r.Cwd) != "" {
 			return gitRequest{runID: r.ID, on: r.Host, cwd: filepath.Clean(r.Cwd)}, true
@@ -372,22 +268,15 @@ func (a *App) gitBaseTarget() (gitRequest, bool) {
 	return gitRequest{}, false
 }
 
-// gitTargetID names the project or run a worktree choice belongs to, so
-// switching back does not apply it to another target.
 func gitTargetID(t gitRequest) string { return t.runID + "\x00" + t.on + "\x00" + t.cwd }
 
-// gitTarget is gitBaseTarget with the chosen worktree's path as the cwd.
-// Only git commands follow it: projects and runs still decide the machine.
 func (a *App) gitTarget() (gitRequest, bool) {
 	target, ok := a.gitBaseTarget()
 	if !ok {
 		return target, false
 	}
 	baseID := gitTargetID(target)
-	// A user chat's effective workspace wins over the shared selector: the
-	// chat chip is the source of truth for where that conversation's Git
-	// runs. An observed agent worktree may sit outside the project root, so
-	// it is used directly rather than confined by the project prefix check.
+
 	if c := a.active(); c != nil && !a.chatIsRemote(c) && ChatRoleOf(c.meta) != ChatRoleBot {
 		repo, worktree := a.chatEffectiveWorkspace(c)
 		if repo != "" {
@@ -410,8 +299,6 @@ func (a *App) gitTarget() (gitRequest, bool) {
 	return target, true
 }
 
-// syncGitPanel reloads when the panel follows a different project, run,
-// host or cwd. refresh calls it after selection settles.
 func (a *App) syncGitPanel() {
 	a.syncGitReview()
 	if !a.git.open {
@@ -431,14 +318,11 @@ func (a *App) syncGitPanel() {
 	a.loadGit()
 }
 
-// loadGit starts or queues one load for the current selection. Only one
-// request is in flight; a newer selection replaces the queued one.
 func (a *App) loadGit() {
 	if !a.gitReadsActive() {
 		return
 	}
-	// A remote chat's repository lives on its host; this machine must not
-	// read a local path under the same project id.
+
 	if a.chatIsRemote(a.active()) {
 		a.loadRemoteGit()
 		return
@@ -449,15 +333,13 @@ func (a *App) loadGit() {
 		a.checkGitReview()
 	}
 	a.git.seq++
-	// A refresh of the same target keeps its data on screen while the new
-	// read runs; another target must not show the previous repository.
+
 	if current, currentOK := a.gitTarget(); !currentOK || current.runID != a.git.req.runID ||
 		current.on != a.git.req.on || current.cwd != a.git.req.cwd {
 		a.git.data = gitData{}
 	}
 	a.git.loading = true
 
-	// A worktree choice belongs to the project or run it was made for.
 	if base, ok := a.gitBaseTarget(); ok &&
 		a.git.worktreeID != "" && a.git.worktreeID != gitTargetID(base) {
 		a.git.worktreePath = ""
@@ -467,21 +349,16 @@ func (a *App) loadGit() {
 	target, ok := a.gitTarget()
 	prev := a.git.req
 	if !ok || prev.runID != target.runID || prev.on != target.on || prev.cwd != target.cwd {
-		// A switch belongs to the target it started on. Another project,
-		// run or worktree drops its reply and the notice it left. A write
-		// and its dialogs belong to that target in the same way.
+
 		a.git.branchSeq++
 		a.git.branchSwitching = false
 		a.git.actionErr = ""
 		a.resetGitWrite()
-		// The Files panel followed this Git target; another one must not
-		// leave it on the worktree the change row opened.
+
 		a.files.gitFile = nil
 	}
 	if !ok || prev.runID != target.runID || prev.on != target.on {
-		// A refresh of the same target keeps the selected file or commit;
-		// another project or run must not show either patch, nor keep the
-		// page of history one of them chose.
+
 		a.git.selectedPath = ""
 		a.git.selectedCommit = git.Commit{}
 		a.git.allChanges = false
@@ -507,8 +384,7 @@ func (a *App) loadGit() {
 		a.git.pending = false
 		a.git.loading = false
 		if ok {
-			// The inspector opens without hc for the Browser; Git says why
-			// it has nothing instead of showing a blank column.
+
 			a.git.data = gitData{Err: i18n.T("hc not connected", "hc 未连接")}
 		}
 		return
@@ -522,10 +398,6 @@ func (a *App) loadGit() {
 	a.startGitLoad()
 }
 
-// startGitLoad reads the panel's five sections through the target host in
-// one goroutine. Local and remote targets take this same path; only the
-// implementation behind host.Git differs. It never holds a ui.Element; the
-// result comes back as plain data through submit.
 func (a *App) startGitLoad() {
 	if !a.gitReadsActive() || a.git.busy {
 		return
@@ -558,8 +430,7 @@ func (a *App) startGitLoad() {
 				a.git.pending = false
 				a.startGitLoad()
 			}
-			// A "load more" asked while the panel read was in flight runs
-			// now, on top of the page just installed.
+
 			if a.git.logPending && !a.git.busy {
 				a.git.logPending = false
 				a.startGitLogLoad()
@@ -568,8 +439,6 @@ func (a *App) startGitLoad() {
 	}()
 }
 
-// applyGitResult installs a result only when it belongs to the newest
-// request. This is what makes a run switch ignore the old run's reply.
 func (a *App) applyGitResult(seq int, data gitData) {
 	if seq != a.git.seq || !a.gitTargetCurrent(a.git.req.runID) {
 		return
@@ -583,12 +452,12 @@ func (a *App) applyGitResult(seq int, data gitData) {
 		return
 	}
 	if a.git.selectedCommit.Hash != "" {
-		// A refresh reads the commit patch again, as it does a file's.
+
 		a.loadGitCommitDiff()
 		return
 	}
 	if a.git.allChanges {
-		// The whole working tree's patch is read again too.
+
 		a.loadGitDiff()
 		return
 	}
@@ -599,7 +468,7 @@ func (a *App) applyGitResult(seq int, data gitData) {
 		return
 	}
 	if _, ok := a.selectedGitEntry(); ok {
-		// A refresh reads the patch again, now that the status is current.
+
 		a.loadGitDiff()
 		return
 	}
@@ -607,7 +476,6 @@ func (a *App) applyGitResult(seq int, data gitData) {
 	a.clearGitDiff()
 }
 
-// selectedGitEntry returns the status entry the list has selected.
 func (a *App) selectedGitEntry() (git.Entry, bool) {
 	for _, e := range a.git.data.Status.Entries {
 		if e.Path == a.git.selectedPath {
@@ -617,10 +485,6 @@ func (a *App) selectedGitEntry() (git.Entry, bool) {
 	return git.Entry{}, false
 }
 
-// selectGitEntry opens one status entry's patch inline under its row. A
-// second click on the open row closes it and clears the selection. Selecting
-// a file clears the commit and whole-tree selections, so only one patch is
-// ever shown.
 func (a *App) selectGitEntry(path string) {
 	if path == "" {
 		return
@@ -639,9 +503,6 @@ func (a *App) selectGitEntry(path string) {
 	a.loadGitDiff()
 }
 
-// selectGitAll opens the whole working tree's patch inline under its row,
-// and closes it again on a second click. It is the third exclusive choice:
-// it clears the file and commit selections, which clear it in turn.
 func (a *App) selectGitAll() {
 	if a.git.allChanges {
 		a.git.allChanges = false
@@ -658,11 +519,6 @@ func (a *App) selectGitAll() {
 	a.loadGitDiff()
 }
 
-// selectGitCommit opens one log commit's patch inline under its row, and
-// closes it again on a second click. It clears the status file and
-// whole-tree selections, the mirror of selectGitEntry. A remote target reads
-// the patch through git.commit, the same way it reads a file's through
-// git.diff.
 func (a *App) selectGitCommit(commit git.Commit) {
 	if commit.Hash == "" {
 		return
@@ -694,8 +550,7 @@ func (a *App) ensureWorkbenchGitDefaultDiff() {
 		return
 	}
 	if a.git.historyTab {
-		// The chat card's history starts collapsed and expands a commit on
-		// click. Only the wide Git workspace auto-opens the newest commit.
+
 		if !a.gitToolsShown() {
 			return
 		}
@@ -733,7 +588,7 @@ func (a *App) switchGitHistoryTab(history bool) {
 	}
 	a.git.historyTab = history
 	if history && !wasHistory && !a.gitToolsShown() {
-		// Entering the chat card's history starts with every commit closed.
+
 		a.git.selectedCommit = git.Commit{}
 		a.git.selectedCommitRow = -1
 		a.git.selectedCommitFile = 0
@@ -777,16 +632,9 @@ func (a *App) loadMoreGitLog() {
 	a.startGitLogLoad()
 }
 
-// openGitFileInFiles opens one change's absolute path in the Files panel on
-// the machine and worktree the Git panel shows. A gitFileBinding keeps the
-// Files panel on that root across tab switches and reloads, so the
-// breadcrumb and up stay inside the worktree instead of returning to the
-// project base. The Git selection and its patch are untouched, so returning
-// to the Git tab finds them as they were.
 func (a *App) openGitFileInFiles(e git.Entry) {
 	if a.chatIsRemote(a.active()) {
-		// A remote entry's path is project-relative, not a local path; the
-		// Files tab already browses the same host project.
+
 		return
 	}
 	if !a.git.open || e.Path == "" || e.Y == "D" {
@@ -803,9 +651,6 @@ func (a *App) openGitFileInFiles(e git.Entry) {
 	a.beginFilesNavigation(filesRequest{target: binding.filesTarget(), file: path, git: binding})
 }
 
-// clearGitDiff drops the selected patch, whichever kind it is, and
-// invalidates any load in flight. A later result carries an older seq and
-// is ignored.
 func (a *App) clearGitDiff() {
 	a.git.selectedCommitFile = 0
 	a.git.diffSeq++
@@ -818,9 +663,6 @@ func (a *App) clearGitDiff() {
 	a.git.sections = nil
 }
 
-// loadGitDiff starts or queues one patch load for whichever selection is
-// live. Only one is in flight; a newer selection replaces the queued one,
-// as the panel load does.
 func (a *App) loadGitDiff() {
 	if !a.git.open {
 		return
@@ -867,10 +709,6 @@ func (a *App) loadGitDiff() {
 	a.startGitDiffLoad()
 }
 
-// loadGitCommitDiff starts or queues one patch load for the selected
-// commit, with the same single-flight rule as a file's. A remote target's
-// request carries the host run id the panel's status read installed, so its
-// reply is dropped on a target switch exactly like a local one.
 func (a *App) loadGitCommitDiff() {
 	commit := a.git.selectedCommit
 	if !a.git.open || commit.Hash == "" {
@@ -903,8 +741,6 @@ func (a *App) loadGitCommitDiff() {
 	a.startGitDiffLoad()
 }
 
-// loadGitWorktreeDiff starts or queues one load of the whole working
-// tree's patch, with the same single-flight rule as a file's.
 func (a *App) loadGitWorktreeDiff() {
 	if !a.git.open || !a.git.allChanges {
 		return
@@ -936,9 +772,6 @@ func (a *App) loadGitWorktreeDiff() {
 	a.startGitDiffLoad()
 }
 
-// startGitDiffLoad reads the selected file's, commit's or whole-tree patch
-// through the target host in one goroutine. It never holds a ui.Element; the
-// result comes back as plain data through submit.
 func (a *App) startGitDiffLoad() {
 	if !a.git.open || a.git.diffBusy {
 		return
@@ -1020,9 +853,6 @@ func (a *App) startGitDiffLoad() {
 	}()
 }
 
-// applyGitCommitUnsupported clears a commit selection the host cannot serve,
-// leaving the history a read-only list with a quiet reason instead of an
-// error banner.
 func (a *App) applyGitCommitUnsupported(seq int) {
 	if seq != a.git.diffSeq || !a.gitTargetCurrent(a.git.diffReq.runID) {
 		return
@@ -1037,15 +867,11 @@ func (a *App) applyGitCommitUnsupported(seq int) {
 	a.git.commitNote = remoteCommitUnsupportedNote(a.git.remote.target.host)
 }
 
-// applyGitDiffResult installs a patch only when it belongs to the newest
-// selection. Switching files, changing run and closing the panel each bump
-// diffSeq, so their replies are dropped here.
 func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
 	if seq != a.git.diffSeq || !a.gitTargetCurrent(a.git.diffReq.runID) {
 		return
 	}
-	// Only a whole-tree read has file sections to fold. A file the person
-	// opened, or a commit they chose, is exactly what they asked to read.
+
 	if a.git.allChanges && fd.Folds == nil {
 		fd.Folds = gitFoldMarks(a.git.data.Status.Entries)
 	}
@@ -1061,9 +887,6 @@ func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
 	a.git.sections = sections
 }
 
-// applyGitCommitResult installs a commit patch only when it belongs to the
-// newest selection. Switching commits or files, changing run and closing
-// the panel each bump diffSeq, so their replies are dropped here.
 func (a *App) applyGitCommitResult(seq int, d git.Diff, errText string) {
 	if seq != a.git.diffSeq || !a.gitTargetCurrent(a.git.diffReq.runID) {
 		return
@@ -1079,7 +902,6 @@ func (a *App) applyGitCommitResult(seq int, d git.Diff, errText string) {
 	a.git.sections = sections
 }
 
-// currentLogLimit is the page of history the panel asked for last.
 func (a *App) currentLogLimit() int {
 	if a.git.logLimit <= 0 {
 		return gitLogLimit
@@ -1087,8 +909,6 @@ func (a *App) currentLogLimit() int {
 	return a.git.logLimit
 }
 
-// startGitLogLoad reads one page of history in one goroutine. It never
-// holds a ui.Element; the result comes back as plain data through submit.
 func (a *App) startGitLogLoad() {
 	if !a.git.open || a.git.logBusy {
 		return
@@ -1139,8 +959,6 @@ func (a *App) startGitLogLoad() {
 	}()
 }
 
-// applyGitLogResult installs a page only when it belongs to the newest
-// request, so a target switch or a close drops a page still in flight.
 func (a *App) applyGitLogResult(seq int, log git.Log, errText string) {
 	if seq != a.git.logSeq || !a.gitTargetCurrent(a.git.logReq.runID) {
 		return
@@ -1154,7 +972,6 @@ func (a *App) applyGitLogResult(seq int, log git.Log, errText string) {
 	a.git.data.Log = log
 }
 
-// gitPushHint names the upstream a push would land on.
 func gitPushHint(a *App) string {
 	if up := a.gitUpstreamName(); up != "" {
 		return i18n.T("Push to ", "推送到 ") + up
@@ -1162,15 +979,12 @@ func gitPushHint(a *App) string {
 	return i18n.T("git refuses without an upstream", "未配置 upstream 时 git 会拒绝")
 }
 
-// refreshGitPanel is the header's refresh: a remote tab rediscoveries and
-// re-reads the host, while a local tab rescans the machine's repositories.
 func (a *App) refreshGitPanel() {
 	if a.liveGit != nil {
 		a.restartLiveGit()
 	}
 	if a.chatIsRemote(a.active()) {
-		// An explicit refresh is the recovery path for a discovery that
-		// failed or timed out; the once-per-epoch rule still holds otherwise.
+
 		a.resetRemoteGitRepositories()
 		a.loadGit()
 		return
@@ -1178,7 +992,6 @@ func (a *App) refreshGitPanel() {
 	a.refreshGitRepositories()
 }
 
-// branchTip is one branch's tooltip: its name, and where it tracks.
 func branchTip(b git.Branch) string {
 	if b.Upstream == "" {
 		return b.Name
@@ -1186,8 +999,6 @@ func branchTip(b git.Branch) string {
 	return b.Name + " → " + b.Upstream
 }
 
-// gitBranchCheckedOut reports whether any worktree the panel knows has the
-// branch checked out, which blocks its deletion.
 func (a *App) gitBranchCheckedOut(name string) bool {
 	if name == "" {
 		return false
@@ -1200,8 +1011,6 @@ func (a *App) gitBranchCheckedOut(name string) bool {
 	return false
 }
 
-// currentWorktree is the worktree whose directory holds the panel's cwd,
-// or the main one when the target is somewhere else in the repository.
 func (a *App) currentWorktree() (git.Worktree, bool) {
 	worktrees := a.git.data.Worktrees
 	if len(worktrees) == 0 {
@@ -1218,8 +1027,6 @@ func (a *App) currentWorktree() (git.Worktree, bool) {
 	return current, true
 }
 
-// worktreeName is the worktree's directory name: its data text. The path
-// stays in the tooltip.
 func worktreeName(w git.Worktree) string {
 	if w.Path == "" {
 		return ""
@@ -1227,9 +1034,6 @@ func worktreeName(w git.Worktree) string {
 	return filepath.Base(filepath.Clean(w.Path))
 }
 
-// selectGitWorktree points the panel at another worktree's directory. It
-// keeps the selected file or commit, whose patch is read again from the
-// new directory, and reloads status, stat and log.
 func (a *App) selectGitWorktree(path string) {
 	if path == "" {
 		return
@@ -1259,8 +1063,7 @@ func (a *App) selectGitWorktree(path string) {
 		if !ok {
 			return
 		}
-		// A remote worktree's path is absolute on the host, so it becomes the
-		// read's repository target; empty means the project's own checkout.
+
 		if worktreePath == "" {
 			path = ""
 		}
@@ -1283,14 +1086,10 @@ func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-// gitSyncAction is one row of the sync popup: its kind, the name a person
-// reads, and one line saying what it does to the working tree.
 type gitSyncAction struct {
 	kind, title, hint string
 }
 
-// gitSyncActions describes the popup's three rows. Push names the upstream
-// the branch tracks, so the row says where the commits would go.
 func gitSyncActions(a *App) []gitSyncAction {
 	pushHint := i18n.T("git refuses without an upstream", "未配置 upstream 时 git 会拒绝")
 	if up := a.gitUpstreamName(); up != "" {
@@ -1303,8 +1102,6 @@ func gitSyncActions(a *App) []gitSyncAction {
 	}
 }
 
-// gitUpstreamName is the upstream the current branch tracks, from the
-// status first and the loaded branch list when the status did not carry it.
 func (a *App) gitUpstreamName() string {
 	if up := a.git.data.Status.Upstream; up != "" {
 		return up
@@ -1317,16 +1114,12 @@ func (a *App) gitUpstreamName() string {
 	return ""
 }
 
-// startGitFetch runs git fetch directly: nothing in the working tree moves,
-// so it needs no confirmation. Success reloads the panel, which is what
-// updates ahead/behind and the branch list.
 func (a *App) startGitFetch() {
 	a.runGitSync(gitSyncFetch, host.WriteOp{Kind: host.WriteFetch}, func(ctx context.Context, repo *git.Repo) error {
 		return repo.Fetch(ctx)
 	})
 }
 
-// openGitPullConfirm asks before the working tree is updated from upstream.
 func (a *App) openGitPullConfirm() {
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
@@ -1337,7 +1130,6 @@ func (a *App) openGitPullConfirm() {
 	a.git.pullConfirm = true
 }
 
-// openGitPushConfirm asks before the branch leaves for its upstream.
 func (a *App) openGitPushConfirm() {
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
@@ -1348,11 +1140,6 @@ func (a *App) openGitPushConfirm() {
 	a.git.pushConfirm = true
 }
 
-// runGitSync runs one network write through the panel's write machine and
-// marks which action is in flight, so its popup row can say so. The target
-// and client are checked here because runGitWrite would refuse silently and
-// never call done, leaving the marker set; a remote target needs the live
-// link instead of a local client.
 func (a *App) runGitSync(action string, op host.WriteOp, run func(context.Context, *git.Repo) error) {
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
@@ -1371,12 +1158,8 @@ func (a *App) runGitSync(action string, op host.WriteOp, run func(context.Contex
 	})
 }
 
-// gitNewBranchChoice is the worktree dialog's branch choice that means "type
-// a new branch name"; no branch can be named with a leading NUL.
 const gitNewBranchChoice = "\x00new"
 
-// gitBranchName is the header's branch text: the status branch, or the
-// current entry of the branch list when the status did not load.
 func (a *App) gitBranchName() string {
 	if st := a.git.data.Status; st.Branch != "" {
 		return st.Branch
@@ -1389,15 +1172,8 @@ func (a *App) gitBranchName() string {
 	return ""
 }
 
-// switchGitBranch runs git switch in the panel's current target, the
-// worktree it shows, then reads the panel again so the header, the change
-// list and the worktree list follow the new branch. A failure keeps every
-// section as it was and puts git's stderr in the notice under the header. A
-// remote target switches on its host through git.write.
 func (a *App) switchGitBranch(name string) { a.gitBranchAction(name, false) }
 
-// createGitBranch creates a branch from HEAD and switches to it, in the
-// same target switchGitBranch uses.
 func (a *App) createGitBranch(name string) { a.gitBranchAction(name, true) }
 
 func (a *App) gitBranchError(msg string) {
@@ -1516,8 +1292,6 @@ func (a *App) gitBranchAction(name string, create bool) {
 	}()
 }
 
-// openGitBranchCreate opens the new branch dialog. It is reachable from the
-// branch popup's foot while no other write runs.
 func (a *App) openGitBranchCreate() {
 	if !a.gitCanWrite() {
 		return
@@ -1530,9 +1304,6 @@ func (a *App) openGitBranchCreate() {
 	a.git.branchCreateErr = ""
 }
 
-// requestGitBranchDelete asks before a local branch leaves. The current
-// branch and one checked out in any worktree are never offered: neither can
-// be deleted from here.
 func (a *App) requestGitBranchDelete(name string) {
 	if !a.gitCanWrite() {
 		return
@@ -1550,8 +1321,6 @@ func (a *App) requestGitBranchDelete(name string) {
 	a.git.branchDeleteNoForce = false
 }
 
-// openGitWorktreeCreate opens the new worktree dialog on a fresh form: a new
-// branch, whose name the person types, and a path derived from it.
 func (a *App) openGitWorktreeCreate() {
 	if !a.gitCanWrite() {
 		return
@@ -1565,8 +1334,6 @@ func (a *App) openGitWorktreeCreate() {
 	a.git.worktreeCreateErr = ""
 }
 
-// requestGitWorktreeRemove asks before a linked worktree leaves. The main
-// worktree and the one the panel shows are never offered.
 func (a *App) requestGitWorktreeRemove(path string) {
 	if !a.gitCanWrite() {
 		return
@@ -1590,9 +1357,6 @@ func (a *App) requestGitWorktreeRemove(path string) {
 	}
 }
 
-// resetGitWrite drops a write reply still in flight and every write view
-// that belongs to the target being left. A write already sent keeps
-// running; its reply carries an older seq and is ignored.
 func (a *App) resetGitWrite() {
 	a.git.write.seq++
 	a.git.write.busy = false
@@ -1625,14 +1389,6 @@ func (a *App) resetGitWrite() {
 	a.git.worktreeRemoveForce = false
 }
 
-// runGitWrite runs one write on the panel's current target, then reloads
-// status, stat and log when it succeeds. A remote chat's write crosses the
-// live link through host.Git.Write; a local one runs git on this machine
-// exactly as the panel always has. One write runs at a time; a second call
-// while busy is ignored, and a branch switch is not started over one either.
-// The reply is dropped when another target, close or write superseded it. A
-// failure keeps git's stderr in the notice when noticeErr is set; a dialog
-// that owns its error passes false and shows the callback's text itself.
 func (a *App) runGitWrite(op host.WriteOp, run func(context.Context, *git.Repo) error, noticeErr bool, done func(errText string)) {
 	if !a.gitCanWrite() {
 		return
@@ -1687,8 +1443,6 @@ func (a *App) runGitWrite(op host.WriteOp, run func(context.Context, *git.Repo) 
 	}()
 }
 
-// stagedGitEntries lists the status entries with an index change: what a
-// commit would include and the paths its dialog names.
 func (a *App) stagedGitEntries() []git.Entry {
 	var staged []git.Entry
 	for _, e := range a.git.data.Status.Entries {
@@ -1699,8 +1453,6 @@ func (a *App) stagedGitEntries() []git.Entry {
 	return staged
 }
 
-// stageGitPath stages one file, or its deletion, in the worktree the panel
-// shows. Staging is reversible, so it runs without a confirmation.
 func (a *App) stageGitPath(path string) {
 	if path == "" {
 		return
@@ -1711,8 +1463,6 @@ func (a *App) stageGitPath(path string) {
 		}, true, nil)
 }
 
-// unstageGitPath moves one file's changes back out of the index, with git's
-// unborn-branch fallback handled by the data layer.
 func (a *App) unstageGitPath(path string) {
 	if path == "" {
 		return
@@ -1723,7 +1473,6 @@ func (a *App) unstageGitPath(path string) {
 		}, true, nil)
 }
 
-// stageAllGit stages the whole working tree, deletions included.
 func (a *App) stageAllGit() {
 	a.runGitWrite(host.WriteOp{Kind: host.WriteStageAll},
 		func(ctx context.Context, repo *git.Repo) error {
@@ -1731,7 +1480,6 @@ func (a *App) stageAllGit() {
 		}, true, nil)
 }
 
-// unstageAllGit unstages everything that is staged.
 func (a *App) unstageAllGit() {
 	a.runGitWrite(host.WriteOp{Kind: host.WriteUnstageAll},
 		func(ctx context.Context, repo *git.Repo) error {
@@ -1739,8 +1487,6 @@ func (a *App) unstageAllGit() {
 		}, true, nil)
 }
 
-// openGitCommit opens the commit dialog only when something is staged; the
-// header button is disabled in that case too, so 先暂存改动 is the answer.
 func (a *App) openGitCommit() {
 	if !a.gitCanWrite() {
 		return
@@ -1752,8 +1498,6 @@ func (a *App) openGitCommit() {
 	a.git.commitErr = ""
 }
 
-// openGitStashConfirm asks before the tracked working-tree changes leave
-// for the stash.
 func (a *App) openGitStashConfirm() {
 	if !a.gitCanWrite() {
 		return
@@ -1764,9 +1508,6 @@ func (a *App) openGitStashConfirm() {
 	a.git.stashConfirm = true
 }
 
-// requestGitDiscard asks before one tracked file's working-tree content is
-// restored. Untracked files have no such content to restore, so they never
-// reach the question.
 func (a *App) requestGitDiscard(path string) {
 	if !a.gitCanWrite() {
 		return
@@ -1783,8 +1524,6 @@ func (a *App) requestGitDiscard(path string) {
 	}
 }
 
-// gitActionErr is the one failure the notice speaks for: a branch switch's,
-// or a write's when no dialog keeps its own error.
 func (a *App) gitActionErr() string {
 	if a.git.actionErr != "" {
 		return a.git.actionErr
@@ -1792,22 +1531,14 @@ func (a *App) gitActionErr() string {
 	return a.git.write.err
 }
 
-// gitEntryStaged reports whether the porcelain pair has an index change,
-// which is what a row can unstage. ?? is untracked, not staged.
 func gitEntryStaged(e git.Entry) bool {
 	return e.X != " " && e.X != "?"
 }
 
-// gitEntryWorktree reports whether the pair has a working-tree change,
-// which is what a row can stage. An untracked entry is a working-tree
-// change even though git writes both sides as ?.
 func gitEntryWorktree(e git.Entry) bool {
 	return e.Y != " " || (e.X == "?" && e.Y == "?")
 }
 
-// gitEntryDiscardable reports whether the row is a tracked file with a
-// working-tree change. Untracked files are never offered discard: there is
-// no index version to restore them to.
 func gitEntryDiscardable(e git.Entry) bool {
 	if e.X == "?" && e.Y == "?" {
 		return false
@@ -1815,10 +1546,6 @@ func gitEntryDiscardable(e git.Entry) bool {
 	return gitEntryWorktree(e)
 }
 
-// gitEntryPathParts splits a status path for the row: the directory keeps
-// its trailing slash and is drawn dim, the file name is the row's primary
-// text. A rename keeps both names in the file half, so the directory stays
-// one quiet prefix. An untracked directory stays whole.
 func gitEntryPathParts(e git.Entry) (dir, name string) {
 	path := e.Path
 	if strings.HasSuffix(path, "/") {
@@ -1838,10 +1565,6 @@ func gitEntryPathParts(e git.Entry) (dir, name string) {
 	return dir, name
 }
 
-// gitSectionLabel names one part of a patch: its part alone when the
-// section's title already names the file, its part and file otherwise, and
-// how many hunks it holds. A label naming a file is mono, as every path in
-// this panel is.
 func gitSectionLabel(section *gitDiffSection, title string) (string, bool) {
 	label := section.label
 	mono := true
@@ -1867,9 +1590,6 @@ func gitSectionLabel(section *gitDiffSection, title string) (string, bool) {
 	return label, mono
 }
 
-// gitFoldMarks maps the status page's changed paths to the attribute that
-// keeps a patch folded. The host put the mark on each row; the whole-tree
-// diff joins its sections to those rows here.
 func gitFoldMarks(entries []git.Entry) map[string]string {
 	var marks map[string]string
 	for _, entry := range entries {
@@ -1887,13 +1607,10 @@ func gitFoldMarks(entries []git.Entry) map[string]string {
 	return marks
 }
 
-// gitDiffFoldLabel is one folded section's control id, stable across a
-// reload so the opened state survives a refresh.
 func gitDiffFoldLabel(section *gitDiffSection) string {
 	return "git diff fold " + section.label
 }
 
-// gitDiffFoldText names the attribute behind a folded section.
 func gitDiffFoldText(fold string) string {
 	switch fold {
 	case git.FoldVendored:
@@ -1907,8 +1624,6 @@ func gitDiffFoldText(fold string) string {
 	}
 }
 
-// clearGitSelection closes the inline patch and returns the page to its
-// list. It clears all three selections, which are exclusive.
 func (a *App) clearGitSelection() {
 	a.git.selectedPath = ""
 	a.git.selectedCommit = git.Commit{}
@@ -1916,15 +1631,10 @@ func (a *App) clearGitSelection() {
 	a.clearGitDiff()
 }
 
-// gitEntryMark is the porcelain pair as one mark: the index side when it
-// says something, the working-tree side otherwise, both when both do.
 func gitEntryMark(e git.Entry) string {
 	return strings.TrimSpace(e.X + e.Y)
 }
 
-// gitAllChangesText is the data text of the whole-tree row: how many
-// entries the working tree has. The glyph and the row's place say what it
-// stands for.
 func gitAllChangesText(entries []git.Entry) string {
 	if len(entries) == 0 {
 		return ""
@@ -1945,18 +1655,12 @@ type gitTrackPart struct {
 	tone gitTrackTone
 }
 
-// gitStatLine reads git's closing diffstat line: files changed, and the
-// insertions and deletions it counted.
 var gitStatLine = regexp.MustCompile(
 	`^(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$`)
 
-// gitStatChanges finds the two counted halves in a summary the structured
 // line did not match, as a localized git prints it.
 var gitStatChanges = regexp.MustCompile(`\d+ insertions?\(\+\)|\d+ deletions?\(-\)`)
 
-// commitDayLabel names the day a log row belongs to, so the list can read
-// as dated groups without a caption row between commits: the first commit
-// of a day prints the day where the others print their age. It is data.
 func commitDayLabel(unix int64, now time.Time) string {
 	if unix <= 0 {
 		return ""
@@ -1975,8 +1679,6 @@ func commitDayLabel(unix int64, now time.Time) string {
 	return at.Format("2006-1-2")
 }
 
-// relativeTime is the compact age of a commit: now, 5m, 3h, 2d, 4w,
-// 6mo, 1y. It is data, not a sentence.
 func relativeTime(unix int64, now time.Time) string {
 	if unix <= 0 {
 		return ""
@@ -2003,8 +1705,6 @@ func relativeTime(unix int64, now time.Time) string {
 	}
 }
 
-// commitTimeTip is the commit row's tooltip: the full author and the
-// absolute time the row itself does not carry.
 func commitTimeTip(commit git.Commit) string {
 	at := time.Unix(commit.Time, 0).Format("2006-01-02 15:04")
 	if commit.Author == "" {

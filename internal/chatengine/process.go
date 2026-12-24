@@ -139,9 +139,6 @@ func (p *process) Close() error {
 	return nil
 }
 
-// agyEnv forces Go's net/http client in agy onto HTTP/1.1 unless http2client is
-// already configured, avoiding single-connection HTTP/2 multiplexing drops over
-// transparent proxies.
 func agyEnv(base []string) []string {
 	env := make([]string, 0, len(base)+1)
 	hasGoDebug := false

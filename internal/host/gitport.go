@@ -6,16 +6,10 @@ import (
 	"jijm/internal/model"
 )
 
-// GitRunner runs one argv on one machine. It is the execution edge the
-// Git domain needs; *git.Repo's runner and the hc-backed runners all
-// satisfy it.
 type GitRunner interface {
 	Exec(ctx context.Context, on, cwd string, argv []string) (model.GitResult, error)
 }
 
-// GitRepo is the working-tree read/write surface the host's Git domain
-// consumes. *git.Repo implements it; composition roots supply the
-// factory that builds one.
 type GitRepo interface {
 	Status(ctx context.Context) (model.Status, error)
 	DiffStat(ctx context.Context) (model.Diff, error)
@@ -51,8 +45,6 @@ type GitRepo interface {
 	Push(ctx context.Context) error
 }
 
-// errGitRepo stands in when no factory was wired: every operation
-// reports the no-runner error, preserving the unwired host's reads.
 type errGitRepo struct{}
 
 func (errGitRepo) Status(context.Context) (model.Status, error) {
@@ -118,8 +110,6 @@ func (errGitRepo) Fetch(context.Context) error { return model.ErrGitNoRunner }
 func (errGitRepo) Pull(context.Context) error  { return model.ErrGitNoRunner }
 func (errGitRepo) Push(context.Context) error  { return model.ErrGitNoRunner }
 
-// gitRepo builds the working-tree reader for one target through the
-// wired factory, or the no-runner stub when none was wired.
 func (h *LocalHost) gitRepo(runner GitRunner, on, cwd string, contextLines int) GitRepo {
 	if h != nil && h.gitRepoFactory != nil {
 		return h.gitRepoFactory(runner, on, cwd, contextLines)

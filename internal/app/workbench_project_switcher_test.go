@@ -13,8 +13,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The band carries a compact project switcher only while the rail is
-// collapsed: the rail's project card is out of reach then.
 func TestWorkbenchBandProjectSwitcherFollowsTheRail(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	a.projects = append(a.projects, Project{ID: "p2", Name: "wechat-game", Path: "/code/wechat"})
@@ -53,8 +51,6 @@ func TestWorkbenchBandProjectSwitcherFollowsTheRail(t *testing.T) {
 	}
 }
 
-// The switcher's dot marks another project that is running or waiting for
-// the person, and stays quiet for activity in the selected project alone.
 func TestWorkbenchBandProjectSwitcherDotMarksOtherProjects(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
@@ -94,10 +90,6 @@ func TestWorkbenchBandProjectSwitcherDotMarksOtherProjects(t *testing.T) {
 	}
 }
 
-// TestWorkbenchBandProjectSwitcherShots writes the verify evidence into the
-// titlebar artboard: the collapsed band quiet, with another project waiting,
-// and with its picker open. It writes into the repository, so it runs only
-// when JIJM_SHOTS=1.
 func TestWorkbenchBandProjectSwitcherShots(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the band project switcher screenshots")
@@ -155,8 +147,6 @@ func TestWorkbenchBandProjectSwitcherShots(t *testing.T) {
 	}
 	save("band-picker.png", tt)
 
-	// The 2x detail keeps the 6 DIP dot legible in the artboard: the band and
-	// the open picker, cropped to the switcher's side of the window.
 	tt.SetScale(2)
 	tt.Frame()
 	area := ui.Rect{X: 0, Y: band.Y - 2, W: panel.X + panel.W + 24, H: panel.Y + panel.H + 16 - (band.Y - 2)}

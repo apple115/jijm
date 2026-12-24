@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// Phase is one connection's state.
 type Phase int
 
 const (
@@ -31,58 +30,40 @@ func (p Phase) String() string {
 	}
 }
 
-// ConnStatus summarizes both connections for the sidebar.
 type ConnStatus struct {
 	RPC    Phase
 	Events Phase
 	Err    error
 }
 
-// Connected reports whether both connections are up.
 func (s ConnStatus) Connected() bool {
 	return s.RPC == Connected && s.Events == Connected
 }
 
-// Handlers receive connection events. They run on a connection goroutine
-// and must not touch UI values; a caller hands plain data to
-// Window.Update instead (docs/architecture.md 10.3).
 type Handlers struct {
-	// OnSnapshot receives the events.subscribe snapshot, and every new
-	// one after a reconnect. Reconnected is set after the first.
 	OnSnapshot func(Snapshot)
-	// OnEvent receives one "event" notification.
+
 	OnEvent func(Event)
-	// OnMissed receives a "missed" notification: the state must be
-	// rebuilt from its terminals.
+
 	OnMissed func(Missed)
-	// OnStatus receives every connection state change.
+
 	OnStatus func(ConnStatus)
 }
 
-// Options configures a Client. Zero values pick the defaults.
 type Options struct {
-	// Path is the hc executable. Empty means FindPath.
 	Path string
-	// Transport replaces `hc connect`; tests use in-memory pipes.
+
 	Transport Transport
-	// Backoff is the reconnect delay sequence. A successful connection
-	// resets it.
+
 	Backoff []time.Duration
-	// HeartbeatTimeout reconnects the events connection when nothing is
-	// read for this long. Zero uses the 45s default, three times hc's
-	// 15s heartbeat; a negative value disables the watchdog.
+
 	HeartbeatTimeout time.Duration
-	// AttachHandshakeTimeout bounds one attach stream's connect and
-	// handshake, so a half-open hc cannot block the caller forever. The
-	// stream's own context still governs its lifetime afterwards. Zero
-	// uses the 15s default; a negative value disables the bound.
+
 	AttachHandshakeTimeout time.Duration
-	// Logf receives protocol diagnostics, such as a malformed line.
+
 	Logf func(format string, args ...any)
 }
 
-// defaultBackoff is docs/architecture.md 9.4: 0.5s, 1s, 2s, 5s, 10s,
-// then 30s.
 var defaultBackoff = []time.Duration{
 	500 * time.Millisecond,
 	time.Second,
@@ -98,8 +79,6 @@ const (
 	subscribeTimeout        = 10 * time.Second
 )
 
-// Client keeps one RPC connection and one events connection alive,
-// reconnecting both with exponential backoff.
 type Client struct {
 	opts      Options
 	transport Transport
@@ -115,7 +94,6 @@ type Client struct {
 	cancel  context.CancelFunc
 }
 
-// New creates a client. Call SetHandlers, then Start.
 func New(opts Options) *Client {
 	if opts.Path == "" {
 		opts.Path = FindPath()
@@ -136,15 +114,10 @@ func New(opts Options) *Client {
 	return &Client{opts: opts, transport: tr}
 }
 
-// SetHandlers installs the callbacks. Set it before Start; the fields are
-// read by the connection goroutines.
 func (c *Client) SetHandlers(h Handlers) {
 	c.handlers = h
 }
 
-// Start launches the two connection supervisors. It returns at once: the
-// terminal list arrives through OnSnapshot, and a missing or stopped hc
-// through OnStatus.
 func (c *Client) Start(parent context.Context) {
 	c.mu.Lock()
 	if c.started {
@@ -164,8 +137,6 @@ func (c *Client) Start(parent context.Context) {
 	go c.superviseEvents(ctx)
 }
 
-// Close stops both connections. The hc connect child processes exit with
-// the context, or are killed here.
 func (c *Client) Close() {
 	c.mu.Lock()
 	cancel := c.cancel
@@ -183,9 +154,6 @@ func (c *Client) Close() {
 	}
 }
 
-// List calls terminal.list on the RPC connection. It returns
-// ErrNotConnected instead of waiting while hc is unavailable; the caller's
-// 30s reconcile tries again.
 func (c *Client) List(ctx context.Context) (ListResult, error) {
 	return c.list(ctx, struct{}{})
 }
@@ -206,7 +174,6 @@ func (c *Client) list(ctx context.Context, params any) (ListResult, error) {
 	return ListResult{Seq: seq, Terminals: terminals}, err
 }
 
-// Get returns one terminal's facts, live or finished.
 func (c *Client) Get(ctx context.Context, address string) (Terminal, error) {
 	var out Terminal
 	params := struct {
@@ -216,7 +183,6 @@ func (c *Client) Get(ctx context.Context, address string) (Terminal, error) {
 	return out, err
 }
 
-// Read returns a terminal's screen plus lines of history above it.
 func (c *Client) Read(ctx context.Context, address string, lines int) (ReadResult, error) {
 	var out ReadResult
 	params := struct {
@@ -227,9 +193,6 @@ func (c *Client) Read(ctx context.Context, address string, lines int) (ReadResul
 	return out, err
 }
 
-// Send pastes text and presses Enter. blocked is reported as hc's
-// RPCError with kind "blocked"; the GUI never forces a blocked program
-// (docs/architecture.md 5.3).
 func (c *Client) Send(ctx context.Context, address, text string, force bool) (SendResult, error) {
 	var out SendResult
 	params := struct {
@@ -241,7 +204,6 @@ func (c *Client) Send(ctx context.Context, address, text string, force bool) (Se
 	return out, err
 }
 
-// Keys presses named keys, such as enter, esc, up, down or ctrl+c.
 func (c *Client) Keys(ctx context.Context, address string, keys ...string) (KeysResult, error) {
 	var out KeysResult
 	params := struct {
@@ -252,7 +214,6 @@ func (c *Client) Keys(ctx context.Context, address string, keys ...string) (Keys
 	return out, err
 }
 
-// Interrupt presses the program's stop key and reports what happened.
 func (c *Client) Interrupt(ctx context.Context, address string) (InterruptResult, error) {
 	var out InterruptResult
 	params := struct {
@@ -262,8 +223,6 @@ func (c *Client) Interrupt(ctx context.Context, address string) (InterruptResult
 	return out, err
 }
 
-// Run starts a terminal, optionally through a template, and reports the
-// address that later calls use (docs/architecture.md 4.4).
 func (c *Client) Run(ctx context.Context, spec RunSpec) (RunResult, error) {
 	var out RunResult
 	params := struct {
@@ -291,8 +250,6 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (RunResult, error) {
 	return out, err
 }
 
-// Kill ends a terminal's program: hangup, then terminate, then kill. It
-// returns the terminal as hc observed it at the end.
 func (c *Client) Kill(ctx context.Context, address string) (Terminal, error) {
 	var out Terminal
 	params := struct {
@@ -302,8 +259,6 @@ func (c *Client) Kill(ctx context.Context, address string) (Terminal, error) {
 	return out, err
 }
 
-// Rm removes a finished terminal. hc rejects a live one with an RPCError
-// whose data kind is "live", so Kill comes first.
 func (c *Client) Rm(ctx context.Context, address string) (RemoveResult, error) {
 	var out RemoveResult
 	params := struct {
@@ -313,7 +268,6 @@ func (c *Client) Rm(ctx context.Context, address string) (RemoveResult, error) {
 	return out, err
 }
 
-// Machines returns the remotes this core has added, with their line now.
 func (c *Client) Machines(ctx context.Context) ([]MachineView, error) {
 	var out struct {
 		Machines []MachineView `json:"machines"`
@@ -324,8 +278,6 @@ func (c *Client) Machines(ctx context.Context) ([]MachineView, error) {
 	return out.Machines, nil
 }
 
-// call sends one request on the RPC connection. The connection may be
-// replaced by a reconnect between calls; take it under the lock each time.
 func (c *Client) call(ctx context.Context, method string, params, out any) error {
 	c.mu.Lock()
 	conn := c.rpc
@@ -391,9 +343,6 @@ func (c *Client) superviseEvents(ctx context.Context) {
 		}
 		conn := newRPCConn(rwc, c.dispatchNotification, c.opts.Logf)
 
-		// The snapshot is handed to OnSnapshot on the read loop, before
-		// the events that follow it, so the UI never applies an event and
-		// then overwrites it with an older snapshot.
 		wasReconnected := reconnected
 		err = c.subscribe(conn, ctx, func(snapshot Snapshot) {
 			snapshot.Reconnected = wasReconnected
@@ -436,8 +385,6 @@ func (c *Client) superviseEvents(ctx context.Context) {
 	}
 }
 
-// subscribe sends events.subscribe and hands its snapshot to onSnapshot
-// from the read loop, in wire order.
 func (c *Client) subscribe(conn *rpcConn, ctx context.Context, onSnapshot func(Snapshot)) error {
 	callCtx, cancel := context.WithTimeout(ctx, subscribeTimeout)
 	defer cancel()
@@ -488,8 +435,7 @@ func (c *Client) dispatchNotification(method string, params json.RawMessage) {
 			handler(Missed{Seq: seq, Terminals: terminals})
 		}
 	case "heartbeat":
-		// The read loop's lastFrame is the liveness signal; no state
-		// change is needed here.
+
 	default:
 		c.logf("hc: ignoring notification %q", method)
 	}
@@ -570,8 +516,6 @@ func (c *Client) logf(format string, args ...any) {
 	}
 }
 
-// connError includes the end of hc's stderr, so "hc connect exited" in the
-// sidebar says why when the core is not running.
 func connError(rwc io.ReadWriteCloser, err error) error {
 	if err == nil {
 		err = errors.New("hc: connection closed")
@@ -587,8 +531,6 @@ func connError(rwc io.ReadWriteCloser, err error) error {
 	return err
 }
 
-// backoff returns the reconnect delays in order and then repeats the last
-// one. Reset starts over after a successful connection.
 type backoff struct {
 	steps []time.Duration
 	i     int

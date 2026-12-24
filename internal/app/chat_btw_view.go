@@ -11,7 +11,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// chatBtwViewState is the /btw card's own view state, kept on the chat.
 type chatBtwViewState struct{}
 
 const (
@@ -21,8 +20,6 @@ const (
 	btwMaxHeightFrac float32 = 0.78
 )
 
-// chatBtwSnapshot is what the card draws: the active chat's aside, its turns
-// and its presentation, copied so a change in any of them re-makes the card.
 type chatBtwSnapshot struct {
 	chatID   string
 	open     bool
@@ -34,8 +31,6 @@ type chatBtwSnapshot struct {
 	turns    []chatBtwTurn
 }
 
-// chatBtwCard renders the ephemeral /btw floating card directly above the
-// composer (approved design: A + A1 + L1).
 func (a *App) chatBtwCard() {
 	snap := selFunc(a, func() chatBtwSnapshot {
 		var out chatBtwSnapshot
@@ -56,12 +51,11 @@ func (a *App) chatBtwCard() {
 		}
 		return out
 	}, func(x, y chatBtwSnapshot) bool { return reflect.DeepEqual(x, y) })
-	// The drag outlives a re-made card, so it lives in signals of its own.
+
 	dragStart := ui.NewSignal(float32(0))
 	dragBase := ui.NewSignal(float32(0))
 	dragHeight := ui.NewSignal(float32(0))
-	// The aside streams from a goroutine that changes no signal: a frame that
-	// finds it moved publishes, so the card follows it.
+
 	var lastSig string
 	ui.OnFrame(func(ui.Frame) bool {
 		if sig := a.chatBtwSignature(); sig != lastSig {
@@ -79,8 +73,6 @@ func (a *App) chatBtwCard() {
 	})
 }
 
-// chatBtwSignature is what the card shows of the active aside, as one
-// comparable string a frame compares.
 func (a *App) chatBtwSignature() string {
 	chat := a.active()
 	if chat == nil {
@@ -158,14 +150,13 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 		s.Background(cardBg),
 		s.BorderWidth(1),
 		s.BorderColor(borderColor),
-		// Centered on the chat column, like the status bar and composer:
-		// a side margin alone left-flushes the card on a phone pane.
+
 		s.AlignSelf(s.Center),
 		s.Margin(0, 0, 8, 0),
 	)
 
 	card.Children(func() {
-		// Top drag handle for vertical resizing (L1).
+
 		clamp := func(h float32) float32 {
 			if h < btwMinHeight {
 				h = btwMinHeight
@@ -203,11 +194,10 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 			}
 		})
 
-		// Header: /btw badge, turn count, expand/restore, insert, stop, close.
 		ui.Row().Label("btw header").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(jui.SpaceTight, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center), s.Background(headBg), s.BorderColor(s.Palette.
 			Border), s.BorderWidth(0, 0, 1, 0)).
 			Children(func() {
-				// /btw pill
+
 				ui.Row().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Background(s.Palette.SurfaceHover), s.NoShrink(true)).Children(func() {
 					ui.Text("/btw").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.FontWeight(s.Bold), s.TextColor(s.Palette.
 						Text), s.SingleLine(true))
@@ -223,7 +213,6 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 				ui.Text(meta).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 					TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 
-				// Expand / restore toggle (L1)
 				expandLabel := "展开"
 				expandTip := "展开旁白高度以便阅读长内容"
 				if snap.expanded {
@@ -238,7 +227,6 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 					a.publishUI()
 				})
 
-				// Insert into main composer draft
 				if len(snap.turns) > 0 && strings.TrimSpace(snap.turns[len(snap.turns)-1].Answer) != "" {
 					btwHeaderAction("btw insert", "插入主对话", "把当前旁白结论填入主输入框草稿", s.Palette.Text, func() {
 						a.insertBtwIntoComposer(chat)
@@ -259,7 +247,6 @@ func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHei
 				})
 			})
 
-		// Scrollable turns area (older turns auto-collapsed to 1-line summaries).
 		ui.ScrollView().Label("btw scroll").Style(s.Width(s.Fill), s.MaxHeight(bodyMax), s.MinHeight(0)).
 			Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space8)).Children(func() {
@@ -292,7 +279,6 @@ func (a *App) chatBtwTurnView(chat *chatState, turns []chatBtwTurn, idx int) {
 	t := c.Theme()
 	turn := &chat.btw.turns[idx]
 
-	// Collapsed summary row for earlier turns (L1).
 	if turn.Collapsed {
 		row := ui.ButtonBase().Key("btw turn toggle "+turn.ID).KeepFocus().
 			Label("btw collapsed turn").Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM), s.Background(s.Palette.
@@ -317,7 +303,6 @@ func (a *App) chatBtwTurnView(chat *chatState, turns []chatBtwTurn, idx int) {
 		return
 	}
 
-	// Expanded turn: question + tool chips + markdown answer / working / error.
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 		qRow := ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center))
 		qRow.Children(func() {

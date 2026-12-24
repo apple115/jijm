@@ -20,8 +20,6 @@ import (
 
 const relayTestHostKey = "test-host-key-not-a-real-secret"
 
-// fakeRelayDO is a minimal in-process Durable Object: one host socket, up to
-// eight device sockets, and the same byte forwarding the Worker performs.
 type fakeRelayDO struct {
 	room    string
 	hostKey string
@@ -63,8 +61,7 @@ func (d *fakeRelayDO) handleHost(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	// The Worker forwards a 4-byte conn id plus up to one 64 KiB host
-	// message; the library's 32 KiB default would reject a legal frame.
+
 	c.SetReadLimit(relayReadLimit)
 	d.mu.Lock()
 	old, oldDevices := d.host, d.devices
@@ -146,7 +143,7 @@ func (d *fakeRelayDO) handleDevice(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	// A device may send a full relayMaxBinaryMessage payload in one message.
+
 	device.SetReadLimit(relayReadLimit)
 	d.mu.Lock()
 	host := d.host
@@ -194,7 +191,6 @@ func (d *fakeRelayDO) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// closeHost drops the current host socket, like a Worker eviction.
 func (d *fakeRelayDO) closeHost() {
 	d.mu.Lock()
 	host := d.host
@@ -219,7 +215,6 @@ func (d *fakeRelayDO) waitHostConnects(t *testing.T, want int, timeout time.Dura
 	t.Fatalf("host connects = %d after %s, want at least %d", d.hostConnects, timeout, want)
 }
 
-// dialRelayDevice opens one device WebSocket, exactly as the Worker exposes it.
 func dialRelayDevice(t *testing.T, srv *httptest.Server, room string) *websocket.Conn {
 	t.Helper()
 	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/device?room=" + room
@@ -237,7 +232,6 @@ func relayTestConfig(srv *httptest.Server) RelayConfig {
 	return RelayConfig{URL: srv.URL, Room: relayTestRoom, HostKey: relayTestHostKey}
 }
 
-// echoRelayServe echoes every byte chunk back, proving per-stream routing.
 func echoRelayServe(stream streamConn, remoteAddr string, closeFn func()) {
 	defer closeFn()
 	buf := make([]byte, 4096)
@@ -309,8 +303,6 @@ func TestRelayForwardsTwoDevicesWithoutCrosstalk(t *testing.T) {
 	roundTrip(b, "beta-2")
 }
 
-// floodRelayServe writes until its stream closes; the address names the
-// behavior so one virtual stream can overflow without touching the other.
 func floodRelayServe(stream streamConn, remoteAddr string, closeFn func()) {
 	defer closeFn()
 	if remoteAddr == "127.0.0.1" {
@@ -325,8 +317,7 @@ func floodRelayServe(stream streamConn, remoteAddr string, closeFn func()) {
 
 func TestRelaySendQueueOverflowClosesOnlyThatStream(t *testing.T) {
 	relay := NewRelay(RelayConfig{URL: "https://relay.example", Room: relayTestRoom, HostKey: "k"}, nil)
-	// Fill the shared outbound queue so each stream's pump blocks, which is
-	// what a slow socket looks like from the virtual stream.
+
 	for i := 0; i < cap(relay.out); i++ {
 		relay.out <- relayOutgoing{}
 	}
@@ -348,7 +339,6 @@ func TestRelaySendQueueOverflowClosesOnlyThatStream(t *testing.T) {
 		t.Fatalf("overflowed stream read error = %v, want EOF", err)
 	}
 
-	// The other stream is unaffected and still delivers received bytes.
 	calm.deliver([]byte("ok"))
 	buf := make([]byte, 2)
 	if n, err := calm.Read(buf); err != nil || string(buf[:n]) != "ok" {
@@ -358,7 +348,7 @@ func TestRelaySendQueueOverflowClosesOnlyThatStream(t *testing.T) {
 
 func TestRelayScreenCastBackpressureKeepsStreamOpen(t *testing.T) {
 	relay := NewRelay(RelayConfig{URL: "https://relay.example", Room: relayTestRoom, HostKey: "k"}, nil)
-	// A stalled outbound socket leaves no room for screen frames.
+
 	for i := 0; i < cap(relay.out); i++ {
 		relay.out <- relayOutgoing{}
 	}
@@ -375,14 +365,13 @@ func TestRelayScreenCastBackpressureKeepsStreamOpen(t *testing.T) {
 		t.Fatalf("screen frame returned while socket was stalled: %v", err)
 	case <-time.After(40 * time.Millisecond):
 	}
-	// Backpressure must not close or reset the stream like the generic Write
-	// overflow path does.
+
 	stream.deliver([]byte("ok"))
 	buf := make([]byte, 2)
 	if n, err := stream.Read(buf); err != nil || string(buf[:n]) != "ok" {
 		t.Fatalf("stream closed during screen backpressure: %q, %v", buf[:n], err)
 	}
-	// As soon as the socket drains, the frame is delivered.
+
 	drained := make(chan relayOutgoing, relaySendQueueSize+8)
 	stopDrain := make(chan struct{})
 	go func() {
@@ -407,7 +396,7 @@ func TestRelayScreenCastBackpressureKeepsStreamOpen(t *testing.T) {
 	for {
 		select {
 		case got := <-drained:
-			if len(got.data) == 0 { // sentinel filled into relay.out
+			if len(got.data) == 0 {
 				continue
 			}
 			if got.id != 1 || string(got.data) != "frame" {
@@ -488,10 +477,6 @@ func TestRelayRoomAndKeyNeverReachLogs(t *testing.T) {
 	}
 }
 
-// TestRelayTeardownRefusesLateStreams is the regression for the teardown
-// ordering: handleOpen registers a pump, and the connection teardown's
-// pumpWG.Wait must never race that Add. Teardown must always finish, and a
-// stream control that arrives afterwards must not be served.
 func TestRelayTeardownRefusesLateStreams(t *testing.T) {
 	relay := NewRelay(RelayConfig{URL: "https://relay.example", Room: relayTestRoom, HostKey: "k"}, nil)
 	served := make(chan uint32, 512)
@@ -523,9 +508,6 @@ func TestRelayTeardownRefusesLateStreams(t *testing.T) {
 	}
 	opened.Wait()
 
-	// Streams opened before teardown were served on their own goroutines;
-	// drain their signals so the late open below is the only possible new
-	// one on the channel.
 	for {
 		select {
 		case <-served:
@@ -542,7 +524,6 @@ func TestRelayTeardownRefusesLateStreams(t *testing.T) {
 		t.Fatalf("streams after teardown = %d, want 0", streams)
 	}
 
-	// A control frame delivered after the connection ended is refused.
 	relay.handleOpen(999, "127.0.0.1")
 	select {
 	case <-served:

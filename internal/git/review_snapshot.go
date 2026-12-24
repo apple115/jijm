@@ -19,9 +19,6 @@ var reviewReader string
 
 const reviewReplyLimit = 8 << 20
 
-// CaptureReview reads on the Repo's captured machine only. The isolated helper
-// bounds command output and file reads before returning JSON. It writes neither
-// Git objects nor the index and refuses to follow filesystem symlinks.
 func (r *Repo) CaptureReview(ctx context.Context, req review.Request) (*review.ReviewSnapshot, error) {
 	if r == nil || r.Runner == nil {
 		return nil, ErrNoRunner
@@ -92,9 +89,6 @@ func (r *Repo) CaptureReview(ctx context.Context, req review.Request) (*review.R
 	return s, nil
 }
 
-// CheckReview never mutates an old snapshot. An equal fingerprint proves every
-// captured byte, including complete source behind a display-truncated patch, is
-// still current; only omitted bytes are unknown.
 func (r *Repo) CheckReview(ctx context.Context, s *review.ReviewSnapshot) (ReviewFreshness, error) {
 	if s == nil {
 		return ReviewUnknown, errors.New("no review snapshot")
@@ -120,9 +114,6 @@ func (r *Repo) CheckReview(ctx context.Context, s *review.ReviewSnapshot) (Revie
 
 var reviewHunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
-// ParseReviewHunks reads a unified patch into the hunks a reviewer cites. A
-// header without a count means one line; only ' ', '+', '-' and a backslash
-// marker line belong to the hunk they follow.
 func ParseReviewHunks(patch string) []review.Hunk {
 	var hunks []review.Hunk
 	var current *review.Hunk

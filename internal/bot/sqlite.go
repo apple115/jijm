@@ -417,8 +417,6 @@ func (s *sqliteStore) isEmpty() (bool, error) {
 	return true, nil
 }
 
-// importLegacy copies state written by an older JSON/JSONL build into an empty
-// database. It runs once: a database that already has rows is left alone.
 func (s *sqliteStore) importLegacy(dir string) error {
 	empty, err := s.isEmpty()
 	if err != nil || !empty {

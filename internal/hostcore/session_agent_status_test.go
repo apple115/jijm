@@ -8,9 +8,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestChatRuntimeTracksCronCreateForAgentStatus checks the live path the
-// desktop and iOS loop UI depends on: a successful CronCreate tool call
-// reaches the runtime's agent-status tracker with its job id and prompt.
 func TestChatRuntimeTracksCronCreateForAgentStatus(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "11111111")

@@ -18,8 +18,6 @@ var (
 	_ core.ConcurrentSyncBackend = (*StoreBackend)(nil)
 )
 
-// StoreBackend is the document sync backend. Configure installs the local
-// service; engines are one per authenticated device.
 type StoreBackend struct {
 	configMu          sync.Mutex
 	getService        func() core.DocService
@@ -84,9 +82,6 @@ func (b *StoreBackend) engineLocked(svc core.DocService, deviceID string) *local
 	return engine
 }
 
-// SetSyncPolicy records the authenticated connection facts the server wants
-// enforced for one device's engine. The policy applies from the next batch;
-// the engine's pinned peer device is kept.
 func (b *StoreBackend) SetSyncPolicy(deviceID string, policy localsync.Policy) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestReadWorkspaceOpsTail covers the bounded history scan: a window that
-// starts inside a line drops that fragment, a window that starts on a line
-// boundary keeps the op beginning there, and a non-positive bound reads the
-// whole log.
 func TestReadWorkspaceOpsTail(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenStore(dir)

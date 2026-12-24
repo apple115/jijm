@@ -334,8 +334,6 @@ func TestReviewSnapshotRangeSemantics(t *testing.T) {
 	}
 }
 
-// Exercise the actual helper process pump with a child that never writes or
-// exits. A short internal deadline must terminate it, not wait for Go's timeout.
 func TestReviewHelperDeadlineReapsChild(t *testing.T) {
 	prefix, _, ok := strings.Cut(reviewReader, "\ntry:\n    for path in REQ")
 	if !ok {

@@ -9,14 +9,8 @@ import (
 	"testing"
 )
 
-// settingsEqual compares two settings values; BrowserTabs makes the struct
-// non-comparable with ==.
 func settingsEqual(a, b settingsState) bool { return reflect.DeepEqual(a, b) }
 
-// TestMain gives every test a temporary settings file, so a test that
-// selects a run never writes the real user config. It also pins new chats to
-// Claude Code: the suite was written against that sidecar path, and the
-// product default engine is covered on its own.
 func TestMain(m *testing.M) {
 	newChatEngine = ""
 	dir, err := os.MkdirTemp("", "jijm-settings-*")
@@ -34,9 +28,7 @@ func settingsFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	t.Setenv("JIJM_SETTINGS", path)
-	// Queued writes run on a background goroutine. Drain them before the
-	// test's temporary directories are cleaned up, or the writer can create
-	// settings.json while TempDir is removing the directory.
+
 	t.Cleanup(waitSettings)
 	return path
 }
@@ -111,15 +103,13 @@ func TestRestoreRemembersTheSavedChat(t *testing.T) {
 	a := New("")
 	a.restoreSettings(settingsState{ActiveChat: "abcdef02"})
 
-	// The chat list arrives with doc.get; until then the id is remembered
-	// and the in-memory default stays the visible one.
 	if a.restoreChatID != "abcdef02" {
 		t.Fatalf("restored chat %q", a.restoreChatID)
 	}
 	if c := a.active(); c == nil || c.meta.ID != a.chats[0].meta.ID {
 		t.Fatalf("active fallback %+v", c)
 	}
-	// A snapshot before the document must not forget the saved choice.
+
 	if a.restoreChatID != "abcdef02" {
 		t.Fatalf("restored chat lost: %q", a.restoreChatID)
 	}
@@ -133,8 +123,7 @@ func TestRestoreSelectsTheSavedProject(t *testing.T) {
 	if a.selectedProjectID != "abcdef01" {
 		t.Fatalf("selected project %q", a.selectedProjectID)
 	}
-	// The project record arrives with doc.get; until then the selection is
-	// remembered but not displayed.
+
 	if _, ok := a.selectedProject(); ok {
 		t.Fatal("a project must not be faked before the document loads")
 	}
@@ -145,7 +134,6 @@ func TestRestoreSelectsSavedRunWhenItAppears(t *testing.T) {
 	a := New("")
 	a.restoreSettings(settingsState{SelectedRun: "fedcba9876543210"})
 
-	// No snapshot yet: the chosen run is remembered, not faked.
 	a.syncSelection()
 	if a.selectedRun != "" || a.pendingSelect != "fedcba9876543210" {
 		t.Fatalf("before snapshot selected=%q pending=%q", a.selectedRun, a.pendingSelect)

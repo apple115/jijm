@@ -14,13 +14,6 @@ import (
 	"time"
 )
 
-// The fake Claude CLI implements the same line-delimited stream-json contract
-// as the real `claude -p --input-format stream-json --output-format stream-json`
-// process: it stays alive across turns, reports a session id, streams text,
-// runs tools through assistant/user events, and ends every turn with a result
-// line. Tests steer its behavior with markers in the user message so the chat
-// set stays small and deterministic.
-
 const fakeClaudeEnv = "JIJM_E2E_FAKE_CLAUDE"
 
 type claudeInvocation struct {
@@ -49,8 +42,6 @@ type fakeClaude struct {
 	histMu  sync.Mutex
 	history int
 
-	// turnMu keeps one answer at a time, the way the real CLI handles one
-	// turn per process.
 	turnMu sync.Mutex
 	msgSeq int
 
@@ -126,10 +117,7 @@ func runFakeClaude(args []string, stdin io.Reader, stdout io.Writer) int {
 		return 1
 	}
 	if !isChat {
-		// The host also runs lightweight one-shot calls (for example the
-		// sidebar title suggestion) through the same configured CLI. Answer
-		// them with the JSON envelope those callers parse; they are not chat
-		// processes and chat assertions must not count them.
+
 		fmt.Fprintln(stdout, `{"result":"{\"title\":\"\",\"changed\":false}","is_error":false}`)
 		return 0
 	}
@@ -186,9 +174,6 @@ func runFakeClaude(args []string, stdin io.Reader, stdout io.Writer) int {
 	return 0
 }
 
-// isChatInvocation reports whether args start the long-lived stream-json
-// chat process, as opposed to a one-shot `claude -p --output-format json`
-// helper call such as title generation.
 func isChatInvocation(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		switch {

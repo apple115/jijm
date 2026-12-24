@@ -7,8 +7,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// newChatDocsHarness builds an App whose active chat is backed by a real
-// local document service on a temporary directory.
 func newChatDocsHarness(t *testing.T) (*App, *localDocsService, *chatState, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -73,10 +71,6 @@ func waitChatDocPost(t *testing.T, posted <-chan func()) {
 	}
 }
 
-// TestSyncAppliedChatOpsRefreshOpenProjection covers the visible half of host
-// execution: a host's assistant reply and item.exec state arrive as document
-// ops, but an open conversation was built once from that document and sync
-// never re-read it. The row stayed on 待同步 until the app restarted.
 func TestSyncAppliedChatOpsRefreshOpenProjection(t *testing.T) {
 	a, svc, c, _ := newChatDocsHarness(t)
 	chatID := c.meta.ID
@@ -102,7 +96,6 @@ func TestSyncAppliedChatOpsRefreshOpenProjection(t *testing.T) {
 		}),
 	})
 
-	// The selection path installs the document rows into the projection.
 	items, err := svc.LoadChatItems(chatID)
 	if err != nil {
 		t.Fatalf("LoadChatItems: %v", err)
@@ -115,8 +108,6 @@ func TestSyncAppliedChatOpsRefreshOpenProjection(t *testing.T) {
 	t.Cleanup(ui.stop)
 	svc.SetDocumentChangeHook(a.onLocalDocumentChanged)
 
-	// The host finishes the turn: a new assistant row plus the item's exec
-	// state. These are exactly the ops a sync push delivers.
 	apply([]doc.Op{
 		mustChatOp(t, chatID, phone, 3, now+2, "item.add", map[string]any{
 			"id": "abcdef1234567890", "kind": "assistant", "author": svc.DeviceID(), "created_ms": now + 2,
@@ -148,8 +139,7 @@ func TestSyncAppliedChatOpsRefreshOpenProjection(t *testing.T) {
 					execState = it.ExecState
 				}
 			}
-			// The refresh must not disturb the selection or replace the
-			// mirrored slice with a copy the list no longer draws.
+
 			if a.activeChatID != chatID {
 				t.Errorf("active chat = %q, want %q", a.activeChatID, chatID)
 			}
@@ -222,11 +212,6 @@ func TestChatDocRunCardsNotPersisted(t *testing.T) {
 	}
 }
 
-// TestChatDocHistoryNotSyncedNotice covers spec §3/§7.3: a host-bound chat
-// whose workspace row (session already stamped) is present but whose chat
-// document has not landed locally shows “尚未同步到本机” in the thread
-// instead of a silent blank, and a later replay replaces the notice once
-// the document arrives.
 func TestChatDocHistoryNotSyncedNotice(t *testing.T) {
 	a, svc, c, _ := newChatDocsHarness(t)
 	c.meta.HostID = "fedcba9876543210"
@@ -242,8 +227,6 @@ func TestChatDocHistoryNotSyncedNotice(t *testing.T) {
 		t.Fatalf("thread = %+v, want the single not-synced notice", c.items)
 	}
 
-	// The document lands (sync) and the next open replays successfully:
-	// the notice is replaced by the real rows.
 	if _, err := svc.AppendChatItem(c.meta.ID, ChatItem{
 		Kind: ChatUser, Time: time.Now(), Text: "synced hello",
 	}); err != nil {

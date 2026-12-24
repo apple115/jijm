@@ -29,7 +29,6 @@ func TestRestartResumePreToolReplaysOriginalPrompt(t *testing.T) {
 	cwd := t.TempDir()
 	settings := filepath.Join(t.TempDir(), "settings.json")
 
-	// First runtime: simulate an in-flight turn before any tool/assistant progress, then graceful Stop().
 	image := core.ChatImage{Name: "health.png", MediaType: "image/png", Data: []byte("\x89PNG\r\n\x1a\nhealth")}
 	if err := svc.PutChatBlobs(meta.ID, []core.ChatImage{image}); err != nil {
 		t.Fatal(err)
@@ -57,7 +56,6 @@ func TestRestartResumePreToolReplaysOriginalPrompt(t *testing.T) {
 		t.Fatalf("expected restart checkpoint at %s: %v", cpPath, err)
 	}
 
-	// Second runtime: Start() must consume checkpoint and automatically run both turns.
 	var mu sync.Mutex
 	var fake *fakeRuntimeChat
 	oldStart := startRuntimeSession
@@ -110,7 +108,6 @@ func TestRestartResumeMidTurnUsesContinuationPrompt(t *testing.T) {
 	cwd := t.TempDir()
 	settings := filepath.Join(t.TempDir(), "settings.json")
 
-	// First runtime: turn already produced a tool call before graceful Stop().
 	loop1 := newSessionLoop()
 	defer loop1.stop()
 	rt1 := NewChatRuntime(SessionConfig{
@@ -175,7 +172,6 @@ func TestRestartResumeRemoteExecItemRetriesAndSettlesDone(t *testing.T) {
 	cwd := t.TempDir()
 	settings := filepath.Join(t.TempDir(), "settings.json")
 
-	// Seed a remote user item authored by the phone and claimed as running on host.
 	itemID, err := phone.AppendChatItem(meta.ID, core.ChatItem{Kind: core.ChatUser, Text: "run ios build", ExecState: "queued"})
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +187,6 @@ func TestRestartResumeRemoteExecItemRetriesAndSettlesDone(t *testing.T) {
 		t.Fatalf("ClaimChatExec ok=%v err=%v", ok, err)
 	}
 
-	// Simulate graceful Stop() while this remote exec turn was running with progress.
 	loop1 := newSessionLoop()
 	defer loop1.stop()
 	rt1 := NewChatRuntime(SessionConfig{
@@ -253,7 +248,6 @@ func TestRestartResumeSkipsPendingPermissionAndStaleCheckpoint(t *testing.T) {
 	cwd := t.TempDir()
 	settings := filepath.Join(t.TempDir(), "settings.json")
 
-	// 1) Pending permission must NOT be saved into the restart checkpoint.
 	loop1 := newSessionLoop()
 	defer loop1.stop()
 	rt1 := NewChatRuntime(SessionConfig{
@@ -277,7 +271,6 @@ func TestRestartResumeSkipsPendingPermissionAndStaleCheckpoint(t *testing.T) {
 		t.Fatalf("pending permission chat should not write checkpoint, stat err = %v", err)
 	}
 
-	// 2) Stale checkpoint (>15m old) must be discarded without resuming.
 	stale := restartResumeCheckpoint{
 		SavedAtMS: time.Now().Add(-restartResumeMaxAge - time.Minute).UnixMilli(),
 		Chats:     []restartResumeEntry{{ChatID: meta.ID, ActiveItemID: "user:old", ActiveText: "stale prompt"}},

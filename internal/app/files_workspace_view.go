@@ -14,8 +14,6 @@ type filesEditorViewState struct {
 }
 
 type filesWorkspaceViewState struct {
-	// markdownView is the preview on screen, so a repeated link to the same
-	// heading scrolls there again.
 	markdownView *markdown.ViewElement
 }
 
@@ -23,8 +21,6 @@ func (w *filesWorkspaceViewState) scrollResultsTop() {}
 
 var iconFilesSave = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z"/><path d="M7 3v6h10V3M7 21v-8h10v8"/></svg>`)
 
-// filesNotices shows the draft that holds navigation and a failed save,
-// under the document bar where the draft lives.
 func (a *App) filesNotices() {
 	w := &a.files.workspace
 	notice := sel(a, func() string { return a.files.notice })
@@ -78,9 +74,6 @@ func (a *App) filesNotices() {
 	})
 }
 
-// filesDiscardConfirm is the dirty buffer's discard question in the shared
-// destructive treatment: a neutral cancel that takes the initial focus,
-// then the filled danger action.
 func (a *App) filesDiscardConfirm() {
 	ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).
 		Label("files discard confirm").Children(func() {
@@ -91,15 +84,11 @@ func (a *App) filesDiscardConfirm() {
 	})
 }
 
-// filesDocumentKey names the document a view shows: a different path, or the
-// source view instead of the rendered one, starts it over.
 type filesDocumentKey struct {
 	path   string
 	source bool
 }
 
-// filesDocumentView is the editable document: the rendered Markdown view
-// or the code editor, with its status line.
 func (a *App) filesDocumentView() {
 	w := &a.files.workspace
 	key := sel(a, func() filesDocumentKey {
@@ -117,8 +106,6 @@ func (a *App) filesDocumentView() {
 	})
 }
 
-// filesEditorView shows path's text in the code editor, read-only for a
-// preview. An editable document's buffer flows back into the draft.
 func (a *App) filesEditorView(path func() string, text func() string, readOnly bool, label string) {
 	key := sel(a, func() filesEditorKey {
 		return filesEditorKey{path: path(), readOnly: readOnly, dark: ui.Current().Theme().Dark}
@@ -162,14 +149,12 @@ func (a *App) filesEditorMount(key filesEditorKey, text func() string, label str
 			}
 		}
 		if in := filesLF(text()); in != es.text {
-			// A discard or a reload replaced the text under the editor; the
-			// buffer follows the draft.
+
 			st.Buffer.Reset(text())
 			es.text = in
 			es.version = st.Buffer.Version()
 		}
-		// A save locks the draft, as the text area did, so the bytes sent are
-		// the bytes on screen.
+
 		if ro := key.readOnly || w.saving; st.ReadOnly != ro {
 			st.ReadOnly = ro
 			st.Refresh()
@@ -185,8 +170,6 @@ func (a *App) filesEditorMount(key filesEditorKey, text func() string, label str
 	})
 }
 
-// filesEditorKeys gives the editor's Cmd-F to the Files search field rather
-// than its own find bar, as the artboard's shortcut promises.
 func (a *App) filesEditorKeys(ev editor.InputEvent) bool {
 	if a.files.workspace.searchWide && ev.Kind == editor.InputKeyDown && ev.Mods == ui.Cmd && ev.Key == ui.KeyF {
 		a.files.workspace.focusSearch = true

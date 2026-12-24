@@ -239,8 +239,6 @@ func TestGitHubSelectionAndRecentPersistPerChat(t *testing.T) {
 		t.Fatalf("recent = %+v", saved.GitHubRecent)
 	}
 
-	// A fresh session resolves this chat's repository from settings even
-	// before the repos scan runs.
 	a.cfg = saved
 	a.github.chatID = ""
 	a.github.selected = githubpkg.Repo{}

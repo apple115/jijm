@@ -12,9 +12,6 @@ import (
 	"time"
 )
 
-// PiEngine runs Pi's long-lived RPC mode. Pi keeps its own native session per
-// working directory; jijm only stores the session id and replays a handoff
-// when the engine has not seen the chat's recent rows.
 type PiEngine struct {
 	Path string
 }
@@ -77,13 +74,8 @@ type piSession struct {
 	permPending    map[int]piPendingUI
 }
 
-// piMissingSessionWarning is the stderr line Pi prints when --session-id
-// names a session this project does not have. Pi then starts an empty session
-// under that id instead of failing, which jijm must not mistake for a resume.
 const piMissingSessionWarning = "no project session found with id"
 
-// piResumeWatch tees Pi's stderr, keeps it readable for the host log, and
-// notes that one warning so Open can report a session the engine lost.
 type piResumeWatch struct {
 	dst  io.Writer
 	mu   sync.Mutex
@@ -123,8 +115,6 @@ func (e PiEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) {
 	return e.open(ctx, opts, []string{"--mode", "rpc"})
 }
 
-// Pi's RPC only exposes a startup snapshot. Read a new one without resuming,
-// saving or interrupting the chat (even if its selected model was removed).
 func (e PiEngine) Models(ctx context.Context, cwd string) ([]Model, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -197,9 +187,7 @@ func (e PiEngine) open(ctx context.Context, opts OpenOptions, args []string) (Se
 		p.cancel()
 		return nil, fmt.Errorf("Pi returned an empty session ID")
 	}
-	// Pi can create an empty session under the requested ID. Its stderr
-	// warning may lag get_state, but the new file doesn't exist until a turn
-	// is saved. An existing empty file is still a valid session.
+
 	missing := resumeWatch.missing()
 	if resuming && state.MessageCount == 0 && state.SessionFile != "" {
 		_, err := os.Stat(state.SessionFile)
@@ -234,9 +222,6 @@ func piModelValue(model piModel) string {
 	return model.Provider + "/" + model.ID
 }
 
-// piModelEfforts mirrors Pi's getSupportedThinkingLevels: the basic levels
-// are available on every reasoning model, while xhigh and max only exist when
-// the model maps them explicitly. A null mapping removes a level.
 func piModelEfforts(model piModel) []string {
 	if !model.Reasoning {
 		return nil

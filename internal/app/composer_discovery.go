@@ -12,13 +12,8 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// composerPalettePlacement floats a palette above the composer, its start on
-// the composer's own start.
 var composerPalettePlacement = ui.Placement{Side: ui.SideTop, Align: style.Start}
 
-// styleComposerPalette gives a floating palette its look: as wide as its box
-// allows, and, when height is positive, no taller than the room above the
-// composer.
 func styleComposerPalette(panel ui.Element, label string, box ui.Element, maxWidth, height float32) {
 	size := ui.Current().Size()
 	boxSize := box.Size()
@@ -120,8 +115,6 @@ func (a *App) composerCommandStatus(chat *chatState, count int) (string, bool) {
 	}
 }
 
-// composerFileKey routes the keys the mention list takes as it is open:
-// Escape dismisses it, Up and Down move its choice, Enter and Tab insert.
 func (a *App) composerFileKey(chat *chatState, k ui.TextKey) bool {
 	s := &chat.composer.files
 	if !s.open {
@@ -156,7 +149,6 @@ func (a *App) applyComposerFileKey(chat *chatState, key ui.Key) {
 	a.publishUI()
 }
 
-// composerFilesSnap is what the mention palette draws.
 type composerFilesSnap struct {
 	open    bool
 	query   string
@@ -171,8 +163,6 @@ type composerFilesSnap struct {
 	hits    []filesHit
 }
 
-// composerDiscoveryPoll is the draft, the selection and the focus the
-// mention list was last refreshed from, and the chips' own state.
 type composerDiscoveryPoll struct {
 	text      string
 	start     int
@@ -182,8 +172,6 @@ type composerDiscoveryPoll struct {
 	caps      string
 }
 
-// composerCapabilitiesSignature is what the composer's chip row shows of the
-// chat, as one comparable string a frame compares.
 func (a *App) composerCapabilitiesSignature(chat *chatState) string {
 	s := a.chatCommands(chat)
 	return fmt.Sprint(
@@ -197,9 +185,6 @@ func (a *App) composerCapabilitiesSignature(chat *chatState) string {
 	)
 }
 
-// pollComposerDiscovery refreshes the mention and slash lists when the
-// draft, the caret or the focus moved, as the frame pass did, and reports
-// whether what the composer shows changed.
 func (a *App) pollComposerDiscovery(chat *chatState, in *ui.TextAreaElement, draft *ui.Signal[string], last *composerDiscoveryPoll) bool {
 	cur := composerDiscoveryPoll{
 		text:      draft.Peek(),

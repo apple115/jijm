@@ -12,17 +12,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The mobile link sheet is design A: tapping a link in chat opens the page
-// in an in-app WebView where the thread was, while the composer keeps its
-// place below it. The person reads the page and answers in the same chat
-// without leaving the app, the way X keeps its timeline one swipe away.
-//
-// Desktop never takes this path: openMobileLink gates on mobileMode, so
-// every existing OpenURL call site keeps its external-browser behavior
-// there. On mobile a failed WebView falls back to that same OpenURL.
-
-// attachLinkWeb gives the window its link-sheet page factory, like
-// attachDiagrams: the WebView is made only when a link is first opened.
 func (a *App) attachLinkWeb(w *mygo.Window) {
 	a.linkWebFactory = func() (*mygo.WebView, error) {
 		return w.NewWebView(mygo.WebViewOptions{
@@ -31,10 +20,6 @@ func (a *App) attachLinkWeb(w *mygo.Window) {
 	}
 }
 
-// openMobileLink loads rawURL in the link sheet and reports whether the
-// sheet took it. It runs on the UI thread (click handlers, or submit) and
-// mutates sheet state directly. False means the caller should fall back to
-// opening the URL externally, exactly as before this sheet existed.
 func (a *App) openMobileLink(rawURL string) bool {
 	if !a.mobileMode || a.linkWebFactory == nil {
 		return false
@@ -66,8 +51,6 @@ func (a *App) openMobileLink(rawURL string) bool {
 	return true
 }
 
-// watchLinkWeb keeps the sheet's label and error in step with the page.
-// The callbacks arrive off the view build, so they re-enter through submit.
 func (a *App) watchLinkWeb(v *mygo.WebView) {
 	page := v.Page()
 	page.OnDidFinishLoad(func() {
@@ -93,8 +76,6 @@ func (a *App) watchLinkWeb(v *mygo.WebView) {
 	})
 }
 
-// closeMobileLink returns to the thread. The WebView keeps its page while
-// hidden, and the composer draft was never touched, so both resume as left.
 func (a *App) closeMobileLink() {
 	m := &a.mobileUI
 	m.linkOpen = false
@@ -104,9 +85,6 @@ func (a *App) closeMobileLink() {
 	a.publishUI()
 }
 
-// noteSentWhileLinkOpen remembers what was just sent from below the open
-// sheet, so the sheet can confirm it and then show the agent's first reply
-// without the person leaving the page. Called from send() after dispatch.
 func (a *App) noteSentWhileLinkOpen(c *chatState, text string) {
 	if c == nil || !a.mobileUI.linkOpen {
 		return
@@ -117,9 +95,6 @@ func (a *App) noteSentWhileLinkOpen(c *chatState, text string) {
 	m.linkPeekBase = latestAssistantID(c)
 }
 
-// latestAssistantID is the newest non-subagent assistant row's ID, or ""
-// when the chat has none yet. It is the peek baseline: a different latest
-// ID after sending means the agent answered this message.
 func latestAssistantID(c *chatState) string {
 	for i := len(c.items) - 1; i >= 0; i-- {
 		it := c.items[i]
@@ -130,10 +105,6 @@ func latestAssistantID(c *chatState) string {
 	return ""
 }
 
-// linkPeek is the one-line confirmation strip at the sheet's foot: the
-// message just sent, replaced by the agent's reply once a newer assistant
-// row lands. Empty when nothing was sent from below the sheet, or the
-// sheet belongs to a chat that is no longer active.
 func (a *App) linkPeek() string {
 	m := &a.mobileUI
 	if m.linkPeekText == "" {
@@ -156,9 +127,6 @@ func (a *App) linkPeek() string {
 	return i18n.T("You: ", "你：") + truncateRunes(m.linkPeekText, 120) + i18n.T(" ✓ sent", " ✓ 已发送")
 }
 
-// mobileLinkLabel is the floating pill's text: the host only, the way
-// X's in-app browser shows just the domain (github.com), never the path
-// or a chat title.
 func mobileLinkLabel(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
@@ -167,9 +135,6 @@ func mobileLinkLabel(rawURL string) string {
 	return u.Host
 }
 
-// linkFloatBtn is one round dark button floating over the page's foot:
-// fixed dark fill with a light glyph, readable over any page color, the
-// way X floats its browser controls over the web content.
 func (a *App) linkFloatBtn(icon *ui.SVG, label, tip string, fn func()) {
 	b := ui.ButtonBase().Label(label).Tooltip(tip).Style(
 		s.Width(36), s.Height(36), s.Radius(jui.RadiusPill),
@@ -184,19 +149,11 @@ func (a *App) linkFloatBtn(icon *ui.SVG, label, tip string, fn func()) {
 	b.OnClick(fn)
 }
 
-// mobileLinkSheetView is the thread area while a page is open, X-style:
-// the page runs edge to edge where the thread was (the chat header hides,
-// so it reaches the top), and the browser controls float over its foot as
-// a close circle, a domain pill, and reload/external circles. No chat
-// title, no subtitle. The composer below is the chat's own, untouched.
 func (a *App) mobileLinkSheetView() {
 	c := ui.Current()
 	urlText := sel(a, func() string { return mobileLinkLabel(a.mobileUI.linkURL) })
 	peek := sel(a, a.linkPeek)
-	// The sheet rises into place: from 56 DIP below, faded and a touch
-	// shrunk, easing out; closing reverses it faster. The framework
-	// carries the pose and opacity down to the native page, so the web
-	// content travels with the chrome instead of popping in place.
+
 	ui.Column().Label("mobile.linkSheet").Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip),
 		s.Background(s.Palette.Background),
@@ -242,8 +199,6 @@ func (a *App) mobileLinkSheetView() {
 				})
 			})
 
-			// The floating browser bar, X-style: close circle, domain
-			// pill, reload and open-externally circles, over the page.
 			ui.Row().Label("mobile.link.floatbar").Style(
 				s.Position(s.Absolute), s.Left(14), s.Right(14), s.Bottom(14),
 				s.Gap(jui.Space8), s.Align(s.Center),

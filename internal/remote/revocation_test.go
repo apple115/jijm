@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// TestHandshakeDeviceRevokedBeforeAuthClosesConnection pins the interleaving
-// the sweep must handle: the device resolved, then SetDevices removed it, then
-// the handshake tried to finish. The connection must close unauthenticated
-// instead of joining the live set.
 func TestHandshakeDeviceRevokedBeforeAuthClosesConnection(t *testing.T) {
 	srv, _, device, _ := newTestServer(t)
 
@@ -22,7 +18,6 @@ func TestHandshakeDeviceRevokedBeforeAuthClosesConnection(t *testing.T) {
 	}
 	t.Cleanup(func() { srv.finishConn(c) })
 
-	// The handshake resolves the device, then the sweep revokes it.
 	resolved, ok, reason := srv.device(device.ID)
 	if !ok {
 		t.Fatalf("device did not resolve: %s", reason)
@@ -42,8 +37,6 @@ func TestHandshakeDeviceRevokedBeforeAuthClosesConnection(t *testing.T) {
 	}
 }
 
-// clientConfigForTest builds the dial config a test client uses for a
-// loopback listener.
 func clientConfigForTest(t *testing.T, srv *Server, certPEM []byte, device Device) ClientConfig {
 	t.Helper()
 	addr, ok := srv.Addr().(*net.UDPAddr)
@@ -65,18 +58,13 @@ func clientConfigForTest(t *testing.T, srv *Server, certPEM []byte, device Devic
 	}
 }
 
-// TestRevocationRacesHandshake runs real handshakes while SetDevices removes
-// the device. Whatever interleaving wins, no connection may stay
-// authenticated once the device is gone. Run under -race, it also proves
-// every conn.deviceID access is synchronized.
 func TestRevocationRacesHandshake(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	cfg := clientConfigForTest(t, srv, certPEM, device)
 
 	for round := 0; round < 8; round++ {
 		srv.SetDevices([]Device{device})
-		// This test dials far more often than the per-IP handshake budget
-		// allows a person to; reset it so every round reaches the handshake.
+
 		srv.mu.Lock()
 		srv.handshakeTimes = map[string][]time.Time{}
 		srv.mu.Unlock()
@@ -94,8 +82,6 @@ func TestRevocationRacesHandshake(t *testing.T) {
 			}()
 		}
 
-		// Wait until at least one connection is registered, then revoke the
-		// device while the handshakes are in flight.
 		waitFor(t, 2*time.Second, func() bool { return srv.Connected() > 0 })
 		srv.SetDevices(nil)
 		wg.Wait()

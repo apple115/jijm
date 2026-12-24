@@ -1,9 +1,5 @@
 package bottools
 
-// --- project_board ---------------------------------------------------------
-
-// BoardRow is one JSON board line: the jump target, what to call it, the
-// deterministic status line and when it last moved.
 type BoardRow struct {
 	ChatID         string `json:"chat_id"`
 	Title          string `json:"title"`
@@ -12,22 +8,18 @@ type BoardRow struct {
 	LastActivity   string `json:"last_activity,omitempty"`
 }
 
-// BoardGroup is one heading and its rows, in display order.
 type BoardGroup struct {
 	Key   string     `json:"key"`
 	Title string     `json:"title"`
 	Rows  []BoardRow `json:"rows"`
 }
 
-// BoardResult is the project_board payload.
 type BoardResult struct {
 	ProjectID   string       `json:"project_id"`
 	ProjectName string       `json:"project_name,omitempty"`
 	Groups      []BoardGroup `json:"groups"`
 	Rows        int          `json:"rows"`
 }
-
-// --- chat_list -------------------------------------------------------------
 
 type ChatListItem struct {
 	ChatID     string `json:"chat_id"`
@@ -53,9 +45,6 @@ type ChatListResult struct {
 	Chats       []ChatListItem `json:"chats"`
 }
 
-// --- chat_read -------------------------------------------------------------
-
-// ChatMessage is one recent message in a chat_read result.
 type ChatMessage struct {
 	ID              string `json:"id,omitempty"`
 	Kind            string `json:"kind"`
@@ -69,7 +58,6 @@ type ChatMessage struct {
 	PermissionState string `json:"permission_state,omitempty"`
 }
 
-// RunState is the current run status of one chat.
 type RunState struct {
 	ID         string `json:"id"`
 	Terminal   string `json:"terminal,omitempty"`
@@ -81,7 +69,6 @@ type RunState struct {
 	FinishedMS uint64 `json:"finished_ms,omitempty"`
 }
 
-// ChatSummary is the chat header in a chat_read result.
 type ChatSummary struct {
 	ChatID     string `json:"chat_id"`
 	Title      string `json:"title"`
@@ -94,17 +81,12 @@ type ChatSummary struct {
 	LastActive string `json:"last_active,omitempty"`
 }
 
-// ChatReadResult is the chat_read payload.
 type ChatReadResult struct {
 	Chat     ChatSummary   `json:"chat"`
 	Messages []ChatMessage `json:"messages"`
 	Runs     []RunState    `json:"runs"`
 }
 
-// --- chat_new --------------------------------------------------------------
-
-// ChatNewResult says where the new chat went, so the bot can tell the person
-// which chat it opened instead of delegating silently.
 type ChatNewResult struct {
 	ChatID      string `json:"chat_id"`
 	Title       string `json:"title"`
@@ -114,27 +96,17 @@ type ChatNewResult struct {
 	Placement   string `json:"placement"`
 }
 
-// --- chat_send -------------------------------------------------------------
-
-// ChatSendResult reports the appended instruction.
 type ChatSendResult struct {
 	ChatID string `json:"chat_id"`
 	Sent   bool   `json:"sent"`
 	Queued bool   `json:"queued"`
 }
 
-// --- chat_rename -----------------------------------------------------------
-
-// ChatRenameResult reports the new title.
 type ChatRenameResult struct {
 	ChatID string `json:"chat_id"`
 	Title  string `json:"title"`
 }
 
-// --- chat_archive ----------------------------------------------------------
-
-// ChatArchiveItem is one id's outcome. A refusal is reported here, not as a
-// call failure, so a batch can mix successes and refusals.
 type ChatArchiveItem struct {
 	ChatID   string `json:"chat_id"`
 	Title    string `json:"title,omitempty"`
@@ -144,9 +116,6 @@ type ChatArchiveItem struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// ChatArchiveResult is the chat_archive payload. Archived is the requested
-// state; each row carries the state it reached. The tool is idempotent, so a
-// repeated call reports OK with changed=false.
 type ChatArchiveResult struct {
 	Archived  bool              `json:"archived"`
 	Succeeded int               `json:"succeeded"`
@@ -154,19 +123,12 @@ type ChatArchiveResult struct {
 	Results   []ChatArchiveItem `json:"results"`
 }
 
-// --- chat_interrupt --------------------------------------------------------
-
-// ChatInterruptResult reports what was interrupted.
 type ChatInterruptResult struct {
 	ChatID      string   `json:"chat_id"`
 	Interrupted bool     `json:"interrupted"`
 	Runs        []string `json:"runs"`
 }
 
-// --- remember --------------------------------------------------------------
-
-// RememberResult reports the entry that was written or folded into an existing
-// one.
 type RememberResult struct {
 	ID         string   `json:"id"`
 	Scope      string   `json:"scope"`
@@ -181,10 +143,6 @@ type RememberResult struct {
 	CreatedNew bool     `json:"created_new"`
 }
 
-// --- history_search --------------------------------------------------------
-
-// HistoryHit is one snippet with the citation needed to drill into the
-// original turn.
 type HistoryHit struct {
 	ChatID   string  `json:"chat_id"`
 	EntryID  string  `json:"entry_id"`
@@ -196,7 +154,6 @@ type HistoryHit struct {
 	Citation string  `json:"citation"`
 }
 
-// HistoryResult is the history_search payload.
 type HistoryResult struct {
 	Terms  string       `json:"terms"`
 	Count  int          `json:"count"`
@@ -206,10 +163,6 @@ type HistoryResult struct {
 	To     string       `json:"to,omitempty"`
 }
 
-// --- memory_search ---------------------------------------------------------
-
-// MemoryHit is one curated memory entry in a search result. Summary is the
-// index line; Body is the entry itself.
 type MemoryHit struct {
 	ID           string   `json:"id"`
 	Scope        string   `json:"scope"`
@@ -227,7 +180,6 @@ type MemoryHit struct {
 	SupersededBy string   `json:"superseded_by,omitempty"`
 }
 
-// MemoryResult is the memory_search payload.
 type MemoryResult struct {
 	Scope   string      `json:"scope"`
 	Query   string      `json:"query"`
@@ -235,9 +187,6 @@ type MemoryResult struct {
 	Entries []MemoryHit `json:"entries"`
 }
 
-// --- goal_update -----------------------------------------------------------
-
-// GoalResult is the goal_update payload.
 type GoalResult struct {
 	GoalID      string     `json:"goal_id"`
 	ProjectID   string     `json:"project_id"`
@@ -253,8 +202,6 @@ type GoalResult struct {
 	CreatedNew  bool       `json:"created_new"`
 	NextCheck   string     `json:"next_check,omitempty"`
 }
-
-// --- wait ------------------------------------------------------------------
 
 type WaitResult struct {
 	TimerID   string `json:"timer_id"`

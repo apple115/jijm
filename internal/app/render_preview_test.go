@@ -15,7 +15,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// previewChatImage supplies an in-memory attachment for interaction tests.
 func previewChatImage(t *testing.T, name string, base color.RGBA) ChatImage {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
@@ -79,7 +78,6 @@ func TestInspectorFilesFakeListingAndRead(t *testing.T) {
 	tt.Frame()
 }
 
-// waitPosted runs posted UI results until cond holds.
 func waitPosted(t *testing.T, posted <-chan func(), cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

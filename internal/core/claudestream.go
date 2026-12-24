@@ -7,9 +7,6 @@ import (
 	"jijm/internal/model"
 )
 
-// ClaudeStreamParser turns Claude CLI stream frames into facts. It is
-// the stateless-per-message parser the claude session and the native
-// engines share.
 type ClaudeStreamParser struct {
 	current    map[string]string
 	blockIndex map[string]int

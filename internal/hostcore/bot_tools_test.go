@@ -280,10 +280,6 @@ func TestBotToolsWorkChatStateOverridesStoredState(t *testing.T) {
 	}
 }
 
-// TestBotToolsWorkChatStateDoesNotClobberStoredRunning pins the union rule:
-// a live local session that reports idle (a lazy stub for a chat executing
-// on another host, or a session not yet restarted after a host restart)
-// must not erase the durable exec-running marker already on the board row.
 func TestBotToolsWorkChatStateDoesNotClobberStoredRunning(t *testing.T) {
 	meta := core.Chat{ID: botToolsWorkChatID, Role: core.ChatRoleWork}
 	stored := core.BoardChat{ID: botToolsWorkChatID, Role: core.ChatRoleWork, Running: true, Waiting: true, WaitKind: "permission"}

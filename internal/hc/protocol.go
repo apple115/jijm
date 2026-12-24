@@ -7,7 +7,6 @@ import (
 	"jijm/internal/model"
 )
 
-// The hc methods this milestone calls (docs/architecture.md 7.1).
 const (
 	MethodTerminalList      = "terminal.list"
 	MethodTerminalGet       = "terminal.get"
@@ -22,7 +21,6 @@ const (
 	MethodEventsSubscribe   = "events.subscribe"
 )
 
-// wireRequest is one JSON-RPC 2.0 request, one line on stdio.
 type wireRequest struct {
 	JSONRPC string `json:"jsonrpc"`
 	ID      uint64 `json:"id"`
@@ -30,7 +28,6 @@ type wireRequest struct {
 	Params  any    `json:"params,omitempty"`
 }
 
-// wireResponse holds a response (ID set) or a notification (Method set).
 type wireResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      *uint64         `json:"id,omitempty"`
@@ -40,15 +37,8 @@ type wireResponse struct {
 	Error   *RPCError       `json:"error,omitempty"`
 }
 
-// RPCError is the JSON-RPC error returned by hc. The definition lives in
-// internal/model so non-hc packages can construct it without importing
-// this transport package; the alias keeps hc.RPCError working everywhere.
 type RPCError = model.RPCError
 
-// decodeTerminals accepts both shapes hc may use for a terminal list: an
-// object with terminals and seq (the events.subscribe snapshot) or a bare
-// array. Keeping both readers here makes the shape a single contract when
-// hc is available to verify against.
 func decodeTerminals(raw json.RawMessage) ([]Terminal, uint64, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
@@ -83,7 +73,6 @@ func decodeSnapshot(raw json.RawMessage) (Snapshot, error) {
 	return Snapshot{Seq: seq, Terminals: terminals}, nil
 }
 
-// eventParams is the params of a "event" notification.
 type eventParams struct {
 	Seq      uint64          `json:"seq"`
 	Type     string          `json:"type"`

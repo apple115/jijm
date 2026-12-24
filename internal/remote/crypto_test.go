@@ -24,7 +24,7 @@ func mustHex(t *testing.T, s string) []byte {
 }
 
 func TestCryptoHMACSHA256RFC4231(t *testing.T) {
-	// RFC 4231, test case 1.
+
 	got := hmacSHA256(bytes.Repeat([]byte{0x0b}, 20), "Hi There")
 	want := mustHex(t, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
 	if !hmac.Equal(got, want) {
@@ -33,7 +33,7 @@ func TestCryptoHMACSHA256RFC4231(t *testing.T) {
 }
 
 func TestCryptoHKDFRFC5869(t *testing.T) {
-	// RFC 5869, test case 1.
+
 	ikm := bytes.Repeat([]byte{0x0b}, 22)
 	salt := mustHex(t, "000102030405060708090a0b0c")
 	info := string(mustHex(t, "f0f1f2f3f4f5f6f7f8f9"))
@@ -48,7 +48,7 @@ func TestCryptoHKDFRFC5869(t *testing.T) {
 }
 
 func TestCryptoChaCha20Poly1305RFC8439(t *testing.T) {
-	// RFC 8439, section 2.8.2 (AEAD_CHACHA20_POLY1305).
+
 	key := mustHex(t, "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
 	nonce := mustHex(t, "070000004041424344454647")
 	aad := mustHex(t, "50515253c0c1c2c3c4c5c6c7")
@@ -70,8 +70,6 @@ func TestCryptoChaCha20Poly1305RFC8439(t *testing.T) {
 	}
 }
 
-// handshakeVector is the shared Go/Swift fixture. Both implementations read
-// the same numbers, so a derivation tweak on one side cannot pass alone.
 type handshakeVector struct {
 	HandshakeVersion    int    `json:"handshake_version"`
 	PSKHex              string `json:"psk_hex"`
@@ -239,7 +237,7 @@ func TestCryptoHandshakeV2RejectsLowOrderSharedSecret(t *testing.T) {
 	if _, err := SharedSecret(priv, zeroPub); err == nil {
 		t.Fatal("all-zero peer key produced a shared secret")
 	}
-	// The canonical low-order point 1 must be refused too.
+
 	one := make([]byte, 32)
 	one[0] = 1
 	lowOrder, err := ecdh.X25519().NewPublicKey(one)

@@ -2,19 +2,6 @@
 
 package screencast
 
-// H.264 encoding through VideoToolbox, called with purego (no cgo). The
-// encoder takes a ScreenCaptureKit NV12 buffer and returns one AVCC access unit per
-// call. Keyframes carry their SPS and PPS in front of the access unit:
-//
-//	uint16 BE SPS length | SPS | uint16 BE PPS length | PPS | AVCC access unit
-//
-// A decoder that joins late or reconnects can configure itself from any
-// keyframe, which is why the phone always starts on one.
-//
-// The output callback runs on a VideoToolbox thread. It copies the sample's
-// bytes before returning; the sample buffer itself is only valid during the
-// callback. Encode holds at most one unclaimed output.
-
 import (
 	"encoding/binary"
 	"errors"
@@ -30,26 +17,19 @@ import (
 const (
 	frameworkVideoToolbox = "/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox"
 
-	// kCMVideoCodecType_H264 and kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange.
-	codecTypeH264 = 0x61766331 // 'avc1'
-	// kCMVideoCodecType_HEVC.
-	codecTypeHEVC = 0x68766331 // 'hvc1'
+	codecTypeH264 = 0x61766331
 
-	// CFNumberType and CFStringEncoding values from CoreFoundation.
+	codecTypeHEVC = 0x68766331
+
 	cfNumberSInt32  = 3
 	cfNumberSInt64  = 4
 	cfNumberFloat64 = 6
 
-	// h264EncodeTimeout bounds one Encode call. VideoToolbox normally
-	// answers in milliseconds; a stall means the session is unusable and
-	// the caller should restart it.
 	h264EncodeTimeout = 5 * time.Second
 
 	minH264Side = 2
 )
 
-// h264Config configures one encoder session. Width and height are the coded
-// picture size; the caller scales first.
 type h264Config struct {
 	Width   int
 	Height  int
@@ -58,7 +38,6 @@ type h264Config struct {
 	Hevc    bool
 }
 
-// h264Encoder owns a VideoToolbox session on the capture goroutine.
 type h264Encoder struct {
 	id      uintptr
 	width   int
@@ -70,11 +49,10 @@ type h264Encoder struct {
 	nextPTS         int64
 	pending         chan h264Output
 	forceProperties unsafe.Pointer
-	forceNext       bool // encode the next submitted picture as a keyframe
+	forceNext       bool
 	hevc            bool
 }
 
-// mediaType is the wire media type for frames this encoder produces.
 func (e *h264Encoder) mediaType() string {
 	if e.hevc {
 		return "video/hevc"
@@ -82,7 +60,6 @@ func (e *h264Encoder) mediaType() string {
 	return "video/h264"
 }
 
-// h264Output is one encoded access unit as the callback saw it.
 type h264Output struct {
 	data     []byte
 	keyframe bool
@@ -90,15 +67,12 @@ type h264Output struct {
 }
 
 var (
-	h264Sessions   sync.Map // uintptr -> *h264Encoder
+	h264Sessions   sync.Map
 	h264SessionSeq atomic.Uintptr
 	h264Callback   uintptr
 	h264CallbackMu sync.Once
 )
 
-// pointerFromUintptr and uintptrFromPointer carry the session id through
-// VideoToolbox's opaque refcon without handing C a Go heap pointer. The
-// values are never dereferenced by Go.
 func pointerFromUintptr(value uintptr) unsafe.Pointer {
 	return *(*unsafe.Pointer)(unsafe.Pointer(&value))
 }
@@ -114,8 +88,6 @@ func h264CallbackAddress() uintptr {
 	return h264Callback
 }
 
-// h264OutputCallback receives one encoded sample. It is called on a
-// VideoToolbox thread; readOutput copies everything it needs.
 func h264OutputCallback(refcon unsafe.Pointer, _ unsafe.Pointer, status int32, _ uint32, sampleBuffer unsafe.Pointer) {
 	value, ok := h264Sessions.Load(uintptrFromPointer(refcon))
 	if !ok {
@@ -126,12 +98,10 @@ func h264OutputCallback(refcon unsafe.Pointer, _ unsafe.Pointer, status int32, _
 	select {
 	case encoder.pending <- out:
 	default:
-		// Encode drains this slot before submitting; a second output for
-		// one input would break the one-frame contract, so drop it.
+
 	}
 }
 
-// cmTime mirrors CoreMedia's CMTime. kCMTimeFlags_Valid is 1.
 type cmTime struct {
 	Value     int64
 	Timescale int32
@@ -141,8 +111,6 @@ type cmTime struct {
 
 const cmTimeFlagsValid = 1
 
-// newH264Encoder creates a real-time, no-B-frame Main profile session. It
-// reports an error when VideoToolbox or its encoder is unavailable.
 func newH264Encoder(cfg h264Config) (*h264Encoder, error) {
 	if cfg.Width < minH264Side || cfg.Height < minH264Side || cfg.FPS <= 0 {
 		return nil, fmt.Errorf("h264: invalid size %dx%d at %d fps", cfg.Width, cfg.Height, cfg.FPS)
@@ -191,9 +159,6 @@ func (api *vtAPI) profileLevel(e *h264Encoder) unsafe.Pointer {
 	return api.mainAutoLevel
 }
 
-// configure sets the low-latency properties the phone stream relies on.
-// Important properties must apply; cosmetic ones may be unsupported by a
-// particular encoder without failing the session.
 func (e *h264Encoder) configure(api *vtAPI) error {
 	type property struct {
 		key      unsafe.Pointer
@@ -214,9 +179,7 @@ func (e *h264Encoder) configure(api *vtAPI) error {
 		{key: api.keyExpectedFrameRate, value: fps, release: true, describe: "ExpectedFrameRate"},
 		{key: api.keyMaxKeyFrameInterval, value: gop, release: true, describe: "MaxKeyFrameInterval"},
 		{key: api.keyMaxKeyFrameIntervalDuration, value: duration, release: true, describe: "MaxKeyFrameIntervalDuration"},
-		// A hardware encoder may not support this optional hint; RealTime
-		// and AllowFrameReordering=false already keep the session at zero
-		// frame delay.
+
 		{key: api.keyMaxFrameDelayCount, value: delay, release: true, describe: "MaxFrameDelayCount"},
 		{key: api.keyPrioritizeSpeed, value: api.booleanTrue, describe: "PrioritizeEncodingSpeedOverQuality"},
 		{key: api.keyAverageBitRate, value: rate, release: true, describe: "AverageBitRate"},
@@ -249,9 +212,6 @@ func (e *h264Encoder) configure(api *vtAPI) error {
 	return nil
 }
 
-// setBitrateBps retunes the running session's average bitrate. It must be
-// called from the goroutine that calls encode (the capture loop), never
-// concurrently with it.
 func (e *h264Encoder) setBitrateBps(bps int) error {
 	if bps < 1 {
 		return fmt.Errorf("h264: invalid bitrate %d", bps)
@@ -275,9 +235,6 @@ func (e *h264Encoder) setBitrateBps(bps int) error {
 	return nil
 }
 
-// Encode submits one picture and returns its AVCC access unit. It waits for
-// the output callback, so at most one frame is in flight and no encoded
-// picture can be overwritten.
 func (e *h264Encoder) encode(pixelBuffer unsafe.Pointer) ([]byte, bool, error) {
 	api, err := videoToolboxAPI()
 	if err != nil {
@@ -310,8 +267,6 @@ func (e *h264Encoder) encode(pixelBuffer unsafe.Pointer) ([]byte, bool, error) {
 	}
 }
 
-// Close flushes pending frames, invalidates the session and releases it. It
-// is idempotent.
 func (e *h264Encoder) Close() {
 	session := e.session
 	e.session = nil
@@ -329,8 +284,6 @@ func (e *h264Encoder) Close() {
 	e.forceProperties = nil
 }
 
-// readOutput turns one callback sample into an AVCC access unit. It runs on
-// the VideoToolbox thread and copies every byte it keeps.
 func (e *h264Encoder) readOutput(status int32, sampleBuffer unsafe.Pointer) h264Output {
 	if status != 0 {
 		return h264Output{err: fmt.Errorf("h264: encode status %d", status)}
@@ -394,8 +347,6 @@ func h264IsKeyframe(api *vtAPI, sampleBuffer unsafe.Pointer) bool {
 	return api.cf.booleanGetValue(value) == 0
 }
 
-// h264ParameterSets copies parameter set index 0 and 1 (SPS, PPS) out of the
-// sample's format description.
 func h264ParameterSets(api *vtAPI, format unsafe.Pointer) (sps, pps []byte, ok bool) {
 	read := func(index int) ([]byte, bool) {
 		var pointer unsafe.Pointer
@@ -418,9 +369,6 @@ func h264ParameterSets(api *vtAPI, format unsafe.Pointer) (sps, pps []byte, ok b
 	return sps, pps, true
 }
 
-// joinParameterSets prefixes an access unit with length-prefixed
-// parameter sets (SPS/PPS for H.264; VPS/SPS/PPS for HEVC), the wire form
-// every keyframe carries.
 func joinParameterSets(accessUnit []byte, sets ...[]byte) []byte {
 	size := len(accessUnit)
 	for _, set := range sets {
@@ -445,8 +393,6 @@ func hevcKeyframePayload(accessUnit, vps, sps, pps []byte) []byte {
 	return joinParameterSets(accessUnit, vps, sps, pps)
 }
 
-// hevcParameterSets copies parameter set indices 0 (VPS), 1 (SPS) and 2
-// (PPS) out of the sample's format description.
 func hevcParameterSets(api *vtAPI, format unsafe.Pointer) (vps, sps, pps []byte, ok bool) {
 	read := func(index int) ([]byte, bool) {
 		var pointer unsafe.Pointer
@@ -473,14 +419,6 @@ func hevcParameterSets(api *vtAPI, format unsafe.Pointer) (vps, sps, pps []byte,
 	return vps, sps, pps, true
 }
 
-// h264AVCC returns one access unit in AVCC form. VideoToolbox
-// normally emits 4-byte length-prefixed NAL units already; a fallback
-// encoder may emit Annex B, which is converted here.
-//
-// The naive "starts with 00 00 01" test is wrong for AVCC: a NAL of length
-// 256..511 begins with 00 00 01 xx, exactly like a start code. The chain of
-// lengths is validated first, and a buffer that already parses as AVCC is
-// left alone.
 func h264AVCC(data []byte) []byte {
 	if len(data) < 5 {
 		return data
@@ -525,7 +463,7 @@ func h264AVCC(data []byte) []byte {
 		}
 		index++
 	}
-	// Rebuild the positions as (offset, header size) pairs.
+
 	starts := make([]struct{ offset, size int }, 0, len(positions)/2)
 	for i := 0; i+1 < len(positions); i += 2 {
 		starts = append(starts, struct{ offset, size int }{positions[i], positions[i+1]})
@@ -557,10 +495,6 @@ func h264AVCC(data []byte) []byte {
 	return out
 }
 
-// ---------------------------------------------------------------------------
-// Dynamic bindings
-
-// cfBindings is the CoreFoundation subset the encoder needs.
 type cfBindings struct {
 	release          func(ref unsafe.Pointer)
 	stringCreate     func(allocator unsafe.Pointer, value string, encoding uint32) unsafe.Pointer
@@ -575,7 +509,6 @@ type cfBindings struct {
 	booleanTypeID      func() uintptr
 }
 
-// vtAPI binds VideoToolbox, CoreMedia, CoreVideo and CoreFoundation.
 type vtAPI struct {
 	cf cfBindings
 
@@ -733,12 +666,7 @@ func loadVideoToolboxOnce(api *vtAPI) error {
 			return errors.New("h264: cannot create CFString " + key.name)
 		}
 	}
-	// kVTEncodeFrameOptionKey_ForceKeyFrame is a framework global whose value
-	// is "EncoderForceKeyframe", not the identifier VideoToolbox is called by.
-	// A reconstructed "ForceKeyFrame" string is silently ignored as an unknown
-	// frame option, which turns every forced frame after the first into a
-	// P-frame. Read the real constant; fall back to its verified value only
-	// when the symbol is missing.
+
 	api.keyForceKeyFrame, err = cfGlobal(vtHandle, "kVTEncodeFrameOptionKey_ForceKeyFrame")
 	if err != nil {
 		api.keyForceKeyFrame = api.cf.stringCreate(nil, "EncoderForceKeyframe", cfStringEncodingUTF8)
@@ -750,13 +678,11 @@ func loadVideoToolboxOnce(api *vtAPI) error {
 	if api.mainAutoLevel == nil {
 		return errors.New("h264: cannot create encoder constants")
 	}
-	// Optional: without it the HEVC session falls back to the encoder's
-	// default profile level; the property is non-critical in configure.
+
 	api.hevcMainAutoLevel = api.cf.stringCreate(nil, "HEVC_Main_AutoLevel", cfStringEncodingUTF8)
 	return nil
 }
 
-// cfGlobal reads a global variable holding a CFTypeRef.
 func cfGlobal(handle uintptr, name string) (unsafe.Pointer, error) {
 	address, err := purego.Dlsym(handle, name)
 	if err != nil || address == 0 {
@@ -769,7 +695,6 @@ func cfGlobal(handle uintptr, name string) (unsafe.Pointer, error) {
 	return pointerFromUintptr(value), nil
 }
 
-// cfSymbol returns the address of a CoreFoundation global struct.
 func cfSymbol(handle uintptr, name string) (unsafe.Pointer, error) {
 	address, err := purego.Dlsym(handle, name)
 	if err != nil || address == 0 {

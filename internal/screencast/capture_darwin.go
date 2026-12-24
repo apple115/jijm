@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	pixelFormatNV12      uint32 = 0x34323076 // '420v'
-	pixelFormatBGRA      uint32 = 0x42475241 // 'BGRA'
+	pixelFormatNV12      uint32 = 0x34323076
+	pixelFormatBGRA      uint32 = 0x42475241
 	captureTimeout              = 10 * time.Second
 	windowPreviewTimeout        = 3 * time.Second
 )
@@ -123,8 +123,6 @@ type pixelFrame struct {
 	width, height int
 }
 
-// captureOutput owns one pending pixel buffer. The capture callback must
-// return promptly so ScreenCaptureKit can recycle the rest of its surfaces.
 type captureOutput struct {
 	api     *captureAPI
 	mu      sync.Mutex
@@ -138,10 +136,10 @@ type captureOutput struct {
 	bitrate int
 }
 
-var captureOutputs sync.Map // objc.ID -> *captureOutput
+var captureOutputs sync.Map
 var selIntegerValue = objc.RegisterName("integerValue")
 
-var captureDelegates sync.Map // objc.ID -> *captureOutput
+var captureDelegates sync.Map
 
 func receiveStreamError(self objc.ID, _ objc.SEL, _ objc.ID, nsErr objc.ID) {
 	value, ok := captureDelegates.Load(self)
@@ -185,7 +183,7 @@ func receiveSample(self objc.ID, _ objc.SEL, _ objc.ID, sample unsafe.Pointer, k
 		return
 	}
 	code := objc.Send[int64](objc.ID(uintptrFromPointer(status)), selIntegerValue)
-	if code != 0 && code != 4 { // complete or initial frame
+	if code != 0 && code != 4 {
 		return
 	}
 	buffer := api.imageBuffer(sample)
@@ -199,7 +197,6 @@ func receiveSample(self objc.ID, _ objc.SEL, _ objc.ID, sample unsafe.Pointer, k
 	output.offer(pixelFrame{buffer, width, height})
 }
 
-// offer borrows the callback's buffer and retains it only if the capture is open.
 func (o *captureOutput) offer(frame pixelFrame) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -235,7 +232,6 @@ func (o *captureOutput) close() {
 	}
 }
 
-// Available checks whether this process has a permitted display to capture.
 func Available() bool {
 	api, err := loadCapture()
 	return err == nil && api.mainDisplayID() != 0 && screenRecordingAllowed()
@@ -316,8 +312,7 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 				Hevc: config.Codec == "hevc",
 			})
 			if err != nil && config.Codec == "hevc" {
-				// No HEVC session (older hardware/driver): fall back to
-				// H.264 for this stream; frames report the actual codec.
+
 				encoder, err = newH264Encoder(h264Config{
 					Width: frame.width, Height: frame.height, FPS: config.FPS, Bitrate: output.bitrate,
 				})
@@ -344,8 +339,7 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 		if err := deliver(ctx, Frame{Data: data, Width: frame.width, Height: frame.height,
 			Keyframe: keyframe, Region: region, SourceAspect: output.aspect, MediaType: encoder.mediaType()}); err != nil {
 			if errors.Is(err, ErrFrameDropped) {
-				// Later pictures reference the dropped one; recover with a
-				// keyframe instead of closing the stream.
+
 				encoder.forceNext = true
 				continue
 			}
@@ -375,8 +369,6 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 	}
 	defer releaseObject(streamConfig)
 
-	// SCDisplay reports points, while the encoder and viewport budget use
-	// pixels. The requested source rectangle remains in display points.
 	pointWidth, pointHeight := width, height
 	if config.WindowID == 0 {
 		pointScale := objc.RegisterName("pointPixelScale")
@@ -397,15 +389,14 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 		case r.IsFull():
 			pixelsWide, pixelsHigh = viewport.Dimensions(width, height)
 		case config.WindowID == 0:
-			// ScreenCaptureKit's source rectangle is in display points.
+
 			streamConfig.Send(objc.RegisterName("setSourceRect:"), cgRect{
 				X: r.X * pointWidth, Y: r.Y * pointHeight,
 				Width: r.Width * pointWidth, Height: r.Height * pointHeight,
 			})
 			pixelsWide, pixelsHigh = viewport.Dimensions(width*r.Width, height*r.Height)
 		default:
-			// The window filter always captures a whole isolated window.
-			// Cap the staging buffer and send only an NV12 crop to the encoder.
+
 			output.crop = true
 			scale := math.Min(1, math.Min(2560/math.Max(width, height),
 				math.Min(float64(viewport.PixelsWide)/(width*r.Width), float64(viewport.PixelsHigh)/(height*r.Height))))
@@ -414,8 +405,7 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 	}
 	output.bitrate = config.Bitrate
 	if config.Viewport != nil && config.WindowID == 0 {
-		// Display viewports are encoded at their cropped dimensions; window
-		// viewports crop a fixed staging buffer instead.
+
 		output.bitrate = scaledViewportBitrate(config.Bitrate,
 			fullPixelsWide, fullPixelsHigh, pixelsWide, pixelsHigh)
 	}
@@ -426,8 +416,7 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 	streamConfig.Send(objc.RegisterName("setPixelFormat:"), pixelFormatNV12)
 	streamConfig.Send(objc.RegisterName("setColorMatrix:"), objc.ID(objc.GetClass("NSString")).Send(
 		objc.RegisterName("stringWithUTF8String:"), "ITU_R_709_2"))
-	// New viewers draw the touchpad cursor locally. Keep the old cursor for
-	// legacy viewers until they opt into viewport updates.
+
 	streamConfig.Send(objc.RegisterName("setShowsCursor:"), config.Viewport == nil && config.WindowID == 0)
 	if config.WindowID != 0 {
 		ignoreShadows := objc.RegisterName("setIgnoreShadowsSingleWindow:")
@@ -474,8 +463,6 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 		return nil, fmt.Errorf("add screen capture output: %w", err)
 	}
 
-	// Keep the stream alive until the native start completion has run,
-	// even when the caller cancels while ScreenCaptureKit is starting.
 	started := streamOperation(stream, "startCaptureWithCompletionHandler:")
 	stop := func() {
 		output.close()
@@ -625,8 +612,7 @@ func Windows(ctx context.Context) ([]Window, error) {
 				candidates = append(candidates, candidate)
 				windowsByID[candidate.ID] = window
 			}
-			// Keep the source sheet responsive. A small fixed pool covers the
-			// normal desktop without attempting every system-owned window.
+
 			selected := selectWindowCandidates(candidates, 12)
 			sources := make([]windowSource, 0, len(selected))
 			for _, candidate := range selected {
@@ -664,10 +650,6 @@ func Windows(ctx context.Context) ([]Window, error) {
 			}
 		}
 
-		// Generate previews outside SCShareableContent's completion handler so
-		// SCScreenshotManager can deliver callbacks on ScreenCaptureKit's queue.
-		// Only windows whose content can actually be rendered are offered as
-		// sources, so every visible card represents a selectable stream.
 		previewCtx, previewCancel := context.WithTimeout(ctx, windowPreviewTimeout)
 		defer previewCancel()
 		jobs := make(chan int)

@@ -9,8 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// renderEvidenceDir is the PNG output directory named by JIJM_RENDER_OUT,
-// empty when the test only asserts and writes nothing.
 func renderEvidenceDir(t *testing.T) string {
 	t.Helper()
 	dir := os.Getenv("JIJM_RENDER_OUT")
@@ -23,15 +21,12 @@ func renderEvidenceDir(t *testing.T) string {
 	return dir
 }
 
-// captureRenderEvidence asserts the frame is not blank and, when a directory
-// was named, writes it as a PNG.
 func captureRenderEvidence(t *testing.T, dir, name string, tt *ui.Tester) {
 	t.Helper()
 	assertFrameNotBlank(t, tt.Image(), name)
 	captureFramePNG(t, dir, name, tt)
 }
 
-// captureFramePNG writes the tester's last frame when dir is not empty.
 func captureFramePNG(t *testing.T, dir, name string, tt *ui.Tester) {
 	t.Helper()
 	if dir == "" {
@@ -45,8 +40,6 @@ func captureFramePNG(t *testing.T, dir, name string, tt *ui.Tester) {
 	t.Logf("wrote %s (%d bytes)", path, len(data))
 }
 
-// assertFrameNotBlank fails a white-on-white regression: a rendered frame
-// must carry at least two distinct colours.
 func assertFrameNotBlank(t *testing.T, img *image.RGBA, name string) {
 	t.Helper()
 	if img == nil || img.Bounds().Empty() {
@@ -57,7 +50,6 @@ func assertFrameNotBlank(t *testing.T, img *image.RGBA, name string) {
 	}
 }
 
-// frameUniform reports whether every pixel of img has the same colour.
 func frameUniform(img *image.RGBA) bool {
 	first := img.RGBAAt(img.Rect.Min.X, img.Rect.Min.Y)
 	for y := img.Rect.Min.Y; y < img.Rect.Max.Y; y++ {

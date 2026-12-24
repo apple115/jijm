@@ -79,7 +79,7 @@ func TestChatFileLocalHomeAndMarkdownAnchor(t *testing.T) {
 	a.files.rpc = &fakeFilesRPC{execRes: okExec(filesMarkdownReply(md, "rev-1"))}
 	posted := make(chan func(), 16)
 	a.post = func(fn func()) { posted <- fn }
-	a.sidebarCollapsed = true // the sidebar subtitle repeats "spec"
+	a.sidebarCollapsed = true
 	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
 
@@ -97,7 +97,6 @@ func TestChatFileLocalHomeAndMarkdownAnchor(t *testing.T) {
 		t.Fatalf("workspace = anchor %q ver %d source %v", a.files.workspace.markdownAnchor, a.files.workspace.markdownAnchorVersion, a.files.workspace.markdownSource)
 	}
 
-	// Same-document fast path updates anchor directly without reloading.
 	verBefore := a.files.workspace.markdownAnchorVersion
 	origin := a.chatFileOriginFor(a.active())
 	a.openChatFile(origin, chatFileRef{Path: "~/docs/spec.md", Anchor: "#details"}, nil)
@@ -135,8 +134,7 @@ func chatFileFixture(t *testing.T, text string) (*App, *ui.Tester, chan func()) 
 	a.files.rpc = &fakeFilesRPC{execRes: okExec(`{"text":"one\n世界\nthree\n","revision":"rev","size":20}`)}
 	posted := make(chan func(), 16)
 	a.post = func(fn func()) { posted <- fn }
-	// The sidebar's recent-reply subtitle can repeat the message text these
-	// link tests locate with tt.Find, so keep this fixture on the chat pane.
+
 	a.sidebarCollapsed = true
 	tt := ui.NewTester(a.View, float32(1200), float32(760))
 	tt.Frame()
@@ -205,8 +203,7 @@ func TestChatFileLateRepliesAndBoundedQueue(t *testing.T) {
 }
 
 func TestChatToolStructuredCountsAndDedup(t *testing.T) {
-	// The tool's own structured patch is the count; the workspace-wide
-	// gitDiff and any prose in the result must not invent stats.
+
 	item := ChatItem{
 		ID: "tool:e1", ToolName: "Edit", ToolOK: true, ToolDone: true,
 		Files: chatToolFiles("Edit", json.RawMessage(`{"file_path":"main.go","old_string":"ignored","new_string":"ignored"}`)),
@@ -303,9 +300,6 @@ func (f *chatWorkspaceRPC) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecRes
 	}
 }
 
-// chatChangeFixture puts a turn's tool items before the assistant row the
-// fixture created, the way the transcript holds them, and returns the origin
-// they share.
 func chatChangeFixture(t *testing.T, tools []ChatItem) (*App, *ui.Tester, chatFileOrigin, chan func()) {
 	t.Helper()
 	a, tt, posted := chatFileFixture(t, "done")
@@ -322,9 +316,6 @@ func chatChangeFixture(t *testing.T, tools []ChatItem) (*App, *ui.Tester, chatFi
 	return a, tt, origin, posted
 }
 
-// TestAssistantChangeFilesKeepOnlyProjectChanges is the reported row: reads,
-// files outside the project, directories and failed calls never reach the
-// list; changed files are named relative to the project, sorted by path.
 func TestAssistantChangeFilesKeepOnlyProjectChanges(t *testing.T) {
 	tools := []ChatItem{
 		{ID: "tool:read", ToolDone: true, ToolOK: true,
@@ -391,9 +382,6 @@ func TestAssistantChangeFilesAggregateWholeTurnAcrossAssistantSegments(t *testin
 	}
 }
 
-// TestAssistantChangeListFoldsLongTurns draws the list: a long turn is one
-// summary line with the turn's totals, and opening it names every file
-// relative to the project, never by absolute location.
 func TestAssistantChangeListFoldsLongTurns(t *testing.T) {
 	var files []chatFileRef
 	for i := 1; i <= 7; i++ {
@@ -427,8 +415,6 @@ func TestAssistantChangeListFoldsLongTurns(t *testing.T) {
 	}
 }
 
-// TestAssistantChangeListSixFilesStayOpen keeps a short turn readable: six
-// changed files draw their rows without an extra click.
 func TestAssistantChangeListSixFilesStayOpen(t *testing.T) {
 	var files []chatFileRef
 	for i := 1; i <= 6; i++ {
@@ -442,8 +428,6 @@ func TestAssistantChangeListSixFilesStayOpen(t *testing.T) {
 	}
 }
 
-// TestAssistantChangeListSingleFileRow is the common one-file turn: the row
-// is the file, with its counts, and no summary header above it.
 func TestAssistantChangeListSingleFileRow(t *testing.T) {
 	_, tt, _, _ := chatChangeFixture(t, []ChatItem{{ID: "tool:edit", ToolDone: true, ToolOK: true,
 		Files: []chatFileRef{{Path: "/srv/project/internal/app/view.go", Tool: true, Counted: true, Added: 12, Deleted: 3, Patch: "p"}}}})
@@ -458,9 +442,6 @@ func TestAssistantChangeListSingleFileRow(t *testing.T) {
 	}
 }
 
-// TestChatInlineCodeDropsIdentifierTokens pins the reported false chips:
-// identifiers, dotted calls, a chat/session name and a version all have a
-// file extension by filepath.Ext, but none of them names a file.
 func TestChatInlineCodeDropsIdentifierTokens(t *testing.T) {
 	for _, tok := range []string{"Project.ID", "ChatMeta.ID", "Host.ID", "project.ID", "project.upsert", "chat.session", "0.1.1-preview.4", "72a6b1a..2b68fb4"} {
 		if refs := chatTextFiles("`" + tok + "`"); len(refs) != 0 {
@@ -471,16 +452,12 @@ func TestChatInlineCodeDropsIdentifierTokens(t *testing.T) {
 	if refs := chatTextFiles(line); len(refs) != 0 {
 		t.Fatalf("identifier line chipped: %+v", refs)
 	}
-	// Links keep their existing rule: an explicit destination is a reference
-	// the person wrote, so a dotted name behind [text](dest) still counts.
+
 	if refs := chatTextFiles("[查看](src/greeting.go#L3)"); len(refs) != 1 || refs[0].Path != "src/greeting.go" || refs[0].Line != 3 {
 		t.Fatalf("link ref lost: %+v", refs)
 	}
 }
 
-// TestChatInlineCodeKeepsRealPaths pins the paths that must still become
-// chips: slashed paths, a slashed directory, an absolute app binary, a known
-// filename without an extension and a known module file.
 func TestChatInlineCodeKeepsRealPaths(t *testing.T) {
 	text := "`internal/doc/workspace.go` `workspace.go:174` `localdocs.go` `ios/` " +
 		"`/Applications/jijm.app/Contents/MacOS/jijm` `Makefile` `go.mod`"

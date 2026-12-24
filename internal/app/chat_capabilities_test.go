@@ -9,7 +9,6 @@ import (
 	"jijm/internal/claude"
 )
 
-// Existing session fakes also implement the model control command.
 func (*fakeOrch) SetModel(string, int) error              { return nil }
 func (*closeRecorder) SetModel(string, int) error         { return nil }
 func (*failingSession) SetModel(string, int) error        { return nil }

@@ -7,34 +7,22 @@ import (
 	"strings"
 )
 
-// ExecutableSpec describes how FindExecutable locates a binary across
-// environment variables, user settings, PATH, and standard macOS/Unix install
-// directories.
 type ExecutableSpec struct {
 	Name       string
 	EnvVar     string
 	Configured string
 
-	// ExtraCandidates returns additional candidate paths (e.g. nvm/fnm for node)
-	// given the user's home directory.
 	ExtraCandidates func(home string) []string
 
-	// Optional error customizers; if nil, sensible defaults are used.
 	MissingEnvError        func(envVal, searched string) error
 	MissingConfiguredError func(configured, searched string) error
 	NotFoundError          func(searched string) error
 
-	// Seams; FileExists and UserHomeDir default to os.Stat/os.UserHomeDir.
-	// LookPath has no default: L0 must not execute, so callers inject
-	// exec.LookPath.
 	FileExists  func(string) bool
 	LookPath    func(string) (string, error)
 	UserHomeDir func() (string, error)
 }
 
-// StandardExecutableCandidates returns the standard fallback paths for a
-// graphical launch (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin, ~/bin, /usr/bin)
-// plus any ExtraCandidates.
 func StandardExecutableCandidates(name string, homeDir func() (string, error), extra func(home string) []string) []string {
 	if homeDir == nil {
 		homeDir = os.UserHomeDir
@@ -57,11 +45,6 @@ func StandardExecutableCandidates(name string, homeDir func() (string, error), e
 	return out
 }
 
-// FindExecutable resolves a binary according to spec:
-//  1. EnvVar (if set; missing file is an immediate error)
-//  2. Configured path (if non-empty; missing file is an immediate error)
-//  3. LookPath(Name)
-//  4. StandardExecutableCandidates
 func FindExecutable(spec ExecutableSpec) (string, error) {
 	exists := spec.FileExists
 	if exists == nil {

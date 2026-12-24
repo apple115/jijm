@@ -8,9 +8,6 @@ import (
 	"jijm/internal/blobstore"
 )
 
-// TestChatImageResolvesFromBlobStore covers a row restored from a chat
-// document: the document carries only the content address, and the desktop
-// decodes the store's bytes once, then serves the cache.
 func TestChatImageResolvesFromBlobStore(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	data := pngBytes(t)
@@ -72,9 +69,6 @@ func TestChatImageResolvesFromBlobStore(t *testing.T) {
 	}
 }
 
-// TestChatImageMissingThenStored covers a blob that arrives after the first
-// frame. The miss is remembered instead of reread every frame; the store
-// hook retries it, and so does showing the chat again.
 func TestChatImageMissingThenStored(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	data := pngBytes(t)
@@ -106,7 +100,6 @@ func TestChatImageMissingThenStored(t *testing.T) {
 		t.Fatalf("a waiting blob was read again every frame: loads = %d", loads)
 	}
 
-	// Showing another chat and coming back retries once.
 	a.activeChatID = "chat-b"
 	if src := a.chatBlobImage(blobID); src != nil {
 		t.Fatalf("a still-missing blob resolved: %+v", src)
@@ -136,14 +129,11 @@ func TestChatImageMissingThenStored(t *testing.T) {
 	}
 }
 
-// TestBlobStoredHookFiresOncePerNewBlob pins the store's Put semantics: bytes
-// are content-addressed, so a repeated upload of the same bytes is a no-op
-// and must not notify again. A different blob still does.
 func TestBlobStoredHookFiresOncePerNewBlob(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	var got []string
 	svc.SetBlobStoredHook(func(id string) {
-		// The hook must run outside the service lock, so it may call back in.
+
 		_ = svc.DeviceID()
 		got = append(got, id)
 	})

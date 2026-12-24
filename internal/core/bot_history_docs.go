@@ -9,9 +9,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// BotHistoryRowsFromDoc projects one chat document into searchable rows, in the
-// document's own event order: (HLC, author, id), the order the conversation
-// view uses.
 func BotHistoryRowsFromDoc(chatID string, chat *doc.ChatDoc) []BotHistoryRow {
 	if chat == nil || len(chat.Items) == 0 {
 		return nil
@@ -41,9 +38,6 @@ func BotHistoryRowsFromDoc(chatID string, chat *doc.ChatDoc) []BotHistoryRow {
 	return rows
 }
 
-// BotHistoryRowFromDoc maps one document item onto its searchable projection.
-// seq is the row's position among the searchable rows, so a hit can be sorted
-// against its neighbours in the same chat.
 func BotHistoryRowFromDoc(chatID string, item *doc.Item, seq int) (BotHistoryRow, bool) {
 	if item == nil {
 		return BotHistoryRow{}, false
@@ -73,10 +67,6 @@ func BotHistoryRowFromDoc(chatID string, item *doc.Item, seq int) (BotHistoryRow
 	return row, true
 }
 
-// BotHistoryToolCall is a tool row's call projection: the tool's name and its
-// input, in the shape the index stored ("Bash {"command":…}"). The raw input is
-// preferred over the shortened detail, because the index kept the whole input
-// and a search for a path must still find it.
 func BotHistoryToolCall(item *doc.Item) string {
 	name, _ := DocStringField(item, "tool_name")
 	input := DocJSONField(item, "tool_input")
@@ -95,15 +85,11 @@ func BotHistoryToolCall(item *doc.Item) string {
 	return name + " " + input
 }
 
-// DocStringFieldOr reads one string field, treating an absent or mistyped one
-// as empty.
 func DocStringFieldOr(item *doc.Item, name string) string {
 	value, _ := DocStringField(item, name)
 	return value
 }
 
-// DocJSONField renders one document field back to JSON text. Tool inputs are
-// stored decoded, so a search needs them re-encoded to match on their contents.
 func DocJSONField(item *doc.Item, name string) string {
 	if item == nil {
 		return ""

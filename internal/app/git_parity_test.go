@@ -11,8 +11,6 @@ import (
 	"jijm/internal/host"
 )
 
-// parityGitRun answers the commands both hosts issue from one fixture, so a
-// local read and a remote read are fed identical repository state.
 func parityGitRun(argv []string) git.Result {
 	line := strings.Join(argv, " ")
 	switch {
@@ -46,8 +44,6 @@ const parityPatch = "diff --git a/src/app.go b/src/app.go\n" +
 	"-old\n" +
 	"+new\n"
 
-// parityGitLink speaks the wire shapes a real server speaks by forwarding to
-// the same LocalHost and round-tripping every result through JSON.
 type parityGitLink struct {
 	t     *testing.T
 	local *host.LocalHost
@@ -105,9 +101,6 @@ func (l *parityGitLink) Call(ctx context.Context, method string, params, result 
 	return json.Unmarshal(raw, result)
 }
 
-// TestGitLocalAndRemotePanelStateMatch is the parity contract: the same
-// fixture data produces the same panel state through both hosts. Only the
-// transport differs; the loader, mapping and staleness rules are shared.
 func TestGitLocalAndRemotePanelStateMatch(t *testing.T) {
 	runner := fakeGitRunner{fn: parityGitRun}
 	local := host.NewLocalHost("local", runner, nil, host.Caps{}).WithGitRepoFactory(appGitRepoFactory)

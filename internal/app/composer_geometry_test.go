@@ -11,13 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// composerScale is the device pixel ratio these tests draw at: two device
-// pixels per DIP, the retina frame the screenshots are taken in.
 const composerScale = 2
 
-// composerDraft is one draft and run pair both composers are measured in: the
-// field has to hold the placeholder, a line already typed, a draft of several
-// lines and a turn in flight, where the stop control joins the send one.
 type composerDraft struct {
 	name  string
 	draft string
@@ -34,8 +29,6 @@ func composerDrafts() []composerDraft {
 	}
 }
 
-// composerChatFixture is a chat page on the window's message column: two
-// turns of the conversation, the composer under them, nothing else.
 func composerChatFixture(t *testing.T) (*App, *ui.Tester, *chatState) {
 	t.Helper()
 	settingsFile(t)
@@ -55,8 +48,6 @@ func composerChatFixture(t *testing.T) (*App, *ui.Tester, *chatState) {
 	return a, tt, chat
 }
 
-// composerBotFixture is the bot page of one project: its board card on the
-// right and the bot composer under the conversation.
 func composerBotFixture(t *testing.T) (*App, *ui.Tester, *chatState) {
 	t.Helper()
 	settingsFile(t)
@@ -79,10 +70,6 @@ func composerBotFixture(t *testing.T) (*App, *ui.Tester, *chatState) {
 	return a, tt, bot
 }
 
-// composerInk bounds the pixels that are not the field's own background: the
-// text, its placeholder and the caret, in device pixels. The background is
-// the rect's most common colour, so the measure needs no theme colour and no
-// knowledge of the surface behind the transparent field.
 func composerInk(tt *ui.Tester, r ui.Rect) image.Rectangle {
 	img := tt.Image()
 	x0, y0 := int(r.X*composerScale), int(r.Y*composerScale)
@@ -117,7 +104,6 @@ func composerInk(tt *ui.Tester, r ui.Rect) image.Rectangle {
 	return ink
 }
 
-// composerInkRect reports the ink of a field in DIPs.
 func composerInkRect(t *testing.T, tt *ui.Tester, field ui.Rect) ui.Rect {
 	t.Helper()
 	ink := composerInk(tt, field)
@@ -132,16 +118,12 @@ func composerInkRect(t *testing.T, tt *ui.Tester, field ui.Rect) ui.Rect {
 	}
 }
 
-// composerStamp reports one state's field and the row under it, so the tests
-// can compare the shapes of different drafts.
 type composerStamp struct {
 	fieldH   float32
-	metaGap  float32 // the metadata row's top minus the field's bottom
-	actionCY float32 // the send control's middle
+	metaGap  float32
+	actionCY float32
 }
 
-// saveComposerShot writes the part of the frame inside area, in device
-// pixels, as a PNG, and reports its size.
 func saveComposerShot(t *testing.T, path string, tt *ui.Tester, area ui.Rect) {
 	t.Helper()
 	img := tt.Image()

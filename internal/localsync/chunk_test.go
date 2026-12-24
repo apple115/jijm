@@ -79,14 +79,14 @@ func TestReassemblerRejectsOutOfOrderChunks(t *testing.T) {
 	if _, _, err := r.Add(chunks[1]); !errors.Is(err, localsync.ErrChunkOrder) {
 		t.Fatalf("first chunk seq 1 error = %v, want ErrChunkOrder", err)
 	}
-	// The failed transfer is dropped, so a clean start works.
+
 	if _, done, err := r.Add(chunks[0]); err != nil || done {
 		t.Fatalf("clean start: done=%v err=%v", done, err)
 	}
 	if _, _, err := r.Add(chunks[0]); !errors.Is(err, localsync.ErrChunkOrder) {
 		t.Fatalf("duplicate chunk error = %v, want ErrChunkOrder", err)
 	}
-	// Restart after the duplicate dropped the transfer.
+
 	if _, done, err := r.Add(chunks[0]); err != nil || done {
 		t.Fatalf("restart: done=%v err=%v", done, err)
 	}
@@ -135,14 +135,11 @@ func TestReassemblerRejectsOversizedChunkData(t *testing.T) {
 		t.Fatalf("healthy first chunk: done=%v err=%v", done, err)
 	}
 
-	// A chunk over MaxChunkSize is rejected even as the first chunk.
 	oversized := localsync.Chunk{TransferID: "oversized", Seq: 0, Data: make([]byte, localsync.MaxChunkSize+1)}
 	if _, _, err := r.Add(oversized); !errors.Is(err, localsync.ErrChunkLimit) {
 		t.Fatalf("oversized first chunk error = %v, want ErrChunkLimit", err)
 	}
 
-	// Oversized data on a started transfer drops that transfer, not the healthy
-	// one that is in flight.
 	if _, done, err := r.Add(localsync.Chunk{TransferID: "poisoned", Seq: 0, Data: []byte{1}}); err != nil || done {
 		t.Fatalf("poisoned first chunk: done=%v err=%v", done, err)
 	}
@@ -150,7 +147,7 @@ func TestReassemblerRejectsOversizedChunkData(t *testing.T) {
 	if _, _, err := r.Add(poisoned); !errors.Is(err, localsync.ErrChunkLimit) {
 		t.Fatalf("oversized chunk error = %v, want ErrChunkLimit", err)
 	}
-	// The dropped transfer restarts cleanly from seq 0.
+
 	if _, done, err := r.Add(localsync.Chunk{TransferID: "poisoned", Seq: 0, Final: true, Data: []byte("ok")}); err != nil || !done {
 		t.Fatalf("poisoned restart: done=%v err=%v", done, err)
 	}
@@ -181,14 +178,12 @@ func TestReassemblerRejectsOversizedTransferID(t *testing.T) {
 		t.Fatalf("%d-byte transfer id error = %v, want ErrChunkLimit", len(long), err)
 	}
 
-	// The boundary itself is accepted.
 	atLimit := strings.Repeat("y", localsync.MaxTransferIDLen)
 	data, done, err := r.Add(localsync.Chunk{TransferID: atLimit, Seq: 0, Final: true, Data: []byte("ok")})
 	if err != nil || !done || string(data) != "ok" {
 		t.Fatalf("at-limit transfer id: data=%q done=%v err=%v", data, done, err)
 	}
 
-	// The healthy transfer still completes.
 	data, done, err = r.Add(localsync.Chunk{TransferID: "healthy", Seq: 1, Final: true, Data: []byte("b")})
 	if err != nil || !done || string(data) != "ab" {
 		t.Fatalf("healthy transfer: data=%q done=%v err=%v", data, done, err)
@@ -207,7 +202,6 @@ func TestReassemblerCapsIncompleteTransfers(t *testing.T) {
 		t.Fatalf("transfer %d error = %v, want ErrChunkLimit", localsync.MaxIncompleteTransfers+1, err)
 	}
 
-	// Every in-flight transfer is intact.
 	for i := 0; i < localsync.MaxIncompleteTransfers; i++ {
 		id := fmt.Sprintf("t%d", i)
 		data, done, err := r.Add(localsync.Chunk{TransferID: id, Seq: 1, Final: true, Data: []byte("-done")})
@@ -220,7 +214,6 @@ func TestReassemblerCapsIncompleteTransfers(t *testing.T) {
 		}
 	}
 
-	// With the buffer empty again a new transfer is accepted.
 	data, done, err := r.Add(localsync.Chunk{TransferID: "fresh", Seq: 0, Final: true, Data: []byte("ok")})
 	if err != nil || !done || string(data) != "ok" {
 		t.Fatalf("fresh transfer: data=%q done=%v err=%v", data, done, err)
@@ -229,7 +222,7 @@ func TestReassemblerCapsIncompleteTransfers(t *testing.T) {
 
 func TestReassemblerCapsBufferedBytes(t *testing.T) {
 	r := &localsync.Reassembler{}
-	// A tiny transfer is already in flight, holding no bytes yet.
+
 	if _, done, err := r.Add(localsync.Chunk{TransferID: "healthy", Seq: 0}); err != nil || done {
 		t.Fatalf("healthy first chunk: done=%v err=%v", done, err)
 	}
@@ -242,19 +235,16 @@ func TestReassemblerCapsBufferedBytes(t *testing.T) {
 		}
 	}
 
-	// One more byte passes the byte cap; only the big transfer is dropped.
 	over := localsync.Chunk{TransferID: "big", Seq: uint64(fullChunks), Data: []byte{0x34}}
 	if _, _, err := r.Add(over); !errors.Is(err, localsync.ErrChunkLimit) {
 		t.Fatalf("over-cap chunk error = %v, want ErrChunkLimit", err)
 	}
 
-	// The healthy in-flight transfer still completes.
 	data, done, err := r.Add(localsync.Chunk{TransferID: "healthy", Seq: 1, Final: true, Data: []byte("done")})
 	if err != nil || !done || string(data) != "done" {
 		t.Fatalf("healthy transfer: data=%q done=%v err=%v", data, done, err)
 	}
 
-	// Dropping the big transfer released its bytes, so it can restart.
 	data, done, err = r.Add(localsync.Chunk{TransferID: "big", Seq: 0, Final: true, Data: []byte("again")})
 	if err != nil || !done || string(data) != "again" {
 		t.Fatalf("big restart: data=%q done=%v err=%v", data, done, err)

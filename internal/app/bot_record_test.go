@@ -11,9 +11,6 @@ import (
 	"jijm/internal/core"
 )
 
-// TestLoadChatsDefaultsLegacyRole is the no-migration rule: a chat written
-// before roles existed reads as a user chat, an unknown role stays a user
-// chat, and a role this build does know survives the read.
 func TestLoadChatsDefaultsLegacyRole(t *testing.T) {
 	store := &chatDocStore{
 		version: 2,
@@ -46,15 +43,12 @@ func TestLoadChatsDefaultsLegacyRole(t *testing.T) {
 	if ChatRoleOf(chats[3]) != ChatRoleUser {
 		t.Fatalf("unknown role reads as %q, want %q", ChatRoleOf(chats[3]), ChatRoleUser)
 	}
-	// Defaulting is a read rule, not a rewrite: the stored document still has
-	// the legacy row as it was written.
+
 	if !strings.Contains(string(store.value), `"title":"legacy"`) {
 		t.Fatalf("read rewrote the document: %s", store.value)
 	}
 }
 
-// TestSaveChatsRoundTripsBotFields checks the new fields are persisted the way
-// chats already are: same document, same save/load round trip.
 func TestSaveChatsRoundTripsBotFields(t *testing.T) {
 	store := &chatDocStore{version: 1}
 	want := []Chat{
@@ -90,8 +84,6 @@ func TestSaveChatsRoundTripsBotFields(t *testing.T) {
 	}
 }
 
-// TestNewChatsAreUserChats pins the creation default: a chat this build makes
-// is a person's chat until something marks it otherwise.
 func TestNewChatsAreUserChats(t *testing.T) {
 	c := newChatState("chat 1", "")
 	if c.meta.Role != ChatRoleUser {
@@ -102,8 +94,6 @@ func TestNewChatsAreUserChats(t *testing.T) {
 	}
 }
 
-// botTestStore is a projects document with one project, as the app's doc
-// store would hold it. It reuses the in-memory DocStore the doc tests use.
 func botTestStore(t *testing.T, projectID string) *memDocStore {
 	t.Helper()
 	store := newMemDocStore()
@@ -114,9 +104,6 @@ func botTestStore(t *testing.T, projectID string) *memDocStore {
 	return store
 }
 
-// TestEnsureProjectBotCreatesOnce is the create-if-missing path: the first
-// call writes the v1 defaults next to the project row, the second finds the
-// stored record and leaves it alone.
 func TestEnsureProjectBotCreatesOnce(t *testing.T) {
 	store := botTestStore(t, "12345678")
 	now := time.Unix(1700000000, 0)
@@ -153,9 +140,6 @@ func TestEnsureProjectBotCreatesOnce(t *testing.T) {
 	}
 }
 
-// TestBotPersistenceRoundTrip covers load, list-for-project and the update
-// path: a change is written to the same project row and reads back equal, and
-// the creation time never moves.
 func TestBotPersistenceRoundTrip(t *testing.T) {
 	store := botTestStore(t, "12345678")
 	ctx := context.Background()
@@ -180,7 +164,7 @@ func TestBotPersistenceRoundTrip(t *testing.T) {
 	changed.Model = "sonnet"
 	changed.Effort = "high"
 	changed.Skills = []string{"project_board", " project_board ", "", "chat_new"}
-	changed.Created = 999 // an update never rewrites creation
+	changed.Created = 999
 	updated, err := UpdateBot(ctx, store, changed)
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +194,6 @@ func TestBotPersistenceRoundTrip(t *testing.T) {
 		t.Fatalf("skills round trip %+v, want %+v", got.Skills, updated.Skills)
 	}
 
-	// A later project save that carries the loaded list must not drop the bot.
 	projects, version, err := LoadProjects(ctx, store)
 	if err != nil {
 		t.Fatal(err)
@@ -229,8 +212,6 @@ func TestBotPersistenceRoundTrip(t *testing.T) {
 	}
 }
 
-// TestUpdateBotValidates is the write gate: a record that cannot be stored is
-// rejected with a reason, and an update never silently creates a bot.
 func TestUpdateBotValidates(t *testing.T) {
 	store := botTestStore(t, "12345678")
 	ctx := context.Background()
@@ -283,7 +264,7 @@ func TestUpdateBotValidates(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("load %v %v", ok, err)
 	}
-	// A known effort value from the app's own choices is accepted.
+
 	bot := stored
 	bot.Effort = "max"
 	if _, err := UpdateBot(ctx, store, bot); err != nil {
@@ -291,9 +272,6 @@ func TestUpdateBotValidates(t *testing.T) {
 	}
 }
 
-// TestLoadBotAppliesDefaultsOnRead keeps a hand-edited record readable: a row
-// that lost memory_scope or proactive_level reads as the v1 defaults, and one
-// that lost project_id takes the project row's id.
 func TestLoadBotAppliesDefaultsOnRead(t *testing.T) {
 	store := newMemDocStore()
 	raw := `{"projects":[{"id":"12345678","name":"jijm","path":"/tmp/jijm","created":1,
@@ -317,12 +295,8 @@ func TestLoadBotAppliesDefaultsOnRead(t *testing.T) {
 	}
 }
 
-// botPatchString is the pointer form BotPatch uses for "set this field".
 func botPatchString(value string) *string { return &value }
 
-// TestAppUpdateBotPatchKeepsCreatedAndAdopts checks the internal update entry:
-// a patch validates, preserves the stored identity and creation time, and
-// installs the changed record on the loaded project row.
 func TestAppUpdateBotPatchKeepsCreatedAndAdopts(t *testing.T) {
 	primary := DefaultBot("p1", time.Unix(1_760_000_000, 0))
 	primary.Name = "PM"

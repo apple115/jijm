@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// openTransportClients opens n logical connections on one transport and
-// returns them with their hellos already consumed.
 func openTransportClients(t *testing.T, transport Transport, cfg ClientConfig, n int) []core.PairedClient {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -34,10 +32,6 @@ func openTransportClients(t *testing.T, transport Transport, cfg ClientConfig, n
 	return clients
 }
 
-// TestQUICTransportSharesOneConnection is the contract: one QUIC connection
-// carries every logical connection when the host offers it, each stream runs
-// its own handshake and event channel, and closing one leaves the other
-// working.
 func TestQUICTransportSharesOneConnection(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	cfg := clientConfigForTest(t, srv, certPEM, device)
@@ -53,8 +47,6 @@ func TestQUICTransportSharesOneConnection(t *testing.T) {
 		t.Fatalf("connections = %d, want 2 streams", got)
 	}
 
-	// Each stream is a full protocol connection: a call on one answers while
-	// the other is idle, and both events arrive on their own channels.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for i, client := range clients {
@@ -67,7 +59,6 @@ func TestQUICTransportSharesOneConnection(t *testing.T) {
 		}
 	}
 
-	// Closing one logical connection cancels its stream only.
 	if err := clients[0].Close(); err != nil {
 		t.Fatalf("close client 0: %v", err)
 	}
@@ -85,7 +76,6 @@ func TestQUICTransportSharesOneConnection(t *testing.T) {
 		t.Fatalf("the sibling stream died with its peer: %v", err)
 	}
 
-	// Closing the transport fails the Client it still carries.
 	second := clients[1]
 	if err := transport.Close(); err != nil {
 		t.Fatalf("transport Close: %v", err)
@@ -98,10 +88,6 @@ func TestQUICTransportSharesOneConnection(t *testing.T) {
 	waitFor(t, 5*time.Second, func() bool { return srv.Connected() == 0 })
 }
 
-// TestQUICTransportFirstDialIsSingleFlight pins the cold start: two callers
-// racing on a fresh transport dial ONE QUIC connection between them. The loser
-// waits for the attempt and opens a stream on its result, instead of dialing a
-// second connection that would overwrite t.conn and leak outside Close.
 func TestQUICTransportFirstDialIsSingleFlight(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	cfg := clientConfigForTest(t, srv, certPEM, device)
@@ -164,10 +150,6 @@ func TestQUICTransportFirstDialIsSingleFlight(t *testing.T) {
 	}
 }
 
-// TestQUICTransportCancelledOpenKeepsConnection pins the retirement rule: a
-// caller's own cancellation is not evidence that the connection died, so the
-// next OpenClient opens a stream on the same connection and the Clients
-// already riding it keep their stream.
 func TestQUICTransportCancelledOpenKeepsConnection(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	cfg := clientConfigForTest(t, srv, certPEM, device)
@@ -185,8 +167,6 @@ func TestQUICTransportCancelledOpenKeepsConnection(t *testing.T) {
 		t.Fatalf("QUIC connections = %d after a cancelled OpenClient, want the original 1", got)
 	}
 
-	// The healthy connection was not retired: the next OpenClient rides it
-	// instead of dialing a second QUIC connection.
 	second := openTransportClients(t, transport, cfg, 1)[0]
 	if got := srv.QUICConnections(); got != 1 {
 		t.Fatalf("QUIC connections = %d after a cancelled OpenClient, want 1", got)
@@ -202,19 +182,13 @@ func TestQUICTransportCancelledOpenKeepsConnection(t *testing.T) {
 	}
 }
 
-// TestQUICTransportExpiredOpenKeepsConnection is the real retirement case: the
-// server admits two streams per connection, so a third OpenClient blocks on
-// stream credit until its caller's deadline expires. That deadline is a caller
-// failure, not a dead connection: the transport must keep the healthy
-// connection, and the next OpenClient must ride it once a credit frees up
-// instead of dialing a second QUIC connection.
 func TestQUICTransportExpiredOpenKeepsConnection(t *testing.T) {
 	srv, _, device, certPEM := newTestServerWithStreamLimit(t, 2)
 	cfg := clientConfigForTest(t, srv, certPEM, device)
 
 	transport := NewDirectTransport()
 	t.Cleanup(func() { _ = transport.Close() })
-	// Both stream credits are held by live logical connections.
+
 	clients := openTransportClients(t, transport, cfg, 2)
 
 	blocked, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
@@ -226,7 +200,6 @@ func TestQUICTransportExpiredOpenKeepsConnection(t *testing.T) {
 		t.Fatalf("QUIC connections = %d after an expired OpenClient, want the healthy 1", got)
 	}
 
-	// Free one credit: the next OpenClient rides the same connection.
 	if err := clients[0].Close(); err != nil {
 		t.Fatalf("close client 0: %v", err)
 	}
@@ -246,9 +219,6 @@ func TestQUICTransportExpiredOpenKeepsConnection(t *testing.T) {
 	}
 }
 
-// TestQUICTransportFallsBackForOlderHosts pins the compatibility path: a host
-// that does not advertise stream sharing gets one QUIC connection per logical
-// connection, exactly as before, and each still closes independently.
 func TestQUICTransportFallsBackForOlderHosts(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	srv.legacySingleStream = true
@@ -277,10 +247,6 @@ func TestQUICTransportFallsBackForOlderHosts(t *testing.T) {
 	}
 }
 
-// TestQUICTransportAdmitsEveryStream checks the limit semantics: an extra
-// stream needs its own admission, so a peer cannot multiply connections past
-// the cap by multiplying streams. The first connection keeps working when a
-// second stream is refused.
 func TestQUICTransportAdmitsEveryStream(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	cfg := clientConfigForTest(t, srv, certPEM, device)
@@ -289,8 +255,6 @@ func TestQUICTransportAdmitsEveryStream(t *testing.T) {
 	t.Cleanup(func() { _ = transport.Close() })
 	clients := openTransportClients(t, transport, cfg, 1)
 
-	// Spend the per-IP handshake budget so the next stream is refused before
-	// its handshake even starts.
 	srv.mu.Lock()
 	full := make([]time.Time, maxHandshakeAttempts)
 	for i := range full {
@@ -313,9 +277,6 @@ func TestQUICTransportAdmitsEveryStream(t *testing.T) {
 	}
 }
 
-// TestQUICTransportStopsWhenServerStops checks the shared failure: when the
-// host goes away, both logical connections fail together, and no stream is
-// left waiting.
 func TestQUICTransportStopsWhenServerStops(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	cfg := clientConfigForTest(t, srv, certPEM, device)
@@ -334,9 +295,6 @@ func TestQUICTransportStopsWhenServerStops(t *testing.T) {
 	}
 }
 
-// TestQUICTransportRejectsUseAfterClose checks the transport's own lifetime:
-// a closed transport opens nothing and reports the typed error the app's
-// fallback path looks for.
 func TestQUICTransportRejectsUseAfterClose(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	cfg := clientConfigForTest(t, srv, certPEM, device)

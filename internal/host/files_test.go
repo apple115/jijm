@@ -11,13 +11,9 @@ import (
 	"time"
 )
 
-// wireLink speaks the wire shapes a real server speaks by forwarding to the
-// same LocalHost and round-tripping every result through JSON. It is the
-// test's stand-in for the host process, so a local read and a remote read are
-// fed identical fixture data.
 type wireLink struct {
 	local *LocalHost
-	// root is the project path the link's host resolves. Empty is /work.
+
 	root  string
 	calls []string
 }
@@ -88,8 +84,6 @@ func (l *wireLink) Call(ctx context.Context, method string, params, result any) 
 	return json.Unmarshal(raw, result)
 }
 
-// fixtureFiles answers the Files helper's commands, so a panel read needs no
-// real checkout.
 type fixtureFiles struct {
 	calls []string
 }
@@ -127,10 +121,6 @@ func joinArgv(argv []string) string {
 	return out
 }
 
-// TestLocalAndRemoteFilesAgree feeds one fixture to both Files
-// implementations and requires the same answer. The revision and image bytes
-// are the only documented difference: the wire carries no write, so a remote
-// read is read-only.
 func TestLocalAndRemoteFilesAgree(t *testing.T) {
 	ctx := context.Background()
 	runner := &fixtureFiles{}
@@ -174,9 +164,6 @@ func TestLocalAndRemoteFilesAgree(t *testing.T) {
 	}
 }
 
-// TestFilesHostReadsItsOwnDisk checks the server-side host: without a
-// machine.exec runner the Files domain reads this process's filesystem, and a
-// remote client sees the same listing and text.
 func TestFilesHostReadsItsOwnDisk(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -218,9 +205,6 @@ func TestFilesHostReadsItsOwnDisk(t *testing.T) {
 	}
 }
 
-// TestFilesPathsStayInsideTheProject pins the boundary: a path that escapes
-// the project is refused identically by both implementations, before any
-// command runs.
 func TestFilesPathsStayInsideTheProject(t *testing.T) {
 	ctx := context.Background()
 	runner := &fixtureFiles{}
@@ -240,9 +224,6 @@ func TestFilesPathsStayInsideTheProject(t *testing.T) {
 	}
 }
 
-// TestRemoteHostFilesCannotWrite pins the Files write gate for a host that
-// predates the write RPCs: its Files domain stays read-only, while the local
-// one writes.
 func TestRemoteHostFilesCannotWrite(t *testing.T) {
 	local := NewLocalHost("local", nil, nil, Caps{}).WithFiles(&fixtureFiles{})
 	old := NewRemoteHost("box", &wireLink{local: local}, Caps{Version: HostWriteAPIVersion - 1, Domains: DomainsAll})
@@ -254,7 +235,6 @@ func TestRemoteHostFilesCannotWrite(t *testing.T) {
 	}
 }
 
-// TestDirListServesTheHostFilesystem covers dir.list's host half.
 func TestDirListServesTheHostFilesystem(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

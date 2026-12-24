@@ -11,8 +11,6 @@ import (
 	"jijm/internal/transcript"
 )
 
-// randomChatItems builds a conversation mixing people's messages, the
-// orchestrator's text, notices and runs of tool calls, with unique IDs.
 func randomChatItems(seed int64, n int) []ChatItem {
 	r := rand.New(rand.NewSource(seed))
 	items := make([]ChatItem, 0, n)
@@ -23,7 +21,7 @@ func randomChatItems(seed int64, n int) []ChatItem {
 		case 1:
 			items = append(items, ChatItem{ID: fmt.Sprintf("asst:%d", len(items)), Kind: ChatAssistant, Text: "ok"})
 		case 2:
-			// A run of one to five calls: lone ones must stay normal rows.
+
 			for k := r.Intn(5); k >= 0 && len(items) < n; k-- {
 				items = append(items, toolItem(fmt.Sprintf("tool:%d", len(items)), "ls", true, true))
 			}
@@ -34,7 +32,6 @@ func randomChatItems(seed int64, n int) []ChatItem {
 	return items
 }
 
-// chatRows is the rows-only form tests assert against.
 func chatRows(items []ChatItem) []chatRow {
 	rows, _ := chatRowsAndKeys(items)
 	return rows
@@ -66,9 +63,6 @@ func TestChatRowsAndKeysMatchChatRowKey(t *testing.T) {
 	}
 }
 
-// TestChatRowsAndKeysReadsEachItemOnce counts the builder's reads: the row
-// and key pass must look at every item exactly once, as a single pass,
-// rather than recounting from the start for each key.
 func TestChatRowsAndKeysReadsEachItemOnce(t *testing.T) {
 	items := randomChatItems(11, 2000)
 	var visits []int
@@ -108,11 +102,7 @@ func TestChatRowsGroupsTurnProcessAndKeepsFinalReply(t *testing.T) {
 	if len(rows) != 5 {
 		t.Fatalf("rows = %d, want 5: %+v", len(rows), rows)
 	}
-	// Row 0: user
-	// Row 1: process [asst:1, tool:1, tool:2, asst:2, tool:3]
-	// Row 2: asst:final
-	// Row 3: notice
-	// Row 4: process [tool:4]
+
 	if rows[0].item.ID != "user" || rows[1].key() != "asst:1" || rows[2].item.ID != "asst:final" || rows[3].item.ID != "notice" || rows[4].key() != "tool:4" {
 		t.Fatalf("unexpected rows %+v", rows)
 	}
@@ -123,7 +113,6 @@ func TestChatRowsGroupsTurnProcessAndKeepsFinalReply(t *testing.T) {
 		t.Fatalf("trailing tool process %+v", rows[4])
 	}
 
-	// A pure text turn with no tools stays plain rows.
 	plain := chatRows([]ChatItem{
 		{ID: "u", Kind: ChatUser, Text: "hello"},
 		{ID: "a", Kind: ChatAssistant, Text: "hi"},
@@ -167,7 +156,6 @@ func TestTurnProcessRendersInlineStepsAndDetails(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
-	// Collapsed by default: only the quiet summary and final reply are visible.
 	if !tt.HasText("2 steps executed") || !tt.HasText("· 1 failed") {
 		t.Fatalf("process summary missing: %q", tt.Texts())
 	}
@@ -284,7 +272,6 @@ func TestInlineProcessAcrossChatSwitchAndReplay(t *testing.T) {
 		t.Fatalf("step detail did not open: %+v", a.toolGroups)
 	}
 
-	// The timeline belongs to this chat.
 	a.activeChatID = second.meta.ID
 	a.loadActiveMirror(second)
 	tt.Frame()
@@ -293,8 +280,6 @@ func TestInlineProcessAcrossChatSwitchAndReplay(t *testing.T) {
 		t.Fatalf("timeline leaked into the other chat: %q", tt.Texts())
 	}
 
-	// Back to the first chat; a replay rebuilds the same keys, and the step
-	// detail is still where the person left it.
 	a.activeChatID = first.meta.ID
 	a.loadActiveMirror(first)
 	a.chat = historyItems(session)
@@ -329,7 +314,6 @@ func TestToolGroupsPruneDeletedAndReplayedKeys(t *testing.T) {
 	a.fileMore["as:2"] = true
 	a.fileMore["gone:as"] = true
 
-	// Switching chats keeps every live group's state but drops a dead key.
 	a.loadActiveMirror(second)
 	if a.toolGroups["gone:1"] {
 		t.Fatalf("a dead key survived the switch: %+v", a.toolGroups)
@@ -344,7 +328,6 @@ func TestToolGroupsPruneDeletedAndReplayedKeys(t *testing.T) {
 		t.Fatalf("a live file toggle lost its state: %+v", a.fileMore)
 	}
 
-	// A replay that replaces the rows drops the old group's state.
 	req := &historyItem{chatID: first.meta.ID, generation: first.generation, seq: first.seq}
 	first.items = nil
 	a.applyChatHistory(req, []ChatItem{{ID: "hist:user:x", Kind: ChatUser, Text: "new"}}, nil)
@@ -361,7 +344,6 @@ func TestToolGroupsPruneDeletedAndReplayedKeys(t *testing.T) {
 		t.Fatalf("another chat's file toggle lost its state: %+v", a.fileMore)
 	}
 
-	// Deleting a chat drops only that chat's group state.
 	a.deleteChat(second.meta.ID)
 	if a.toolGroups["tool:3"] {
 		t.Fatalf("a deleted chat's group kept its state: %+v", a.toolGroups)

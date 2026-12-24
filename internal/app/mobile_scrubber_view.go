@@ -51,9 +51,9 @@ type mobileVMenuRect struct {
 type mobileScrubState struct {
 	expanded     bool
 	dragging     bool
-	level        int // 1 or 2
+	level        int
 	subTitle     string
-	activeIdx    int // -1 = cancel row
+	activeIdx    int
 	menu         mobileVMenuRect
 	curX         float32
 	curY         float32
@@ -134,11 +134,6 @@ func mobileVMenuCancelBounds(m mobileVMenuRect) (cancelStart, cancelEnd, afterSt
 	return
 }
 
-// mobileVMenuLayout computes the right-edge vertical column geometry.
-// Level 1 anchors the bottom × cancel row on the press point so items fan
-// upward along the thumb's reach. Level 2 puts the neutral × cancel row at
-// the top when short, or places it right under the finger between items
-// above and below when tall so the full vertical screen can be used safely.
 func mobileVMenuLayout(ay, viewW, viewH float32, itemCount int, isLevel2 bool) mobileVMenuRect {
 	if viewW <= 0 {
 		viewW = 390
@@ -201,8 +196,6 @@ func mobileVMenuLayout(ay, viewW, viewH float32, itemCount int, isLevel2 bool) m
 	}
 }
 
-// mobileVMenuResolve returns the highlighted item index, or -1 when the
-// finger rests on the cancel row, separators, or outside the column bounds.
 func mobileVMenuResolve(x, y float32, m mobileVMenuRect) int {
 	if m.ItemCount <= 0 {
 		return -1
@@ -654,9 +647,6 @@ func (a *App) mobileScrubEnd(canceled bool) {
 	}
 }
 
-// mobileScrubberEdgeActive reports whether the right-edge scrubber shows
-// on the current route: no other overlay is up, no text field is taking
-// input, and the route has scrub actions.
 func (a *App) mobileScrubberEdgeActive(focusTakesText func() bool) bool {
 	if a.mobileUI.castOpen || a.mobileUI.sketchOpen || a.mobileUI.qrOpen ||
 		a.mobileUI.phoneProjectSheet || a.mobileUI.phoneChatActionID != "" {
@@ -736,7 +726,6 @@ func (a *App) mobilePhoneScrubberOverlay() {
 			activeIdx := st.activeIdx
 			isCancel := activeIdx == -1
 
-			// Soft backdrop scrim keeps surrounding context readable.
 			ui.Box().Style(
 				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 				s.Background(s.Palette.Background), s.Opacity(0.42),
@@ -886,14 +875,6 @@ func (a *App) mobilePhoneScrubberOverlay() {
 			})
 		})
 
-		// The edge capture element lives outside the Dynamic above on
-		// purpose: expanding the scrubber republishes, the Dynamic
-		// rebuilds its subtree, and a rebuild destroys the node a finger
-		// is currently captured by. The release would then never reach
-		// mobileScrubEnd and the scrubber would stay expanded over the
-		// page, eating every tap. The Show below only rebuilds the edge
-		// when the scrubber's route appears or vanishes, never while a
-		// finger is on it; the hairline inside re-renders on its own.
 		edgeOn := sel(a, func() bool { return a.mobileScrubberEdgeActive(c.FocusTakesText) })
 		ui.Show(edgeOn, func() {
 			edge := ui.Box().Label("phone.scrubber.edge").Style(

@@ -11,16 +11,10 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// pathPickerViewState is the picker's live List selection: the chosen row's
-// path, recreated for each visit so a reused state never shows another
-// listing's choice.
 type pathPickerViewState struct {
 	chosen *ui.Signal[string]
 }
 
-// pathField draws a path the person may not type: a leading glyph, a
-// read-only display whose tooltip carries the whole path, and the browse
-// button that opens the chooser.
 func (a *App) pathField(field, label, machine string, value *string) ui.Element {
 	row := ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center))
 	row.Children(func() {
@@ -38,7 +32,6 @@ func (a *App) pathField(field, label, machine string, value *string) ui.Element 
 	return row
 }
 
-// pathPickerView keeps locations and navigation on the same target machine.
 func (a *App) pathPickerView() {
 	if a.pathPickerIsSettingsField() {
 		return
@@ -46,8 +39,6 @@ func (a *App) pathPickerView() {
 	a.drawPathPicker()
 }
 
-// pathPickerInSettings draws the settings file chooser after the settings
-// dialog, so it is the modal on top.
 func (a *App) pathPickerInSettings() {
 	if !a.pathPickerIsSettingsField() {
 		return
@@ -169,7 +160,6 @@ func (a *App) pathPickerLocations(p *pathPickerState, key *ui.Memo[string]) {
 	})
 }
 
-// pathPickerLocationRow is one shortcut in the picker's location rail.
 func (a *App) pathPickerLocationRow(p *pathPickerState, path, label string) {
 	b := ui.ButtonBase().Key(label+path).Style(s.Width(s.Fill), s.MinWidth(0), s.Justify(s.Start), s.Padding(jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label + path).
 		Tooltip(a.pathPickerSummary() + ":" + path).Children(func() {
@@ -309,9 +299,6 @@ func (a *App) pathPickerList(p *pathPickerState) {
 	})
 }
 
-// pathEntryRow draws one entry of the Files list or the path picker. The
-// List chooses the row and reports the submit; the row only shows the
-// entry, so a click selects it and a double click or Enter acts on it.
 func pathEntryRow(name string, dir, enabled bool) {
 	ic := jui.IconFile
 	color := s.Palette.TextMuted

@@ -13,9 +13,6 @@ import (
 	"jijm/internal/localsync"
 )
 
-// memorySyncStore is a minimal in-memory localsync.Store for the transport
-// test. The real desktop adapter is exercised in internal/app; here the
-// point is the wire method, the authenticated identity and the error mapping.
 type memorySyncStore struct {
 	mu    sync.Mutex
 	ws    *doc.Workspace
@@ -187,8 +184,7 @@ func testWorkspaceOps(t *testing.T, device string) []doc.Op {
 
 func testChatOps(t *testing.T, device, itemID, text string) []doc.Op {
 	t.Helper()
-	// Each device has its own contiguous sequence and clock base; the host's
-	// clock is later only so the merged order is deterministic.
+
 	start := uint64(1)
 	base := int64(2000)
 	if device == "host-device" {
@@ -209,8 +205,6 @@ func testChatOps(t *testing.T, device, itemID, text string) []doc.Op {
 	return []doc.Op{add, textOp}
 }
 
-// syncTestBackend delegates the sync method to the host engine while keeping
-// the ordinary fake for the rest of the Backend surface.
 type syncTestBackend struct {
 	*fakeBackend
 	mu       sync.Mutex
@@ -274,10 +268,6 @@ func decodeSyncResult(t *testing.T, msg serverMessage) []localsync.Message {
 	return result.Messages
 }
 
-// TestServerSyncConvergesDocuments is the M3 wire contract end to end: the
-// host engine lives behind the server backend, a client engine in the test
-// pushes its offline ops and pulls the host's, and both workspace and chat
-// documents converge through the authenticated "sync" method.
 func TestServerSyncConvergesDocuments(t *testing.T) {
 	certPEM, keyPEM, err := GenerateCertificate()
 	if err != nil {
@@ -336,8 +326,6 @@ func TestServerSyncConvergesDocuments(t *testing.T) {
 		t.Fatalf("plan does not name the chat: %+v", plan.Docs)
 	}
 
-	// Push first: the host needs the client's chat ops before a pull can be
-	// served as a delta (a snapshot would not be accepted over the client vv).
 	var pushes []localsync.Message
 	for _, pd := range plan.Docs {
 		ops, complete, err := clientStore.OpsSince(pd.Doc, hostVVs[pd.Doc])
@@ -363,7 +351,6 @@ func TestServerSyncConvergesDocuments(t *testing.T) {
 		}
 	}
 
-	// Pull after the push: each document is now a delta the client lacks.
 	var pulls []localsync.Message
 	for _, pd := range plan.Docs {
 		_, vv, err := clientStore.Snapshot(pd.Doc)
@@ -383,7 +370,6 @@ func TestServerSyncConvergesDocuments(t *testing.T) {
 		}
 	}
 
-	// The host must have the client's item, and the client the host's.
 	assertChatText(t, hostStore, "chat-9f8e7d6c", "offline ping")
 	assertChatText(t, clientStore, "chat-9f8e7d6c", "host reply")
 
@@ -397,7 +383,6 @@ func TestServerSyncConvergesDocuments(t *testing.T) {
 		assertChatText(t, clientStore, "chat-9f8e7d6c", text)
 	}
 
-	// Workspace metadata converged.
 	hostWS, _, err := hostStore.Snapshot("workspace")
 	if err != nil {
 		t.Fatal(err)
@@ -441,9 +426,6 @@ func assertChatText(t *testing.T, store *memorySyncStore, docID, want string) {
 	t.Fatalf("%s texts = %v, want %q", docID, chatTexts(t, store, docID), want)
 }
 
-// TestServerSyncRejectsAnotherWorkspace covers identity on the wire: a hello
-// naming a different workspace is refused with the typed error code, and the
-// host documents are untouched.
 func TestServerSyncRejectsAnotherWorkspace(t *testing.T) {
 	certPEM, keyPEM, err := GenerateCertificate()
 	if err != nil {
@@ -485,9 +467,6 @@ func TestServerSyncRejectsAnotherWorkspace(t *testing.T) {
 	}
 }
 
-// TestServerSyncUsesAuthenticatedDevice covers the identity rule: a body
-// device_id is never trusted; the backend receives the device id the
-// connection authenticated as.
 func TestServerSyncUsesAuthenticatedDevice(t *testing.T) {
 	certPEM, keyPEM, err := GenerateCertificate()
 	if err != nil {

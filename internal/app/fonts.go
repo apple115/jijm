@@ -11,7 +11,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// Empty preferences follow the system independently of the other two fonts.
 type fontPreferences struct {
 	Interface string `json:"interface,omitempty"`
 	Body      string `json:"body,omitempty"`
@@ -43,8 +42,6 @@ type fontCatalog struct {
 	all, mono []string
 }
 
-// mygo asks the native text engine and caches installed fonts until restart.
-// Keep the option slices too, so rendering never rebuilds the whole catalog.
 var availableFonts = sync.OnceValue(func() fontCatalog {
 	fonts := fontCatalog{
 		families: make(map[string]ui.FontFamily),
@@ -96,17 +93,11 @@ func (a *App) applySettingsFont(target fontTarget, choice string) {
 	a.publishUI()
 }
 
-// terminalFontState is what an emulator currently has. Both fields are
-// compared, so a text-size change reapplies SetFont even when the family
-// is unchanged.
 type terminalFontState struct {
 	family string
 	size   float32
 }
 
-// applyTerminalFontSizes keeps every live emulator on the terminal size.
-// applyTheme calls it each frame; the state comparison makes that a no-op
-// until the setting changes.
 func (a *App) applyTerminalFontSizes() {
 	if a.chatTerm.screen != nil {
 		a.applyTerminalFont(a.chatTerm.screen, &a.chatTerm.font)
@@ -130,9 +121,7 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 	family := sel(a, func() string { return a.fontFamily(target) })
 	resetDisabled := sel(a, func() bool { return *a.cfg.Fonts.value(target) == "" })
 	t := ui.Current().Theme()
-	// The row is named apart from the control: with the sample under the
-	// field the row is taller than the picker, so a lookup by the control's
-	// name must not land on the row's middle, which is the sample.
+
 	a.settingsFormRow(label+" row", title, func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 			choice := resolvedFont(*a.cfg.Fonts.value(target), target)

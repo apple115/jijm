@@ -9,9 +9,6 @@ import (
 
 const chatPreviewMaxRunes = 120
 
-// chatPreviewText turns one message into the plain-text row preview: the first
-// visible line, with Markdown block and inline markers removed. It never
-// touches the stored message itself.
 func chatPreviewText(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")

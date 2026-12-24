@@ -21,42 +21,26 @@ import (
 	"unicode/utf8"
 )
 
-// The Files domain's own bounds, shared with the wire so a local read and a
-// remote read cut their answers the same way.
 const (
-	// MaxFilesListEntries caps one listing. A larger directory still answers
-	// with its first entries instead of an error.
 	MaxFilesListEntries = model.MaxFilesListEntries
 
-	// MaxFilesReadBytes caps one file read's text. A longer file is cut and
-	// marked Truncated.
 	MaxFilesReadBytes = model.MaxFilesReadBytes
 
-	// FilesBinarySampleBytes is how much of a file decides whether it is
-	// binary: a NUL byte or invalid UTF-8 in this prefix means no text.
 	FilesBinarySampleBytes = model.FilesBinarySampleBytes
 
-	// FilesEditLimit is the most a Files document may hold when it is saved.
-	// It matches the file helper's own limit.
 	FilesEditLimit = 128 * 1024
 
-	// FilesImageBytes bounds one image preview's bytes. A larger picture
-	// keeps the binary placeholder.
 	FilesImageBytes = 5 << 20
 )
 
-// FilesTimeout is one Files command's budget: a directory listing, a read or
-// the file helper.
 const FilesTimeout = model.FilesTimeout
 
-// Files is defined in internal/core; aliased here.
 type Files = core.FilesPort
 
 type FilesSaveResult = model.FilesSaveResult
 
 type FilesListResult = model.FilesListResult
 
-// FileEntry is defined in internal/model; aliased here.
 type FileEntry = model.FileEntry
 
 type DirEntry = model.DirEntry
@@ -65,8 +49,6 @@ type DirListResult = model.DirListResult
 
 type FilesReadResult = model.FilesReadResult
 
-// FilesCommand is one command's answer from a FilesRunner. Code is nil when a
-// signal ended the process.
 type FilesCommand struct {
 	Stdout    string
 	Stderr    string
@@ -75,19 +57,12 @@ type FilesCommand struct {
 	Truncated bool
 }
 
-// FilesRunner runs one command on the machine a target names. It is the
-// machine.exec shape: stdin and a deadline, because the file helper reads its
-// operation from stdin.
 type FilesRunner interface {
 	Exec(ctx context.Context, on, cwd string, argv []string, input []byte, timeout time.Duration) (FilesCommand, error)
 }
 
-// ValidDirListPath is defined in internal/model; aliased here.
 var ValidDirListPath = model.ValidDirListPath
 
-// FilesRelPath validates one project-relative path from the wire or a panel.
-// It refuses absolute paths, NUL bytes and any ".." component. The result is
-// slash-separated and clean; empty means the project root.
 func FilesRelPath(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
@@ -111,9 +86,6 @@ func FilesRelPath(raw string) (string, error) {
 	return clean, nil
 }
 
-// filesRealPath resolves root and rel through symlinks and reports the real
-// path. A final target outside the project root is refused, so a symlink
-// planted in a checkout cannot serve files from elsewhere on the host.
 func filesRealPath(root, rel string) (string, error) {
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -133,8 +105,6 @@ func filesRealPath(root, rel string) (string, error) {
 	return real, nil
 }
 
-// filesRuneCut drops a partial rune at the end of a truncated read so the
-// text stays valid UTF-8. At most utf8.UTFMax-1 bytes are lost.
 func filesRuneCut(data []byte) []byte {
 	if utf8.Valid(data) {
 		return data
@@ -146,19 +116,12 @@ func filesRuneCut(data []byte) []byte {
 	return data[:cut]
 }
 
-// localFiles implements Files against this machine or one machine.exec
-// target, from the same commands the desktop Files tab has always run.
 type localFiles struct {
 	host *LocalHost
 }
 
-// CanWrite reports that this machine's files are writable.
 func (localFiles) CanWrite() bool { return true }
 
-// List lists one project-relative directory. With a FilesRunner the read is
-// the panel's own `test -d` plus `ls -1Ap[-L]`, so hidden entries and
-// symlinks to directories behave as the desktop always has; without one, the
-// host reads its own disk, which is what the wire asks a headless host for.
 func (f localFiles) List(ctx context.Context, project ProjectRef, dir string) (FilesListResult, error) {
 	rel, err := FilesRelPath(dir)
 	if err != nil {
@@ -188,8 +151,6 @@ func (f localFiles) List(ctx context.Context, project ProjectRef, dir string) (F
 	return result, nil
 }
 
-// listFilesOS lists one directory of this process's own filesystem, with the
-// wire's caps and order.
 func listFilesOS(root, rel string) (FilesListResult, error) {
 	real, err := filesRealPath(root, rel)
 	if err != nil {
@@ -221,9 +182,6 @@ func listFilesOS(root, rel string) (FilesListResult, error) {
 	return result, nil
 }
 
-// Read reads one project-relative file for a preview. A picture comes back as
-// bytes when the host can send them; everything else is text or a binary
-// placeholder.
 func (f localFiles) Read(ctx context.Context, project ProjectRef, file string) (FilesReadResult, error) {
 	rel, err := FilesRelPath(file)
 	if err != nil || rel == "" {
@@ -243,9 +201,6 @@ func (f localFiles) Read(ctx context.Context, project ProjectRef, file string) (
 	return readFilesOS(target.Cwd, rel)
 }
 
-// readFilesImage reads one picture's bytes. On this machine it reads the file
-// directly; on another machine it runs base64, because a text read would
-// corrupt the bytes before this side saw them.
 func readFilesImage(ctx context.Context, runner FilesRunner, on, abs string) (FilesReadResult, error) {
 	if strings.TrimSpace(on) == "" {
 		info, err := os.Stat(abs)
@@ -305,8 +260,6 @@ func filesImageLargeText() string {
 	return fmt.Sprintf("单张图片不能超过 %d MB", FilesImageBytes>>20)
 }
 
-// isFilesImage reports whether a name is one of the picture types the Files
-// preview decodes.
 func isFilesImage(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
@@ -315,9 +268,6 @@ func isFilesImage(name string) bool {
 	return false
 }
 
-// readFilesHelper reads one text file through the file helper on the target
-// machine. The helper supplies the size, binary sample, truncation and the
-// revision a save needs.
 func readFilesHelper(ctx context.Context, runner FilesRunner, on, root, abs, rel string) (FilesReadResult, error) {
 	reply, err := RunFilesOperation(ctx, runner, on, root, FilesTimeout, FilesOperation{Op: "read", Path: abs})
 	if err != nil {
@@ -336,10 +286,6 @@ func readFilesHelper(ctx context.Context, runner FilesRunner, on, root, abs, rel
 	}, nil
 }
 
-// Save writes one existing file's text on this machine or on a machine.exec
-// target. A helper-backed target runs the file helper's save, exactly as the
-// desktop Files tab always has; a host without a runner writes its own disk
-// with the same checks the helper makes.
 func (f localFiles) Save(ctx context.Context, project ProjectRef, path, text, revision string) (FilesSaveResult, error) {
 	rel, err := FilesRelPath(path)
 	if err != nil || rel == "" {
@@ -365,8 +311,6 @@ func (f localFiles) Save(ctx context.Context, project ProjectRef, path, text, re
 	return saveFilesOS(target.Cwd, rel, data, revision)
 }
 
-// The save failures a person reads, in the file helper's own words so a
-// target with a runner and one without answer the same way.
 var (
 	errFilesSaveContent  = errors.New("编辑内容超过 128 KiB 或包含 NUL")
 	errFilesSaveConflict = errors.New("外部修改冲突：原文件已变化，请保留草稿或丢弃后重新打开")
@@ -377,10 +321,6 @@ var (
 	errFilesSaveRaced    = errors.New("保存后文件再次变化，请重新打开核对")
 )
 
-// saveFilesOS writes one file of this process's own filesystem. The file must
-// still be the one the editor read (same revision), the new bytes go to a
-// temporary file in the same directory, and the replacement is a rename, so a
-// reader never sees a half-written file.
 func saveFilesOS(root, rel string, data []byte, revision string) (FilesSaveResult, error) {
 	joined := filepath.Join(root, filepath.FromSlash(rel))
 	link, err := os.Lstat(joined)
@@ -445,8 +385,7 @@ func saveFilesOS(root, rel string, data []byte, revision string) (FilesSaveResul
 	if err := tmp.Close(); err != nil {
 		return FilesSaveResult{}, err
 	}
-	// The file must still be the one the editor opened when the replacement
-	// lands, exactly as the helper re-checks.
+
 	nowInfo, err := os.Stat(real)
 	if err != nil {
 		return FilesSaveResult{}, err
@@ -481,19 +420,12 @@ func saveFilesOS(root, rel string, data []byte, revision string) (FilesSaveResul
 	return FilesSaveResult{Revision: filesRevision(afterSt, after)}, nil
 }
 
-// filesRevision identifies one exact file state. The format is the host's
-// own, shared by every read and save on this process, exactly as the helper's
-// format is shared on a target with a runner; it is never compared across
-// hosts.
 func filesRevision(st filesStat, data []byte) string {
 	sum := sha256.Sum256(data)
 	return fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d:%x",
 		st.dev, st.ino, st.mtimeNS, st.ctimeNS, st.size, st.mode, st.nlink, sum)
 }
 
-// filesWritable reports whether this user may write the file. Opening it for
-// writing without truncation is the check the kernel already makes for the
-// eventual save.
 func filesWritable(path string) bool {
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
@@ -503,9 +435,6 @@ func filesWritable(path string) bool {
 	return true
 }
 
-// filesStat is the identity a revision records: the fields the file helper's
-// revision uses, so a save can tell "the file the editor opened" from "the
-// file now".
 type filesStat struct {
 	dev, ino, mtimeNS, ctimeNS, size int64
 	uid                              uint32
@@ -513,14 +442,12 @@ type filesStat struct {
 	mode                             uint32
 }
 
-// readFilesOS reads one file of this process's own filesystem with the wire's
-// limits.
 func readFilesOS(root, rel string) (FilesReadResult, error) {
 	real, err := filesRealPath(root, rel)
 	if err != nil {
 		return FilesReadResult{}, err
 	}
-	// Stat before opening: os.Open on a FIFO blocks until a writer appears.
+
 	info, err := os.Stat(real)
 	if err != nil {
 		return FilesReadResult{}, err
@@ -533,7 +460,7 @@ func readFilesOS(root, rel string) (FilesReadResult, error) {
 		return FilesReadResult{}, err
 	}
 	defer f.Close()
-	// Re-stat through the open handle so the size matches the bytes read.
+
 	if handleInfo, statErr := f.Stat(); statErr == nil {
 		if !handleInfo.Mode().IsRegular() {
 			return FilesReadResult{}, ErrFileInvalid
@@ -562,9 +489,7 @@ func readFilesOS(root, rel string) (FilesReadResult, error) {
 		data = filesRuneCut(data)
 	}
 	result.Text = string(data)
-	// A save needs the revision of the exact bytes the editor will show. A
-	// large, linked or foreign file is readable but never a save target, and
-	// carries none.
+
 	if !truncated && info.Size() <= FilesEditLimit {
 		if st, ok := filesStatOf(info); ok && st.nlink == 1 &&
 			st.uid == uint32(os.Geteuid()) && filesWritable(real) {
@@ -574,11 +499,6 @@ func readFilesOS(root, rel string) (FilesReadResult, error) {
 	return result, nil
 }
 
-// DirList lists one directory of the host's own filesystem for a paired
-// client choosing where a project will live, or on a machine.exec runner
-// when WithFiles is configured. path is absolute; empty means this user's
-// home, and the answer carries the resolved directory. A symlink to a
-// directory is a directory, so the picker can enter it.
 func (f localFiles) DirList(ctx context.Context, dir string) (DirListResult, error) {
 	if !ValidDirListPath(dir) {
 		return DirListResult{}, ErrFileInvalid
@@ -610,9 +530,7 @@ func (f localFiles) DirList(ctx context.Context, dir string) (DirListResult, err
 	for _, entry := range raw {
 		item := DirEntry{Name: entry.Name(), Dir: entry.IsDir()}
 		if !item.Dir {
-			// os.Stat follows a symlink, so a link to a directory is
-			// browsable and a link to a file reports the target's size. A
-			// broken link stays a plain entry.
+
 			if info, statErr := os.Stat(filepath.Join(dir, entry.Name())); statErr == nil {
 				item.Dir = info.IsDir()
 				if !item.Dir {
@@ -634,22 +552,11 @@ func (f localFiles) DirList(ctx context.Context, dir string) (DirListResult, err
 	return DirListResult{Path: dir, Entries: entries}, nil
 }
 
-// PathEntry is one child of a directory the Files panel lists. Name is the
-// base name without the trailing slash ls adds for a directory.
 type PathEntry struct {
 	Name string
 	Dir  bool
 }
 
-// ListPathDir lists one absolute directory on the target machine through the
-// runner, never through this process's filesystem. The project picker uses
-// the same read as the Files tab.
-//
-// ls -p marks a real directory with a trailing slash but leaves a symlink to
-// one unmarked, so a second listing follows links to tell the two apart.
-// Following links also hides a symlink that points nowhere (BSD ls), so the
-// plain listing is the one returned and the followed listing only upgrades
-// entries it still shows; if following fails, the plain answer stands.
 func ListPathDir(ctx context.Context, runner FilesRunner, on, path string) ([]PathEntry, error) {
 	if runner == nil {
 		return nil, ErrNotReady
@@ -691,11 +598,6 @@ func ListPathDir(ctx context.Context, runner FilesRunner, on, path string) ([]Pa
 	return entries, nil
 }
 
-// checkPathDir proves path is a directory before its contents are listed.
-// `ls` also succeeds and prints a regular file's name, so the listing alone
-// says nothing about the operand's type. `test -d` is silent on success;
-// unexpected output means the check did not run as a plain directory probe,
-// so the answer is not trusted.
 func checkPathDir(ctx context.Context, runner FilesRunner, on, path string) error {
 	result, err := runner.Exec(ctx, on, "", []string{"test", "-d", path}, nil, FilesTimeout)
 	if err != nil {
@@ -721,8 +623,6 @@ func checkPathDir(ctx context.Context, runner FilesRunner, on, path string) erro
 	return errors.New("路径不是目录")
 }
 
-// dirListingOperand adds the trailing separator that makes ls require a
-// directory. The root already has one.
 func dirListingOperand(path string) string {
 	if strings.HasSuffix(path, "/") {
 		return path
@@ -730,8 +630,6 @@ func dirListingOperand(path string) string {
 	return path + "/"
 }
 
-// parseDirEntries reads ls -1Ap's or -1ApL's answer. Names ending in "/" are
-// directories; the slash is dropped for display.
 func parseDirEntries(result FilesCommand, err error) ([]PathEntry, error) {
 	if err != nil {
 		return nil, err
@@ -765,8 +663,6 @@ func parseDirEntries(result FilesCommand, err error) ([]PathEntry, error) {
 	return entries, nil
 }
 
-// filesListingError names the common reasons ls cannot list a directory, so a
-// path that does not exist or cannot be read says so plainly.
 func filesListingError(err error) error {
 	msg := err.Error()
 	lower := strings.ToLower(msg)
@@ -781,8 +677,6 @@ func filesListingError(err error) error {
 	return err
 }
 
-// FilesOperation is one request to the file helper. Op is read, stat, save,
-// search or find.
 type FilesOperation struct {
 	Op       string `json:"op"`
 	Root     string `json:"root"`
@@ -792,8 +686,6 @@ type FilesOperation struct {
 	Query    string `json:"query,omitempty"`
 }
 
-// FilesHit is one search or fallback hit. Path is absolute on the target
-// machine and Name is relative to the project root.
 type FilesHit struct {
 	Path    string `json:"path"`
 	Name    string `json:"name"`
@@ -801,8 +693,6 @@ type FilesHit struct {
 	Snippet string `json:"snippet"`
 }
 
-// FilesReply is the file helper's answer. Kind is "dir" when a read or stat
-// found a directory, so the panel can browse it instead of showing an error.
 type FilesReply struct {
 	Text      string     `json:"text"`
 	Size      int        `json:"size"`
@@ -816,9 +706,6 @@ type FilesReply struct {
 	Kind      string     `json:"kind"`
 }
 
-// RunFilesOperation runs one file helper operation on the target machine. It
-// is the same helper the Files read uses; the app's save and search go
-// through it so the safety rules live in one place.
 func RunFilesOperation(ctx context.Context, runner FilesRunner, on, root string, timeout time.Duration, op FilesOperation) (FilesReply, error) {
 	if runner == nil {
 		return FilesReply{}, errors.New("hc 未连接")
@@ -848,8 +735,6 @@ func RunFilesOperation(ctx context.Context, runner FilesRunner, on, root string,
 	return reply, nil
 }
 
-// FilesHelper is the bounded file operation the Files tab runs on the target
-// machine. It never resolves a path on the GUI's filesystem.
 const FilesHelper = `import os, sys, json, stat, hashlib, tempfile, fcntl, shutil
 LIMIT = 131072
 EXCLUDED = ('.git', 'node_modules', 'vendor', '.venv', 'dist', 'build')

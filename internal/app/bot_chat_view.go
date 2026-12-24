@@ -10,32 +10,21 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The project bot's conversation reads as a chat with a person, not as a
-// transcript: incoming words sit in a neutral bubble on the left, the
-// person's own turns in an accent bubble on the right, and tool calls,
-// worker events and run cards stay centered log rows between them. These
-// sizes are the bot page's own; every other chat keeps the shared rhythm.
 const (
 	botAvatarSize        float32 = 24
 	botBubbleRadius      float32 = 14
 	botBubbleMaxFraction float32 = 0.68
 
-	// A run of messages from one sender closes up; a new sender opens the
-	// conversation again.
 	botBubbleGroupGap  float32 = 4
 	botBubbleSenderGap float32 = 18
 	botSystemGap       float32 = 8
 	botSystemMaxFrac   float32 = 0.70
 	botComposerRadius  float32 = 18
 	botComposerButton  float32 = 30
-	// botComposerGap is the air between the field's controls: one step,
-	// the same whether the stop control joins the row or not.
+
 	botComposerGap float32 = 8
 )
 
-// botRowKind is who speaks on a conversation row. A row folded from tool
-// calls, a parked worker event and every other machine card is a system
-// row: subordinate log output, never a bubble.
 type botRowKind uint8
 
 const (
@@ -67,9 +56,6 @@ func (a *App) botRowKindOf(row chatRow) botRowKind {
 	}
 }
 
-// botRowGap is the space a row keeps below itself. Consecutive bubbles
-// from one sender stay close, a new sender starts a group, and system rows
-// close up among themselves.
 func botRowGap(kind, prev botRowKind) float32 {
 	switch {
 	case kind == botRowSystem && prev == botRowSystem:
@@ -81,8 +67,6 @@ func botRowGap(kind, prev botRowKind) float32 {
 	}
 }
 
-// botRowTime is the row's one timestamp, taken from its tool batch when it
-// is a folded group.
 func botRowTime(row chatRow) time.Time {
 	if len(row.process) > 0 {
 		return row.process[0].Time
@@ -90,9 +74,6 @@ func botRowTime(row chatRow) time.Time {
 	return row.item.Time
 }
 
-// botDayLabel names the first row's day the way a chat app does. A row
-// with no recorded time draws no capsule, so the transcript never invents
-// a day it cannot prove.
 func botDayLabel(at, now time.Time) string {
 	if at.IsZero() {
 		return ""
@@ -122,9 +103,6 @@ func (a *App) botSystemMaxWidth() float32 {
 	return a.chatColumnWidth() * botSystemMaxFrac
 }
 
-// botTranscriptRow is one row of the bot page's list. The day capsule hangs
-// above the first row; the row's top padding is the sender gap, so the list
-// itself keeps no gap of its own.
 func (a *App) botTranscriptRow(rows []chatRow, i int) {
 	row := rows[i]
 	kind := a.botRowKindOf(row)
@@ -150,8 +128,6 @@ func (a *App) botTranscriptRow(rows []chatRow, i int) {
 	})
 }
 
-// botDayCapsule is the transcript's centered day pill: the one thing above
-// the first message that is neither a bubble nor log output.
 func (a *App) botDayCapsule(label string) {
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, 0, botBubbleSenderGap, 0)).Children(func() {
 		ui.Row().Label("bot day capsule").Style(s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.
@@ -223,8 +199,6 @@ func (a *App) botOutgoingRow(item ChatItem) {
 	})
 }
 
-// botBubbleTime is the timestamp inside the bubble's bottom corner. A row
-// without a recorded time draws nothing, as the transcript always has.
 func botBubbleTime(item ChatItem, color s.Color) {
 	if item.Time.IsZero() {
 		return
@@ -235,9 +209,6 @@ func botBubbleTime(item ChatItem, color s.Color) {
 	})
 }
 
-// botSystemRow centers one machine row. Tool calls and worker events are
-// quiet capsules; a permission card, a run card or a failure keeps its own
-// card and only shares the centered, narrower column.
 func (a *App) botSystemRow(rows []chatRow, i int) {
 	row := rows[i]
 	if len(row.process) > 0 {
@@ -303,13 +274,6 @@ func (a *App) botSystemCard(label string, fn func()) {
 	})
 }
 
-// botHeaderAvatar lives in bot_avatar_ui.go: the header's 26 DIP circular
-// bot mark, which is also the one place the picture changes.
-
-// botComposer is the bot page's own composer: one rounded field with an
-// attach control, the input and a circular send button, and one quiet
-// capability line under it. The action neither wraps nor swaps the
-// conversation for a second toolbar.
 func (a *App) botComposer() {
 	width := sel(a, func() float32 { return a.chatColumnWidth() })
 	margin := sel(a, func() s.Edges {
@@ -339,9 +303,6 @@ func (a *App) botComposer() {
 	})
 }
 
-// botComposerButtonSize is the composer's round controls: the desktop
-// 30 DIP circle, and a finger-sized 36 on mobile, where 30 was below
-// every platform's touch floor.
 func (a *App) botComposerButtonSize() float32 {
 	if a.mobileMode {
 		return 36
@@ -349,14 +310,10 @@ func (a *App) botComposerButtonSize() float32 {
 	return botComposerButton
 }
 
-// botComposerBody is the field and its controls, remade for the chat on
-// screen: switching conversations starts the input over with its own draft.
 func (a *App) botComposerBody(box ui.Element) {
 	a.draftImageView()
 	a.draftAttachmentView()
-	// The field and its round controls share one middle line: the input
-	// centres its own single line, so a control that sat on the bottom
-	// edge would hang below the text it belongs to.
+
 	radius := botComposerRadius
 	if a.mobileMode {
 		radius = 22
@@ -399,16 +356,11 @@ func (a *App) botComposerBody(box ui.Element) {
 	})
 }
 
-// composerSendView is the send control's readable state: whether it takes
-// the click and the tooltip that says why.
 type composerSendView struct {
 	enabled bool
 	tip     string
 }
 
-// botComposerSendButton is the one filled action. An empty draft leaves a
-// quiet circle where the arrow would otherwise be; readiness still decides
-// whether the turn can leave.
 func (a *App) botComposerSendButton(chat *chatState) {
 	draft := a.bindString(&a.draft)
 	state := sel(a, func() composerSendView {
@@ -445,10 +397,6 @@ func (a *App) botComposerSendButton(chat *chatState) {
 	})
 }
 
-// botLaunchRow is the bot page's one row of launch actions above the
-// composer: the project's terminal presets, a plain terminal when it has
-// none, and the worker form. It sits on the conversation column's edge, so
-// it reads as part of the composer block.
 func (a *App) botLaunchRow(chat *chatState) {
 	width := sel(a, func() float32 { return a.chatColumnWidth() })
 	margin := sel(a, func() s.Edges {
@@ -481,7 +429,6 @@ func (a *App) botLaunchRow(chat *chatState) {
 		})
 }
 
-// botLaunchChip is one launch action: a quiet pill with an icon and a word.
 func (a *App) botLaunchChip(label, text string, glyph *ui.SVG, tip string, onClick func()) {
 	c := ui.Current()
 	t := c.Theme()

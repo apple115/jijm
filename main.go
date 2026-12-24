@@ -1,8 +1,5 @@
 //go:build !ios
 
-// jijm is a Chat-first native MyGo GUI over herdr-core (hc).
-//
-//	go run .
 package main
 
 import (
@@ -22,10 +19,6 @@ import (
 	"jijm/internal/sshlogs"
 )
 
-// previewUpdateManifest is refreshed by every preview publish, after the
-// versioned release is live. Reading it directly keeps update checks off the
-// GitHub releases API, whose unauthenticated calls are limited to 60 an hour
-// per address.
 const previewUpdateManifest = "https://github.com/apple115/jijm-releases/releases/download/app-latest/update-darwin-arm64.json"
 
 func main() {
@@ -38,13 +31,9 @@ func main() {
 	}
 
 	mygo.App.SetName("jijm")
-	// The native update window. With no update feed in the build it never
-	// checks on its own; Settings → About explains that instead of opening
-	// an empty window.
+
 	mygo.Use(updater.Plugin)
-	// Preview builds also accept prereleases and read the rolling preview
-	// manifest, which avoids the rate-limited GitHub releases API; stable
-	// builds keep to stable releases.
+
 	if strings.Contains(mygo.App.Version(), "-preview") {
 		mygo.Updater.SetPrereleases(true)
 		mygo.Updater.SetSource(platform.UpdateSource{ManifestURL: previewUpdateManifest})
@@ -61,8 +50,6 @@ func main() {
 		}()
 	}
 
-	// Register before Run so notification clicks that launch the app also
-	// return to the originating chat, project or worker.
 	mygo.App.OnNotificationClick(shell.RevealNotification)
 	platform.RegisterNotificationActions(func(id, action string) {
 		mygo.RunOnMain(func() { shell.HandleNotificationAction(id, action) })

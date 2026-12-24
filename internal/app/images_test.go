@@ -25,8 +25,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// pngBytes returns a small valid PNG so selection, decoding and rendering
-// exercise the real path.
 func pngBytes(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 4, 3))
@@ -94,7 +92,7 @@ func TestPickedPhotoStoresNormalizedAttachment(t *testing.T) {
 	if err := jpeg.Encode(&original, source, nil); err != nil {
 		t.Fatal(err)
 	}
-	// An EXIF IFD with orientation 6 and extra private metadata bytes.
+
 	exif := []byte("Exif\x00\x00II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00private camera metadata")
 	raw := append([]byte{0xff, 0xd8, 0xff, 0xe1, 0, byte(len(exif) + 2)}, exif...)
 	raw = append(raw, original.Bytes()[2:]...)
@@ -158,10 +156,6 @@ func TestClipboardAttachmentScalesAndPreservesTransparency(t *testing.T) {
 	}
 }
 
-// TestPickedImagesStayWithTheChatThatOpenedTheDialog is the audit case:
-// the picker used to install its answer into whichever chat was active
-// when the dialog closed, so a switch while choosing attached the pictures
-// to the wrong conversation.
 func TestPickedImagesStayWithTheChatThatOpenedTheDialog(t *testing.T) {
 	old := pickImagePaths
 	t.Cleanup(func() { pickImagePaths = old })
@@ -186,7 +180,6 @@ func TestPickedImagesStayWithTheChatThatOpenedTheDialog(t *testing.T) {
 		t.Fatal("the picked file was never decoded")
 	}
 
-	// The person moves to another chat before the answer lands.
 	a.loadActiveMirror(second)
 	install()
 
@@ -198,7 +191,6 @@ func TestPickedImagesStayWithTheChatThatOpenedTheDialog(t *testing.T) {
 		t.Fatalf("notices = %+v", a.notices)
 	}
 
-	// The same answer is installed when the chat stayed the one that asked.
 	a.notices = nil
 	a.loadActiveMirror(first)
 	a.installPickedImages(first.meta.ID, []imageLoad{{
@@ -216,7 +208,6 @@ func TestPickedImagesStayWithTheChatThatOpenedTheDialog(t *testing.T) {
 	}
 }
 
-// decodeTestSource returns a decoded picture the way the dialog's reads do.
 func decodeTestSource(t *testing.T) ui.ImageSource {
 	t.Helper()
 	src, err := decodePicture(pngBytes(t))
@@ -254,7 +245,6 @@ func TestAddDraftImagesEnforcesTotalLimit(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
 
-	// Two 250 KB pictures fit the 720 KB turn budget; the third would exceed it.
 	a.addDraftImages([]ChatImage{
 		{Name: "a.png", MediaType: "image/png", Data: make([]byte, 250<<10)},
 		{Name: "b.png", MediaType: "image/png", Data: make([]byte, 250<<10)},
@@ -277,9 +267,6 @@ func TestAddDraftImagesEnforcesTotalLimit(t *testing.T) {
 	}
 }
 
-// screenshotPNG returns a deterministic opaque UI screenshot with dense
-// text-like detail. Its PNG bytes are much larger than its JPEG form, like
-// the retina screenshots the composer receives.
 func screenshotPNG(t *testing.T, width, height int, seed int64) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
@@ -331,9 +318,6 @@ func screenshotPNG(t *testing.T, width, height int, seed int64) []byte {
 	return buf.Bytes()
 }
 
-// TestAttachmentsFitHostUploadBudget covers two large screenshots picked one
-// after another: each must be compressed into the one-turn host budget, not
-// the old per-file 5 MB allowance, so the composer can actually send them.
 func TestAttachmentsFitHostUploadBudget(t *testing.T) {
 	a := New("")
 	c := activeChat(t, a)
@@ -373,9 +357,6 @@ func TestAttachmentsFitHostUploadBudget(t *testing.T) {
 	}
 }
 
-// TestSelectedScreenshotsFitHostUploadBudget covers picking both large
-// screenshots together: the shared budget is split between them up front, and
-// both keep a readable long edge inside the host limit.
 func TestSelectedScreenshotsFitHostUploadBudget(t *testing.T) {
 	a := New("")
 	c := activeChat(t, a)
@@ -406,8 +387,6 @@ func TestSelectedScreenshotsFitHostUploadBudget(t *testing.T) {
 	}
 }
 
-// TestAttachmentLongEdgePolicy checks the saved image keeps a 4K source
-// proportional at 3072px rather than shrinking it to the old 1568px cap.
 func TestAttachmentLongEdgePolicy(t *testing.T) {
 	raw := screenshotPNG(t, 4000, 2250, 9)
 	data, mime, err := normalizeAttachmentImage(raw, remote.MaxChatUploadBytes)
@@ -426,8 +405,6 @@ func TestAttachmentLongEdgePolicy(t *testing.T) {
 	}
 }
 
-// TestDraftImagesCappedAtHostCount refuses a fifth attachment up front instead
-// of letting the composer accept it and only reject it on send.
 func TestDraftImagesCappedAtHostCount(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -450,7 +427,7 @@ func TestHistoryImagesBecomePlaceholders(t *testing.T) {
 		{UUID: "u1", Role: "user", Images: 1},
 		{UUID: "u1", Role: "user", Text: "look"},
 	})
-	// The image and the text belong to one message, so they share a bubble.
+
 	if len(items) != 1 {
 		t.Fatalf("items %+v", items)
 	}
@@ -465,7 +442,7 @@ func TestHistoryImagesBecomePlaceholders(t *testing.T) {
 }
 
 func TestHistoryImageBlocksShareOneBubble(t *testing.T) {
-	// Text first, then two image blocks: one bubble with both pictures.
+
 	items := historyItems([]transcript.Item{
 		{UUID: "u1", Role: "user", Text: "look"},
 		{UUID: "u1", Role: "user", Images: 1},
@@ -475,7 +452,6 @@ func TestHistoryImageBlocksShareOneBubble(t *testing.T) {
 		t.Fatalf("text and images should share a bubble: %+v", items)
 	}
 
-	// Images only: a single image bubble, not one per block.
 	items = historyItems([]transcript.Item{
 		{UUID: "u2", Role: "user", Images: 1},
 		{UUID: "u2", Role: "user", Images: 1},
@@ -484,7 +460,6 @@ func TestHistoryImageBlocksShareOneBubble(t *testing.T) {
 		t.Fatalf("image-only message should be one bubble: %+v", items)
 	}
 
-	// A different message still gets its own bubble.
 	items = historyItems([]transcript.Item{
 		{UUID: "u1", Role: "user", Images: 1},
 		{UUID: "u2", Role: "user", Text: "next"},
@@ -515,9 +490,6 @@ func TestMessageImageSizeCapsWithoutEnlarging(t *testing.T) {
 	}
 }
 
-// TestRenderUserMessageWithImages draws a sent message's thumbnails headless.
-// The view only reads Source: attachment entry points decode, and a message
-// image without one shows the placeholder icon.
 func TestRenderUserMessageWithImages(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -536,8 +508,6 @@ func TestRenderUserMessageWithImages(t *testing.T) {
 		t.Fatal("the view decoded and wrote Source")
 	}
 
-	// An attachment that entered through the file picker is decoded by
-	// then, so the view draws the real picture.
 	a.addImagePaths([]string{writeImage(t, "decoded.png", data)})
 	if len(a.draftImages) != 1 || a.draftImages[0].Source == nil {
 		t.Fatalf("the file entry point did not decode: %+v", a.draftImages)
@@ -548,9 +518,6 @@ func TestRenderUserMessageWithImages(t *testing.T) {
 	}
 }
 
-// TestMessageImageSourceIsReadOnlyUnderConcurrentSend is the -race shape of
-// the sending path: the send goroutine copies the same ChatImage while the
-// UI thread draws it. Source must never be written by the view.
 func TestMessageImageSourceIsReadOnlyUnderConcurrentSend(t *testing.T) {
 	a := New("")
 	activeChat(t, a)

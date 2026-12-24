@@ -15,48 +15,37 @@ import (
 	"jijm/internal/remote"
 )
 
-// remotePanelProjectID is the host project every remote panel test reads.
-// The chat names it and the fake host serves it; no local path is involved.
 const remotePanelProjectID = "1a2b3c4d"
 
-// remotePanelRunKeys is one terminal.keys request a fake host received.
 type remotePanelRunKeys struct {
 	RunID string
 	Keys  []string
 }
 
-// remotePanelShellInput is one shell.input request a fake host received.
 type remotePanelShellInput struct {
 	Text  string
 	Enter bool
 }
 
-// remotePanelGitStatusCall is one git.status request a fake host received.
 type remotePanelGitStatusCall struct {
 	ProjectID string
 }
 
-// remotePanelGitDiffCall is one git.diff request a fake host received.
 type remotePanelGitDiffCall struct {
 	ProjectID string
 	Entry     remote.GitEntry
 }
 
-// remotePanelFilesListCall is one files.list request a fake host received.
 type remotePanelFilesListCall struct {
 	ProjectID string
 	Dir       string
 }
 
-// remotePanelFilesReadCall is one files.read request a fake host received.
 type remotePanelFilesReadCall struct {
 	ProjectID string
 	Path      string
 }
 
-// remotePanelTestBackend embeds the live-chat test backend and adds the run
-// terminal, personal shell, Git and Files projections a remote panel reads.
-// It records every request so a test can assert the wire contract.
 type remotePanelTestBackend struct {
 	*remoteHostTestBackend
 
@@ -76,18 +65,11 @@ type remotePanelTestBackend struct {
 	statusCalls   []remotePanelGitStatusCall
 	diffCalls     []remotePanelGitDiffCall
 
-	// shellVT is the fake host's own shell screen, which a client attaches to
-	// with shell.attach. Nil until a test starts it, and nil means the host
-	// cannot stream its shell.
 	shellVT *remotePanelVTHost
-	// shellVTRefuse makes shell.attach answer unsupported, as a host build
-	// that predates the stream does.
+
 	shellVTRefuse bool
 	attachCalls   int
 
-	// runVTs are the fake host's own screens for run terminals, keyed by run,
-	// which a client attaches to with terminal.attach; nil means the host
-	// cannot stream a run terminal. runAttachCalls counts each run's attaches.
 	runVTs         map[string]*remotePanelVTHost
 	runAttachCalls map[string]int
 
@@ -109,7 +91,6 @@ func newRemotePanelTestBackend(svc *localDocsService) *remotePanelTestBackend {
 	}
 }
 
-// setRun installs one run and its terminal projection.
 func (b *remotePanelTestBackend) setRun(run remote.RunSummary, text remote.TerminalText) {
 	b.mu.Lock()
 	b.runs = []remote.RunSummary{run}
@@ -117,7 +98,6 @@ func (b *remotePanelTestBackend) setRun(run remote.RunSummary, text remote.Termi
 	b.mu.Unlock()
 }
 
-// setTerminalText changes one run's terminal text for the next Publish.
 func (b *remotePanelTestBackend) setTerminalText(runID, text string) {
 	b.mu.Lock()
 	projection := b.terminals[runID]
@@ -164,8 +144,6 @@ func (b *remotePanelTestBackend) setShellText(text string) {
 	b.mu.Unlock()
 }
 
-// refuseShellVT makes shell.attach answer unsupported, as a host build that
-// predates the stream does.
 func (b *remotePanelTestBackend) refuseShellVT() {
 	b.mu.Lock()
 	b.shellVTRefuse = true
@@ -222,8 +200,6 @@ func (b *remotePanelTestBackend) setGitStatus(status remote.GitStatusResult) {
 	b.mu.Unlock()
 }
 
-// holdGitStatus makes the next git.status block until the returned release
-// runs, so a test can race a reply against a chat switch.
 func (b *remotePanelTestBackend) holdGitStatus() (release func()) {
 	b.mu.Lock()
 	gate := make(chan struct{})
@@ -287,9 +263,7 @@ func (g remotePanelTestGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _
 	return host.FileDiffResult{}, remote.ErrUnsupported
 }
 func (g remotePanelTestGit) Write(_ context.Context, _ host.ProjectRef, _ string, _ host.WriteOp) (host.WriteResult, error) {
-	// This fixture renders panels rather than driving writes; answering
-	// success keeps its v4 hello truthful. The gitfiles fixture records what
-	// actually crossed the wire.
+
 	return host.WriteResult{}, nil
 }
 
@@ -362,9 +336,6 @@ func (b *remotePanelTestBackend) watchedRuns() []string {
 	return append([]string(nil), b.requested...)
 }
 
-// remotePanelVTConn is the program side of the fake host's shell terminal. A
-// test scripts the host's screen with terminal.Feed, so the conn records what
-// the terminal writes and otherwise stays silent until it is closed.
 type remotePanelVTConn struct {
 	mu     sync.Mutex
 	writes bytes.Buffer
@@ -401,10 +372,6 @@ func (c *remotePanelVTConn) Close() error {
 	return nil
 }
 
-// remotePanelVTHost is the fake host's own shell screen: a real mygo terminal,
-// which the fixture's shell.attach mirrors exactly as the app mirrors the shell
-// it draws. The frames a client receives are therefore the library's own VT
-// for a screen the test wrote.
 type remotePanelVTHost struct {
 	mu       sync.Mutex
 	term     *terminal.Terminal
@@ -413,15 +380,12 @@ type remotePanelVTHost struct {
 	raw      [][]byte
 	resizes  [][2]int
 	detaches []string
-	// closed and exitCode are a run terminal's end: the client's screen ends
-	// with these facts once the last frame has gone out. endSent makes that
-	// event travel once.
+
 	closed   bool
 	exitCode *int
 	endSent  bool
 }
 
-// startShellVT builds the fake host's shell screen, so a client can attach.
 func (b *remotePanelTestBackend) startShellVT(t *testing.T) *remotePanelVTHost {
 	t.Helper()
 	conn := newRemotePanelVTConn()
@@ -440,10 +404,6 @@ func (b *remotePanelTestBackend) startShellVT(t *testing.T) *remotePanelVTHost {
 	return host
 }
 
-// startRunVT builds the fake host's own screen for one run's terminal, so a
-// client can attach to it with terminal.attach. The frames a client receives
-// are the library's own VT for a screen the test wrote, exactly as the shell's
-// are.
 func (b *remotePanelTestBackend) startRunVT(t *testing.T, runID string) *remotePanelVTHost {
 	t.Helper()
 	conn := newRemotePanelVTConn()
@@ -462,22 +422,18 @@ func (b *remotePanelTestBackend) startRunVT(t *testing.T, runID string) *remoteP
 	return host
 }
 
-// runVTHost copies the fake host's screen for one run.
 func (b *remotePanelTestBackend) runVTHost(runID string) *remotePanelVTHost {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.runVTs[runID]
 }
 
-// runVTFeed writes to a run's screen, as the run's program would.
 func (b *remotePanelTestBackend) runVTFeed(runID, data string) {
 	if host := b.runVTHost(runID); host != nil {
 		host.term.Feed([]byte(data))
 	}
 }
 
-// endRunVT ends a run's terminal with an optional exit code, as a finished
-// program does.
 func (b *remotePanelTestBackend) endRunVT(runID string, exitCode *int) {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -489,7 +445,6 @@ func (b *remotePanelTestBackend) endRunVT(runID string, exitCode *int) {
 	host.mu.Unlock()
 }
 
-// runVTRaw returns every terminal.raw write one run's screen received.
 func (b *remotePanelTestBackend) runVTRaw(runID string) [][]byte {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -504,7 +459,6 @@ func (b *remotePanelTestBackend) runVTRaw(runID string) [][]byte {
 	return out
 }
 
-// runVTResizes returns every terminal.resize one run's screen received.
 func (b *remotePanelTestBackend) runVTResizes(runID string) [][2]int {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -515,7 +469,6 @@ func (b *remotePanelTestBackend) runVTResizes(runID string) [][2]int {
 	return append([][2]int(nil), host.resizes...)
 }
 
-// runVTDetaches returns every terminal.detach one run's screen received.
 func (b *remotePanelTestBackend) runVTDetaches(runID string) []string {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -526,7 +479,6 @@ func (b *remotePanelTestBackend) runVTDetaches(runID string) []string {
 	return append([]string(nil), host.detaches...)
 }
 
-// runVTMirrors reports how many mirrors one run's screen holds.
 func (b *remotePanelTestBackend) runVTMirrors(runID string) int {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -537,7 +489,6 @@ func (b *remotePanelTestBackend) runVTMirrors(runID string) int {
 	return len(host.mirrors)
 }
 
-// runVTSize is one run's screen size as the fake host has it.
 func (b *remotePanelTestBackend) runVTSize(runID string) (int, int) {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -546,14 +497,12 @@ func (b *remotePanelTestBackend) runVTSize(runID string) (int, int) {
 	return host.term.Size()
 }
 
-// runVTAttachCalls counts terminal.attach requests one run received.
 func (b *remotePanelTestBackend) runVTAttachCalls(runID string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.runAttachCalls[runID]
 }
 
-// RunTerminalAttach serves terminal.attach from the fake host's own screen.
 func (b *remotePanelTestBackend) RunTerminalAttach(id, runID string, cols, rows int) (remote.ShellAttachResult, error) {
 	b.mu.Lock()
 	host := b.runVTs[runID]
@@ -580,7 +529,6 @@ func (b *remotePanelTestBackend) RunTerminalAttach(id, runID string, cols, rows 
 	return remote.ShellAttachResult{Cols: c, Rows: r}, nil
 }
 
-// RunTerminalFrame serves terminal.frame from the fake host's own screen.
 func (b *remotePanelTestBackend) RunTerminalFrame(id, runID string) (remote.ShellFrame, bool) {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -608,7 +556,6 @@ func (b *remotePanelTestBackend) RunTerminalFrame(id, runID string) (remote.Shel
 	return frame, true
 }
 
-// RunTerminalRaw records one run's typed bytes.
 func (b *remotePanelTestBackend) RunTerminalRaw(id, runID string, data []byte) error {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -620,7 +567,6 @@ func (b *remotePanelTestBackend) RunTerminalRaw(id, runID string, data []byte) e
 	return nil
 }
 
-// RunTerminalResize records and applies one run's size.
 func (b *remotePanelTestBackend) RunTerminalResize(id, runID string, cols, rows int) error {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -633,7 +579,6 @@ func (b *remotePanelTestBackend) RunTerminalResize(id, runID string, cols, rows 
 	return nil
 }
 
-// RunTerminalDetach frees one client's mirror of a run's screen.
 func (b *remotePanelTestBackend) RunTerminalDetach(id, runID string) {
 	host := b.runVTHost(runID)
 	if host == nil {
@@ -648,14 +593,12 @@ func (b *remotePanelTestBackend) RunTerminalDetach(id, runID string) {
 	}
 }
 
-// shellVTHost copies the fake host's shell screen on the UI loop.
 func (b *remotePanelTestBackend) shellVTHost() *remotePanelVTHost {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.shellVT
 }
 
-// vtFeed writes to the fake host's screen, as its shell program would.
 func (b *remotePanelTestBackend) vtFeed(data string) {
 	host := b.shellVTHost()
 	if host == nil {
@@ -664,7 +607,6 @@ func (b *remotePanelTestBackend) vtFeed(data string) {
 	host.term.Feed([]byte(data))
 }
 
-// vtRaw returns every shell.raw write the fake host received.
 func (b *remotePanelTestBackend) vtRaw() [][]byte {
 	host := b.shellVTHost()
 	if host == nil {
@@ -679,7 +621,6 @@ func (b *remotePanelTestBackend) vtRaw() [][]byte {
 	return out
 }
 
-// vtResizes returns every shell.resize the fake host received.
 func (b *remotePanelTestBackend) vtResizes() [][2]int {
 	host := b.shellVTHost()
 	if host == nil {
@@ -690,7 +631,6 @@ func (b *remotePanelTestBackend) vtResizes() [][2]int {
 	return append([][2]int(nil), host.resizes...)
 }
 
-// vtDetaches returns every shell.detach the fake host received.
 func (b *remotePanelTestBackend) vtDetaches() []string {
 	host := b.shellVTHost()
 	if host == nil {
@@ -701,7 +641,6 @@ func (b *remotePanelTestBackend) vtDetaches() []string {
 	return append([]string(nil), host.detaches...)
 }
 
-// vtMirrors reports how many mirrors the fake host holds for clients.
 func (b *remotePanelTestBackend) vtMirrors() int {
 	host := b.shellVTHost()
 	if host == nil {
@@ -712,7 +651,6 @@ func (b *remotePanelTestBackend) vtMirrors() int {
 	return len(host.mirrors)
 }
 
-// vtAttachCalls counts the shell.attach requests the fake host received.
 func (b *remotePanelTestBackend) vtAttachCalls() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -858,9 +796,6 @@ func (b *remotePanelTestBackend) readRequests() []remotePanelFilesReadCall {
 	return append([]remotePanelFilesReadCall(nil), b.readCalls...)
 }
 
-// remotePanelBlockingCaller stands in for the link's Call. It records every
-// method and holds calls to one method until release, so a test can stop a
-// panel while its watch reply is still in flight.
 type remotePanelBlockingCaller struct {
 	mu      sync.Mutex
 	methods []string
@@ -912,9 +847,6 @@ func (c *remotePanelBlockingCaller) sent(method string) bool {
 	return false
 }
 
-// remotePanelTestFixture is the desktop client of the remote-panel tests: a
-// loopback host whose projections the fake backend serves, a pairing record,
-// and an active chat bound to that host.
 type remotePanelTestFixture struct {
 	t         *testing.T
 	app       *App
@@ -1011,8 +943,6 @@ func newRemotePanelTestFixture(t *testing.T, addr ...string) *remotePanelTestFix
 	return f
 }
 
-// online opens the live link for the fixture's chat and waits for it. With
-// no snapshot the host serves an empty chat.
 func (f *remotePanelTestFixture) online(snapshot ...remote.ChatSnapshot) *remoteChatLink {
 	f.t.Helper()
 	chat := remote.ChatSnapshot{}
@@ -1045,7 +975,6 @@ func (f *remotePanelTestFixture) waitOnline() *remoteChatLink {
 	return online
 }
 
-// waitGit waits for the Git panel's plain data to satisfy cond.
 func (f *remotePanelTestFixture) waitGit(what string, cond func(*App) bool) {
 	f.t.Helper()
 	waitFor(f.t, what, 10*time.Second, func() bool {
@@ -1055,14 +984,12 @@ func (f *remotePanelTestFixture) waitGit(what string, cond func(*App) bool) {
 	})
 }
 
-// gitData copies the Git panel's data on the UI loop.
 func (f *remotePanelTestFixture) gitData() gitData {
 	var data gitData
 	f.ui.do(f.t, func() { data = f.app.git.data })
 	return data
 }
 
-// gitDiffState copies the panel's inline diff on the UI loop.
 func (f *remotePanelTestFixture) gitDiffState() (diff git.FileDiff, sections int, errText string, loading bool, selected string) {
 	f.ui.do(f.t, func() {
 		diff = f.app.git.diff
@@ -1074,7 +1001,6 @@ func (f *remotePanelTestFixture) gitDiffState() (diff git.FileDiff, sections int
 	return
 }
 
-// waitFiles waits for the Files panel's plain data to satisfy cond.
 func (f *remotePanelTestFixture) waitFiles(what string, cond func(*App) bool) {
 	f.t.Helper()
 	waitFor(f.t, what, 10*time.Second, func() bool {
@@ -1084,14 +1010,12 @@ func (f *remotePanelTestFixture) waitFiles(what string, cond func(*App) bool) {
 	})
 }
 
-// filesData copies the Files panel's data on the UI loop.
 func (f *remotePanelTestFixture) filesData() filesData {
 	var data filesData
 	f.ui.do(f.t, func() { data = f.app.files.data })
 	return data
 }
 
-// runChatSnapshot is a chat whose newest run is runID.
 func runChatSnapshot(runID, text string) remote.ChatSnapshot {
 	return remote.ChatSnapshot{
 		Version: 1,

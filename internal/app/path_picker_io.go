@@ -11,9 +11,6 @@ import (
 	"strings"
 )
 
-// pickerStartPath keeps a non-empty field value and uses the machine's
-// home only when the field is empty. A relative value is an error; it is
-// never joined with a guess.
 func pickerStartPath(ctx context.Context, exec execCaller, on, value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value != "" {
@@ -32,9 +29,6 @@ func pickerStartPath(ctx context.Context, exec execCaller, on, value string) (st
 	return remoteHome(ctx, exec, on)
 }
 
-// listPathDir lists one absolute directory on the target machine through
-// host.Files().DirList (backed by hcFilesRunner), never through this
-// process's filesystem.
 func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathEntry, error) {
 	h := host.NewLocalHost(on, nil, nil, host.Caps{}).
 		WithFiles(hcFilesRunner{exec: exec, timeout: readTimeout})
@@ -49,15 +43,12 @@ func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathE
 	return entries, nil
 }
 
-// listHostPathDir lists one absolute directory on a paired host through
-// dir.list, never through this process's filesystem.
 func listHostPathDir(ctx context.Context, caller projectHostCaller, path string) (string, []pathEntry, error) {
 	var res remote.DirListResult
 	if err := caller.Call(ctx, "dir.list", map[string]any{"path": path}, &res); err != nil {
 		return "", nil, err
 	}
-	// The host already answers dirs first, then by name; re-sorting by name
-	// here would lose that order.
+
 	entries := make([]pathEntry, 0, len(res.Entries))
 	for _, entry := range res.Entries {
 		if entry.Name == "" {
@@ -68,9 +59,6 @@ func listHostPathDir(ctx context.Context, caller projectHostCaller, path string)
 	return res.Path, entries, nil
 }
 
-// openPathPicker starts at the field's absolute value, or at the target
-// machine's home when the field is empty. The first listing decides
-// whether the starting directory is readable.
 func (a *App) openPathPicker(field, on string) {
 	p := &a.pathPicker
 	p.open = true
@@ -129,8 +117,7 @@ func (a *App) openPathPicker(field, on string) {
 			}
 			p.loading = false
 			if err != nil {
-				// Leaving path empty makes retry repeat the whole open,
-				// including the home fallback.
+
 				p.path = ""
 				p.entries = nil
 				p.err = err.Error()
@@ -143,9 +130,6 @@ func (a *App) openPathPicker(field, on string) {
 	}()
 }
 
-// openHostPathPicker opens the picker on a paired host. The field's
-// absolute value is listed first; when the field is empty dir.list answers
-// the host user's home, so this process's home is never substituted.
 func (a *App) openHostPathPicker(field, hostID string) {
 	p := &a.pathPicker
 	p.open = true
@@ -188,9 +172,6 @@ func localPickerHome() string {
 	return string(filepath.Separator)
 }
 
-// pathPickerSummary names the picker's target the way the project
-// surfaces do: a paired host with its state, or the machine as the forms
-// show it. A host is never called local.
 func (a *App) pathPickerSummary() string {
 	p := &a.pathPicker
 	if p.hostID != "" {

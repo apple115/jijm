@@ -39,9 +39,7 @@ func ensureBundledHost(
 		if hostNeedsRestart(runningVersion, versionOf(ctx, binary)) {
 			return restartManagedDesktopHost(ctx, binary, launch)
 		}
-		// A managed host that still runs from an older bundle layout (or from
-		// an app backup moved after an update) has a different TCC identity.
-		// Restart it from the current bundle even when the version matches.
+
 		spec, err := resolveDesktopHostSpec(binary)
 		if err == nil && launch(ctx, "print", spec.service) == nil {
 			if existing, ok := plistProgramPath(spec.plist); ok && existing != spec.binary {
@@ -148,9 +146,6 @@ func resolveDesktopHostSpec(binary string) (desktopHostSpec, error) {
 	}, nil
 }
 
-// restartManagedDesktopHost restarts a launchd-managed bundled host when the
-// app was updated while an older jijm-host stayed alive in the background. A
-// manually started host with no launchd job is left alone.
 func restartManagedDesktopHost(ctx context.Context, binary string, launch func(context.Context, ...string) error) error {
 	spec, err := resolveDesktopHostSpec(binary)
 	if err != nil {
@@ -188,9 +183,7 @@ func startDesktopHost(ctx context.Context, binary string, launch func(context.Co
 			}
 			return nil
 		}
-		// The launchd job is already registered, but startBundledHost only
-		// reaches here when the socket probe failed (e.g. host stopped cleanly
-		// during an app update). Kickstart it so launchd starts the process.
+
 		return launch(ctx, "kickstart", spec.service)
 	}
 

@@ -25,9 +25,6 @@ const (
 
 var errWireImageUnsupported = errors.New("unsupported wire image")
 
-// NormalizeWireImage validates and, if larger than maxBytes, downscales and
-// re-encodes an image to fit within maxBytes: lossless WebP (moego) first,
-// then the JPEG quality ladder.
 func NormalizeWireImage(raw []byte, maxBytes int) (mediaType string, width, height int, data []byte, err error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
@@ -80,8 +77,6 @@ func NormalizeWireImage(raw []byte, maxBytes int) (mediaType string, width, heig
 	}
 }
 
-// wireWebPBufferPool reuses moego encoder buffers across encodes; this
-// process normalizes many images over its lifetime.
 var wireWebPBufferPool = sync.Pool{
 	New: func() any { return new(moegowebp.EncoderBuffer) },
 }
@@ -96,8 +91,6 @@ func (wireWebPPool) Put(buf *moegowebp.EncoderBuffer) {
 	wireWebPBufferPool.Put(buf)
 }
 
-// encodeWireLosslessWebP encodes picture as lossless WebP via moego; ok is
-// false when the encoded bytes exceed maxBytes.
 func encodeWireLosslessWebP(picture image.Image, maxBytes int) ([]byte, bool, error) {
 	var output bytes.Buffer
 	enc := &moegowebp.Encoder{

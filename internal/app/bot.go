@@ -10,21 +10,6 @@ import (
 	"jijm/internal/memory"
 )
 
-// EnsureBotChat returns one bot's bot chat, creating it when the bot has
-// none. The chat has role=bot, bot_id set to the bot's Key, no parent, the
-// bot's name as its title and the fixed auto permission mode. It goes through
-// the ordinary chat creation and persistence path (freshChatState + syncChats
-// + saveChats), so it is written to jijm.chats like any other chat.
-//
-// A bot chat never exists without its record: the primary bot is created with
-// the v1 default through ensureProjectBotRecord when the project has none,
-// while any other bot id must already exist (a new one is made by CreateBot).
-// An unknown non-primary id is a deleted bot, so it is refused instead of
-// inventing a chat for it.
-//
-// Both halves are idempotent: a second call returns the same chat with
-// created=false. An older bot chat stored as empty or dontAsk migrates to auto
-// on the way out; an auto chat is left untouched.
 func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -42,8 +27,7 @@ func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 	key := bot.Key()
 	c := a.botChatForBot(projectID, key)
 	if c == nil && normalizeChatRef(key) == normalizeChatRef(projectID) {
-		// A bot chat written before Chat.BotID existed belongs to the
-		// primary; adopt it instead of creating a duplicate.
+
 		c = a.legacyBotChat(projectID)
 	}
 	if c != nil {
@@ -52,8 +36,7 @@ func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 			c.meta.BotID = key
 			changed = true
 		}
-		// The bot has no permission setting: it always runs with the auto
-		// mode. An older bot chat stored as empty or dontAsk migrates here.
+
 		if c.meta.Mode != "auto" {
 			c.meta.Mode = "auto"
 			changed = true
@@ -71,12 +54,10 @@ func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 	c.meta.Role = ChatRoleBot
 	c.meta.BotID = key
 	c.meta.ParentChat = ""
-	// Bot chats keep Claude Code and inherit the bot record's effort rather
-	// than the new-chat defaults: their prompt and tools are bound to that CLI,
-	// and editing the record still changes what its chat runs.
+
 	c.meta.Engine = ""
 	c.meta.Effort = ""
-	// The bot chat always runs the auto permission mode.
+
 	c.meta.Mode = "auto"
 	a.bindNewChatHost(c, projectID, "")
 	a.chats = append(a.chats, c)
@@ -85,9 +66,6 @@ func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 	return c.meta, true, nil
 }
 
-// EnsureProjectBotChat is the primary bot's chat: the compatibility entry
-// point for callers that predate per-bot chats. A project assigned to another
-// bot has no primary of its own, so its chat is the owner's.
 func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
 	projectID = strings.TrimSpace(projectID)
 	if project, ok := a.projectByID(projectID); ok {
@@ -98,16 +76,6 @@ func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
 	return a.EnsureBotChat(projectID, projectID)
 }
 
-// ensureProjectBotRecord returns the project's primary bot record, creating
-// the v1 default when the loaded project row has none. The create goes through
-// EnsureProjectBot, the documented create path, so the record is written with
-// its project row through the ordinary projects document and a concurrent
-// project save merges instead of dropping it. Either way the record is adopted
-// into the loaded list, so a repeated call reads it back without another
-// document round trip. A store that is unavailable or fails still leaves the
-// bot usable with the defaults; the next project save then carries the record
-// it was given, because the doc layer only writes a record it is handed and
-// never erases a stored one.
 func (a *App) ensureProjectBotRecord(project Project, projectID string) Bot {
 	if bot, ok := projectBot(project); ok {
 		return bot
@@ -125,11 +93,6 @@ func (a *App) ensureProjectBotRecord(project Project, projectID string) Bot {
 	return bot
 }
 
-// ensureBotRecord returns one bot's record. An empty botID or the project id
-// names the primary, which is created on demand; any other id must already
-// exist in the project's list (or in the document, when the loaded row is
-// older than a concurrent create). A missing non-primary id is a deleted bot
-// and is refused.
 func (a *App) ensureBotRecord(project Project, projectID, botID string) (Bot, error) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -156,7 +119,6 @@ func (a *App) ensureBotRecord(project Project, projectID, botID string) (Bot, er
 	return Bot{}, fmt.Errorf("%w: %q", ErrProjectBotMissing, botID)
 }
 
-// cloneBotList detaches a bot list from its backing array.
 func cloneBotList(bots []Bot) []Bot {
 	if bots == nil {
 		return nil
@@ -168,18 +130,10 @@ func cloneBotList(bots []Bot) []Bot {
 	return out
 }
 
-// adoptProjectBots installs a whole bot list on the loaded project row, and on
-// the save baseline when that already holds the row, so a later project save
-// does not read the list as a local-only change. The legacy Bot alias is
-// refreshed to the list's primary record. It writes no document: the caller
-// already did.
 func (a *App) adoptProjectBots(projectID string, bots []Bot) {
 	a.mutateProjectBots(projectID, func([]Bot) []Bot { return bots })
 }
 
-// adoptProjectBot replaces the entry with the same Key in the loaded bot list
-// (appending when the list does not hold it yet) and refreshes the legacy
-// alias. It writes no document: the create path already did.
 func (a *App) adoptProjectBot(projectID string, bot Bot) {
 	key := normalizeChatRef(bot.Key())
 	a.mutateProjectBots(projectID, func(current []Bot) []Bot {
@@ -194,8 +148,6 @@ func (a *App) adoptProjectBot(projectID string, bot Bot) {
 	})
 }
 
-// mutateProjectBots applies one list edit to both the loaded projects and the
-// save baseline, keeping the legacy alias equal to the primary record.
 func (a *App) mutateProjectBots(projectID string, mutate func([]Bot) []Bot) {
 	for _, list := range [][]Project{a.projects, a.projectsBaseline} {
 		for i := range list {
@@ -217,9 +169,6 @@ func (a *App) mutateProjectBots(projectID string, mutate func([]Bot) []Bot) {
 	}
 }
 
-// botChatForBot finds one bot's bot chat in the loaded chat list. The match is
-// exact on the project and the bot id: a chat of another bot, a work chat and
-// the person's chats are not candidates.
 func (a *App) botChatForBot(projectID, botID string) *chatState {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -240,8 +189,6 @@ func (a *App) botChatForBot(projectID, botID string) *chatState {
 	return nil
 }
 
-// legacyBotChat finds a role=bot chat written before Chat.BotID existed. Only
-// the primary may adopt one.
 func (a *App) legacyBotChat(projectID string) *chatState {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -261,10 +208,6 @@ func (a *App) legacyBotChat(projectID string) *chatState {
 	return nil
 }
 
-// botChatForProject finds the project's primary bot chat in the loaded chat
-// list. It is the compatibility entry point for callers that predate per-bot
-// chats: the primary's exact chat first, a legacy chat with no bot id second,
-// and the first bot chat of the project as the last resort.
 func (a *App) botChatForProject(projectID string) *chatState {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -287,7 +230,6 @@ func (a *App) botChatForProject(projectID string) *chatState {
 	return nil
 }
 
-// botRunSnapshot captures everything the bot chat's prompt may read. It is
 func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnapshot, error) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -348,9 +290,6 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 	}, nil
 }
 
-// botMemorySnapshot reads one bot's core and active goals. A memory store that
-// cannot be opened yields an empty core rather than failing the prompt: memory
-// is an aid.
 func botMemorySnapshot(projectID, botID string) (string, []memory.Goal) {
 	root, err := BotMemoryRoot()
 	if err != nil {

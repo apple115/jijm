@@ -13,8 +13,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// filePickerList records the rows the chooser's List holds, keyed by
-// their paths, so a test can ask what a row stands for.
 type filePickerList struct {
 	rows []filePickerEntry
 }
@@ -26,8 +24,6 @@ func (l *filePickerList) Key(i int) any {
 	return l.rows[i].path
 }
 
-// filePickerViewState holds the chooser list's selection: the path of the
-// row the person chose, if any.
 type filePickerViewState struct {
 	list          filePickerList
 	listSelection *ui.Signal[string]
@@ -48,8 +44,6 @@ func (s *filePickerViewState) selection() *ui.Signal[string] {
 	return s.listSelection
 }
 
-// settingsFrameTick raises a signal every frame while its component lives,
-// for the panels that show state kept outside signals.
 func settingsFrameTick() *ui.Signal[int] {
 	tick := ui.NewSignal(0)
 	ui.OnFrame(func(ui.Frame) bool {
@@ -59,8 +53,6 @@ func settingsFrameTick() *ui.Signal[int] {
 	return tick
 }
 
-// applyTheme installs the saved light or dark theme. With no choice the
-// frame keeps mygo's system theme.
 func (a *App) applyTheme() {
 	c := a.uiCtx
 	if c == nil {
@@ -70,9 +62,7 @@ func (a *App) applyTheme() {
 	light, dark := *jui.LightAppearance, *jui.DarkAppearance
 	for _, theme := range []*ui.Theme{&light, &dark} {
 		theme.Font = a.fontFamily(fontInterface)
-		// Body text is the window's baseline: Markdown headings and inherited
-		// text derive from it, while explicit interface tiers resolve on their
-		// own category.
+
 		theme.FontSize = textSize(textBody, 0)
 	}
 	switch a.cfg.Theme {
@@ -86,15 +76,10 @@ func (a *App) applyTheme() {
 	a.applyTerminalFontSizes()
 }
 
-// settingsView keeps the settings drafts and draws the overlays that sit
-// above the content frame. The frame itself is drawn by View in the chat
-// area, so the sidebar stays live while Settings is open.
 func (a *App) settingsView() {
 	f := &a.settingsForm
 	a.syncSettingsPickerMirror()
-	// A close the header did not see (Escape or a sidebar shortcut) still
-	// commits the port: the draft is a setting like every other field,
-	// never silently discarded.
+
 	tick := settingsFrameTick()
 	wasOpen := false
 	ui.Watch(func() bool {
@@ -121,13 +106,10 @@ func (a *App) settingsView() {
 	})
 	a.addRemoteHostView()
 	a.filePickerView()
-	// The settings file chooser is drawn after the frame, so it stays above
-	// the content it belongs to.
+
 	a.pathPickerInSettings()
 }
 
-// settingsMobile draws the mobile listener switch, status, port and the
-// entry to the pairing modal (spec 8.4).
 func (a *App) settingsMobile() {
 	c := ui.Current()
 	f := &a.settingsForm
@@ -380,9 +362,6 @@ func (a *App) settingsMobile() {
 	})
 }
 
-// mobileRelayStatusText is the relay row's one-line state. A relay that was
-// enabled but has no live client (the mobile listener is off) reads 未启用,
-// which is what the person can act on.
 func (a *App) mobileRelayStatusText(t *ui.Theme) (string, style.Color, *ui.SVG) {
 	if !a.mobile.Relay.Enabled {
 		return i18n.T("Disabled", "未启用"), t.TextMuted, iconDot
@@ -400,8 +379,6 @@ func (a *App) mobileRelayStatusText(t *ui.Theme) (string, style.Color, *ui.SVG) 
 	return i18n.T("Disabled", "未启用"), t.TextMuted, iconDot
 }
 
-// mobileStatusText is the settings row's one-line state: off, listening on
-// the first LAN address, or how many phones are connected.
 func (a *App) mobileStatusText(t *ui.Theme) (string, style.Color, *ui.SVG) {
 	link := a.remoteChatLinkForHost(a.localExecutionHostID())
 	if link == nil || link.State() != remoteChatOnline {
@@ -426,8 +403,6 @@ func (a *App) mobileStatusText(t *ui.Theme) (string, style.Color, *ui.SVG) {
 	return fmt.Sprintf("%s · %s:%d", i18n.T("Listening", "监听中"), host, a.mobile.Port), t.Success, iconDot
 }
 
-// mobilePairingView is the pairing modal: QR, URI with copy, device name,
-// paired device list and reset with a second confirmation (spec 8.4).
 func (a *App) mobilePairingView() {
 	c := ui.Current()
 	p := &a.mobilePairing
@@ -457,7 +432,7 @@ func (a *App) mobilePairingView() {
 		})
 		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(max(float32(120), panelHeight-104)), style.MinHeight(0)).Label("pairing content").Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space16)).Children(func() {
-				// Group 1: QR code + pairing link block.
+
 				ui.Column().Style(
 					style.Width(style.Fill), style.Padding(jui.Space12), style.Radius(jui.RadiusMD), style.Gap(jui.Space12),
 					style.Background(func() style.Color { return jui.GroupSurface(c.Theme()) }),
@@ -494,7 +469,6 @@ func (a *App) mobilePairingView() {
 					})
 				})
 
-				// Group 2: Create device + paired device list.
 				ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space12)).Children(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Center)).Children(func() {
 						ui.Icon(iconPhone).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted), style.Width(18), style.NoShrink(true))
@@ -559,7 +533,7 @@ func (a *App) mobilePairingView() {
 				})
 			})
 		})
-		// Sticky footer outside ScrollView.
+
 		dialogRule()
 		ui.Show(resetShown, func() {
 			ui.Column().Style(
@@ -740,8 +714,6 @@ func settingsThemeValue(label string) string {
 	return label
 }
 
-// settingsRevealActions hides secondary row actions until the user hovers or
-// focuses within the enclosing .Group() row.
 func settingsRevealActions(build func()) {
 	ui.Row().Style(style.Gap(jui.Space4), style.NoShrink(true),
 		style.Opacity(0),
@@ -751,8 +723,6 @@ func settingsRevealActions(build func()) {
 		Children(build)
 }
 
-// settingsIconButton is the settings rows' high-contrast glyph action, so
-// reset and detect stay legible without turning the row into a button bar.
 func settingsIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	hovered := ui.NewSignal(false)
 	b := ui.ButtonBase().Style(style.Padding(jui.Space4), style.Radius(jui.RadiusSM), style.Hover(style.Background(settingsSurfaceHover(ui.Current().Theme())))).Label(label).Tooltip(tip).Disabled(disabled)
@@ -773,9 +743,6 @@ func settingsIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func())
 	return b
 }
 
-// openSettingsFilePicker opens the one path picker in file mode for a
-// settings target. The old local chooser's state is mirrored so callers
-// that inspect it see the same open, target and directory.
 func (a *App) openSettingsFilePicker(target string) {
 	a.openPathPicker(pathPickerField(target), "")
 	m := &a.settingsForm.picker
@@ -804,7 +771,6 @@ func settingsPathRowLabel(name string) string {
 	}
 }
 
-// Paths remain read-only and copyable, with secondary actions revealed on hover or focus.
 func (a *App) settingsPathRow(ic *ui.SVG, name, target, fieldLabel, browseTip string, value *string, detect, reset func(), _ bool) {
 	configured := sel(a, func() bool { return strings.TrimSpace(*value) != "" })
 	t := ui.Current().Theme()
@@ -847,7 +813,6 @@ func (a *App) settingsPathRow(ic *ui.SVG, name, target, fieldLabel, browseTip st
 	})
 }
 
-// settingsProgramPaths is the 程序位置 page.
 func (a *App) settingsProgramPaths() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space16)).Label("program paths").Children(func() {
 		a.settingsPathRow(iconServer, "hc", pathTargetHC, "hc path", "Choose the hc executable",
@@ -859,14 +824,11 @@ func (a *App) settingsProgramPaths() {
 	})
 }
 
-// filePickerView is the local file chooser: directories open, a file is
-// selected with one click, and the check writes it to the target's path.
 func (a *App) filePickerView() {
 	p := &a.settingsForm.picker
 	tick := settingsFrameTick()
 	selection := p.selection()
-	// The shared picker draws every settings browse now; this local chooser
-	// remains the fallback the direct openFilePicker calls and tests drive.
+
 	linked := sel(a, func() bool { return p.linked })
 	ui.Dynamic(func() {
 		if linked.Get() {
@@ -941,8 +903,6 @@ func (a *App) filePickerView() {
 	})
 }
 
-// filePickerList is the chooser's virtualized list. The List holds the
-// chosen row; a change writes the row's path to the draft the check uses.
 func (a *App) filePickerList(selection *ui.Signal[string]) {
 	p := &a.settingsForm.picker
 	rows := a.filePickerRows()
@@ -957,8 +917,7 @@ func (a *App) filePickerList(selection *ui.Signal[string]) {
 		list.ScrollTo(0, style.Start)
 		p.scrollTop = false
 	}
-	// A click chooses a row; only a file is the check button's target.
-	// Directories are entered by Enter or a double click.
+
 	list.OnActivate(func(row filePickerEntry) {
 		switch {
 		case row.up:
@@ -989,8 +948,6 @@ func (a *App) filePickerList(selection *ui.Signal[string]) {
 	})
 }
 
-// filePickerRow is one entry of the chooser's List. The List chooses the
-// row and reports the submit; the row only shows the entry.
 func (a *App) filePickerRow(row filePickerEntry, listRow ui.ListRow) {
 	ic := iconFile
 	color := style.Palette.TextMuted

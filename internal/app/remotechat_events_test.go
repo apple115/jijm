@@ -10,7 +10,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// eventTap records the events a link fan-out delivers.
 type eventTap struct {
 	mu     sync.Mutex
 	events []remote.Event
@@ -32,9 +31,6 @@ func (t *eventTap) names() []string {
 	return out
 }
 
-// mentions reports whether any delivered event carries marker. A stale event
-// is identified by its payload, not by a delivery count: a push from the live
-// connection can land at any moment, and counting would race it.
 func (t *eventTap) mentions(marker string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -65,7 +61,6 @@ func chatEventData(t *testing.T, chatID string, version uint64, text string) jso
 	return data
 }
 
-// remoteChatRunEventData is one pushed projection whose newest run is runID.
 func remoteChatRunEventData(t *testing.T, chatID string, version uint64, runID string) json.RawMessage {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
@@ -82,10 +77,6 @@ func remoteChatRunEventData(t *testing.T, chatID string, version uint64, runID s
 	return data
 }
 
-// TestRemoteChatEventFanout is the subscription contract: every pushed event
-// reaches a subscriber registered on the link, an unsubscribed tap stops
-// receiving, and a replaced link or a stale connection generation delivers
-// nothing.
 func TestRemoteChatEventFanout(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
@@ -101,9 +92,6 @@ func TestRemoteChatEventFanout(t *testing.T) {
 		stop = link.onEvent(tap.add)
 	})
 
-	// A real host push reaches the subscriber through the fan-out. The link
-	// acknowledges the first projection, so the host may send the change as
-	// a delta instead of the full snapshot.
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
 		Version: 2,
 		Items:   []remote.ChatItem{{ID: "1111111111111111", Kind: "assistant", Text: "two"}},
@@ -118,7 +106,6 @@ func TestRemoteChatEventFanout(t *testing.T) {
 		return false
 	})
 
-	// Unsubscribing stops delivery.
 	f.ui.do(t, func() { stop() })
 	before := tap.count()
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
@@ -131,7 +118,6 @@ func TestRemoteChatEventFanout(t *testing.T) {
 		t.Fatalf("an unsubscribed tap received %d more events", got-before)
 	}
 
-	// A replaced link is closed and delivers nothing.
 	f.ui.do(t, func() { f.app.stopRemoteChatLinks() })
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	current := f.waitOnline()
@@ -147,7 +133,7 @@ func TestRemoteChatEventFanout(t *testing.T) {
 		t.Fatal("the current link has no connection generation")
 	}
 	f.ui.do(t, func() {
-		// An event queued by the generation before a reconnect.
+
 		current.handleEvent(oldGen-1, remote.Event{
 			Name: "chat", Data: chatEventData(t, f.chatID, 4, "stale-generation-marker"),
 		})
@@ -157,18 +143,12 @@ func TestRemoteChatEventFanout(t *testing.T) {
 	}
 }
 
-// TestRemoteChatReconnectForgetsStaleRuns is the reconnection contract: a
-// new connection claims nothing until the host pushes its first projection.
-// The previous snapshot and the rows it left in the chat must not name a run,
-// so neither the Terminal tab nor an interrupt can target a run the restarted
-// host no longer has.
 func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	const oldRun = "aaaa000000000001"
 	const newRun = "bbbb000000000002"
 	link := f.online()
 
-	// The connection before the restart named the old run.
 	f.ui.do(t, func() {
 		link.handleEvent(link.gen, remote.Event{
 			Name: "chat", Data: remoteChatRunEventData(t, f.chatID, 2, oldRun),
@@ -180,7 +160,6 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 		t.Fatal("the link has no connection generation")
 	}
 
-	// A new connection opens, and the host has not pushed a projection yet.
 	f.ui.do(t, func() {
 		link.postOpen(link.storedClient(), oldGen+1)
 	})
@@ -191,17 +170,12 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 		return gen == oldGen+1 && state == remoteChatOnline
 	})
 
-	// Nor may an interrupt in that window reach the host: the chat link has
-	// no projection for the new connection, so the stop control would be
-	// asking about runs it cannot see.
 	f.ui.do(t, func() { f.app.interruptRemoteChatTurn(f.app.chatByID(f.chatID)) })
 	time.Sleep(150 * time.Millisecond)
 	if calls := f.backend.chatInterruptCalls(); len(calls) != 0 {
 		t.Fatalf("an interrupt before the first projection reached the host: %v", calls)
 	}
 
-	// The first pushed projection names the new run; the panel follows it and
-	// an interrupt now asks the host to stop that chat's turn.
 	f.ui.do(t, func() {
 		link.handleEvent(link.gen, remote.Event{
 			Name: "chat", Data: remoteChatRunEventData(t, f.chatID, 1, newRun),

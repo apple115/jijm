@@ -25,7 +25,6 @@ func TestTickConsumesInOrderAndAdvancesOffset(t *testing.T) {
 		t.Fatalf("enqueue e2 appended=%v err=%v", appended, err)
 	}
 
-	// Enqueue is durable before any consumer runs.
 	lines, err := readJSONLines[Event](inboxPath(root))
 	if err != nil || len(lines) != 2 {
 		t.Fatalf("inbox before Tick = %d lines, err=%v", len(lines), err)
@@ -60,7 +59,6 @@ func TestTickConsumesInOrderAndAdvancesOffset(t *testing.T) {
 		t.Fatalf("run journal = %+v", records)
 	}
 
-	// A restart must not replay a committed batch.
 	reopened, err := Open(root, runner, WithClock(clock))
 	if err != nil {
 		t.Fatal(err)
@@ -262,8 +260,6 @@ func TestCrashRecoveryRetriesPendingBatch(t *testing.T) {
 		t.Fatalf("attempts = %d, want 1", engine.Inbox().Attempts("e1"))
 	}
 
-	// The process stops here. A new Engine sees the same pending event and the
-	// failed run record; the next successful run advances the offset.
 	success := &recordingRunner{}
 	restarted, err := Open(root, success, WithClock(clock), WithMaxAttempts(5))
 	if err != nil {

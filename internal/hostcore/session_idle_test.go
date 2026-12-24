@@ -139,8 +139,6 @@ func TestHibernatedEngineShowsInEveryProjection(t *testing.T) {
 		}
 	})
 
-	// The next turn starts the engine again, so the flag clears at the request
-	// rather than when the first frame arrives: the row wakes as it is sent.
 	loop.do(t, func() {
 		if err := r.Send(chatID, "again", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)
@@ -177,7 +175,7 @@ func TestChatWithoutResidentEngineReportsHibernated(t *testing.T) {
 			}
 		})
 	}
-	// A chat this host has never started has no engine process resident.
+
 	check(true)
 
 	loop.do(t, func() {

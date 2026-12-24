@@ -7,9 +7,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestRemoteGitWatchRefreshesWithoutManualRefresh covers the remote path of
-// the live Git watch: the host pushes git.changed and the composer chip and
-// Git panel update even while the tools card is closed.
 func TestRemoteGitWatchRefreshesWithoutManualRefresh(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.enableGitWatch()
@@ -28,8 +25,7 @@ func TestRemoteGitWatchRefreshesWithoutManualRefresh(t *testing.T) {
 	f.waitGit("initial live remote status", func(a *App) bool {
 		return a.git.remote.loaded && a.git.data.Status.Branch == "main"
 	})
-	// Discovery selects the repository; the watch follows it from "" to the
-	// concrete repository path.
+
 	f.waitGit("watch follows discovered repo", func(a *App) bool {
 		calls := f.backend.gitWatchCalls()
 		return len(calls) > 0 && calls[len(calls)-1].Repo == "/work/repoA"
@@ -45,8 +41,6 @@ func TestRemoteGitWatchRefreshesWithoutManualRefresh(t *testing.T) {
 		}
 	})
 
-	// The host reports a new branch and change count; the client refreshes
-	// itself without the user pressing refresh.
 	f.backend.setGitStatus(remote.GitStatusResult{
 		Branch:  "feature",
 		Entries: []remote.GitEntry{{X: "M", Y: " ", Path: "a.txt"}, {X: "A", Y: " ", Path: "b.txt"}},
@@ -67,8 +61,6 @@ func TestRemoteGitWatchRefreshesWithoutManualRefresh(t *testing.T) {
 	})
 }
 
-// TestRemoteGitWatchShowsManualForUnsupportedHost keeps the old host contract:
-// no watcher capability means the existing manual refresh warning remains.
 func TestRemoteGitWatchShowsManualForUnsupportedHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixtureHostAPI(t, "127.0.0.1:0", 13)
 	f.online()

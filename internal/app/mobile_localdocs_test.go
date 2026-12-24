@@ -11,9 +11,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// startMobileTestApp builds a NewMobile app on a test UI loop and runs
-// StartMobile against a sandbox gui-cache directory. Cleanup stops the app
-// (and its sync workers) before the loop stops.
 func startMobileTestApp(t *testing.T, cacheDir string) (*App, *testUILoop) {
 	t.Helper()
 	settingsFile(t)
@@ -28,10 +25,6 @@ func startMobileTestApp(t *testing.T, cacheDir string) (*App, *testUILoop) {
 	return a, loop
 }
 
-// TestMobileStartOpensLocalStoreAndLeavesOldProjectionUntouched pins step 2
-// of spec 2026-12-24 §7: the phone's document library is a localstore
-// Service in the gui-cache "docs" subdirectory, never the projection
-// store, and a pre-existing projection.db is neither migrated nor written.
 func TestMobileStartOpensLocalStoreAndLeavesOldProjectionUntouched(t *testing.T) {
 	root := t.TempDir()
 	cacheDir := filepath.Join(root, "gui-cache")
@@ -60,13 +53,10 @@ func TestMobileStartOpensLocalStoreAndLeavesOldProjectionUntouched(t *testing.T)
 		t.Fatal("mobile host manager must run sync sessions (not cacheOnly)")
 	}
 
-	// The legacy projection's chats are not migrated into the new library.
 	if chats := a.localDocs.ChatList(); len(chats) != 0 {
 		t.Fatalf("fresh mobile library inherited %d chats from the old projection: %+v", len(chats), chats)
 	}
 
-	// A document-level write lands in the library and reads back through
-	// the DOC-level views the UI uses.
 	const chatID = "5a6d2c91"
 	if err := a.localDocs.CreateChatRow(Chat{ID: chatID, Title: "seeded", ProjectID: "proj-seed", HostID: "fedcba9876543210", Created: 1, Updated: 1}); err != nil {
 		t.Fatalf("CreateChatRow: %v", err)
@@ -90,7 +80,6 @@ func TestMobileStartOpensLocalStoreAndLeavesOldProjectionUntouched(t *testing.T)
 		t.Fatalf("LoadChatItems = %+v, %v; want the seeded row", items, err)
 	}
 
-	// The old projection file was not touched by the new store.
 	after, err := os.ReadFile(projectionPath)
 	if err != nil {
 		t.Fatalf("re-read old projection.db: %v", err)
@@ -100,11 +89,6 @@ func TestMobileStartOpensLocalStoreAndLeavesOldProjectionUntouched(t *testing.T)
 	}
 }
 
-// TestMobileSyncPullsWorkspaceAndChatDocsFromPairedHost proves the phone
-// manager's sync session pulls the host's workspace and chat documents
-// into the phone library: more than the live projection's 200-row window,
-// adopted workspace included. It then stops the host and proves the view
-// source (the phone library) still reads offline.
 func TestMobileSyncPullsWorkspaceAndChatDocsFromPairedHost(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	hostID := hostSvc.DeviceID()
@@ -150,7 +134,6 @@ func TestMobileSyncPullsWorkspaceAndChatDocsFromPairedHost(t *testing.T) {
 		t.Fatalf("HandleIncomingPairingURL: %s", pairErr)
 	}
 
-	// The worker's first session completes against the phone library.
 	waitFor(t, "the phone sync session to finish", 15*time.Second, func() bool {
 		state := a.remoteHosts.stateFor(hostID)
 		return state.Connected && !state.LastSync.IsZero()
@@ -187,18 +170,14 @@ func TestMobileSyncPullsWorkspaceAndChatDocsFromPairedHost(t *testing.T) {
 		t.Fatalf("phone LoadChatItems = %d items, %v; want the full %d-row document", len(items), err, itemCount)
 	}
 
-	// The document-change hook refreshed the view list from the library.
 	waitFor(t, "the chat list view to show the synced chat", 10*time.Second, func() bool {
 		var ok bool
 		loop.do(t, func() { ok = a.chatByID(chatID) != nil })
 		return ok
 	})
 
-	// Host goes away: the phone library is the view source, so reads
-	// keep working with no host reachable.
 	srv.Stop()
-	// Wake the worker so it attempts a session against the dead host now
-	// instead of at the production 30 s reconcile.
+
 	if err := a.remoteHosts.syncNow(hostID); err != nil {
 		t.Fatalf("syncNow after host stop: %v", err)
 	}
@@ -215,19 +194,12 @@ func TestMobileSyncPullsWorkspaceAndChatDocsFromPairedHost(t *testing.T) {
 	}
 }
 
-// TestMobileWritePathsPersistInLocalDocs exercises the existing App write
-// paths (send, archive, delete) on a phone whose only store is the
-// localstore library with no host reachable: the send lands as a document
-// row awaiting the bound host, the archive persists without rolling back,
-// and the delete leaves the chat out of the library list.
 func TestMobileWritePathsPersistInLocalDocs(t *testing.T) {
 	a, loop := startMobileTestApp(t, filepath.Join(t.TempDir(), "gui-cache"))
 	const hostID = "fedcba9876543210"
 	c := newChatState("mobile write chat", "proj-mobile")
 	c.meta.HostID = hostID
-	// Land the row in the library first, then refresh through the normal
-	// load path so the save baseline includes it (a hand-appended chatState
-	// would merge against an empty baseline and lose the archive diff).
+
 	loop.do(t, func() {
 		if err := a.localDocs.UpsertProject(Project{ID: "proj-mobile", Name: "MobileProj", Path: "/tmp/mp", HostID: hostID}); err != nil {
 			t.Fatalf("UpsertProject: %v", err)
@@ -249,8 +221,6 @@ func TestMobileWritePathsPersistInLocalDocs(t *testing.T) {
 		return ok
 	})
 
-	// Send while the bound host is unreachable: the row is queued in the
-	// chat document (sync pushes it to the bound host later).
 	loop.do(t, func() { a.sendRemoteTurn(c, "offline queued hello", nil, nil) })
 	items, err := a.localDocs.LoadChatItems(c.meta.ID)
 	if err != nil || len(items) == 0 {
@@ -266,7 +236,6 @@ func TestMobileWritePathsPersistInLocalDocs(t *testing.T) {
 		t.Fatalf("sent row is not a queued document item: %+v", items)
 	}
 
-	// Archive while offline: persisted in the library, no rollback.
 	loop.do(t, func() {
 		changed, err := a.setChatArchived(c, true, time.Now())
 		if err != nil || !changed {
@@ -278,8 +247,7 @@ func TestMobileWritePathsPersistInLocalDocs(t *testing.T) {
 	if memStamp == 0 {
 		t.Fatal("archive was rolled back in memory; the offline presentation path must keep the local change")
 	}
-	// saveChats persists through the async document writer; poll briefly
-	// for the archive stamp to land in the library view.
+
 	waitFor(t, "the archive stamp to persist in the phone library", 10*time.Second, func() bool {
 		meta, ok := a.localDocs.ChatMeta(c.meta.ID)
 		return ok && meta.ArchivedAt > 0
@@ -289,7 +257,6 @@ func TestMobileWritePathsPersistInLocalDocs(t *testing.T) {
 		t.Fatalf("archived chat in library = %+v, ok=%v; want a persisted archive stamp", meta, ok)
 	}
 
-	// Delete: the chat leaves the library list (workspace tombstone).
 	loop.do(t, func() { a.deleteChat(c.meta.ID) })
 	waitFor(t, "the deleted chat to leave the phone library", 10*time.Second, func() bool {
 		_, ok := a.localDocs.ChatMeta(c.meta.ID)

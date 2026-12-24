@@ -21,9 +21,6 @@ func readChatSettingsEvent(t *testing.T, client *testClient) chatSettingsBody {
 	return body
 }
 
-// expectNoEvent drains frames until the timeout and fails only if the named
-// event shows up. Other pushes, such as the first resync of the lists, are
-// allowed.
 func expectNoEvent(t *testing.T, client *testClient, name string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -182,7 +179,6 @@ func TestChatSettingsPushedOnOpenAndChange(t *testing.T) {
 		t.Fatalf("changed settings = %+v", next)
 	}
 
-	// The signature was stored, so the same values are not pushed again.
 	srv.Publish()
 	expectNoEvent(t, client, "chat.settings", 200*time.Millisecond)
 }
@@ -199,7 +195,7 @@ func TestChatSettingsPushedAgainAfterCloseAndReopen(t *testing.T) {
 	if resp := client.request(t, "chat.close", nil); !resp.OK {
 		t.Fatalf("chat.close failed: %+v", resp.Error)
 	}
-	// A closed connection must not receive settings on the next tick.
+
 	srv.Publish()
 	expectNoEvent(t, client, "chat.settings", 200*time.Millisecond)
 

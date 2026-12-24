@@ -15,10 +15,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// fixtureRelay is the fixture's local Worker + Durable Object stand-in. It
-// speaks the same host/device protocol as relay/src/index.js: one host, up to
-// eight devices, binary messages wrapped with a big-endian conn id, and JSON
-// open/close controls.
 type fixtureRelay struct {
 	room    string
 	hostKey string
@@ -29,12 +25,10 @@ type fixtureRelay struct {
 	nextID  uint32
 }
 
-// fixtureRelayServer owns the loopback WS listener and the real relay client
-// that registers as its host.
 type fixtureRelayServer struct {
 	relay   *remote.Relay
 	httpSrv *http.Server
-	// Base is the pairing link's relay value, a ws:// loopback URL.
+
 	Base    string
 	Room    string
 	HostKey string
@@ -42,23 +36,14 @@ type fixtureRelayServer struct {
 	addr string
 }
 
-// Addr is the listener address, reused by the next run.
 func (f *fixtureRelayServer) Addr() string { return f.addr }
 
-// fixtureRelayIdentity is what a restarted fixture must keep: the phone's
-// pairing link pins the relay address and room, so a new port, room or host
-// key would strand a phone that is already paired.
 type fixtureRelayIdentity struct {
 	Addr    string `json:"addr"`
 	Room    string `json:"room"`
 	HostKey string `json:"host_key"`
 }
 
-// startFixtureRelay binds a loopback TCP listener, serves /v1/host and
-// /v1/device, and connects the real remote.Relay to it so devices pair with
-// the same server the QUIC path serves. The returned Base is what the pairing
-// link carries as relay. saved reuses a previous run's listener address, room
-// and host key.
 func startFixtureRelay(server *remote.Server, saved fixtureRelayIdentity) (*fixtureRelayServer, error) {
 	room, hostKey := saved.Room, saved.HostKey
 	if !remote.ValidRelayRoom(room) || strings.TrimSpace(hostKey) == "" {
@@ -78,8 +63,7 @@ func startFixtureRelay(server *remote.Server, saved fixtureRelayIdentity) (*fixt
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil && addr != "127.0.0.1:0" {
-		// The pinned port is taken. A different port means an already-paired
-		// phone cannot reconnect, so say why rather than failing silently.
+
 		log.Printf("fixture relay: cannot reuse %s: %v; using a new port", addr, err)
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 	}
@@ -114,8 +98,6 @@ func startFixtureRelay(server *remote.Server, saved fixtureRelayIdentity) (*fixt
 	}, nil
 }
 
-// startRemoteRelay connects the real host client to a deployed Worker (or
-// any compatible relay base) instead of the loopback stand-in.
 func startRemoteRelay(server *remote.Server, base string, saved fixtureRelayIdentity) (*fixtureRelayServer, error) {
 	room, hostKey := saved.Room, saved.HostKey
 	if !remote.ValidRelayRoom(room) || strings.TrimSpace(hostKey) == "" {
@@ -172,8 +154,7 @@ func (d *fixtureRelay) handleHost(w http.ResponseWriter, r *http.Request) {
 	for _, device := range oldDevices {
 		_ = device.Close(websocket.StatusTryAgainLater, "host replaced")
 	}
-	// Host messages are [u32 BE conn_id][payload] toward devices, and close
-	// controls. The fixture logs nothing per message: payloads stay private.
+
 	for {
 		typ, data, err := host.Read(context.Background())
 		if err != nil {
@@ -279,7 +260,6 @@ func (d *fixtureRelay) removeDevice(id uint32, code websocket.StatusCode, reason
 	}
 }
 
-// notifyHostClose tells the host a device stream ended, mirroring webSocketClose.
 func (d *fixtureRelay) notifyHostClose(id uint32) {
 	d.mu.Lock()
 	delete(d.devices, id)

@@ -19,8 +19,6 @@ func cronResult(timer bot.Timer) CronResult {
 	return CronResult{ID: timer.ID, CronSchedule: *timer.Cron, Next: timer.FireAt.UTC()}
 }
 
-// Cron operates on the calling bot's timer store. The caller supplies the
-// store and chat identity after resolving the tool scope.
 func Cron(timers *bot.Timers, chatID string, raw json.RawMessage) (any, error) {
 	var args struct {
 		Action string `json:"action"`

@@ -13,17 +13,9 @@ import (
 	"jijm/internal/i18n"
 )
 
-// The project and multi-chat workflow: filtering the sidebar, renaming a
-// chat or project, and confirming a delete. The dialogs are data holders
-// on the UI thread; the writes go through the same documents the rest of
-// the app uses (jijm.chats, jijm.projects).
-
 const (
-	// maxChatTitleRunes is the longest chat name the rename form accepts.
-	// The form refuses a longer one with the limit in view; the write
-	// helpers truncate as a last data guard.
 	maxChatTitleRunes = 64
-	// maxProjectNameRunes is the same limit for a project name.
+
 	maxProjectNameRunes = 64
 
 	renameChatKind     = "chat"
@@ -36,22 +28,17 @@ const (
 	deleteBotKind     = "bot"
 )
 
-// renameDialog is the rename form; name is what the person is typing.
 type renameDialogState struct {
 	open bool
 	kind string
 	id   string
-	// projectID is the bot's project. The other kinds carry the target id
-	// alone, while a bot needs both halves of its (project, bot) identity.
+
 	projectID string
 	name      string
-	// err is the validation message shown under the field. The form stays
-	// open while it shows.
+
 	err string
 }
 
-// confirmDialogState is a delete confirmation. It names the thing and says
-// what else it affects, so a delete is never a surprise click.
 type confirmDialogState struct {
 	open      bool
 	kind      string
@@ -59,14 +46,10 @@ type confirmDialogState struct {
 	projectID string
 	name      string
 	impact    string
-	// anchor names the row hosting the anchored popover (one of the
-	// confirmAnchor* sites). Empty means the centered dialog: entries with
-	// no row to anchor on (the phone header menu) keep it as the fallback.
+
 	anchor string
 }
 
-// The rows that host the anchored delete confirmation. Each site owns its
-// popover, so one confirmation can never anchor in two places at once.
 const (
 	confirmAnchorChatRow     = "chat-row"
 	confirmAnchorIPadChatRow = "ipad-chat-row"
@@ -75,9 +58,6 @@ const (
 	confirmAnchorBotBoard    = "bot-board"
 )
 
-// docStore is the document storage: the private workspace document once
-// Start has opened it, hc only as the legacy fallback before that (and for
-// the one-time migration), and a test seam when docsOverride is set.
 func (a *App) docStore() DocStore {
 	if a.docsOverride != nil {
 		return a.docsOverride
@@ -86,7 +66,7 @@ func (a *App) docStore() DocStore {
 		return a.localDocs
 	}
 	if a.localDocsFailed {
-		// The private layer is unavailable; hc is read-only after migration.
+
 		return nil
 	}
 	if a.hc == nil {
@@ -95,14 +75,10 @@ func (a *App) docStore() DocStore {
 	return a.hc
 }
 
-// cleanName trims a typed name and collapses runs of whitespace. It never
-// returns a name with a newline.
 func cleanName(name string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(name)), " ")
 }
 
-// filterMatch reports whether every word in query appears in one of the
-// fields. An empty query matches everything.
 func filterMatch(query string, fields ...string) bool {
 	q := strings.ToLower(cleanName(query))
 	if q == "" {
@@ -117,8 +93,6 @@ func filterMatch(query string, fields ...string) bool {
 	return true
 }
 
-// filteredProjects is the project page's list under the sidebar filter. A
-// standalone bot's storage home is not a directory and never appears.
 func (a *App) filteredProjects() []Project {
 	projects := a.workProjects()
 	if cleanName(a.sidebarFilter) == "" {
@@ -133,7 +107,6 @@ func (a *App) filteredProjects() []Project {
 	return out
 }
 
-// filteredChats is the sidebar chat list under the filter.
 func (a *App) filteredChats() []*chatState {
 	if cleanName(a.sidebarFilter) == "" {
 		return a.chats
@@ -147,7 +120,6 @@ func (a *App) filteredChats() []*chatState {
 	return out
 }
 
-// chatRowActivity is what a chat row says about its workers.
 type chatRowActivity int
 
 const (
@@ -156,21 +128,15 @@ const (
 	chatRowBlocked
 	chatRowApproval
 	chatRowQuestion
-	// chatRowError is a turn that ended in an error the person has not
-	// answered: nothing is running, and nothing will move without them.
+
 	chatRowError
 )
 
-// chatActivityFor reuses the phone's vocabulary (remoteChatStatus), so a
-// chat that waits on a person reads the same in the sidebar and on the
-// phone. A pending card is more specific than the run's generic blocked
-// status: a question asks for an answer, an approval for a decision.
 func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
 	f := chat.itemFacts()
 	question, approval := f.hasPendingQuestion, f.hasPendingApproval
 	status, _ := remoteChatStatus(chat, a.runs)
-	// Only the watched chat receives live cards. A background chat's host
-	// summary also tells us when another client resolved a cached prompt.
+
 	if link := a.remoteChatLinkForHost(chat.meta.HostID); link != nil && link.state == remoteChatOnline {
 		if summary, ok := link.hostChats[chat.meta.ID]; ok && (link.chatID != chat.meta.ID || !link.projected()) {
 			question, approval, status = summary.NeedsAnswer, summary.NeedsApproval, summary.Status
@@ -197,9 +163,6 @@ func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
 	return chatRowIdle, Run{}
 }
 
-// chatErrored reports a chat whose newest turn ended in an error: the last
-// word is an error notice, with no prompt and no reply after it. Answering it
-// starts a new turn, which clears the state; so does a turn that ended well.
 func chatErrored(chat *chatState) bool {
 	if chat == nil {
 		return false
@@ -217,7 +180,6 @@ func chatErrored(chat *chatState) bool {
 	return false
 }
 
-// newWorkerView keeps configuration beside the task, stacking in small windows.
 func (a *App) newWorkerView() {
 	templateKey := sel(a, func() string {
 		key := pathPickerOn(a.newWorker.On)
@@ -248,8 +210,7 @@ func (a *App) newWorkerView() {
 				a.newWorkerTask().Style(s.Grow(1), s.Height(s.Fill))
 			})
 		}
-		// The worker form is tall: its foot hugs the buttons instead of
-		// holding the modal's full band, so no field is squeezed away.
+
 		ui.Dynamic(func() {
 			dialogActionsHeight("esc 关闭", 0, func() {
 				ui.DynamicOn(templateKey.Get, func(string) { a.newWorkerTemplateStatus() })
@@ -265,9 +226,6 @@ func (a *App) newWorkerView() {
 	})
 }
 
-// newWorkerConfig labels every field in words, so the form reads without
-// guessing what a glyph means; the layout keeps configuration in one
-// compact column beside the task.
 func (a *App) newWorkerConfig() {
 	f := &a.newWorker
 	fieldLabel := func(text string) {
@@ -301,8 +259,6 @@ func (a *App) newWorkerConfig() {
 	})
 }
 
-// newWorkerTask is the first message: a labeled area with a placeholder
-// that says what belongs in it, sized by its caller.
 func (a *App) newWorkerTask() ui.Element {
 	task := ui.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Gap(jui.Space4)).Label("worker task")
 	task.Children(func() {
@@ -344,7 +300,6 @@ func (a *App) newWorkerTemplateStatus() {
 	}
 }
 
-// openRename shows the rename form for one chat or project.
 func (a *App) openRename(kind, id, name string) {
 	a.renameDialog = renameDialogState{
 		open: true,
@@ -354,8 +309,6 @@ func (a *App) openRename(kind, id, name string) {
 	}
 }
 
-// openBotRename shows the same form for one bot, which needs both halves of
-// its identity: the project and the bot key.
 func (a *App) openBotRename(projectID, botID, name string) {
 	a.renameDialog = renameDialogState{
 		open:      true,
@@ -366,7 +319,6 @@ func (a *App) openBotRename(projectID, botID, name string) {
 	}
 }
 
-// renameLimit is the longest name the open form accepts.
 func (a *App) renameLimit() int {
 	switch a.renameDialog.kind {
 	case renameProjectKind:
@@ -377,14 +329,10 @@ func (a *App) renameLimit() int {
 	return maxChatTitleRunes
 }
 
-// cancelRename closes the form without changing anything.
 func (a *App) cancelRename() {
 	a.renameDialog = renameDialogState{}
 }
 
-// confirmRename validates the typed name and applies it. An empty or too
-// long name is refused with the reason under the field, and the form stays
-// open; nothing is silently cut.
 func (a *App) confirmRename() {
 	d := &a.renameDialog
 	name := cleanName(d.name)
@@ -418,8 +366,6 @@ func (a *App) confirmRename() {
 	a.renameDialog = renameDialogState{}
 }
 
-// renameChat writes one chat's new title into jijm.chats. The title never
-// becomes empty or longer than maxChatTitleRunes.
 func (a *App) renameChat(id, name string) bool {
 	c := a.chatByID(id)
 	if c == nil {
@@ -437,20 +383,16 @@ func (a *App) renameChat(id, name string) bool {
 	if c.meta.Title == name {
 		return true
 	}
-	// The title is a workspace field op (saveChats below); it syncs
-	// to the bound host like any other field, online or not.
+
 	c.meta.Title = name
 	c.meta.AutoTitle = false
 	c.meta.TitleLocked = true
-	// A chosen name makes the chat real, so a held startup chat is written
-	// and a loaded document keeps it.
+
 	c.noteUsed()
 	a.saveChats()
 	return true
 }
 
-// renameProject saves a project's new name in jijm.projects. The list is
-// copied first so a failed write does not change what the sidebar shows.
 func (a *App) renameProject(id, name string) bool {
 	if a.projectSaving {
 		return false
@@ -485,9 +427,6 @@ func (a *App) renameProject(id, name string) bool {
 	return true
 }
 
-// renameView is the rename modal, shared by chats and projects. The title
-// is visible, the limit is counted under the field, and an invalid name
-// explains itself in place.
 func (a *App) renameView() {
 	d := &a.renameDialog
 	nameSig := a.bindString(&d.name)
@@ -538,7 +477,6 @@ func (a *App) renameView() {
 	})
 }
 
-// liveWorkersForChat counts the chat's running workers.
 func (a *App) liveWorkersForChat(id string) int {
 	n := 0
 	for _, r := range a.runs {
@@ -549,7 +487,6 @@ func (a *App) liveWorkersForChat(id string) int {
 	return n
 }
 
-// liveWorkersForProject counts the project's running workers.
 func (a *App) liveWorkersForProject(p Project) int {
 	n := 0
 	for _, r := range a.runs {
@@ -560,9 +497,6 @@ func (a *App) liveWorkersForProject(p Project) int {
 	return n
 }
 
-// deleteImpact is the one non-obvious consequence of a delete: workers
-// live in hc, so closing a chat or removing a project never stops them.
-// Nothing running needs no sentence.
 func deleteImpact(workers int, what string) string {
 	if workers == 0 {
 		return ""
@@ -571,10 +505,6 @@ func deleteImpact(workers int, what string) string {
 		workers, what)
 }
 
-// chatNeverSent reports whether nothing was ever sent in this chat: it
-// still carries the default title every send replaces, has no rows, no
-// session, no send or draft in flight, nothing attached and no live
-// worker. Deleting it loses nothing, so it needs no confirmation.
 func (a *App) chatNeverSent(c *chatState) bool {
 	if c == nil || c.meta.TitleLocked || !isDefaultChatTitle(c.meta.Title) {
 		return false
@@ -589,16 +519,10 @@ func (a *App) chatNeverSent(c *chatState) bool {
 	return a.liveWorkersForChat(c.meta.ID) == 0
 }
 
-// requestDeleteChat opens the centered confirmation for a chat.
 func (a *App) requestDeleteChat(id string) {
 	a.requestDeleteChatFrom(id, "")
 }
 
-// requestDeleteChatFrom opens the confirmation for a chat, anchored on the
-// row named by anchor when one hosts it: the popover opens beside the row
-// the person just clicked, so the confirm button is a short move away.
-// A chat nothing was ever sent in has nothing to lose, so it is deleted
-// at once instead.
 func (a *App) requestDeleteChatFrom(id, anchor string) {
 	c := a.chatByID(id)
 	if c == nil {
@@ -619,20 +543,12 @@ func (a *App) requestDeleteChatFrom(id, anchor string) {
 	}
 }
 
-// botDeleteImpact is the confirmation's one non-obvious consequence: delete
-// archives every chat the bot owns, while its goals and memory files stay on
-// disk and no transcript is removed.
 const botDeleteImpact = "删除后会归档这个 bot 的 bot 聊天，以及它创建的所有工作聊天；它的 Goals 和记忆会保留在磁盘但不再显示。此操作不会删除聊天记录。"
 
-// requestDeleteBot opens the centered confirmation for one bot.
 func (a *App) requestDeleteBot(projectID, botID string) {
 	a.requestDeleteBotFrom(projectID, botID, "")
 }
 
-// requestDeleteBotFrom opens the confirmation for one bot, anchored on the
-// row or header button named by anchor when one hosts it. The primary never
-// reaches this path: its row menu item is disabled, because the old chats and
-// work chats all point at its key.
 func (a *App) requestDeleteBotFrom(projectID, botID, anchor string) {
 	project, ok := a.projectByID(strings.TrimSpace(projectID))
 	if !ok {
@@ -674,15 +590,10 @@ func (a *App) requestDeleteBotFrom(projectID, botID, anchor string) {
 	}
 }
 
-// requestDeleteProject opens the centered confirmation for a project.
 func (a *App) requestDeleteProject(id string) {
 	a.requestDeleteProjectFrom(id, "")
 }
 
-// requestDeleteProjectFrom opens the confirmation for a project, anchored
-// on the row named by anchor when one hosts it, naming its running
-// workers. A busy orchestrator is not predicted in prose here: the
-// confirmation disables the delete and states the reason beside it.
 func (a *App) requestDeleteProjectFrom(id, anchor string) {
 	p, ok := a.projectByID(id)
 	if !ok {
@@ -698,20 +609,14 @@ func (a *App) requestDeleteProjectFrom(id, anchor string) {
 	}
 }
 
-// deleteRefusal is why the confirmed delete cannot run right now. Nothing
-// holds a delete back today; the answer stays a named decision so a caller
-// need not guess.
 func (a *App) deleteRefusal() (string, bool) {
 	return "", false
 }
 
-// cancelDelete closes the confirmation and changes nothing.
 func (a *App) cancelDelete() {
 	a.confirmDialog = confirmDialogState{}
 }
 
-// confirmDelete applies the confirmed delete. The dialog is cleared first,
-// so a delete that refuses still closes it.
 func (a *App) confirmDelete() {
 	d := a.confirmDialog
 	a.confirmDialog = confirmDialogState{}
@@ -725,9 +630,6 @@ func (a *App) confirmDelete() {
 	}
 }
 
-// deleteBotFromUI removes one bot through the core path, then leaves a chat
-// the delete archived. The project's most recent visible session is the next
-// conversation; when none is left, the Bots area is the honest destination.
 func (a *App) deleteBotFromUI(projectID, botID string) {
 	if project, ok := a.projectByID(strings.TrimSpace(projectID)); ok && project.BotHome {
 		if a.remoteHosts != nil || a.localExecutionHostID() != "" {
@@ -771,14 +673,9 @@ func (a *App) deleteBotFromUI(projectID, botID string) {
 	a.selectedProjectID = projectID
 }
 
-// confirmDeleteView is the centered delete confirmation, the fallback for
-// entries with no row to anchor on. An anchored confirmation never builds
-// it: the hosting row's popover (confirmDeletePopover) owns the question.
 func (a *App) confirmDeleteView() {
 	d := &a.confirmDialog
-	// The Show gate is the lifecycle: a Dialog built unconditionally keeps
-	// its layer registered on the open signal, and would open centered even
-	// while an anchored popover owns the confirmation.
+
 	shown := sel(a, func() bool { return a.confirmDialog.open && a.confirmDialog.anchor == "" })
 	ui.Show(shown, func() {
 		ui.Dialog(a.bindBool(&d.open), func(panel ui.Element) {
@@ -790,11 +687,6 @@ func (a *App) confirmDeleteView() {
 	})
 }
 
-// confirmDeletePopover builds the delete confirmation beside the row that
-// asked for it, in the hostRebindPopover shape: the row carries the anchor
-// element each frame, and only the row the confirmation names builds it.
-// The popover opens next to the click that asked, so confirming is a short
-// move instead of a trip to the screen's center.
 func (a *App) confirmDeletePopover(anchorEl ui.Element, site, kind, id, projectID string, place ui.Placement) {
 	target := &a.confirmDialog
 	targetOpen := sel(a, func() bool {
@@ -815,9 +707,6 @@ func (a *App) confirmDeletePopover(anchorEl ui.Element, site, kind, id, projectI
 	})
 }
 
-// confirmDeleteBody is the delete confirmation's content, shared by the
-// centered dialog and the anchored popover: the name, the impact, and the
-// shared destructive footer, whose cancel takes the initial focus.
 func (a *App) confirmDeleteBody() {
 	d := &a.confirmDialog
 	impact := sel(a, func() string { return a.confirmDialog.impact })
@@ -869,9 +758,6 @@ func (a *App) confirmDeleteBody() {
 	})
 }
 
-// forgetChatPanels drops the view state that belongs to one chat before
-// its metadata is removed: transcript folds, an attached terminal panel
-// and the composer mirror. The sidecar itself is stopped by stopChat.
 func (a *App) forgetChatPanels(c *chatState) {
 	if c == nil {
 		return

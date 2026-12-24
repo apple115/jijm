@@ -9,27 +9,11 @@ import (
 	"jijm/internal/remote"
 )
 
-// The send outbox retired with the projection-as-data-source era:
-// sends are document writes stamped queued and claimed by the bound
-// host after sync, so there is no GUI-side send pump any more. Rows
-// queued by older builds migrate through scripts/migrate-projection.py
-// into the durable local write queue. What remains here is the
-// per-host pending-writes trigger and host chat materialization for
-// live settings calls.
-
-// newChatSettings snapshots the settings a local chat already holds, so the
-// host's chat.new creates its row with them instead of replacing the choices
-// made in this window with the host's defaults. Every field is sent: an
-// empty engine, model, effort or mode is a real choice.
 func newChatSettings(meta Chat) *remote.NewChatSettings {
 	engine, model, effort, mode := meta.Engine, meta.Model, meta.Effort, meta.Mode
 	return &remote.NewChatSettings{Engine: &engine, Model: &model, Effort: &effort, Mode: &mode}
 }
 
-// createHostChat materializes chatID on its host and returns the id the host
-// settled on. A chat created in this window lives only in memory until
-// its first send reaches the host; every live chat write asks for the same
-// creation first, so the host knows the chat.
 func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title string, settings *remote.NewChatSettings) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -75,10 +59,6 @@ func (a *App) createHostChat(link *remoteChatLink, chatID, projectID, title stri
 	return adopted, nil
 }
 
-// callChatSetting sends one live chat setting to the host. A chat created in
-// this window lives only in memory until its first send reaches the
-// host; unknown_chat therefore materializes it first and retries once. The
-// second result is the id the host settled on.
 func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method, chatID, projectID, title, value string, createSettings *remote.NewChatSettings) (remote.ChatSettings, string, error) {
 	params := map[string]any{
 		"chat_id": chatID,

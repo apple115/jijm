@@ -49,12 +49,6 @@ func TestRemoteChatComposerStopsAHostTurnWithoutRowExec(t *testing.T) {
 	})
 }
 
-// TestRemoteChatComposerStopWakesWhenItsGateOpens is the guard for a stop
-// control that went stale. Coming back to a running chat drops the watch's
-// projection while the host list still says the turn runs, so the composer is
-// drawn with the control disabled. The projection then lands with nothing
-// else in the composer changing, and the control must become clickable on its
-// own -- the person should not have to type a character to wake it.
 func TestRemoteChatComposerStopWakesWhenItsGateOpens(t *testing.T) {
 	a, c, l := remoteStatusFixture(t)
 	l.state = remoteChatOnline
@@ -72,8 +66,6 @@ func TestRemoteChatComposerStopWakesWhenItsGateOpens(t *testing.T) {
 		t.Fatalf("the stop control offers to interrupt before its projection landed: %+v", stop)
 	}
 
-	// The projection lands. Nothing else in the composer changes: no draft,
-	// no attachment, no other chat.
 	pushRemoteExec(t, l, 1, "running")
 	a.publishUI()
 	tt.Frame()

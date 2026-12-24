@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// botChatFixture is one project with a role=bot chat and an ordinary chat, on
-// a real test UI loop so app callbacks run in order exactly as they do on the
-// window.
 type botChatFixture struct {
 	app     *App
 	ui      *testUILoop

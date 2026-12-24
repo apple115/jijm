@@ -18,7 +18,6 @@ func attachmentIcon(mediaType string) *ui.SVG {
 	return jui.IconFile
 }
 
-// draftAttachmentView is the composer's row of pending non-image files.
 func (a *App) draftAttachmentView() {
 	a.syncDraftAttachmentKeys()
 	keys := selFunc(a, func() []uint64 {
@@ -55,7 +54,6 @@ func (a *App) draftAttachmentChip(key uint64) {
 	})
 }
 
-// userMessageAttachments draws the original files attached to a sent row.
 func (a *App) userMessageAttachments(item ChatItem, opacity float32) {
 	if len(item.Attachments) == 0 {
 		return
@@ -85,8 +83,6 @@ func (a *App) attachmentCard(item ChatItem, index int, att ChatAttachment) {
 	card.OnClick(func() { a.openChatAttachment(item, index) })
 }
 
-// composerAttachButtons adds the generic file picker and image picker to the
-// main composer's action row.
 func (a *App) composerAttachButtons(disabled bool) {
 	ui.Row().Style(s.Gap(jui.SpaceTight), s.Align(s.Center)).Children(func() {
 		for _, item := range []struct {

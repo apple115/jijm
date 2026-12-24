@@ -12,9 +12,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// testUILoop stands in for the window's UI thread. Every App callback posted
-// through a.post runs in order on one goroutine, so App state is touched by
-// exactly one goroutine like the real window.
 type testUILoop struct {
 	a      *App
 	ui     chan func()
@@ -53,7 +50,6 @@ func newTestUILoop(a *App) *testUILoop {
 	return loop
 }
 
-// do runs fn on the UI loop and waits for it to return.
 func (l *testUILoop) do(t *testing.T, fn func()) {
 	t.Helper()
 	done := make(chan struct{})
@@ -90,7 +86,6 @@ func (l *testUILoop) stop() {
 	}
 }
 
-// waitFor polls cond until it holds or the deadline passes.
 func waitFor(t *testing.T, what string, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -123,7 +118,6 @@ func expectNoTurn(t *testing.T, orch *fakeOrch) {
 	}
 }
 
-// chatItemExecForTest reads one item's executor state under the service lock.
 func chatItemExecForTest(t *testing.T, svc *localDocsService, chatID, itemID string) (state string, attempt int, errText string) {
 	t.Helper()
 	chat, err := svc.ChatDoc(chatID)
@@ -199,11 +193,6 @@ func dialAppBlobClient(t *testing.T, addr, fingerprint string, device remote.Dev
 	return client
 }
 
-// appendAssistant seeds one assistant row on a chat, the way a transcript
-// replay or a host projection lands it: the id is the message uuid plus its
-// block index, so a repeated frame updates that row instead of adding one.
-// Tests use it to put words on screen that the file and reference chips are
-// derived from.
 func (a *App) appendAssistant(id, text string) {
 	if c := a.active(); c != nil {
 		a.appendAssistantFor(c, id, text)

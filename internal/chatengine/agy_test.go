@@ -143,8 +143,6 @@ func fixtureCLI(t *testing.T, script string) string {
 	return path
 }
 
-// gatedWriter blocks inside Write until the test releases it, so a test can
-// observe the session state while a turn's bytes are still going out.
 type gatedWriter struct {
 	entered chan struct{}
 	release chan struct{}
@@ -159,9 +157,6 @@ func (w *gatedWriter) Write(p []byte) (int, error) {
 
 func (w *gatedWriter) Close() error { return nil }
 
-// TestAgyClaimsTurnBeforeWriting pins the ordering the result frame depends
-// on: agy can answer before Write returns, and a turn claimed only afterwards
-// would drop that result and leave the session busy forever.
 func TestAgyClaimsTurnBeforeWriting(t *testing.T) {
 	writer := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
 	session := &agySession{

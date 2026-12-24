@@ -43,9 +43,7 @@ func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previ
 		ctx = context.Background()
 	}
 	go func() {
-		// A direct host can serve the app from this client's own loopback, so the
-		// page keeps a secure origin. The host-side proxy is the fallback (and the
-		// only path for a relay-only host).
+
 		if previewMirrorReady(caller, opener, a.remoteHosts != nil && a.remoteHosts.hostTunnelDirect(hostID)) {
 			if tun, err := a.acquirePreviewTunnel(ctx, opener, hostID, hostName, target); err == nil {
 				if local := previewURLWithOrigin(rawURL, tun.origin); local != "" {
@@ -84,9 +82,6 @@ func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previ
 	}()
 }
 
-// openPreviewTarget shows a resolved preview URL: on mobile inside the
-// chat's link sheet (the composer stays below it), on desktop in the
-// system browser as before. Runs off the UI thread; mobile defers to it.
 func (a *App) openPreviewTarget(local string) {
 	if a.mobileMode {
 		a.submit(func() {
@@ -99,8 +94,6 @@ func (a *App) openPreviewTarget(local string) {
 	_ = openLocalPath(local)
 }
 
-// previewMirrorReady reports whether the app can be served from this client's
-// loopback: the host has to accept tunnels and be reachable without the relay.
 func previewMirrorReady(caller previewProxyCaller, opener previewTunnelOpener, direct bool) bool {
 	if opener == nil || !direct {
 		return false
@@ -126,7 +119,7 @@ type previewTunnel struct {
 	hostID    string
 	hostName  string
 	localPort int
-	// origin is the local address the mirror serves, e.g. http://127.0.0.1:5173.
+
 	origin string
 	mirror *remote.PreviewMirror
 }

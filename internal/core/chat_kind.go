@@ -1,6 +1,5 @@
 package core
 
-// ChatKind says what one row of the conversation is.
 type ChatKind string
 
 const (

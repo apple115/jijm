@@ -9,9 +9,6 @@ import (
 	"jijm/internal/localsync"
 )
 
-// TestSyncApplyRejectsFutureClockSkew covers the host's own apply path: an op
-// batched more than MaxClockSkew ahead of the host is refused whole, while a
-// legitimate clock difference is applied.
 func TestSyncApplyRejectsFutureClockSkew(t *testing.T) {
 	svc, _ := openMergeService(t)
 	now := time.Now()

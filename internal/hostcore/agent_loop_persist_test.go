@@ -49,11 +49,6 @@ func newLoopRuntimeFixture(t *testing.T, svc *localstore.Service, settings strin
 	return r, fakes, starts
 }
 
-// A Claude durable cron loop has to survive the host process restarting: the
-// resumed Claude session still owns the job, so the host must restore the
-// projection, warm that chat automatically, send initialize so Claude's cron
-// scheduler actually starts, keep it from idling out, and persist the
-// CronDelete that ends it.
 func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "chat-loop")
@@ -81,8 +76,7 @@ func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 		Kind: engine.ToolEnd, ToolID: "call-cron", Status: engine.Completed,
 		Structured: json.RawMessage(`{"id":"cb7a1025","humanSchedule":"Every day at 00:00","recurring":true,"durable":true,"maxAgeMs":2592000000}`),
 	}
-	// Session-only CronCreate and ScheduleWakeup keep the live process warm,
-	// but die when Claude exits and must not be persisted as zombie loops.
+
 	fake1.events <- engine.Event{
 		Kind: engine.ToolStart, ToolID: "call-session-cron", ToolName: "CronCreate",
 		Data: json.RawMessage(`{"cron":"*/5 * * * *","prompt":"临时检查","recurring":true,"durable":false}`),
@@ -130,7 +124,7 @@ func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 	if len(*starts2) != 1 || (*starts2)[0].opts.Resume != sessionID {
 		t.Fatalf("host restart did not warm the loop chat with resume=%q: %+v", sessionID, *starts2)
 	}
-	// A second system/init (e.g. when a cron job fires) must not re-send initialize.
+
 	fake2 := (*fakes2)[0]
 	fake2.events <- engine.Event{Kind: engine.Started, SessionID: sessionID}
 	st, err := r2.ChatAgentStatusSnapshot(meta.ID)
@@ -141,8 +135,6 @@ func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 		t.Fatalf("version rolled back across host restart: before=%d after=%d", beforeRestartVersion, st.Version)
 	}
 
-	// Without the restored projection the idle sweep would close the resumed
-	// Claude process after five minutes, before a daily loop could fire.
 	loop2.do(t, func() {
 		c := r2.chat(meta.ID)
 		c.lastActivity = time.Now().Add(-runtimeIdleHibernate - time.Minute)
@@ -155,7 +147,6 @@ func TestClaudeLoopSurvivesHostRestartAndKeepsSessionWarm(t *testing.T) {
 		}
 	})
 
-	// CronDelete is matched by the job id, and removes the persisted row too.
 	fake2.events <- engine.Event{
 		Kind: engine.ToolStart, ToolID: "call-del", ToolName: "CronDelete",
 		Data: json.RawMessage(`{"id":"cb7a1025"}`),
@@ -186,10 +177,6 @@ func jsonInt(v int64) string {
 	return string(b)
 }
 
-// When a Claude loop or ScheduleWakeup fires on its own while no user turn is
-// active, the runtime must mark the chat working, allow InterruptChat, queue
-// concurrent user input until the loop turn ends, flush streamed text, mark
-// unread, emit TurnCompleted, and then dispatch any queued user turn.
 func TestAutonomousClaudeLoopTurnLifecycle(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "chat-auto")
@@ -220,7 +207,6 @@ func TestAutonomousClaudeLoopTurnLifecycle(t *testing.T) {
 	loop.do(t, func() { r.MarkChatRead(meta.ID) })
 	beforeCompleted := completedCount.Load()
 
-	// Autonomous loop turn starts with TurnStart and streams delta text only.
 	fake := (*fakes)[0]
 	fake.events <- engine.Event{Kind: engine.TurnStart, Subtype: "schedule_wakeup"}
 	fake.events <- engine.Event{Kind: engine.TextDelta, ReplyID: "as:auto-1:0", Text: "LOOP_PING"}
@@ -229,8 +215,6 @@ func TestAutonomousClaudeLoopTurnLifecycle(t *testing.T) {
 		return c != nil && c.working && c.turnRunning() && len(c.streamItems) == 1
 	})
 
-	// InterruptChat must work during an autonomous turn, and a user message
-	// sent mid-loop must wait in c.pending rather than colliding.
 	loop.do(t, func() {
 		if err := r.InterruptChat(meta.ID); err != nil {
 			t.Fatalf("InterruptChat during autonomous turn: %v", err)
@@ -244,8 +228,6 @@ func TestAutonomousClaudeLoopTurnLifecycle(t *testing.T) {
 		}
 	})
 
-	// Finish the autonomous turn: streamed text flushes to history, unread sets,
-	// TurnCompleted fires, and the queued follow-up turn starts and completes.
 	fake.events <- engine.Event{Kind: engine.Ended, SessionID: "sess-loop"}
 	waitRuntime(t, loop, "autonomous turn flushed and follow-up done", func() bool {
 		c := r.chat(meta.ID)

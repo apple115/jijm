@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// newStreamServerPair starts a server on one end of an in-memory stream and
-// returns the client end plus the closed signal.
 func newStreamServerPair(t *testing.T, srv *Server) net.Conn {
 	t.Helper()
 	clientSide, serverSide := net.Pipe()
@@ -20,7 +18,6 @@ func newStreamServerPair(t *testing.T, srv *Server) net.Conn {
 	return clientSide
 }
 
-// writeHandshakeLine writes one JSON handshake line with a deadline.
 func writeHandshakeLine(t *testing.T, stream StreamConn, value any) error {
 	t.Helper()
 	raw, err := json.Marshal(value)
@@ -33,9 +30,6 @@ func writeHandshakeLine(t *testing.T, stream StreamConn, value any) error {
 	return err
 }
 
-// v2Hello builds a well-formed hello. eph is the key placed on the wire;
-// proofEph is the key the proof covers, so a test can tamper with one but not
-// the other.
 func v2Hello(psk []byte, deviceID, nonce, eph, proofEph string) map[string]any {
 	return map[string]any{
 		"t": "hello", "v": ProtocolVersion, "hv": HandshakeVersion,
@@ -85,8 +79,7 @@ func TestHandshakeV2RejectsOldHandshakeVersion(t *testing.T) {
 	}
 	eph := EphemeralPublicText(key)
 	nonce := randomNonce()
-	// A v1 peer sends no hv; the server must refuse explicitly instead of
-	// falling back to the static-PSK handshake.
+
 	hello := v2Hello(device.PSK, device.ID, nonce, eph, eph)
 	delete(hello, "hv")
 	if err := writeHandshakeLine(t, stream, hello); err != nil {
@@ -137,7 +130,7 @@ func TestHandshakeV2RejectsMalformedClientEphemeral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A syntactically valid proof over a key that is not 32 bytes.
+
 	short := base64.RawURLEncoding.EncodeToString([]byte("short"))
 	badProof := base64.RawURLEncoding.EncodeToString(
 		HelloProof(device.PSK, HandshakeVersion, device.ID, "nonce-value", short))
@@ -175,15 +168,11 @@ func TestHandshakeV2RejectsOversizedHello(t *testing.T) {
 	_ = stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	line := append([]byte(`{"t":"hello","padding":"`), make([]byte, maxHandshakeLine)...)
 	line = append(line, []byte(`"}`)...)
-	// The server stops reading once the line passes the cap, so this write
-	// may end in a closed-pipe error; the rejection is the point.
+
 	_, _ = stream.Write(append(line, '\n'))
 	expectClosedHandshake(t, stream)
 }
 
-// fakeWelcomeServer runs the server half of a handshake in memory. mutate can
-// replace the welcome after its proof has been computed, which is how a
-// tampered or low-order server key is simulated.
 func fakeWelcomeServer(t *testing.T, stream StreamConn, psk []byte, mutate func(hello helloMessage, welcome *welcomeMessage)) {
 	t.Helper()
 	line, err := readHandshakeLine(stream, maxHandshakeLine)
@@ -238,7 +227,7 @@ func TestClientHandshakeV2RejectsTamperedServerEphemeral(t *testing.T) {
 	go func() {
 		defer serverSide.Close()
 		fakeWelcomeServer(t, serverSide, psk, func(_ helloMessage, welcome *welcomeMessage) {
-			// Publish a different key than the proof covers.
+
 			other, err := NewEphemeralKey()
 			if err != nil {
 				return
@@ -264,14 +253,12 @@ func TestClientHandshakeV2RejectsAllZeroServerEphemeral(t *testing.T) {
 		fakeWelcomeServer(t, serverSide, psk, func(hello helloMessage, welcome *welcomeMessage) {
 			zero := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 			welcome.Eph = zero
-			// A server that also keys the proof to the zero point still must
-			// be refused: the shared secret is all-zero.
+
 			welcome.Proof = base64.RawURLEncoding.EncodeToString(
 				WelcomeProof(psk, HandshakeVersion, hello.DeviceID, hello.CNonce, welcome.SNonce, hello.Eph, zero))
 		})
 	}()
-	// The zero ephemeral is published before the proof is checked; the
-	// client must reject it whatever the proof says.
+
 	_, err := handshakeStream(clientSide, clientHandshakeConfig(psk))
 	if !errors.Is(err, ErrHandshake) {
 		t.Fatalf("all-zero server ephemeral key error = %v, want ErrHandshake", err)
@@ -287,7 +274,7 @@ func TestClientHandshakeV2RejectsOldServer(t *testing.T) {
 		if _, err := readHandshakeLine(serverSide, maxHandshakeLine); err != nil {
 			return
 		}
-		// A v1 host answers without hv or eph.
+
 		_ = writeHandshakeLine(t, serverSide, map[string]any{
 			"t": "welcome", "v": ProtocolVersion, "s_nonce": "server-nonce",
 			"proof": base64.RawURLEncoding.EncodeToString(make([]byte, 32)),

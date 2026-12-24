@@ -15,8 +15,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// chatInlineCodeExts are source/document extensions that inline code
-// trusts as filenames rather than prose identifiers.
 var chatInlineCodeExts = map[string]bool{
 	".go": true, ".swift": true, ".md": true, ".markdown": true,
 	".json": true, ".jsonl": true, ".yaml": true, ".yml": true,
@@ -33,8 +31,6 @@ var chatInlineCodeExts = map[string]bool{
 	".env": true, ".patch": true, ".diff": true, ".mk": true, ".cmake": true,
 }
 
-// chatInlineCodeNames are filenames with no extension that still name a
-// document. Matching is exact and case-sensitive, as the extensions are.
 var chatInlineCodeNames = map[string]bool{
 	"Makefile": true, "Dockerfile": true, "LICENSE": true, "README": true,
 	"go.mod": true, "go.sum": true, "Package.swift": true, "Podfile": true,
@@ -42,11 +38,6 @@ var chatInlineCodeNames = map[string]bool{
 	".gitattributes": true, ".env": true,
 }
 
-// chatInlineCodeFile admits a parser.Code destination as a file reference.
-// A path with a slash is a path by shape; without one, the extension must be
-// a known source or document extension, or the basename a known filename.
-// Extension matching is case-sensitive so `.ID`, `.upsert`, `.session` and
-// `.4` stay identifiers, calls and versions rather than files.
 func chatInlineCodeFile(path string) bool {
 	if path == "" {
 		return false
@@ -62,8 +53,6 @@ func chatInlineCodeFile(path string) bool {
 	return ext != "" && ext != "." && chatInlineCodeExts[ext]
 }
 
-// Only explicit links and single inline-code paths are candidates. Prose,
-// fenced code, shell commands and image syntax are never mined for filenames.
 func chatTextFiles(text string) []chatFileRef {
 	if len(text) > chatFileTextLimit {
 		return nil
@@ -88,7 +77,7 @@ func chatTextFiles(text string) []chatFileRef {
 				dest = in.Dest
 			case parser.Code:
 				dest = in.Text
-				// Inline code must look like a path, not an identifier or command.
+
 				if strings.ContainsAny(dest, " =(){};|&<>\\") {
 					continue
 				}
@@ -98,9 +87,7 @@ func chatTextFiles(text string) []chatFileRef {
 			if _, image := imageMime(ref.Path); !ok || image {
 				continue
 			}
-			// A directory needs no extension; a file without a slash must
-			// pass the inline-code filename rule. Explicit links keep the
-			// older, looser destination rule.
+
 			if code && !ref.Dir && !chatInlineCodeFile(ref.Path) {
 				continue
 			}
@@ -113,24 +100,10 @@ func chatTextFiles(text string) []chatFileRef {
 	return refs
 }
 
-// assistantChangeFiles is the turn's changed files: the calls of the batch
-// immediately before this reply, successful and finished, keep only edits and
-// writes. Every path is named relative to the chat's project; a reference
-// that lives outside it is dropped rather than drawn as an absolute location.
-//
-// A call's files are reparsed from its raw input first: the persisted and
-// live projections carry the input reliably, while their recorded file
-// chips (paths, patches, counts) are often empty — that emptiness is what
-// made this list vanish for whole conversations. Reparsed edits also carry
-// their own old/new spans, so a row's ± counts come from the ops when no
-// result patch ever landed.
 func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatFileRef {
 	var tools []ChatItem
 	if item.ReplyTo != "" {
-		// A reply turn may contain several assistant segments separated by
-		// tool loops. Every tool row in the same user turn contributes; the
-		// final text segment alone would only see the tools after the last
-		// intermediate assistant row.
+
 		for _, row := range a.chat {
 			if row.Kind == ChatTool && row.ReplyTo == item.ReplyTo {
 				tools = append(tools, row)
@@ -204,9 +177,6 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 	return refs
 }
 
-// turnChangeRefs is one tool call's changed files, preferring host-observed
-// patches, then reparsed tool input (only when completed successfully), else
-// recorded chips.
 func turnChangeRefs(tool ChatItem) []chatFileRef {
 	refs := observedChatFiles(tool)
 	if tool.ToolDone && !tool.ToolOK {
@@ -235,9 +205,6 @@ func turnChangeRefs(tool ChatItem) []chatFileRef {
 	return out
 }
 
-// chatChangePath names one changed file relative to the chat's project root.
-// The root is the target the message was captured with; a remote chat's
-// panel root says only "项目", so its project's machine path fills in.
 func (a *App) chatChangePath(origin chatFileOrigin, path string) (string, bool) {
 	if path == "" || strings.ContainsAny(path, "\x00\r\n\t") {
 		return "", false
@@ -265,11 +232,6 @@ func (a *App) chatChangePath(origin chatFileOrigin, path string) (string, bool) 
 	return filepath.ToSlash(rel), true
 }
 
-// assistantFileRows draws the turn's changes under its reply: one quiet row
-// per file, named relative to the project, with the lines this turn added
-// and removed. A short turn shows its rows; a longer one starts as one
-// summary line and folds out on a click. The rows follow the transcript:
-// the batch of calls they come from changes without this reply changing.
 func (a *App) assistantFileRows(item ChatItem) {
 	origin := a.messageFileOrigin(item)
 	refs := ui.NewMemoFunc(func() []chatFileRef {
@@ -461,8 +423,6 @@ func (a *App) mobileChatChangeRow(itemID string, origin chatFileOrigin, ref chat
 	})
 }
 
-// chatChangeTotals adds the lists' line counts. The summary shows them only
-// when every row has one, so a partial total never reads as the turn's.
 func chatChangeTotals(refs []chatFileRef) (added, deleted int, ok bool) {
 	counted := 0
 	for _, ref := range refs {
@@ -527,8 +487,6 @@ func splitChatChangePath(path string) (dir, name string) {
 
 var iconChatDiff = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M4.75 8.6C4.75 6.185 4.75 4.654 5.702 3.702C6.654 2.75 8.185 2.75 10.6 2.75L13.4 2.75C15.815 2.75 17.346 2.75 18.298 3.702C19.25 4.654 19.25 6.185 19.25 8.6L19.25 15.4C19.25 17.815 19.25 19.346 18.298 20.298C17.346 21.25 15.815 21.25 13.4 21.25L10.6 21.25C8.185 21.25 6.654 21.25 5.702 20.298C4.75 19.346 4.75 17.815 4.75 15.4Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 10.25L15 10.25M12 7.25L12 13.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 16.75L15 16.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`)
 
-// chatFileContextMenu is the change row's actions: open the file, this
-// call's diff, or the workspace's own diff.
 func (a *App) chatFileContextMenu(m *ui.Menu, origin chatFileOrigin, ref chatFileRef) {
 	m.Style(jui.MenuStyle())
 	m.Item("打开文件").OnClick(func() {

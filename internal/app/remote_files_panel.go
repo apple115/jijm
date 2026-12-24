@@ -5,16 +5,8 @@ import (
 	"strings"
 )
 
-// remoteFilesRoot is the Files tab's name for the host project's root. Panel
-// paths stay rooted at it and every wire path is derived by stripping it, so
-// a local absolute path can never be sent and browsing cannot leave the
-// project.
 const remoteFilesRoot = "项目"
 
-// remoteFilesPanel is the Files tab's remote-loader bookkeeping. The panel's
-// own busy/pending/seq machinery still does the single-flight work; these
-// fields decide when a read is needed and whether the listing on screen came
-// over a live link.
 type remoteFilesPanel struct {
 	target  remotePanelTarget
 	known   bool
@@ -23,13 +15,10 @@ type remoteFilesPanel struct {
 	loaded  bool
 }
 
-// remoteFilesPanelTarget is the active remote chat's Files source, the same
-// link and project its Git panel reads.
 func (a *App) remoteFilesPanelTarget() (remotePanelTarget, bool) {
 	return a.remotePanelSource()
 }
 
-// remoteFilesTarget is the Files panel target one remote source browses.
 func remoteFilesTarget(t remotePanelTarget) filesTarget {
 	return filesTarget{
 		Key:  "remote:" + t.chatID + "\x00" + t.projectID,
@@ -38,20 +27,14 @@ func remoteFilesTarget(t remotePanelTarget) filesTarget {
 	}
 }
 
-// isRemoteFilesTarget reports whether target is one remote project's root.
 func isRemoteFilesTarget(target filesTarget) bool {
 	return strings.HasPrefix(target.Key, "remote:")
 }
 
-// remoteFilesActive reports that the active chat's Files tab belongs to
-// another host.
 func (a *App) remoteFilesActive() bool {
 	return a.chatIsRemote(a.active())
 }
 
-// loadRemoteFiles starts the host project's root listing for the active
-// remote chat. An offline link clears the panel instead of keeping older
-// rows that would read as live.
 func (a *App) loadRemoteFiles() {
 	target, ok := a.remoteFilesPanelTarget()
 	if !ok {
@@ -69,9 +52,6 @@ func (a *App) loadRemoteFiles() {
 	a.beginFilesRequest(remoteFilesTarget(target), remoteFilesRoot, "")
 }
 
-// syncRemoteFilesPanel follows the active chat's link: it starts the first
-// read, drops data when the link leaves, and reloads once when it returns.
-// It runs on the UI loop as the panel draws; it never polls on a timer.
 func (a *App) syncRemoteFilesPanel() {
 	if !a.git.open || !a.chatIsRemote(a.active()) {
 		return
@@ -99,9 +79,7 @@ func (a *App) syncRemoteFilesPanel() {
 	}
 	if a.files.req.target == panelTarget && (a.files.req.file != "" ||
 		(a.files.req.dir != "" && filepath.Clean(a.files.req.dir) != filepath.Clean(panelTarget.Root))) {
-		// A chat link asked for one file or directory; the panel's first
-		// draw must not replace it with the project root. After a drop the
-		// same request is retried once the link is back.
+
 		a.files.remote.started = true
 		if same && !wasOnline {
 			a.retryRemoteFiles(panelTarget)
@@ -110,7 +88,7 @@ func (a *App) syncRemoteFilesPanel() {
 	}
 	if same && a.files.remote.started && a.files.req.target == panelTarget {
 		if !wasOnline {
-			// The link came back: reload what the panel was showing.
+
 			a.retryRemoteFiles(panelTarget)
 		}
 		return
@@ -118,8 +96,6 @@ func (a *App) syncRemoteFilesPanel() {
 	a.beginFilesRequest(panelTarget, panelTarget.Root, "")
 }
 
-// retryRemoteFiles repeats the last request when it belongs to target, and
-// starts at the project root otherwise.
 func (a *App) retryRemoteFiles(target filesTarget) {
 	if a.files.req.target == target && (a.files.req.dir != "" || a.files.req.file != "") {
 		a.retryFiles()
@@ -128,8 +104,6 @@ func (a *App) retryRemoteFiles(target filesTarget) {
 	a.beginFilesRequest(target, target.Root, "")
 }
 
-// dropRemoteFiles clears the panel when the live link is gone, so nothing on
-// screen claims to be the host's current listing.
 func (a *App) dropRemoteFiles() {
 	a.files.remote.started = false
 	a.files.remote.loaded = false

@@ -136,12 +136,10 @@ func TestHCChatTerminalsLifecycle(t *testing.T) {
 		t.Fatalf("list chat-a: len=%d err=%v", len(listA), err)
 	}
 
-	// Cross-chat close must be refused.
 	if err := backend.CloseChatTerminal(ctx, "chat-b", t1.Address); !errors.Is(err, ErrTerminalUnavailable) {
 		t.Fatalf("expected ErrTerminalUnavailable on cross-chat close, got %v", err)
 	}
 
-	// Close one terminal in chat-a.
 	if err := backend.CloseChatTerminal(ctx, "chat-a", t1.Address); err != nil {
 		t.Fatalf("close t1: %v", err)
 	}
@@ -150,7 +148,6 @@ func TestHCChatTerminalsLifecycle(t *testing.T) {
 		t.Fatalf("after closing t1: %+v err=%v", listA, err)
 	}
 
-	// CloseAll on chat-a leaves chat-b untouched.
 	if err := backend.CloseChatTerminals(ctx, "chat-a"); err != nil {
 		t.Fatalf("close all chat-a: %v", err)
 	}

@@ -1,6 +1,3 @@
-// Package uithread enforces docs/architecture.md §4.1: background goroutines
-// must not hold or mutate mygo UI elements/handles or call non-thread-safe
-// Window methods (only Window.Update is safe from background goroutines).
 package uithread
 
 import (
@@ -137,8 +134,7 @@ func checkGoroutineBody(pass *analysis.Pass, body *ast.BlockStmt, bodies map[*ty
 		if n == nil {
 			return false
 		}
-		// Calls to Window.Update(func() { ... }) marshal back onto the UI
-		// thread, so do not descend into their callback argument.
+
 		if call, ok := n.(*ast.CallExpr); ok {
 			if isWindowUpdateCall(pass, call) {
 				return false
@@ -161,8 +157,6 @@ func checkGoroutineBody(pass *analysis.Pass, body *ast.BlockStmt, bodies map[*ty
 			}
 		}
 
-		// Check identifier references to ui.Element / ui.Handle values captured
-		// or used inside the goroutine.
 		if id, ok := n.(*ast.Ident); ok {
 			if obj := pass.TypesInfo.Uses[id]; obj != nil {
 				if _, isVar := obj.(*types.Var); isVar {
@@ -181,8 +175,7 @@ func isWindowUpdateCall(pass *analysis.Pass, call *ast.CallExpr) bool {
 		if sel.Sel.Name == "Update" && isMyGoWindowType(pass.TypesInfo.TypeOf(sel.X)) {
 			return true
 		}
-		// Also treat a.submit(func() { ... }) / a.post(func() { ... }) /
-		// a.runOnUI(func() { ... }) as marshaling back to the UI thread.
+
 		if sel.Sel.Name == "submit" || sel.Sel.Name == "post" || sel.Sel.Name == "runOnUI" {
 			return true
 		}

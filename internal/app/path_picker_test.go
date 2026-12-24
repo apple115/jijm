@@ -13,8 +13,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// pathPickerExec answers machine.exec from fn and records every call, so
-// a test can see the home lookup followed by the listing.
 type pathPickerExec struct {
 	calls []hc.ExecSpec
 	fn    func(hc.ExecSpec) (hc.ExecResult, error)
@@ -30,8 +28,6 @@ func okExec(stdout string) hc.ExecResult {
 	return hc.ExecResult{Stdout: stdout, Code: &code}
 }
 
-// pickerDirTest answers the silent `test -d` probe listPathDir runs before
-// every listing, like a real directory.
 func pickerDirTest(spec hc.ExecSpec) (hc.ExecResult, bool) {
 	if len(spec.Argv) == 3 && spec.Argv[0] == "test" && spec.Argv[1] == "-d" {
 		return okExec(""), true
@@ -134,8 +130,7 @@ func TestListPathDirRunsLsOnTheTargetMachine(t *testing.T) {
 	if !slices.Equal(entries, want) {
 		t.Fatalf("entries = %+v, want %+v", entries, want)
 	}
-	// The directory probe runs once; the plain listing finds every entry,
-	// and the followed one classifies symlinks to directories.
+
 	if len(exec.calls) != 3 {
 		t.Fatalf("calls = %d, want probe plus plain and followed listings", len(exec.calls))
 	}
@@ -144,9 +139,6 @@ func TestListPathDirRunsLsOnTheTargetMachine(t *testing.T) {
 	}
 }
 
-// A symlink to a directory is a directory: ls -p leaves it unmarked, so
-// the followed listing decides. A broken symlink the followed listing
-// hides stays visible as an unmarked entry.
 func TestListPathDirFollowsSymlinksToClassifyDirectories(t *testing.T) {
 	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
 		if res, ok := pickerDirTest(spec); ok {
@@ -156,7 +148,7 @@ func TestListPathDirFollowsSymlinksToClassifyDirectories(t *testing.T) {
 		case slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}):
 			return okExec("broken\nlink\nREADME.md\nrealdir/\n"), nil
 		case slices.Equal(spec.Argv, []string{"ls", "-1ApL", "--", "/srv/app"}):
-			// BSD ls with -L drops a link that points nowhere.
+
 			return okExec("link/\nREADME.md\nrealdir/\n"), nil
 		}
 		t.Fatalf("unexpected exec %+v", spec)
@@ -178,8 +170,6 @@ func TestListPathDirFollowsSymlinksToClassifyDirectories(t *testing.T) {
 	}
 }
 
-// A listing of nothing but directories cannot hold a symlink to one, so
-// the second listing is skipped.
 func TestListPathDirSkipsFollowingWhenEveryEntryIsADirectory(t *testing.T) {
 	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
 		if res, ok := pickerDirTest(spec); ok {
@@ -201,7 +191,6 @@ func TestListPathDirSkipsFollowingWhenEveryEntryIsADirectory(t *testing.T) {
 	}
 }
 
-// A followed listing that fails leaves the plain listing intact.
 func TestListPathDirKeepsThePlainListingWhenFollowingFails(t *testing.T) {
 	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
 		if res, ok := pickerDirTest(spec); ok {
@@ -223,9 +212,6 @@ func TestListPathDirKeepsThePlainListingWhenFollowingFails(t *testing.T) {
 	}
 }
 
-// Real ls prints a regular file and exits 0, so listPathDir must refuse a
-// file before trusting that output. The diagnostic ls adds the trailing
-// separator that makes ls report Not a directory.
 func TestListPathDirRejectsARegularFile(t *testing.T) {
 	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
 		switch {
@@ -247,8 +233,6 @@ func TestListPathDirRejectsARegularFile(t *testing.T) {
 	}
 }
 
-// A directory lists as before; missing and permission failures keep their
-// precise messages instead of becoming "路径不是目录".
 func TestListPathDirKeepsDirectoryMissingAndPermission(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -298,8 +282,6 @@ func TestListPathDirKeepsDirectoryMissingAndPermission(t *testing.T) {
 	}
 }
 
-// A probe that exits 0 but prints something is not a plain directory test,
-// so its answer cannot be trusted.
 func TestListPathDirRejectsUnverifiableProbe(t *testing.T) {
 	exec := &pathPickerExec{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
 		return okExec("main.go\n"), nil
@@ -314,9 +296,6 @@ func TestListPathDirRejectsUnverifiableProbe(t *testing.T) {
 	}
 }
 
-// pickerOpenPath must not return a regular file as the picker's directory;
-// the existing home fallback still applies, so the file itself is never a
-// confirmable cwd.
 func TestPickerOpenPathDoesNotAcceptARegularFile(t *testing.T) {
 	const home = "/home/box"
 	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
@@ -347,8 +326,6 @@ func TestPickerOpenPathDoesNotAcceptARegularFile(t *testing.T) {
 	}
 }
 
-// A directory reached through a symlink is entered like any other; the
-// listing classifies it as a directory before the picker sees it.
 func TestPathPickerEntersASymlinkedDirectory(t *testing.T) {
 	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
 		if res, ok := pickerDirTest(spec); ok {
@@ -716,7 +693,6 @@ func TestPathPickerRendersTheDirectory(t *testing.T) {
 	}
 }
 
-// pathPickerApp opens the picker at /srv/app with the given listing.
 func pathPickerApp(entries []pathEntry) *App {
 	a := New("")
 	a.pathPicker = pathPickerState{
@@ -728,8 +704,6 @@ func pathPickerApp(entries []pathEntry) *App {
 	return a
 }
 
-// A directory of ten thousand entries builds only the rows in view, keyed
-// by their paths.
 func TestPathPickerVirtualizesALargeDirectory(t *testing.T) {
 	a := pathPickerApp(fakeEntries(10000))
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
@@ -745,7 +719,7 @@ func TestPathPickerVirtualizesALargeDirectory(t *testing.T) {
 	if tt.HasText("entry-09999") {
 		t.Fatal("last row was built off screen")
 	}
-	// Row 0 is "..", which stands for the parent; the entries follow.
+
 	if got := a.pathPickerRows()[0].path; got != "/srv" {
 		t.Fatalf("key(0) = %v", got)
 	}
@@ -758,7 +732,6 @@ func TestPathPickerVirtualizesALargeDirectory(t *testing.T) {
 	}
 }
 
-// Scrolling the picker keeps its keys and builds bounded rows.
 func TestPathPickerKeepsKeysWhileScrolling(t *testing.T) {
 	a := pathPickerApp(fakeEntries(10000))
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
@@ -776,8 +749,6 @@ func TestPathPickerKeepsKeysWhileScrolling(t *testing.T) {
 	}
 }
 
-// The rows are joined once per listing, not on every frame, and a new
-// listing for the same request replaces them.
 func TestPathPickerRowsAreCachedUntilTheListingChanges(t *testing.T) {
 	a := pathPickerApp([]pathEntry{{Name: "a"}, {Name: "b", Dir: true}})
 	first := a.pathPickerRows()
@@ -790,8 +761,6 @@ func TestPathPickerRowsAreCachedUntilTheListingChanges(t *testing.T) {
 		t.Fatalf("rows rebuilt: %+v", again)
 	}
 
-	// applyPathListing keeps the request's seq, so it must drop the cache
-	// itself.
 	a.applyPathListing(a.pathPicker.seq, "/srv/app", []pathEntry{{Name: "c", Dir: true}}, nil)
 	rebuilt := a.pathPickerRows()
 	if len(rebuilt) != 2 || rebuilt[1].name != "c" || !rebuilt[1].dir {
@@ -799,16 +768,13 @@ func TestPathPickerRowsAreCachedUntilTheListingChanges(t *testing.T) {
 	}
 }
 
-// Enter on a directory enters it; Escape closes the picker without
-// writing the field.
 func TestPathPickerEntersAndCancels(t *testing.T) {
 	a := pathPickerApp([]pathEntry{
 		{Name: "README.md"},
 		{Name: "web", Dir: true},
 	})
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	// The click that opens a modal is not the one it takes: let the
-	// frame that opened it settle before clicking a row.
+
 	tt.Frame()
 	if err := tt.Click("path entry web"); err != nil {
 		t.Fatal(err)
@@ -831,7 +797,6 @@ func TestPathPickerEntersAndCancels(t *testing.T) {
 	}
 }
 
-// An empty listing still offers the parent row, and the root's is muted.
 func TestPathPickerEmptyListingKeepsTheParentRow(t *testing.T) {
 	a := pathPickerApp(nil)
 	tt := ui.NewTester(a.View, float32(1100), float32(720))

@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// noBotBackend hides BotBackend behind the plain Backend interface, so the
-// host answers bot.* with unsupported exactly like an older build.
 type noBotBackend struct{ Backend }
 
 func TestServerBotBoardRoundTrip(t *testing.T) {
@@ -20,8 +18,7 @@ func TestServerBotBoardRoundTrip(t *testing.T) {
 	backend.botBoard = BotBoardResult{
 		ProjectID: "proj-1",
 		Groups: []BotBoardGroup{
-			// The backend's own order and titles must not reach the wire:
-			// the four groups are fixed.
+
 			{Key: "done", Title: "whatever", Rows: []BotBoardRow{
 				{ChatID: "c-done", Title: "部署", Status: "完成", LastActivityMS: 1_000},
 			}},
@@ -116,8 +113,7 @@ func TestServerBotRequestsRejectBadProjectID(t *testing.T) {
 				t.Fatalf("%s params=%v = %+v, want bad_request", method, params, resp.Error)
 			}
 		}
-		// Malformed params (a number where the id belongs) are bad_request
-		// too, never a backend call.
+
 		resp := client.request(t, method, map[string]any{"project_id": 7})
 		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
 			t.Fatalf("%s malformed = %+v, want bad_request", method, resp.Error)
@@ -209,9 +205,6 @@ func TestServerBotMemoryCapsAndBudget(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	// Every entry carries a body just under the per-entry cap, so the total
-	// encoded reply is far past the wire budget and the trimming loop has to
-	// run.
 	body := strings.Repeat("记", BotBodyMaxBytes/3)
 	entries := make([]BotMemoryEntry, 0, BotMemoryEntriesMax+20)
 	for i := 0; i < BotMemoryEntriesMax+20; i++ {
@@ -313,8 +306,7 @@ func TestChatSummaryCarriesRoleAndBotID(t *testing.T) {
 	if fields["role"] != "bot" || fields["bot_id"] != "proj-1" {
 		t.Fatalf("fields = %v", fields)
 	}
-	// An older host omits both; they must not travel as empty strings, so a
-	// client can tell "no role stored" from "user".
+
 	raw, err = json.Marshal(ChatSummary{ID: "c2"})
 	if err != nil {
 		t.Fatal(err)
@@ -324,9 +316,6 @@ func TestChatSummaryCarriesRoleAndBotID(t *testing.T) {
 	}
 }
 
-// renamingBotBackend serves the read-only bot surface from the fake backend and
-// adds RenameBot, the optional write interface. It is defined here rather than
-// on fakeBackend so a test can pick whether the host can rename at all.
 type renamingBotBackend struct {
 	Backend
 	mu    sync.Mutex
@@ -334,7 +323,6 @@ type renamingBotBackend struct {
 	err   error
 }
 
-// botRenameCall is one RenameBot request as the backend saw it.
 type botRenameCall struct {
 	chatID string
 	name   string
@@ -375,8 +363,7 @@ func TestServerBotRenameRoundTrip(t *testing.T) {
 }
 
 func TestServerBotRenameUnsupportedWithoutRenamer(t *testing.T) {
-	// noBotBackend hides BotBackend; a read-only backend without RenameBot
-	// must answer unsupported, not fail to compile or reach a backend.
+
 	srv, device, certPEM := newTestServerWith(t, noBotBackend{newFakeBackend()})
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
@@ -397,7 +384,7 @@ func TestServerBotRenameRejectsMissingChatID(t *testing.T) {
 			t.Fatalf("bot.rename params=%v = %+v, want bad_request", params, resp.Error)
 		}
 	}
-	// The server refuses the missing id itself; the backend never runs.
+
 	backend.mu.Lock()
 	calls := len(backend.calls)
 	backend.mu.Unlock()

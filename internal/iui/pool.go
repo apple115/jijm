@@ -10,7 +10,6 @@ const (
 	DefaultStreamThrottle = 80 * time.Millisecond
 )
 
-// PoolConfig configures a single-writer background Pool of sandbox instances.
 type PoolConfig struct {
 	MaxInstances   int
 	StreamThrottle time.Duration
@@ -38,8 +37,6 @@ type dispatchItem struct {
 	payload   any
 }
 
-// Pool manages LRU sandbox Instances on one dedicated background goroutine so
-// no moejs.Runtime is ever accessed concurrently or on the UI thread.
 type Pool struct {
 	max       int
 	throttle  time.Duration
@@ -61,7 +58,6 @@ type Pool struct {
 	done chan struct{}
 }
 
-// NewPool creates and starts a Pool. Call Close to stop its worker goroutine.
 func NewPool(cfg PoolConfig) *Pool {
 	maxInst := cfg.MaxInstances
 	if maxInst <= 0 {
@@ -92,8 +88,6 @@ func (p *Pool) signal() {
 	}
 }
 
-// Update queues a source update for key. Streaming updates are throttled per
-// block (keeping only the latest source); closed updates flush immediately.
 func (p *Pool) Update(key BlockKey, src string, streaming bool) {
 	p.mu.Lock()
 	if p.closed {
@@ -127,8 +121,6 @@ func (p *Pool) Update(key BlockKey, src string, streaming bool) {
 	p.signal()
 }
 
-// Dispatch queues an interaction callback. Consecutive events targeting the
-// same (key, handlerID) coalesce to the latest payload so sliders stay smooth.
 func (p *Pool) Dispatch(key BlockKey, handlerID string, payload any) {
 	if handlerID == "" {
 		return
@@ -138,8 +130,7 @@ func (p *Pool) Dispatch(key BlockKey, handlerID string, payload any) {
 		p.mu.Unlock()
 		return
 	}
-	// Coalesce if an earlier queued dispatch targets the same (key, handlerID)
-	// and has not yet been drained.
+
 	merged := false
 	for i := len(p.dispatches) - 1; i >= 0; i-- {
 		if p.dispatches[i].key == key && p.dispatches[i].handlerID == handlerID {
@@ -159,7 +150,6 @@ func (p *Pool) Dispatch(key BlockKey, handlerID string, payload any) {
 	p.signal()
 }
 
-// Reset clears hook state for key and re-renders from initial values.
 func (p *Pool) Reset(key BlockKey) {
 	p.mu.Lock()
 	if p.closed {
@@ -171,7 +161,6 @@ func (p *Pool) Reset(key BlockKey) {
 	p.signal()
 }
 
-// DropChat disposes all sandbox instances owned by chatID.
 func (p *Pool) DropChat(chatID string) {
 	p.mu.Lock()
 	for k, e := range p.entries {
@@ -191,8 +180,6 @@ func (p *Pool) DropChat(chatID string) {
 	p.signal()
 }
 
-// MigrateItem re-keys instances from oldItemID to newItemID within chatID so
-// interactive state survives a streaming row turning into a committed row.
 func (p *Pool) MigrateItem(chatID, oldItemID, newItemID string) {
 	if chatID == "" || oldItemID == "" || newItemID == "" || oldItemID == newItemID {
 		return
@@ -236,7 +223,6 @@ func (p *Pool) MigrateItem(chatID, oldItemID, newItemID string) {
 	}
 }
 
-// Close stops the background worker and frees every sandbox instance.
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {

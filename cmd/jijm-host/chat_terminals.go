@@ -52,9 +52,6 @@ func (r *hostRuntime) resolveChatTerminalTarget(chatID, hintProjectID string) (h
 	return host.ChatTerminalTarget{Cwd: r.cwd}, nil
 }
 
-// closeChatHC tears down both terminals of one chat: its dock shells and
-// the hc workers it launched. Archiving hides a conversation, so nothing
-// may keep running under its chat label afterwards.
 func (r *hostRuntime) closeChatHC(ctx context.Context, chatID string) {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
@@ -80,8 +77,6 @@ func (r *hostRuntime) closeChatTerminalsAsync(chatID string) {
 	}()
 }
 
-// sweepInactiveChatTerminals closes terminals and workers belonging to chats
-// that have been archived or deleted via document sync.
 func (r *hostRuntime) sweepInactiveChatTerminals() {
 	if (r.chatTerms == nil && r.client == nil) || r.docs == nil {
 		return

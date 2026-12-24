@@ -11,10 +11,6 @@ import (
 	"jijm/internal/memory"
 )
 
-// BotPromptScene is one run's three prompt parts plus the memory core. The
-// design fixes the split (docs/project-bot.md 7): instructions come from the
-// Bot record, the scene is the project snapshot, the events are this run's
-// inbox batch, and the memory core is injected on its own, labeled as data.
 type BotPromptScene struct {
 	Instructions  string
 	Scene         string
@@ -23,9 +19,6 @@ type BotPromptScene struct {
 	RecentHistory string
 }
 
-// BotPromptPartsFor assembles the parts for one batch. It is pure: everything
-// it reads was captured into the snapshot on the UI thread or is part of the
-// run request, so a run can build its prompt off that thread.
 func BotPromptPartsFor(snap BotRunSnapshot, req bot.RunRequest) BotPromptScene {
 	return BotPromptScene{
 		Instructions: snap.Bot.Instructions,
@@ -35,9 +28,6 @@ func BotPromptPartsFor(snap BotRunSnapshot, req bot.RunRequest) BotPromptScene {
 	}
 }
 
-// botSystemPrompt is the static half of a run's prompt: the parts that do not
-// change with the event batch. The events travel as the turn text instead, so
-// a resumed session never carries an older batch in its system prompt.
 func BotSystemPrompt(snap BotRunSnapshot, parts BotPromptScene) string {
 	return BotPrompt(BotPromptParts{
 		BotName:       snap.Bot.Name,
@@ -52,9 +42,6 @@ func BotSystemPrompt(snap BotRunSnapshot, parts BotPromptScene) string {
 	})
 }
 
-// botFullPrompt renders the whole prompt including the event batch. It is the
-// form a caller inspects or a one-shot caller uses; the runtime keeps the
-// events out of the system prompt.
 func BotFullPrompt(snap BotRunSnapshot, parts BotPromptScene) string {
 	return BotPrompt(BotPromptParts{
 		BotName:       snap.Bot.Name,
@@ -71,20 +58,13 @@ func BotFullPrompt(snap BotRunSnapshot, parts BotPromptScene) string {
 }
 
 const (
-	// botSceneChatLimit bounds how many chats the scene lists. A project
-	// with more is summarised by the board; the bot can read a chat anyway.
 	botSceneChatLimit = 20
-	// botSceneGoalLimit bounds the goals listed in the scene.
+
 	botSceneGoalLimit = 10
-	// botEventPayloadRunes bounds one event payload in the prompt. The full
-	// event stays in the inbox for a tool call or a later run.
+
 	botEventPayloadRunes = 600
 )
 
-// botSceneText renders the project snapshot: the board summary, the active
-// chats, the due goals and the current date. Every line is deterministic data
-// the bot could also read with a tool; the scene exists so the common case
-// needs no tool calls before deciding what to do.
 func botSceneText(snap BotRunSnapshot) string {
 	var b strings.Builder
 	name := strings.TrimSpace(snap.ProjectName)
@@ -110,10 +90,6 @@ func botSceneText(snap BotRunSnapshot) string {
 			}
 		}
 	}
-	// No clock in the scene: this is the system prompt prefix, and a date
-	// here both missed the provider cache (perf/measure RESULTS 4.1) and went
-	// stale in a long-lived sidecar. Every bot turn, typed or claimed, carries
-	// the local exact time instead.
 
 	if snap.MultiProject() {
 		botSceneProjects(&b, snap)
@@ -183,9 +159,6 @@ func botSceneOwnerID(snap BotRunSnapshot) string {
 	return NormalizeChatRef(snap.ProjectID)
 }
 
-// botSceneProjectChatCount counts all non-bot chats owned by this bot in the
-// snapshot's project, including unstarted ones and chats beyond
-// botSceneChatLimit.
 func botSceneProjectChatCount(snap BotRunSnapshot) int {
 	ownerID := botSceneOwnerID(snap)
 	total := 0
@@ -204,8 +177,6 @@ func botSceneProjectChatCount(snap BotRunSnapshot) int {
 	return total
 }
 
-// botSceneChats is the chats the scene lists: this bot's own work chats in the
-// project, running or waiting first, then the most recently active.
 func botSceneChats(snap BotRunSnapshot) []BoardChat {
 	ownerID := botSceneOwnerID(snap)
 	out := make([]BoardChat, 0, len(snap.Chats))
@@ -220,7 +191,7 @@ func botSceneChats(snap BotRunSnapshot) []BoardChat {
 			continue
 		}
 		if chat.Turns == 0 && !chat.Running && !chat.Waiting && chat.Error == "" {
-			// An untouched chat is not work yet; the board says the same.
+
 			continue
 		}
 		out = append(out, chat)
@@ -241,8 +212,6 @@ func botSceneChats(snap BotRunSnapshot) []BoardChat {
 	return out
 }
 
-// botSceneChatRank orders the scene's chats: waiting, running, error, then
-// everything else.
 func botSceneChatRank(chat BoardChat) int {
 	switch {
 	case chat.Waiting:
@@ -255,7 +224,6 @@ func botSceneChatRank(chat BoardChat) int {
 	return 3
 }
 
-// botSceneChatStatus is the one-line state the scene prints for a chat.
 func botSceneChatStatus(chat BoardChat) string {
 	switch {
 	case chat.Error != "":
@@ -271,7 +239,6 @@ func botSceneChatStatus(chat BoardChat) string {
 	return "空闲"
 }
 
-// botSceneGoals lists the active goals with a plan, in stable title order.
 func botSceneGoals(snap BotRunSnapshot) []memory.Goal {
 	out := make([]memory.Goal, 0, len(snap.Goals))
 	for _, goal := range snap.Goals {
@@ -286,8 +253,6 @@ func botSceneGoals(snap BotRunSnapshot) []memory.Goal {
 	return out
 }
 
-// botSceneMillis renders a board timestamp, leaving zero empty rather than
-// claiming 1970.
 func botSceneMillis(ms int64) string {
 	if ms <= 0 {
 		return ""
@@ -295,7 +260,6 @@ func botSceneMillis(ms int64) string {
 	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
 }
 
-// botSceneCount keeps a zero turn count readable.
 func botSceneCount(n int) string {
 	if n <= 0 {
 		return "0"
@@ -303,9 +267,6 @@ func botSceneCount(n int) string {
 	return fmt.Sprintf("%d", n)
 }
 
-// botEventsText renders the claimed inbox batch. Consecutive events for one
-// chat are already grouped by the inbox; the scene names the chat and the
-// batch preserves inbox order and the dedupe state each event carries.
 func BotEventsText(snap BotRunSnapshot, req bot.RunRequest) string {
 	events := req.Events()
 	if len(events) == 0 {
@@ -342,7 +303,6 @@ func BotEventsText(snap BotRunSnapshot, req bot.RunRequest) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// botEventLine is one event as a single prompt line.
 func botEventLine(event bot.Event) string {
 	line := event.Type
 	if state := strings.TrimSpace(event.State); state != "" {
@@ -363,7 +323,6 @@ func botEventLine(event bot.Event) string {
 	return line
 }
 
-// botChatByID finds a chat in the snapshot.
 func botChatByID(chats []BoardChat, chatID string) (BoardChat, bool) {
 	for _, chat := range chats {
 		if chat.ID == chatID {
@@ -373,12 +332,6 @@ func botChatByID(chats []BoardChat, chatID string) (BoardChat, bool) {
 	return BoardChat{}, false
 }
 
-// FormatBotRecentHistory renders the tail of a bot chat's own messages as
-// structured, timestamped turns. Consecutive assistant bubbles with no
-// intervening user message are collapsed into a single logical entry (keeping
-// the trailing conclusion when capped) so intermediate progress chatter neither
-// crowds out real user messages nor teaches the model to imitate fragmented
-// replies.
 func FormatBotRecentHistory(items []ChatItem, cleanAssistant func(string) string) string {
 	if len(items) == 0 {
 		return ""
@@ -389,7 +342,7 @@ func FormatBotRecentHistory(items []ChatItem, cleanAssistant func(string) string
 	type histEntry struct {
 		role  string
 		at    time.Time
-		parts []string // collected newest-first for consecutive assistant bubbles
+		parts []string
 	}
 
 	var entries []histEntry
@@ -418,8 +371,7 @@ func FormatBotRecentHistory(items []ChatItem, cleanAssistant func(string) string
 			continue
 		}
 		if role == "Assistant" && len(entries) > 0 && entries[len(entries)-1].role == "Assistant" {
-			// Collapse consecutive assistant messages into one logical turn.
-			// Keep the newest timestamp (already stored on entries[last].at).
+
 			entries[len(entries)-1].parts = append(entries[len(entries)-1].parts, text)
 			continue
 		}
@@ -443,9 +395,7 @@ func FormatBotRecentHistory(items []ChatItem, cleanAssistant func(string) string
 		if len(e.parts) == 1 {
 			body = BotCapRunes(e.parts[0], maxRunes)
 		} else {
-			// Reverse parts to chronological order, prioritizing the newest
-			// trailing messages (final conclusion) if the combined burst
-			// exceeds maxRunes.
+
 			var kept []string
 			used := 0
 			for j := 0; j < len(e.parts); j++ {
@@ -478,7 +428,6 @@ func FormatBotRecentHistory(items []ChatItem, cleanAssistant func(string) string
 	return strings.Join(lines, "\n\n")
 }
 
-// botCapRunes cuts text at a rune count and marks the cut.
 func BotCapRunes(text string, max int) string {
 	if max <= 0 || utf8.RuneCountInString(text) <= max {
 		return text
@@ -487,22 +436,14 @@ func BotCapRunes(text string, max int) string {
 	return string(runes[:max]) + "…"
 }
 
-// promptParts is the snapshot's own view of one batch's prompt parts. It is
-// the form tests and one-shot callers use; the runtime passes the same value
-// to botSystemPrompt.
 func (snap BotRunSnapshot) PromptParts(req bot.RunRequest) BotPromptScene {
 	return BotPromptPartsFor(snap, req)
 }
 
-// MultiProject reports whether the bot works in projects other than the one
-// its chat lives in, so the scene must name them.
 func (snap BotRunSnapshot) MultiProject() bool {
 	return snap.BotHome || len(snap.WorkProjects) > 1
 }
 
-// botSceneProjects lists each project the bot works in with the chats it owns
-// there. Unlike the board, an unstarted chat is listed: a freshly opened work
-// chat is how the bot knows it already delegated.
 func botSceneProjects(b *strings.Builder, snap BotRunSnapshot) {
 	b.WriteString("\nProjects you work in (pass project_id to tools that target a project):\n")
 	if len(snap.WorkProjects) == 0 {

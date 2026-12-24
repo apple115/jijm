@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// runTerminalBackend is the live-link fixture plus a host that streams one run's
-// terminal as VT frames, the way the desktop App does.
 type runTerminalBackend struct {
 	*fakeBackend
 	mu       sync.Mutex
@@ -17,8 +15,7 @@ type runTerminalBackend struct {
 	resizes  [][2]int
 	detaches []string
 	frame    ShellFrame
-	// refuse answers terminal.attach with ErrNotReady, as a host whose run has
-	// no terminal would.
+
 	refuse bool
 }
 
@@ -76,7 +73,7 @@ func (b *runTerminalBackend) RunTerminalFrame(id, runID string) (ShellFrame, boo
 	frame.RunID = runID
 	b.frame.Data = nil
 	if frame.Closed {
-		// The end travels once, as the app's screen reports it.
+
 		closed := frame.Closed
 		b.frame = ShellFrame{}
 		frame.Closed = closed
@@ -108,7 +105,6 @@ func (b *runTerminalBackend) RunTerminalDetach(id, runID string) {
 	b.detaches = append(b.detaches, runID)
 }
 
-// shortFrameInterval makes the publish tick deliver a frame on the next call.
 func shortFrameInterval(t *testing.T) {
 	t.Helper()
 	old := shellFrameInterval
@@ -116,9 +112,6 @@ func shortFrameInterval(t *testing.T) {
 	t.Cleanup(func() { shellFrameInterval = old })
 }
 
-// TestServerRunTerminalAttachStreamsAndTakesInput covers the terminal.* family:
-// attach names the run and answers its size, frames arrive as terminal.frame,
-// and input and a resize reach the host's screen.
 func TestServerRunTerminalAttachStreamsAndTakesInput(t *testing.T) {
 	shortFrameInterval(t)
 	backend := newRunTerminalBackend()
@@ -161,7 +154,6 @@ func TestServerRunTerminalAttachStreamsAndTakesInput(t *testing.T) {
 		t.Fatalf("resizes = %v", got)
 	}
 
-	// A refused size or a missing run id is bad_request, not a silent no-op.
 	if resp = client.request(t, "terminal.resize", map[string]any{"run_id": "run-1", "cols": 0, "rows": 40}); resp.OK || resp.Error.Code != "bad_request" {
 		t.Fatalf("zero size = %+v", resp)
 	}
@@ -177,8 +169,6 @@ func TestServerRunTerminalAttachStreamsAndTakesInput(t *testing.T) {
 	}
 }
 
-// TestServerRunTerminalEndCarriesTheExit: a screen the host closes travels with
-// its exit code, once, so the client's terminal can show the run's state.
 func TestServerRunTerminalEndCarriesTheExit(t *testing.T) {
 	shortFrameInterval(t)
 	backend := newRunTerminalBackend()
@@ -203,8 +193,6 @@ func TestServerRunTerminalEndCarriesTheExit(t *testing.T) {
 	}
 }
 
-// TestServerRunTerminalNeedsTheBackend: a host that does not stream run
-// terminals answers unsupported instead of pretending.
 func TestServerRunTerminalNeedsTheBackend(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -219,8 +207,6 @@ func TestServerRunTerminalNeedsTheBackend(t *testing.T) {
 	}
 }
 
-// TestServerRunTerminalAttachFailure: a run the host cannot attach answers its
-// own code, so the client shows the reason instead of an empty screen.
 func TestServerRunTerminalAttachFailure(t *testing.T) {
 	backend := newRunTerminalBackend()
 	backend.refuse = true
@@ -235,8 +221,6 @@ func TestServerRunTerminalAttachFailure(t *testing.T) {
 	}
 }
 
-// TestServerRunTerminalFreesOnDisconnect: a connection that goes away frees the
-// run screen it was streaming, so the host holds no mirror for a dead client.
 func TestServerRunTerminalFreesOnDisconnect(t *testing.T) {
 	backend := newRunTerminalBackend()
 	srv, device, certPEM := newTestServerWith(t, backend)

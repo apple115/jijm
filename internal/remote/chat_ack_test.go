@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// ackChat sends one chat.ack and returns the server's answer.
 func ackChat(t *testing.T, client *testClient, chatID string, version uint64) serverMessage {
 	t.Helper()
 	resp := client.request(t, "chat.ack", map[string]any{
@@ -30,9 +29,6 @@ func chatWithItems(version uint64, ids ...string) ChatSnapshot {
 	return ChatSnapshot{Version: version, Items: items}
 }
 
-// TestChatAckResumesFromTheAcknowledgedVersion pins the cursor's happy path:
-// the device acks what it applied, reconnects, and the host diffs from the
-// acknowledged version instead of trusting its own send watermark.
 func TestChatAckResumesFromTheAcknowledgedVersion(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 
@@ -76,10 +72,6 @@ func TestChatAckResumesFromTheAcknowledgedVersion(t *testing.T) {
 	}
 }
 
-// TestChatAckBehindSentRepairsWithSnapshot covers a pushed delta that never
-// reached the device. The device keeps acking the version it actually holds;
-// the host answers with the stored full projection, so later deltas are
-// anchored on a state the device has.
 func TestChatAckBehindSentRepairsWithSnapshot(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -90,8 +82,6 @@ func TestChatAckBehindSentRepairsWithSnapshot(t *testing.T) {
 	}
 	ackChat(t, client, "chat-1", 4)
 
-	// Two projections are pushed; the device receives neither, so it stays
-	// at version 4 and says so.
 	backend.setChat("chat-1", chatWithItems(5, "item-1", "item-2", "item-3"))
 	srv.Publish()
 	if delta := readChatDelta(t, client); delta.BaseVersion != 4 || delta.Version != 5 {
@@ -112,7 +102,6 @@ func TestChatAckBehindSentRepairsWithSnapshot(t *testing.T) {
 		t.Fatalf("repair snapshot items = %+v, want the full four-item projection", repair.Items)
 	}
 
-	// Once the repair is acknowledged, the next projection is a delta again.
 	ackChat(t, client, "chat-1", 6)
 	backend.setChat("chat-1", chatWithItems(7, "item-1", "item-2", "item-3", "item-4", "item-5"))
 	srv.Publish()
@@ -125,9 +114,6 @@ func TestChatAckBehindSentRepairsWithSnapshot(t *testing.T) {
 	}
 }
 
-// TestChatOpenDoesNotTrustUnackedSendWatermark: a device that acks must have
-// acknowledged the exact version it claims. A pushed projection whose ack was
-// lost on the dropped connection is answered with the full snapshot.
 func TestChatOpenDoesNotTrustUnackedSendWatermark(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 
@@ -142,7 +128,7 @@ func TestChatOpenDoesNotTrustUnackedSendWatermark(t *testing.T) {
 	if delta := readChatDelta(t, first); delta.Version != 5 {
 		t.Fatalf("delta version = %d, want 5", delta.Version)
 	}
-	// The device applied version 5 but the connection died before its ack.
+
 	first.close()
 	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
 
@@ -161,7 +147,6 @@ func TestChatOpenDoesNotTrustUnackedSendWatermark(t *testing.T) {
 		t.Fatalf("unacked watermark resume = %+v, want the full version-5 snapshot", full)
 	}
 
-	// The ack of that snapshot restores delta resume for the next reconnect.
 	ackChat(t, second, "chat-1", 5)
 	second.close()
 	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
@@ -182,8 +167,6 @@ func TestChatOpenDoesNotTrustUnackedSendWatermark(t *testing.T) {
 	}
 }
 
-// TestChatAckClampsClaimsPastTheSendWatermark keeps a stale or hostile claim
-// from making the cursor name a projection the server never pushed.
 func TestChatAckClampsClaimsPastTheSendWatermark(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)

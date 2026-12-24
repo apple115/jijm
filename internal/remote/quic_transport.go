@@ -10,32 +10,14 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// quicTransport carries several logical connections over one QUIC connection.
-// Each OpenClient opens another stream and runs the whole PSK hello/welcome
-// exchange on it, so every Client keeps its own frame codec, request budget,
-// event channel and close: one logical connection ending cancels that stream
-// only, and the connection dies only when the transport does.
-//
-// Sharing needs the host's agreement: the welcome carries the capability bit
-// (welcomeMessage.Streams), and a host that does not send it is an older one
-// whose accept loop reads exactly one stream. In that case this transport
-// dials one connection per Client, which is what every earlier build did.
 type quicTransport struct {
 	mu     sync.Mutex
 	conn   *quic.Conn
 	shared bool
 	closed bool
 
-	// done is closed by Close. A caller waiting for the first dial selects on
-	// it too, so closing the transport ends that wait even when the dial
-	// itself is slow.
 	done chan struct{}
-	// dialing is true while one goroutine dials the first connection, and
-	// dialDone is closed when that attempt ends. The other callers wait for
-	// the attempt and then retry: opening a stream on the connection it
-	// published, or becoming the next dialer. Without this, two concurrent
-	// first OpenClients dialed two connections and the later one overwrote
-	// t.conn, leaking the earlier connection outside Close's reach.
+
 	dialing  bool
 	dialDone chan struct{}
 
@@ -43,19 +25,10 @@ type quicTransport struct {
 	tunnelGoodAt   time.Time
 }
 
-// NewDirectTransport returns the transport for a host reached by its own
-// addresses: one QUIC connection carrying every logical connection when the
-// host supports it, one connection per logical connection otherwise.
-//
-// A client whose config carries its own Dialer keeps dialing per connection:
-// that seam names a transport this type cannot open a second stream on (tests
-// and fixtures), and guessing otherwise would break it.
 func NewDirectTransport() Transport { return &quicTransport{done: make(chan struct{})} }
 
 func (t *quicTransport) OpenClient(ctx context.Context, cfg ClientConfig) (core.PairedClient, error) {
-	// A caller-installed Dialer names a transport this type cannot open a
-	// second stream on. withDefaults fills the field in, so the check has to
-	// happen before it.
+
 	customDialer := cfg.Dialer != nil
 	cfg = clientConfigWithDefaults(cfg)
 	if err := validateClientConfig(cfg); err != nil {
@@ -98,15 +71,11 @@ func (t *quicTransport) OpenClient(ctx context.Context, cfg ClientConfig) (core.
 			}
 			continue
 		}
-		// The first logical connection (or an older host, one failed attempt
-		// ago): this caller becomes the one dialer for the connection.
+
 		attempt := make(chan struct{})
 		t.dialing, t.dialDone = true, attempt
 		t.mu.Unlock()
 
-		// The stream the dial opens belongs to this transport when the host
-		// agreed to share, so the transport, not the Client, owns the QUIC
-		// connection.
 		client, err := dial(ctx, cfg, streamInTransit)
 		if err != nil {
 			t.finishDial(attempt)
@@ -126,8 +95,7 @@ func (t *quicTransport) OpenClient(ctx context.Context, cfg ClientConfig) (core.
 			return client, nil
 		}
 		if stream, ok := client.stream.(*quicClientStream); ok {
-			// An older host: the stream owns its own connection, exactly as
-			// before this type existed.
+
 			stream.ownsConn.Store(true)
 		}
 		t.mu.Lock()
@@ -226,13 +194,10 @@ func (t *quicTransport) rememberTunnelAddr(addr string) {
 	t.mu.Unlock()
 }
 
-// openStream adds one logical connection to the shared QUIC connection.
 func (t *quicTransport) openStream(ctx context.Context, conn *quic.Conn, cfg ClientConfig) (*Client, error) {
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
-		// Retire only a connection that is actually dead. A caller's own
-		// cancellation or deadline says nothing about the transport: the
-		// Clients already riding it keep their connection and stay reachable.
+
 		if conn.Context().Err() != nil {
 			t.retire(conn)
 		}
@@ -246,8 +211,6 @@ func (t *quicTransport) openStream(ctx context.Context, conn *quic.Conn, cfg Cli
 	return client, nil
 }
 
-// finishDial ends the single-flight dial so the waiting callers retry against
-// whatever it published.
 func (t *quicTransport) finishDial(attempt chan struct{}) {
 	t.mu.Lock()
 	t.dialing, t.dialDone = false, nil
@@ -255,9 +218,6 @@ func (t *quicTransport) finishDial(attempt chan struct{}) {
 	close(attempt)
 }
 
-// closeDialResult tears down a dial that lost the race with Close. A shared
-// client's Close only cancels its own stream, so its QUIC connection has to be
-// closed explicitly; for an owned connection that second close is a no-op.
 func closeDialResult(client *Client) {
 	_ = client.Close()
 	if client.quicConn != nil {
@@ -265,8 +225,6 @@ func closeDialResult(client *Client) {
 	}
 }
 
-// retire forgets a connection that can no longer open streams, so a later
-// OpenClient dials a fresh one instead of retrying a dead transport.
 func (t *quicTransport) retire(conn *quic.Conn) {
 	t.mu.Lock()
 	if t.conn == conn {
@@ -275,9 +233,6 @@ func (t *quicTransport) retire(conn *quic.Conn) {
 	t.mu.Unlock()
 }
 
-// Close tears the shared connection down, which fails every Client it carried.
-// A dial already in flight when Close runs is closed when it returns, and its
-// caller sees ErrClientClosed.
 func (t *quicTransport) Close() error {
 	t.mu.Lock()
 	conn := t.conn

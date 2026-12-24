@@ -11,8 +11,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// botProjectsDialogState is the bot's project manager: the local work
-// projects it may take over and the assignment confirmation opened from one.
 type botProjectsDialogState struct {
 	open       bool
 	homeID     string
@@ -22,16 +20,12 @@ type botProjectsDialogState struct {
 	submitting bool
 }
 
-// botOwnerChange is one project assignment awaiting confirmation. Both ids
-// empty clears the owner.
 type botOwnerChange struct {
 	projectID string
 	homeID    string
 	botID     string
 }
 
-// openBotProjects shows every local work project a bot may take over. The bot
-// is named by its storage home and its own key.
 func (a *App) openBotProjects(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -47,9 +41,6 @@ func (a *App) closeBotProjects() {
 	a.publishUI()
 }
 
-// requestBotOwnerChange opens the confirmation for one project. A project the
-// bot already owns confirms the clear; otherwise the confirmation assigns or
-// transfers it.
 func (a *App) requestBotOwnerChange(d *botProjectsDialogState, project Project) {
 	change := &botOwnerChange{projectID: strings.TrimSpace(project.ID)}
 	if !a.projectOwnedBy(project, d.homeID, d.botID) {
@@ -66,7 +57,6 @@ func (a *App) projectOwnedBy(project Project, homeID, botID string) bool {
 		normalizeChatRef(project.OwnerBotID) == normalizeChatRef(botID)
 }
 
-// confirmBotOwnerChange submits the confirmed assignment to the host.
 func (a *App) confirmBotOwnerChange(d *botProjectsDialogState) {
 	change := d.confirm
 	if change == nil || d.submitting {
@@ -87,10 +77,6 @@ func (a *App) confirmBotOwnerChange(d *botProjectsDialogState) {
 	})
 }
 
-// botProjectsDialogKey snapshots what the dialog draws, so its body is
-// rebuilt only when the content changes. Keying it on the repaint revision
-// rebuilt the buttons every frame, replacing them between pointer down and
-// up so clicks never landed.
 type botProjectsDialogKey struct {
 	hasConfirm                                    bool
 	confirmProjectID, confirmHomeID, confirmBotID string
@@ -120,7 +106,6 @@ func (a *App) botProjectsDialogSnapshot(d *botProjectsDialogState) botProjectsDi
 	return k
 }
 
-// botProjectsDialogView draws the project manager or its confirmation.
 func (a *App) botProjectsDialogView() {
 	d := &a.botProjectsDialog
 	snapshot := sel(a, func() botProjectsDialogKey { return a.botProjectsDialogSnapshot(d) })
@@ -177,8 +162,6 @@ func (a *App) botProjectsListBody(d *botProjectsDialogState) {
 	})
 }
 
-// botProjectRow is one assignable project: its name and path, its current
-// owner, and the one action that assigns or clears it.
 func (a *App) botProjectRow(d *botProjectsDialogState, project Project) {
 	ownerName := a.projectOwnerName(project)
 	owned := a.projectOwnedBy(project, d.homeID, d.botID)
@@ -214,7 +197,6 @@ func (a *App) botProjectRow(d *botProjectsDialogState, project Project) {
 		})
 }
 
-// botOwnerConfirmBody names the assignment or the clear in both directions.
 func (a *App) botOwnerConfirmBody(d *botProjectsDialogState) {
 	change := d.confirm
 	target, ok := a.projectByID(change.projectID)

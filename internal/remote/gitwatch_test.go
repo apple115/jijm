@@ -95,8 +95,6 @@ func TestServerGitWatchPushesChangesAndReplacesWatch(t *testing.T) {
 		t.Fatalf("git.changed = %+v", changed)
 	}
 
-	// A second watch replaces the first; the old stop runs and new events
-	// carry the new repo.
 	resp = client.request(t, "git.watch", map[string]any{"project_id": "proj-1", "repo": "/work/repoB"})
 	if !resp.OK {
 		t.Fatalf("second git.watch failed: %+v", resp.Error)

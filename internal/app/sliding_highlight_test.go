@@ -17,8 +17,7 @@ func TestSidebarSelectionHighlightSlidesBetweenChats(t *testing.T) {
 	a.chats = append(a.chats, other)
 	a.publishUI()
 	openProjectRail(t, tt)
-	// Let the rows' entrance and the pill's first placement settle before
-	// comparing settled positions.
+
 	tt.Advance(time.Second)
 	tt.Frame()
 
@@ -78,10 +77,6 @@ func TestSidebarSelectionHighlightSlidesBetweenChats(t *testing.T) {
 	}
 }
 
-// Folding the active chat's project takes its row out of the list. The
-// highlight must fade with the row instead of keeping its old rectangle:
-// after the fold reflows the list, that rectangle sits on whatever
-// covered the spot (a project header, say), not on a selected row.
 func TestSidebarHighlightHidesWhenActiveRowFoldedAway(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	openProjectRail(t, tt)
@@ -92,8 +87,7 @@ func TestSidebarHighlightHidesWhenActiveRowFoldedAway(t *testing.T) {
 	if !ok {
 		t.Fatalf("highlight missing before folding: %q", tt.Texts())
 	}
-	// Sample a strip inside the pill's top-right, clear of the row's text:
-	// pill fill there, dock colour once the pill is gone.
+
 	sample := func() color.RGBA {
 		img := tt.Image()
 		scale := float32(img.Bounds().Dx()) / 1512
@@ -116,7 +110,6 @@ func TestSidebarHighlightHidesWhenActiveRowFoldedAway(t *testing.T) {
 		t.Fatalf("highlight still paints over the folded spot at %+v: %+v", pill, got)
 	}
 
-	// Unfolding brings the row back, and the highlight settles on it again.
 	if err := tt.Click("project toggle p1"); err != nil {
 		t.Fatal(err)
 	}

@@ -20,14 +20,13 @@ type uiBlockState struct {
 	entries map[iui.BlockKey]*uiBlockEntry
 	origins map[iui.BlockKey]chatFileOrigin
 	dead    map[string]bool
-	// viewDrop is registered by the UI layer (chat_iui_view.go) so this non-UI
-	// file never touches mygo/ui types directly.
+
 	viewDrop func(chatID string)
-	// viewStop clears all UI-side signal caches when the app stops.
+
 	viewStop func()
-	// draftSync pushes a.draft changes to the active composer Signal.
+
 	draftSync func(text string)
-	// writeClipboard is a test seam; nil writes through mygo.Clipboard.
+
 	writeClipboard func(text string) error
 }
 
@@ -283,8 +282,6 @@ func isUICodeLang(lang string) bool {
 	return l == "ui" || l == "jsx-ui"
 }
 
-// countUIFencesBeforeLine counts fenced `ui` / `jsx-ui` code blocks opening
-// strictly before the 1-based line number limit (or all of them if limit <= 0).
 func countUIFencesBeforeLine(src string, limitLine int) int {
 	lines := strings.Split(src, "\n")
 	count := 0

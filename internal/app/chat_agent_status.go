@@ -8,15 +8,11 @@ import (
 	"jijm/internal/remote"
 )
 
-// This file is the chip's adapter to the transport: it is the only file in app
-// that names the remote activity records, and the view draws them through
-// these names instead of importing the transport itself.
 type (
 	chatAgentStatus   = remote.ChatAgentStatus
 	chatAgentActivity = remote.ChatActivity
 )
 
-// The activity kinds, lifecycles and sources the chip reasons about.
 const (
 	chatActivityLoop       = remote.ChatActivityLoop
 	chatActivityTodo       = remote.ChatActivityTodo
@@ -31,10 +27,6 @@ const (
 
 func chatActivityEmpty(st chatAgentStatus) bool { return remote.ChatActivityEmpty(st) }
 
-// The chip's state: the engine's own projection (fed by this chat's stream and
-// owned by the tracker) plus, for a chat another host runs, the snapshot that
-// host pushes. Host workers show up in both cases; a local chat derives them
-// from its own terminal snapshot, a remote chat receives them already merged.
 type chatAgentStatusState struct {
 	tracker  hostcore.AgentStatusTracker
 	remote   *remote.ChatAgentStatus
@@ -54,9 +46,7 @@ func applyRemoteChatAgentStatus(l *remoteChatLink, st remote.ChatAgentStatus) {
 		return
 	}
 	c := l.app.chatByID(st.ChatID)
-	// A local row may carry no host id (or the device id); chatHostID resolves
-	// both to this machine's execution host, the same way settings and chat
-	// snapshots do. Comparing the raw binding drops every local status push.
+
 	if c == nil || l.app.chatHostID(c) != l.record.HostID {
 		return
 	}
@@ -73,9 +63,6 @@ func applyRemoteChatAgentStatus(l *remoteChatLink, st remote.ChatAgentStatus) {
 	l.app.publishUI()
 }
 
-// activeChatAgentStatus is the one place a chat's activities are assembled:
-// the engine's projection with the host's workers folded in. A remote chat's
-// host already did that merge, so nothing is added twice.
 func (a *App) activeChatAgentStatus(c *chatState, now time.Time) remote.ChatAgentStatus {
 	if c == nil {
 		return remote.ChatAgentStatus{}
@@ -94,8 +81,6 @@ func (a *App) activeChatAgentStatus(c *chatState, now time.Time) remote.ChatAgen
 	}
 }
 
-// pruneExpiredActivities keeps a remote snapshot honest between pushes: a
-// one-shot wake that has already fired is over, whatever the last push said.
 func pruneExpiredActivities(st remote.ChatAgentStatus, now time.Time) remote.ChatAgentStatus {
 	nowMs := now.UnixMilli()
 	kept := make([]remote.ChatActivity, 0, len(st.Activities))
@@ -112,8 +97,6 @@ func pruneExpiredActivities(st remote.ChatAgentStatus, now time.Time) remote.Cha
 	return st
 }
 
-// activityCounts summarizes a snapshot for the collapsed chip: how many loops,
-// how much of the plan is done, and how much work is running.
 type activityCounts struct {
 	loops     int
 	todos     int
@@ -143,9 +126,6 @@ func countActivities(st remote.ChatAgentStatus) activityCounts {
 	return counts
 }
 
-// sendAgentStatusInstruction tells the engine to end something with its own
-// tool: jijm never fakes a cancelled state, it asks and waits for the engine's
-// answer to move the activity.
 func (a *App) sendAgentStatusInstruction(chat *chatState, instruction string) {
 	if chat == nil || strings.TrimSpace(instruction) == "" {
 		return

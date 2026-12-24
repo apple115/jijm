@@ -105,9 +105,6 @@ func parseField(value string, min, max int, names []string) (field, error) {
 	return out, nil
 }
 
-// Next returns the next matching local minute, or zero if there is none.
-// Iterating by civil day handles sparse schedules without scanning years of
-// minutes. Iterating real minutes within that day handles DST transitions.
 func (c Cron) Next(after time.Time) time.Time {
 	if c.zone == nil {
 		return time.Time{}

@@ -12,9 +12,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// The run card's send composer is inline, so its evidence is the card itself:
-// the field under the run's own controls, with hc's refusal staying in the
-// row. It writes into the repository, so it runs only when JIJM_SHOTS=1.
 func TestWorkerSendRowShots(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the send composer screenshots")

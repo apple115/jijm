@@ -8,7 +8,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// settingsSection is the one settings page shown in the content frame.
 type settingsSection uint8
 
 const (
@@ -127,11 +126,9 @@ const (
 	formLabelBase                 = 128
 	settingsFormLabelBase float32 = 128
 	settingsContentWidth  float32 = 760
-	// settingsFormMaxWidth keeps the archive page's geometry beside the
-	// settings column.
+
 	settingsFormMaxWidth float32 = 760
-	// settingsProjectsMaxWidth lets the project rows and their forms use the
-	// extra width Settings has over the old projects dialog.
+
 	settingsProjectsMaxWidth float32 = 960
 )
 
@@ -157,7 +154,6 @@ func settingsSurfaceHover(t *ui.Theme) style.Color {
 	return jui.SettingsSurfaceHover(t)
 }
 
-// settingsIconBox places a 15px icon inside an 18x18 transparent box, matching workbench rail rows.
 func settingsIconBox[C style.ColorValue](ic *ui.SVG, color C) ui.Element {
 	return ui.Box().Style(style.Width(18), style.Height(18), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Icon(ic).Style(style.FontSize(15), style.TextColor(color))
@@ -177,8 +173,6 @@ func (a *App) settingsFormLabelWidth() float32 {
 	return settingsFormLabelBase
 }
 
-// settingsRail is the workbench rail while Settings is the active tab: the
-// same 224 DIP column, turned into settings navigation.
 func (a *App) settingsRail(base *ui.Theme) {
 	ui.Themed(workbenchRailAppearance(base)).Label("settings rail").
 		Style(style.Width(workbenchRailWidth), style.NoShrink(true), style.Height(style.Fill)).
@@ -189,7 +183,6 @@ func (a *App) settingsRail(base *ui.Theme) {
 		})
 }
 
-// settingsRailBody is shared by the open rail and the collapsed peek drawer.
 func (a *App) settingsRailBody() {
 	c := ui.Current()
 	t := c.Theme()
@@ -290,8 +283,6 @@ func (a *App) settingsNavRow(section settingsSection, active bool) {
 	})
 }
 
-// settingsFrame is the settings page's content: a 760 DIP centered column
-// matching workbench typography and card spacing.
 func (a *App) settingsFrame() {
 	section := sel(a, func() settingsSection { return a.settingsForm.section })
 	activeLang := sel(a, func() string { return string(i18n.Current()) })
@@ -317,8 +308,6 @@ func (a *App) settingsFrame() {
 	})
 }
 
-// settingsCard groups a section's rows inside a borderless pale-fill block
-// separated by 0.5px hairline dividers.
 func settingsCard(build func()) {
 	t := ui.Current().Theme()
 	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(0), style.Padding(0), style.Radius(jui.RadiusSM), style.Background(jui.GroupSurface(t)), style.Overflow(style.Clip)).Children(build)
@@ -378,8 +367,6 @@ func settingsGroupHeading(text string) {
 	ui.Text(text).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(600), style.TextColor(settingsTextSecondary(t)))
 }
 
-// settingsFormRow is the one label/control grid every settings page uses,
-// separated by a hairline divider matching Linear's settings rows.
 func (a *App) settingsFormRow(id, label string, control func()) {
 	t := ui.Current().Theme()
 	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space16), style.Align(style.Center), style.MinHeight(44), style.Padding(jui.Space12, jui.Space16), style.BorderWidth(0, 0, 0.5, 0), style.BorderColor(t.Border)).Group().Label(id).Children(func() {
@@ -420,9 +407,6 @@ func (a *App) settingsAbout() {
 	})
 }
 
-// settingsCastingPermissions guides the user to the two macOS permissions
-// the phone's screen cast uses: Screen Recording for the picture and
-// Accessibility for pointer and keyboard control.
 func (a *App) settingsCastingPermissions() {
 	t := ui.Current().Theme()
 	row := func(id, title, detail, permission string) {

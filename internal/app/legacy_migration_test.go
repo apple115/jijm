@@ -16,9 +16,6 @@ import (
 	"jijm/internal/migrate"
 )
 
-// legacyHCStore is the read-only stand-in for the hc document server the
-// one-time migration reads. DocSet records a violation instead of writing:
-// after the local service opens, hc must never be written again.
 type legacyHCStore struct {
 	mu     sync.Mutex
 	docs   map[string]json.RawMessage
@@ -82,9 +79,6 @@ func (f *legacyHCStore) DocSet(context.Context, string, any, uint64) (uint64, er
 	return 0, errors.New("app: hc DocSet called after local docs opened")
 }
 
-// newMigrationHarness opens a local service and an App that posts every UI
-// callback to the returned channel, so the test drives the migration and
-// its reloads deterministically.
 func newMigrationHarness(t *testing.T, dir string) (*App, *localDocsService, *legacyHCStore, chan func()) {
 	t.Helper()
 	svc := mustOpenLocalDocs(t, dir)
@@ -97,8 +91,6 @@ func newMigrationHarness(t *testing.T, dir string) (*App, *localDocsService, *le
 	return a, svc, legacy, posted
 }
 
-// waitMigrationSettled runs posted callbacks until the migration attempt is
-// no longer in flight, then drains the reload/replay callbacks it started.
 func waitMigrationSettled(t *testing.T, a *App, posted chan func()) {
 	t.Helper()
 	deadline := time.After(10 * time.Second)
@@ -113,8 +105,6 @@ func waitMigrationSettled(t *testing.T, a *App, posted chan func()) {
 	drainPosts(t, posted)
 }
 
-// drainUntil runs posted callbacks until done reports true, so a background
-// document read can install its result before the test looks at it.
 func drainUntil(t *testing.T, posted chan func(), timeout time.Duration, done func() bool) {
 	t.Helper()
 	deadline := time.After(timeout)
@@ -131,9 +121,6 @@ func drainUntil(t *testing.T, posted chan func(), timeout time.Duration, done fu
 	}
 }
 
-// writeLegacyTranscript writes one Claude session under the project
-// directory Claude Code would use, so the migration resolves it the same
-// way the live replay does.
 func writeLegacyTranscript(t *testing.T, projectDir, sessionID string) string {
 	t.Helper()
 	if err := os.MkdirAll(projectDir, 0o700); err != nil {
@@ -160,10 +147,6 @@ func findChatItem(items []ChatItem, kind ChatKind) *ChatItem {
 	return nil
 }
 
-// TestLegacyMigrationImportsAndRestarts is the task's failing test: the
-// desktop imports the legacy hc documents and transcript once, writes the
-// marker, projects the imported history, and a restart with no hc shows the
-// same conversation from the chat document.
 func TestLegacyMigrationImportsAndRestarts(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
@@ -246,8 +229,6 @@ func TestLegacyMigrationImportsAndRestarts(t *testing.T) {
 		t.Fatalf("tool files were not recomputed from tool_input: %+v", tool.Files)
 	}
 
-	// The marker makes the migration one-shot: later hc documents must not
-	// be read or imported again.
 	gets := legacy.getCount()
 	legacy.seed(t, ProjectsDoc, projectsDoc{Projects: []Project{
 		{ID: "p1", Name: "legacy", Path: projectDir, Created: 1762300000},
@@ -270,8 +251,6 @@ func TestLegacyMigrationImportsAndRestarts(t *testing.T) {
 		t.Fatalf("close service: %v", err)
 	}
 
-	// A fresh App against the same directory with no hc at all still shows
-	// the conversation, rebuilt from the chat document.
 	reopened := mustOpenLocalDocs(t, docsDir)
 	postedRestart := make(chan func(), 64)
 	b := New("")
@@ -311,8 +290,6 @@ func TestLegacyMigrationImportsAndRestarts(t *testing.T) {
 	}
 }
 
-// TestLegacyMigrationMissingDocsWritesMarker covers an install that never
-// used hc documents: the empty import is still a successful migration.
 func TestLegacyMigrationMissingDocsWritesMarker(t *testing.T) {
 	docsDir := t.TempDir()
 	a, svc, legacy, posted := newMigrationHarness(t, docsDir)
@@ -326,8 +303,7 @@ func TestLegacyMigrationMissingDocsWritesMarker(t *testing.T) {
 	if len(svc.ProjectList()) != 0 {
 		t.Fatalf("empty migration imported projects: %+v", svc.ProjectList())
 	}
-	// Once the marker exists the normal first-run behavior may save the
-	// startup chat; no imported chat may appear beside it.
+
 	for _, chat := range svc.ChatList() {
 		if chat.ID != a.startupChatID {
 			t.Fatalf("empty migration imported a chat: %+v", chat)
@@ -338,8 +314,6 @@ func TestLegacyMigrationMissingDocsWritesMarker(t *testing.T) {
 	}
 }
 
-// TestLegacyMigrationTransportFailureRetries covers a connection that fails
-// mid-read: the marker stays absent, so the next connection tries again.
 func TestLegacyMigrationTransportFailureRetries(t *testing.T) {
 	docsDir := t.TempDir()
 	a, svc, legacy, posted := newMigrationHarness(t, docsDir)
@@ -362,9 +336,6 @@ func TestLegacyMigrationTransportFailureRetries(t *testing.T) {
 	}
 }
 
-// TestLegacyMigrationDeviceIsPerInstall keeps two desktops' migration ops in
-// different sequence spaces. A fixed author would collide when their
-// workspaces later sync, and one side's imported metadata would be dropped.
 func TestLegacyMigrationDeviceIsPerInstall(t *testing.T) {
 	first := legacyMigrationDeviceFor("1111111111111111")
 	second := legacyMigrationDeviceFor("2222222222222222")
@@ -379,10 +350,6 @@ func TestLegacyMigrationDeviceIsPerInstall(t *testing.T) {
 	}
 }
 
-// TestLegacyMigrationResumesAfterTailShift covers a failed import that is
-// retried after the transcript grew past the cap: the tail window now starts
-// later, so every old op's sequence shifts. Re-importing must add the new
-// rows and must not append a second text chunk to rows already imported.
 func TestLegacyMigrationResumesAfterTailShift(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	const chatID = "c1c1c1c1"
@@ -424,9 +391,6 @@ func TestLegacyMigrationResumesAfterTailShift(t *testing.T) {
 		t.Fatalf("first ImportChatOps: %v", err)
 	}
 
-	// The retry sees a new leading line and a new trailing line. With the
-	// cap covering only the last three records, the window starts at "two"
-	// and every op shifts.
 	secondPath := writeLines("second.jsonl", append([]string{line("u0", "before")}, append(old, newLine)...))
 	capBytes := int64(len(old[1]) + 1 + len(old[2]) + 1 + len(newLine) + 1)
 	second := build(secondPath, capBytes)
@@ -454,9 +418,6 @@ func TestLegacyMigrationResumesAfterTailShift(t *testing.T) {
 	}
 }
 
-// TestLegacyMigrationResumesAfterWorkspaceListShift covers the workspace
-// half of a retried build: a project inserted at the front shifts every op's
-// sequence, and the retry must still import the new projects.
 func TestLegacyMigrationResumesAfterWorkspaceListShift(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	project := func(id string) migrate.Project {
@@ -500,14 +461,10 @@ func TestLegacyMigrationResumesAfterWorkspaceListShift(t *testing.T) {
 	}
 }
 
-// TestLocalDocsNeverWritesHCDocs proves that once the local service is open,
-// every document write goes there. hc is read-only and used only by the
-// migration.
 func TestLocalDocsNeverWritesHCDocs(t *testing.T) {
 	docsDir := t.TempDir()
 	a, svc, legacy, posted := newMigrationHarness(t, docsDir)
-	// A real hc client is present, as after a normal start, but the local
-	// service must still win the document-store seam.
+
 	a.hc = hc.New(hc.Options{Path: "/nonexistent/hc"})
 	if got := a.docStore(); got != DocStore(svc) {
 		t.Fatalf("docStore() = %T, want the local service", got)
@@ -533,7 +490,6 @@ func TestLocalDocsNeverWritesHCDocs(t *testing.T) {
 			svc.ProjectList(), svc.ChatList())
 	}
 
-	// The migration itself reads hc but never writes it.
 	a.maybeMigrateLegacy()
 	waitMigrationSettled(t, a, posted)
 	if legacy.setCount() != 0 {

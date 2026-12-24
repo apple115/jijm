@@ -6,13 +6,9 @@ import (
 	"testing"
 )
 
-// The pending-op caps are tested from inside the package so the byte
-// accounting can be checked directly; the public behavior is Apply returning
-// ErrPendingFull without losing the ops already buffered.
-
 func TestWorkspacePendingOpsCapsCount(t *testing.T) {
 	w := NewWorkspace("ws", 0)
-	// Withhold seq 1 and push every later sequence: all of them are buffered.
+
 	for seq := uint64(2); seq <= maxPendingOps+1; seq++ {
 		op := mustOp(t, "workspace", "dev-b", seq, HLC{MS: int64(seq)}, "host.upsert", map[string]any{
 			"id": "h1", "name": "host",
@@ -25,7 +21,6 @@ func TestWorkspacePendingOpsCapsCount(t *testing.T) {
 		t.Fatalf("buffered ops = %d, want %d", got, maxPendingOps)
 	}
 
-	// One op past the cap is rejected and not buffered.
 	overflow := mustOp(t, "workspace", "dev-b", uint64(maxPendingOps+2), HLC{MS: 1}, "host.upsert", map[string]any{
 		"id": "h1", "name": "overflow",
 	})
@@ -39,7 +34,6 @@ func TestWorkspacePendingOpsCapsCount(t *testing.T) {
 		t.Fatalf("vv after rejection = %d, want 0", got)
 	}
 
-	// Filling the missing gap still applies every buffered op.
 	first := mustOp(t, "workspace", "dev-b", 1, HLC{MS: 1}, "host.upsert", map[string]any{
 		"id": "h1", "name": "first",
 	})
@@ -56,9 +50,8 @@ func TestWorkspacePendingOpsCapsCount(t *testing.T) {
 
 func TestWorkspacePendingOpsCapsBytes(t *testing.T) {
 	w := NewWorkspace("ws", 0)
-	text := strings.Repeat("x", 1<<20) // ~1 MiB per payload
-	// Enough ~1 MiB payloads to pass the byte cap; the loop stays bounded even
-	// if the cap regresses so a broken build cannot allocate without limit.
+	text := strings.Repeat("x", 1<<20)
+
 	attempts := maxPendingBytes/(1<<20) + 4
 	var accepted uint64
 	rejected := false
@@ -92,7 +85,6 @@ func TestWorkspacePendingOpsCapsBytes(t *testing.T) {
 		t.Fatalf("vv after rejection = %d, want 0", got)
 	}
 
-	// Filling the missing gap still applies every buffered op.
 	first := mustOp(t, "workspace", "dev-b", 1, HLC{MS: 1}, "chat.upsert", map[string]any{"id": "c1"})
 	if err := w.Apply(first); err != nil {
 		t.Fatalf("fill gap: %v", err)

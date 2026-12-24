@@ -156,8 +156,6 @@ func TestComposerSlashIMEAndShiftEnter(t *testing.T) {
 	requireComposerPopup(t, tt, "slash palette", false)
 }
 
-// The composer's bottom row carries the model, effort and permission chips;
-// the attachment actions that used to sit beside them are gone.
 func TestComposerShowsSettingChipsOnly(t *testing.T) {
 	_, chat, tt := composerFixture(t)
 	chat.meta.Effort = "max"
@@ -250,11 +248,6 @@ func TestComposerModelLoadingDoesNotSelect(t *testing.T) {
 	requireComposerPopup(t, tt, "model palette", true)
 }
 
-// The model palette preselects the model in force, like the effort and
-// permission palettes do: opening it and pressing Enter keeps that model
-// instead of jumping to the Default row. A chat that never picked a model
-// still runs one (the host reports it as the current model), and that row
-// is the one preselected.
 func TestComposerModelPalettePreselectsTheCurrentModel(t *testing.T) {
 	_, chat, tt := composerFixture(t)
 	chat.meta.Model = "opus"

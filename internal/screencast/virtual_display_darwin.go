@@ -53,8 +53,6 @@ func (d *darwinVirtualDisplay) Close() {
 
 const maxVirtualDisplayPixels = 4096
 
-// applyDarwinVirtualDisplaySettings installs the mode list and HiDPI scale for
-// spec on an existing CGVirtualDisplay.
 func applyDarwinVirtualDisplaySettings(display objc.ID, spec VirtualDisplaySpec) error {
 	modeClass := objc.GetClass("CGVirtualDisplayMode")
 	settingsClass := objc.GetClass("CGVirtualDisplaySettings")
@@ -92,8 +90,6 @@ func applyDarwinVirtualDisplaySettings(display objc.ID, spec VirtualDisplaySpec)
 	return nil
 }
 
-// Reconfigure changes the live display to spec when the viewer rotates or
-// picks another preset.
 func (d *darwinVirtualDisplay) Reconfigure(spec VirtualDisplaySpec) error {
 	spec = spec.Normalized()
 	if !spec.Valid() {
@@ -141,8 +137,7 @@ func newDarwinVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Ensure CoreGraphics / SkyLight CGS connection is initialized before
-	// creating a CGVirtualDisplay in a headless host process.
+
 	_ = api.mainDisplayID()
 
 	var vd *darwinVirtualDisplay
@@ -174,11 +169,10 @@ func newDarwinVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 			objc.RegisterName("stringWithUTF8String:"), "jijm Display",
 		)
 		desc.Send(objc.RegisterName("setName:"), name)
-		// Leave room for every valid phone preset so an existing display can
-		// be reconfigured on reconnect instead of creating another one.
+
 		desc.Send(objc.RegisterName("setMaxPixelsWide:"), uint32(maxVirtualDisplayPixels))
 		desc.Send(objc.RegisterName("setMaxPixelsHigh:"), uint32(maxVirtualDisplayPixels))
-		// Model ~100 logical points per inch (200 PPI at 2x HiDPI).
+
 		desc.Send(objc.RegisterName("setSizeInMillimeters:"), cgSize{
 			Width:  float64(spec.Width) * 0.254,
 			Height: float64(spec.Height) * 0.254,
@@ -187,7 +181,7 @@ func newDarwinVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 		desc.Send(objc.RegisterName("setProductID:"), uint32(0x0001))
 		desc.Send(objc.RegisterName("setSerialNum:"), uint32(1))
 		desc.Send(objc.RegisterName("setQueue:"), queue)
-		// Standard sRGB / Rec.709 primaries and D65 white point.
+
 		desc.Send(objc.RegisterName("setRedPrimary:"), cgPoint{X: 0.64, Y: 0.33})
 		desc.Send(objc.RegisterName("setGreenPrimary:"), cgPoint{X: 0.30, Y: 0.60})
 		desc.Send(objc.RegisterName("setBluePrimary:"), cgPoint{X: 0.15, Y: 0.06})
@@ -226,18 +220,10 @@ func newDarwinVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 		return nil, err
 	}
 
-	// Wait briefly for WindowServer to publish the new display bounds so
-	// ScreenCaptureKit and pointer bounds see it immediately.
 	waitForVirtualDisplayBounds(vd.displayID, spec.Width, spec.Height)
 	return vd, nil
 }
 
-// VirtualDisplayHelper runs the small child process that owns one
-// CGVirtualDisplay. macOS 26 does not reliably destroy a virtual display when
-// the Objective-C object is released inside a long-lived process, but exiting
-// the owning process always makes WindowServer reap its display and free the
-// single virtual-display slot. The host therefore starts one helper per cast
-// session and stops it on disconnect.
 func VirtualDisplayHelper(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) != 3 {
 		fmt.Fprintln(stderr, "virtual-display-helper expects WIDTH HEIGHT SCALE")
@@ -263,8 +249,7 @@ func VirtualDisplayHelper(args []string, stdin io.Reader, stdout, stderr io.Writ
 			fmt.Fprintf(stdout, "err %s\n", strings.ReplaceAll(errW.Error(), "\n", " "))
 			return 1
 		}
-		// A just-stopped helper's display can take a moment to be reaped by
-		// WindowServer after a quick reconnect.
+
 		time.Sleep(100 * time.Millisecond)
 	}
 	defer vd.Close()
@@ -315,10 +300,6 @@ type helperVirtualDisplay struct {
 	displayID uint32
 }
 
-// newVirtualDisplay starts a helper process that owns the CGVirtualDisplay.
-// A freshly created display can occasionally fail to appear in WindowServer
-// after a quick reconnect; kill that helper and retry so the cast never
-// attaches to a display whose bounds are unavailable.
 func newVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	spec = spec.Normalized()
 	if !spec.Valid() {
@@ -427,8 +408,6 @@ func (h *helperVirtualDisplay) Alive() bool {
 	}
 }
 
-// Usable reports whether the helper is alive and its display currently has
-// positive WindowServer bounds.
 func (h *helperVirtualDisplay) Usable() bool {
 	if !h.Alive() {
 		return false
@@ -454,8 +433,6 @@ func waitVirtualDisplayUsable(h *helperVirtualDisplay, timeout time.Duration) bo
 	}
 }
 
-// VirtualDisplayUsable lets the host recycle a helper whose display vanished
-// before attaching a new stream to it.
 func VirtualDisplayUsable(vd VirtualDisplay) bool {
 	if vd == nil {
 		return false

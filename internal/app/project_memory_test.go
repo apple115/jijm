@@ -14,18 +14,13 @@ import (
 	"jijm/internal/hc"
 )
 
-// srvAppMemoryDir is where Claude Code keeps the memory of /srv/app when
-// the remote config directory is /home/dev/.claude.
 const srvAppMemoryDir = "/home/dev/.claude/projects/-srv-app/memory"
 
-// scriptedProjectStep is one machine.exec answer of a scriptedProjectExec.
 type scriptedProjectStep struct {
 	res hc.ExecResult
 	err error
 }
 
-// scriptedProjectExec answers machine.exec calls in order, so a test can
-// script the instruction read, the memory lookup and the memory read.
 type scriptedProjectExec struct {
 	calls []hc.ExecSpec
 	steps []scriptedProjectStep
@@ -71,7 +66,7 @@ func TestReadRemoteProjectMemoryResolvesAndReads(t *testing.T) {
 	if lookup.Env != nil {
 		t.Fatalf("lookup env = %v, want none", lookup.Env)
 	}
-	// The project path travels as cwd, never inside the shell line.
+
 	if strings.Contains(lookup.Line, p.Path) {
 		t.Fatalf("the project path leaked into the lookup line:\n%s", lookup.Line)
 	}
@@ -308,8 +303,6 @@ func TestReadRemoteProjectMemorySkipsLocalProjects(t *testing.T) {
 	}
 }
 
-// projectMemoryScriptMemoryDir builds the memory directory Claude Code
-// would use for /srv/app below a temporary config directory.
 func projectMemoryScriptMemoryDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "projects", encodeProjectDir("/srv/app"), "memory")
@@ -326,8 +319,6 @@ func writeProjectMemoryFile(t *testing.T, dir, name, body string) {
 	}
 }
 
-// runProjectMemoryScript runs the read script in a local sh with
-// JIJM_PROJECT_MEMORY_DIR set to dir. It returns stdout and the exit code.
 func runProjectMemoryScript(t *testing.T, dir string) (string, int) {
 	t.Helper()
 	if runtime.GOOS == "windows" {

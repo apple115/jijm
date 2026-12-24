@@ -10,7 +10,6 @@ import (
 )
 
 type filesDataViewState struct {
-	// image is the decoded picture of an image file.
 	image ui.ImageSource
 }
 
@@ -27,7 +26,6 @@ func (d *filesDataViewState) setImageBytes(raw []byte) string {
 }
 
 type filesPanelViewState struct {
-	// chosen holds the path of the row the list chose, "" for none.
 	chosen *ui.Signal[string]
 }
 
@@ -60,9 +58,6 @@ func filesListRowsEqual(x, y []filesListRow) bool {
 	return true
 }
 
-// filesListBody draws the directory head and the listing. While loading
-// the rows stay visible but submits are ignored, so a slow read cannot be
-// raced by a click on the old directory.
 func (a *App) filesListBody(loading bool) {
 	t := ui.Current().Theme()
 	rows := selFunc(a, a.filesRows, filesListRowsEqual)
@@ -77,9 +72,6 @@ func (a *App) filesListBody(loading bool) {
 	})
 }
 
-// filesListing is the quiet caption and the directory rows: one list keyed
-// by the row's path, so the place and the choice follow the path rather than
-// the row's number as listings change.
 func (a *App) filesListing(t *ui.Theme, rows *ui.Memo[[]filesListRow], loading bool) {
 	if a.files.chosen == nil {
 		a.files.chosen = ui.NewSignal("")
@@ -114,9 +106,6 @@ func (a *App) filesListing(t *ui.Theme, rows *ui.Memo[[]filesListRow], loading b
 	})
 }
 
-// filesLoadingView keeps the previous listing visible under a loading row.
-// A first read, or a file preview, has no listing to keep and shows only
-// the loading sentence.
 func (a *App) filesLoadingView() {
 	withRows := sel(a, func() bool {
 		data := a.files.data

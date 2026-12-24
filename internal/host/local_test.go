@@ -11,15 +11,12 @@ import (
 	"jijm/internal/git"
 )
 
-// fixtureRunner answers the Git commands a read issues, so both hosts can be
-// fed the same repository state with no checkout on disk.
 type fixtureRunner struct {
 	calls []string
-	// statusTruncated and logTruncated let a test pin which of the two reads
-	// was cut.
+
 	statusTruncated bool
 	logTruncated    bool
-	// foldFail makes the attribute read fail, which must stay best effort.
+
 	foldFail bool
 }
 
@@ -59,9 +56,6 @@ func (f *fixtureRunner) Exec(_ context.Context, on, cwd string, argv []string) (
 	}
 }
 
-// directLink answers a RemoteHost's calls from the same LocalHost, with the
-// wire's JSON round trip, so the test proves the remote mapping and the local
-// read agree without a network.
 type directLink struct {
 	host  *LocalHost
 	calls []string
@@ -137,7 +131,6 @@ func (l *directLink) Call(ctx context.Context, method string, params, result any
 	return ErrNotReady
 }
 
-// decodeVia sends one value through JSON, like the wire does.
 func decodeVia(in, out any) error {
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -158,14 +151,11 @@ func decodeEntry(v any) (Entry, bool) {
 	return entry, true
 }
 
-// equalJSON compares two results the way the wire would carry them.
 func equalJSON(t *testing.T, a, b any) bool {
 	t.Helper()
 	return reflect.DeepEqual(a, b)
 }
 
-// TestLocalAndRemoteHostsAgree feeds one fixture to both implementations and
-// requires identical results from every Git read.
 func TestLocalAndRemoteHostsAgree(t *testing.T) {
 	ctx := context.Background()
 	runner := &fixtureRunner{}
@@ -269,9 +259,6 @@ func TestLocalAndRemoteHostsAgree(t *testing.T) {
 	}
 }
 
-// TestRemoteHostCannotWrite pins the capability gate for a host that predates
-// the write RPCs: it keeps every read but reports no write access, while the
-// local Git domain always writes.
 func TestRemoteHostCannotWrite(t *testing.T) {
 	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
 	old := NewRemoteHost("box", &directLink{host: local}, Caps{Version: HostWriteAPIVersion - 1, Domains: DomainsAll})
@@ -283,9 +270,6 @@ func TestRemoteHostCannotWrite(t *testing.T) {
 	}
 }
 
-// TestCapsMinimumVersion pins the hello contract's client side: a host with no
-// host_api (version zero) is outdated, and an omitted domain list means every
-// domain is served.
 func TestCapsMinimumVersion(t *testing.T) {
 	old := Caps{}
 	if !old.Outdated() {
@@ -306,8 +290,6 @@ func TestCapsMinimumVersion(t *testing.T) {
 	}
 }
 
-// TestReposRejectsRepositoryOutsideProject keeps the server-side boundary:
-// a remote read may not name a repository outside the project root.
 func TestReposRejectsRepositoryOutsideProject(t *testing.T) {
 	ctx := context.Background()
 	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
@@ -317,9 +299,6 @@ func TestReposRejectsRepositoryOutsideProject(t *testing.T) {
 	}
 }
 
-// TestStatusKeepsLogTruncationSeparate pins the two truncation flags: the
-// history banner follows the log command's own cut, while the status
-// warning follows the working-tree read. One must not borrow the other's.
 func TestStatusKeepsLogTruncationSeparate(t *testing.T) {
 	ctx := context.Background()
 	logCut := NewLocalHost("local", &fixtureRunner{logTruncated: true}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
@@ -347,9 +326,6 @@ func TestStatusKeepsLogTruncationSeparate(t *testing.T) {
 	}
 }
 
-// TestStatusMarksFoldedEntries pins the attribute read on the host: a status
-// row whose path .gitattributes marks as vendored or generated carries the
-// reason, so every client can keep its patch folded without reading files.
 func TestStatusMarksFoldedEntries(t *testing.T) {
 	ctx := context.Background()
 	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
@@ -368,8 +344,6 @@ func TestStatusMarksFoldedEntries(t *testing.T) {
 	}
 }
 
-// TestStatusIgnoresFoldReadFailure keeps the mark a display nicety: when the
-// attribute command fails, the status still answers with no fold and no error.
 func TestStatusIgnoresFoldReadFailure(t *testing.T) {
 	ctx := context.Background()
 	local := NewLocalHost("local", &fixtureRunner{foldFail: true}, nil, Caps{}).WithGitRepoFactory(testGitRepoFactory)
@@ -387,9 +361,6 @@ func TestStatusIgnoresFoldReadFailure(t *testing.T) {
 	}
 }
 
-// TestFileDiffRejectsUnsafeEntryPaths is the argv boundary: a wire-supplied
-// status entry names paths git reads, so an absolute or escaping path must be
-// refused before any command runs.
 func TestFileDiffRejectsUnsafeEntryPaths(t *testing.T) {
 	ctx := context.Background()
 	runner := &fixtureRunner{}
@@ -408,7 +379,7 @@ func TestFileDiffRejectsUnsafeEntryPaths(t *testing.T) {
 			t.Errorf("path %q ran %d git commands before validation", path, len(runner.calls))
 		}
 	}
-	// A rename's previous path is argv too, so it is validated as well.
+
 	runner.calls = nil
 	if _, err := local.Git().FileDiff(ctx, ref, "", Entry{X: "R", Y: " ", Path: "src/app.go", Orig: "../old.go"}, 0); !errors.Is(err, ErrGitPathInvalid) {
 		t.Fatalf("rename orig err = %v, want ErrGitPathInvalid", err)

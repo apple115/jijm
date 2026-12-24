@@ -12,28 +12,16 @@ import (
 )
 
 const (
-	// maxImageBytes bounds the original file read from disk or the clipboard;
-	// the composer then compresses the attachment into its host upload budget.
-	// maxImagesBytes bounds a blob-capable composer and the local image files a
-	// bot reply may attach.
 	maxImageBytes  = core.MaxImageBytes
 	maxImagesBytes = 10 << 20
-	// maxImagePixels bounds the decoded size of one picture. A 20000×20000
-	// PNG compresses to about 100 KB but decodes to roughly 1.6 GB, so the
-	// byte limit alone cannot protect the process.
+
 	maxImagePixels = core.MaxImagePixels
-	// A sent bubble's picture fits this box; a smaller one keeps its size,
-	// so a thumbnail never takes over the conversation.
+
 	messageImageMaxW = 240
 	messageImageMaxH = 180
 
 	imageChipPixels = 40
 
-	// chatBlobImageCacheMaxEntries and chatBlobImageCacheMaxBytes bound the
-	// decoded document pictures: one entry per blob id, oldest evicted
-	// first. The byte charge counts compressed bytes plus decoded pixels,
-	// like chatImageEntryBytes, so a highly compressible picture cannot
-	// pass for its file size.
 	chatBlobImageCacheMaxEntries = 64
 	chatBlobImageCacheMaxBytes   = 32 << 20
 )
@@ -46,7 +34,6 @@ var (
 	errImageCount  = errors.New("一次最多添加 4 张图片")
 )
 
-// draftImagesFull is the person-facing refusal for one composer's byte limit.
 func draftImagesFull(limit int) error {
 	if limit >= 1<<20 && limit%(1<<20) == 0 {
 		return fmt.Errorf("图片合计不能超过 %d MB，请移除部分后再添加", limit>>20)
@@ -54,7 +41,6 @@ func draftImagesFull(limit int) error {
 	return fmt.Errorf("图片合计不能超过 %d KB，请移除部分后再添加", limit>>10)
 }
 
-// imageErrorText is the person-facing reason a picture was refused.
 func imageErrorText(err error) string {
 	switch {
 	case errors.Is(err, errImageType):
@@ -69,13 +55,10 @@ func imageErrorText(err error) string {
 	return "无法读取图片"
 }
 
-// claudeImage is the wire form the sidecar turns into a Messages API block.
 func claudeImage(img ChatImage) claude.Image {
 	return claude.Image{MediaType: img.MediaType, Data: img.Data}
 }
 
-// claudeImages maps a message's attachments, skipping replayed placeholders
-// that have no bytes to send.
 func claudeImages(images []ChatImage) []claude.Image {
 	out := make([]claude.Image, 0, len(images))
 	for _, img := range images {
@@ -95,9 +78,6 @@ func totalImageBytes(images []ChatImage) int {
 	return total
 }
 
-// messageImageSize fits a picture into the bubble's box without enlarging
-// a smaller one: the longest side hits the cap and the other follows, so
-// the aspect ratio never changes.
 func messageImageSize(w, h float32) (float32, float32) {
 	if w <= 0 || h <= 0 {
 		return 0, 0

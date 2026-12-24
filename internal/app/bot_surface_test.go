@@ -12,9 +12,6 @@ import (
 	"jijm/internal/memory"
 )
 
-// botSurfaceFixture is one project with its bot chat and three work chats:
-// one running, one waiting on a permission card and one finished. The bot chat
-// is active, so the board is on screen.
 func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, *chatState, *chatState) {
 	t.Helper()
 	settingsFile(t)
@@ -43,8 +40,7 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	done.meta.Updated = 2_000
 	done.items = []ChatItem{{ID: "u-done", Kind: ChatUser, Text: "deploy it"}}
 	a.chats = []*chatState{bot, running, waiting, done}
-	// Entering a bot chat opens its board card; loadActiveMirror is the
-	// switch that applies that default to the first chat on screen.
+
 	a.loadActiveMirror(bot)
 	a.selectedProjectID = "p1"
 	a.runs = []Run{{
@@ -55,9 +51,6 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	return a, tt, bot, running, waiting, done
 }
 
-// TestRestoredBotChatOpensItsBoardCard pins the cold start: a document whose
-// active chat is the bot's installs that chat without a switch, and the card
-// still opens on the board. A restored ordinary chat stays folded.
 func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -92,9 +85,6 @@ func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 	}
 }
 
-// TestBotOutgoingRowsKeepOneRightEdge pins the bot transcript's person side:
-// no account avatar on either edge, and every outgoing bubble ends on the
-// same right edge whether it opens a run or follows one.
 func TestBotOutgoingRowsKeepOneRightEdge(t *testing.T) {
 	a, tt, bot, _, _, _ := botSurfaceFixture(t)
 	now := time.Now()
@@ -124,12 +114,8 @@ func TestBotOutgoingRowsKeepOneRightEdge(t *testing.T) {
 	}
 }
 
-// centerX is the horizontal middle of a rect, for alignment comparisons.
 func centerX(r ui.Rect) float32 { return r.X + r.W/2 }
 
-// TestBotChatAlwaysRunsAutoPermission pins the bot's one permission rule: a
-// new bot chat starts in auto, an older one stored as empty or dontAsk is
-// migrated, and the composer offers no permission control at all.
 func TestBotChatAlwaysRunsAutoPermission(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -164,8 +150,6 @@ func TestBotChatAlwaysRunsAutoPermission(t *testing.T) {
 		}
 	}
 
-	// The bot page's composer has no permission control, and its shortcut
-	// cannot change a mode the page does not offer.
 	fa, tt, bot, running, _, _ := botSurfaceFixture(t)
 	if _, ok := tt.Find("chat permission"); ok {
 		t.Fatalf("the bot composer still draws a permission control: %q", tt.Texts())
@@ -272,7 +256,6 @@ func TestBotBoardHelpers(t *testing.T) {
 	}
 }
 
-// botBoardTestRow finds one row by group and jump target.
 func botBoardTestRow(board ProjectBoard, groupKey, chatID string) (BoardRow, bool) {
 	for _, row := range board.Group(groupKey).Rows {
 		if row.ChatID == chatID {
@@ -282,7 +265,6 @@ func botBoardTestRow(board ProjectBoard, groupKey, chatID string) (BoardRow, boo
 	return BoardRow{}, false
 }
 
-// botBoardCounts sums rows per group for the layout tests.
 func botBoardCounts(board ProjectBoard) map[string]int {
 	out := make(map[string]int, len(board.Groups))
 	for _, group := range board.Groups {
@@ -291,13 +273,10 @@ func botBoardCounts(board ProjectBoard) map[string]int {
 	return out
 }
 
-// botBoardGroupSummary is the heading a test can quote: title and count.
 func botBoardGroupSummary(group BoardGroup) string {
 	return group.Title + " " + strconv.Itoa(len(group.Rows))
 }
 
-// TestBotGoalHelpers pins the Goals view's pure data: plan completion, status
-// words and the display order.
 func TestBotGoalHelpers(t *testing.T) {
 	done, total := goalPlanCounts([]memory.PlanStep{
 		{Text: "看板"},
@@ -340,8 +319,6 @@ func TestBotGoalHelpers(t *testing.T) {
 	}
 }
 
-// TestBotGoalLoadReadsProjectGoals covers the one file read the Goals view
-// does: every goal with its status, plan and progress, not only active ones.
 func TestBotGoalLoadReadsProjectGoals(t *testing.T) {
 	settingsFile(t)
 	root, err := BotMemoryRoot()
@@ -383,9 +360,6 @@ func TestBotGoalLoadReadsProjectGoals(t *testing.T) {
 	}
 }
 
-// TestBotGoalsViewShowsPlanProgressAndLinks pins the Goals surface itself:
-// title, status, plan (done and open), latest progress and the linked chat as
-// a jump back to the conversation.
 func TestBotGoalsViewShowsPlanProgressAndLinks(t *testing.T) {
 	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
 	a.botSurface = botSurfaceState{
@@ -433,8 +407,6 @@ func TestBotGoalsViewShowsPlanProgressAndLinks(t *testing.T) {
 	}
 }
 
-// botEntryLabel is the accessible name of one Bots row: the bot chat id (or
-// the bot key before its chat exists) and the name the row shows.
 func botEntryLabel(entryID, name string) string {
 	return "bot entry " + entryID + " " + name
 }

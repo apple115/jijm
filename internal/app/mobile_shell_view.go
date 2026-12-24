@@ -12,9 +12,6 @@ import (
 
 const mobileWideBreakpoint float32 = 720
 
-// MobileView is the unified adaptive entry view shared by iPhone and iPad.
-// Wide viewports (>= 720 DIP) render the iPad sidebar + stage workspace;
-// compact viewports render the iPhone navigation stack + bottom dock.
 func (a *App) MobileView() {
 	c := ui.Current()
 	a.uiCtx = c
@@ -50,9 +47,7 @@ func (a *App) MobileView() {
 		a.botGoalsView()
 		a.newBotDialogView()
 		a.botProjectsDialogView()
-		// The motion tuning panel, on the same terms as desktop: it shows
-		// only while Developer mode is on (see settingsDeveloper/mobile
-		// settings), and writes the same tokens every helper here reads.
+
 		a.motionTunerView()
 	})
 }
@@ -302,20 +297,12 @@ type mobileChoice struct {
 	label string
 }
 
-// mobileHairline renders a 1px horizontal divider, optionally indented so
-// list dividers begin at the row text rather than underneath a leading icon.
 func mobileHairline(insetLeft float32) {
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 0, 0, insetLeft)).Children(func() {
 		jui.Hairline(s.Palette.Border, false)
 	})
 }
 
-// mobileSectionGroup wraps related rows in a borderless pale fill with an
-// optional quiet heading above. Inside a column with 4px horizontal padding,
-// its 12px inner padding keeps text aligned on the screen's 16px left edge.
-// The gap inside a group (8) stays clearly smaller than the gap between
-// groups (the parent column's 20), so grouping reads from space alone and
-// the fill never needs a border.
 func mobileSectionGroup(title string, build func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 		if title != "" {
@@ -331,8 +318,6 @@ func mobileSectionGroup(title string, build func()) {
 	})
 }
 
-// mobileSegmentedTrack renders mutually exclusive options inside a single
-// borderless track with concentric active pill corners (10px outer, 7px inner).
 func mobileSegmentedTrack(labelPrefix string, choices []mobileChoice, current func() string, pick func(string)) {
 	mobileSegmentedTrackStyled(labelPrefix, choices, current, pick, true)
 }
@@ -347,8 +332,7 @@ func mobileSegmentedTrackStyled(labelPrefix string, choices []mobileChoice, curr
 	} else {
 		trackStyle = s.Of(trackStyle, s.NoShrink(true))
 	}
-	// Four-way tracks (text-size presets) need a smaller label than
-	// three-way ones so long words fit their narrower segments.
+
 	labelSize := float32(12.5)
 	if len(choices) > 3 {
 		labelSize = 11.5
@@ -373,8 +357,7 @@ func mobileSegmentedTrackStyled(labelPrefix string, choices []mobileChoice, curr
 			}
 			b := ui.ButtonBase().Label(labelPrefix + "." + entry.value).Style(btnStyle)
 			b.Children(func() {
-				// Segment labels stay fixed: scaling them truncates long
-				// labels ("Extra large") inside the equal-width segments.
+
 				ui.Text(entry.label).Style(
 					s.FontSize(labelSize),
 					s.FontWeight(func() s.Weight {
@@ -436,9 +419,6 @@ func mobileKeyChip(text, label string, mono bool, fn func()) {
 	b.OnClick(fn)
 }
 
-// mobileNewChatButton renders a header "+" button that opens a popover menu
-// listing General (per host when multiple hosts are paired) and every work
-// project, including projects that currently have no active chats.
 func (a *App) mobileNewChatButton(label string) {
 	a.mobileNewChatButtonWith(label, 34, 8, false, ui.Placement{Align: s.End})
 }
@@ -533,35 +513,23 @@ func (a *App) mobilePillButtonDyn(text func() string, label string, primary bool
 	return b
 }
 
-// mobileStatusDot is the one status mark shared by the iPad sidebar and
-// the settings host rows: a 7px disc whose colour carries the state, with
-// the words beside it wherever the row has room for them.
 func mobileStatusDot(color s.Color) {
 	ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(color))
 }
 
-// mobileFact is one short fact in a fact block: a quiet label above its
-// value. The label stays only where the value alone is ambiguous (an ID,
-// a pairing date); a value that says what it is takes no fact wrapper.
 type mobileFact struct {
 	label string
 	value string
 	mono  bool
 }
 
-// mobileFactBlock lays short facts of one kind side by side in aligned
-// columns, label above value, with no box around the block. It replaces
-// the one-fact-per-row "Label: value" list: three facts read as one unit.
-// Long text never goes through here; it takes a full row (see the settings
-// host detail, where addresses and errors sit under their own label).
 func mobileFactBlock(facts ...mobileFact) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space16), s.Align(s.Start)).Children(func() {
 		for _, f := range facts {
 			fact := f
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 				ui.Text(fact.label).Style(mobileFontSize(11.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				// No SingleLine: at phone widths a long ID wraps inside its column
-				// instead of being cut.
+
 				v := ui.Text(fact.value).Style(mobileFontSize(12.5), s.TextColor(s.Palette.Text))
 				if fact.mono {
 					v.Style(s.Font("monospace"), mobileMonoFontSize(11.5))

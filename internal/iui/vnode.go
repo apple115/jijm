@@ -6,16 +6,12 @@ import (
 	"strings"
 )
 
-// BlockKey uniquely identifies one interactive UI fence inside a chat message.
-// It intentionally excludes source hashes so streaming updates hot-reload the
-// component inside the same sandbox without discarding user-modified state.
 type BlockKey struct {
 	ChatID  string
 	ItemID  string
 	Ordinal int
 }
 
-// NodeKind names a validated native UI primitive.
 type NodeKind string
 
 const (
@@ -67,13 +63,11 @@ const (
 	MaxErrorRunes      = 240
 )
 
-// Option is one choice in a Segmented or Select control.
 type Option struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
 }
 
-// TableCol describes one column in a Table primitive.
 type TableCol struct {
 	Key      string `json:"key"`
 	Title    string `json:"title"`
@@ -82,15 +76,12 @@ type TableCol struct {
 	Width    int    `json:"width,omitempty"`
 }
 
-// ChartSeries describes one plotted series in a Chart primitive.
 type ChartSeries struct {
 	Key   string `json:"key"`
 	Label string `json:"label,omitempty"`
 	Tone  string `json:"tone,omitempty"`
 }
 
-// VNode is a strongly typed, validated UI tree node produced by reconciler.js
-// and rendered natively by the desktop client.
 type VNode struct {
 	Kind        NodeKind         `json:"kind"`
 	Key         string           `json:"key,omitempty"`
@@ -135,7 +126,6 @@ type VNode struct {
 	Children    []*VNode         `json:"children,omitempty"`
 }
 
-// Action is a whitelisted host action emitted during user interaction dispatch.
 type Action struct {
 	Kind string `json:"kind"`
 	Text string `json:"text,omitempty"`
@@ -143,7 +133,6 @@ type Action struct {
 	Line int    `json:"line,omitempty"`
 }
 
-// Snapshot is the immutable render state published to the UI thread.
 type Snapshot struct {
 	Tree      *VNode
 	Streaming bool
@@ -179,8 +168,6 @@ var validKinds = map[NodeKind]bool{
 	KindInput:       true,
 }
 
-// ValidateAndNormalize checks hard limits, strips unknown values, and
-// normalizes semantic tokens in-place on root.
 func ValidateAndNormalize(root *VNode) (*VNode, error) {
 	if root == nil {
 		return nil, fmt.Errorf("ui returned empty tree")
@@ -330,7 +317,6 @@ func validateNode(n *VNode, depth int, count *int) error {
 	return nil
 }
 
-// ValidateActions filters and clamps host actions emitted by a dispatch call.
 func ValidateActions(raw []Action) []Action {
 	if len(raw) == 0 {
 		return nil
@@ -365,8 +351,6 @@ func ValidateActions(raw []Action) []Action {
 	return out
 }
 
-// IsWideTree reports whether root should span wider than the prose column.
-// Explicit wide={true|false} on root wins; otherwise grid/table/chart expand.
 func IsWideTree(root *VNode) bool {
 	if root == nil {
 		return false
@@ -414,7 +398,7 @@ func clampUTF8(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	// Back up to a valid UTF-8 rune boundary.
+
 	cut := maxBytes
 	for cut > 0 && (s[cut]&0xC0) == 0x80 {
 		cut--

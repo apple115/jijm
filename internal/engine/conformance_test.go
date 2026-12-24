@@ -16,8 +16,6 @@ import (
 	"jijm/internal/model"
 )
 
-// init wires the real session engines for the conformance scripts, as
-// cmd/jijm-host does in production.
 func init() {
 	SetClaudeStarter(testClaudeStarter{})
 	SetNativeFactory(testNativeFactory{})

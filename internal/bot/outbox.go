@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// RatePolicy is a pure, clock-driven delivery budget. A zero duration or a
-// zero window disables that limit.
 type RatePolicy struct {
 	PerChat      time.Duration `json:"per_chat,omitempty"`
 	Global       time.Duration `json:"global,omitempty"`
@@ -16,9 +14,6 @@ type RatePolicy struct {
 	MaxPerWindow int           `json:"max_per_window,omitempty"`
 }
 
-// DefaultRatePolicy is a per-hour ceiling rather than a delay: one run may
-// queue a handful of notifications, but a loop that keeps talking is capped.
-// Callers that need pacing can set PerChat or Global.
 func DefaultRatePolicy() RatePolicy {
 	return RatePolicy{
 		Window:       time.Hour,
@@ -26,8 +21,6 @@ func DefaultRatePolicy() RatePolicy {
 	}
 }
 
-// RateState is persisted with the outbox so a restart does not reset the
-// notification budget.
 type RateState struct {
 	LastSent    time.Time            `json:"last_sent,omitempty"`
 	LastByChat  map[string]time.Time `json:"last_by_chat,omitempty"`
@@ -59,8 +52,6 @@ func (p RatePolicy) normalize(s RateState, now time.Time) RateState {
 	return s
 }
 
-// Allows reports whether a notification for chatID may be sent now and returns
-// the normalized state (which may have rolled over the window).
 func (p RatePolicy) Allows(state RateState, chatID string, now time.Time) (bool, RateState) {
 	state = p.normalize(state, now)
 	if p.PerChat > 0 {
@@ -77,8 +68,6 @@ func (p RatePolicy) Allows(state RateState, chatID string, now time.Time) (bool,
 	return true, state
 }
 
-// Record records one sent notification. It is separate from Allows so a
-// failed send does not consume budget.
 func (p RatePolicy) Record(state RateState, chatID string, now time.Time) RateState {
 	state = cloneRateState(state)
 	state = p.normalize(state, now)
@@ -93,16 +82,12 @@ func (p RatePolicy) Record(state RateState, chatID string, now time.Time) RateSt
 	return state
 }
 
-// Sender is the caller's delivery mechanism. It is invoked synchronously by
-// Dispatch; it must not block forever.
 type Sender interface {
 	Send(ctx context.Context, msg Outbound) error
 }
 
-// SenderFunc adapts a function to Sender.
 type SenderFunc func(ctx context.Context, msg Outbound) error
 
-// Send calls f.
 func (f SenderFunc) Send(ctx context.Context, msg Outbound) error {
 	if f == nil {
 		return nil
@@ -110,11 +95,8 @@ func (f SenderFunc) Send(ctx context.Context, msg Outbound) error {
 	return f(ctx, msg)
 }
 
-// BoardSink receives board-only updates. A nil sink is valid: the board may be
-// rendered from state elsewhere.
 type BoardSink func(msg Outbound)
 
-// Delivery is one dispatcher decision.
 type Delivery struct {
 	Message   Outbound  `json:"message"`
 	Notify    bool      `json:"notify"`
@@ -122,7 +104,6 @@ type Delivery struct {
 	At        time.Time `json:"at"`
 }
 
-// DispatchResult reports what was delivered now and what stayed queued.
 type DispatchResult struct {
 	Delivered []Delivery `json:"delivered,omitempty"`
 	Deferred  []Outbound `json:"deferred,omitempty"`
@@ -134,8 +115,6 @@ type outboxFile struct {
 	Rate     RateState  `json:"rate"`
 }
 
-// Outbox is a durable queue of outbound messages with same-chat / same-class
-// coalescing and a persisted rate budget.
 type Outbox struct {
 	dispatchMu sync.Mutex
 	mu         sync.Mutex
@@ -146,7 +125,6 @@ type Outbox struct {
 	rate       RateState
 }
 
-// OpenOutbox loads the file-backed outbox under root.
 func OpenOutbox(root string, clock Clock, policy RatePolicy) (*Outbox, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
@@ -176,7 +154,6 @@ func openOutbox(s store, clock Clock, policy RatePolicy) (*Outbox, error) {
 	return o, nil
 }
 
-// Policy returns the configured rate policy.
 func (o *Outbox) Policy() RatePolicy { return o.policy }
 
 func (o *Outbox) saveLocked(messages []Outbound, rate RateState) error {
@@ -190,8 +167,6 @@ func (o *Outbox) saveLocked(messages []Outbound, rate RateState) error {
 	})
 }
 
-// Enqueue adds a message. A queued message with the same chat and class is
-// coalesced: the newer text replaces the old one and Merged counts the merge.
 func (o *Outbox) Enqueue(msg Outbound) (Outbound, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -260,8 +235,6 @@ func mergeOutbound(dst, src Outbound, countSrc bool) Outbound {
 	return out.clone()
 }
 
-// Coalesce merges messages with the same chat and class, preserving the order
-// of first appearance. It is pure and is also used defensively by Dispatch.
 func Coalesce(messages []Outbound) []Outbound {
 	out := make([]Outbound, 0, len(messages))
 	index := make(map[string]int)
@@ -277,7 +250,6 @@ func Coalesce(messages []Outbound) []Outbound {
 	return out
 }
 
-// Pending returns the queued messages in insertion order.
 func (o *Outbox) Pending() []Outbound {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -288,20 +260,12 @@ func (o *Outbox) Pending() []Outbound {
 	return out
 }
 
-// Len reports the number of queued messages.
 func (o *Outbox) Len() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return len(o.messages)
 }
 
-// Dispatch coalesces, applies the quiet policy and the rate budget, and calls
-// sender for messages that should notify. Board-only messages are consumed and
-// handed to board. A deferred message stays queued for a later Dispatch.
-//
-// Dispatch is synchronous and single-flight. A crash after Send but before the
-// queue is saved can resend a notification; delivery is at-least-once, which
-// matches the inbox.
 func (o *Outbox) Dispatch(ctx context.Context, sender Sender, board BoardSink, level ProactiveLevel) (DispatchResult, error) {
 	if ctx == nil {
 		ctx = context.Background()

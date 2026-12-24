@@ -10,8 +10,6 @@ import (
 	"jijm/internal/host"
 )
 
-// hostGitRunner answers the commands the host's Git implementation issues,
-// and records each one so a write's argv can be pinned.
 type hostGitRunner struct {
 	calls []string
 }
@@ -47,7 +45,6 @@ func (r *hostGitRunner) Exec(_ context.Context, _, cwd string, argv []string) (g
 	}
 }
 
-// last is the newest command the runner answered.
 func (r *hostGitRunner) last() string {
 	if len(r.calls) == 0 {
 		return ""
@@ -55,9 +52,6 @@ func (r *hostGitRunner) last() string {
 	return r.calls[len(r.calls)-1]
 }
 
-// hostGitTestBackend is the live-link fixture plus the shared Git host, the
-// way the desktop App serves production reads. Embedding keeps every other
-// Backend method answering as the fixture always did.
 type hostGitTestBackend struct {
 	*fakeBackend
 	local  *host.LocalHost
@@ -66,8 +60,6 @@ type hostGitTestBackend struct {
 
 func (b *hostGitTestBackend) Host() host.Host { return b.local }
 
-// newHostGitBackend wires one LocalHost whose resolver names /work, so no
-// project list is needed on the test machine.
 func newHostGitBackend() *hostGitTestBackend {
 	runner := &hostGitRunner{}
 	return &hostGitTestBackend{
@@ -79,16 +71,12 @@ func newHostGitBackend() *hostGitTestBackend {
 	}
 }
 
-// testGitRepoFactory builds a real Repo over a fake runner, as the
-// composition roots do with git.New.
 func testGitRepoFactory(runner host.GitRunner, on, cwd string, contextLines int) host.GitRepo {
 	repo := git.New(runner, on, cwd)
 	repo.ContextLines = contextLines
 	return repo
 }
 
-// TestServerServesHostGitTable covers the one method table: every Git read
-// the RemoteHost can ask for is registered and answers from LocalHost.
 func TestServerServesHostGitTable(t *testing.T) {
 	backend := newHostGitBackend()
 	srv, device, certPEM := newTestServerWith(t, backend)
@@ -244,8 +232,6 @@ func TestServerServesHostGitTable(t *testing.T) {
 		t.Fatalf("stash apply ran %q", last)
 	}
 
-	// A path that escapes the project is refused before git runs, exactly as
-	// the read side refuses it.
 	before := len(backend.runner.calls)
 	escape := client.request(t, "git.write", map[string]any{
 		"project_id": "proj-1",
@@ -259,8 +245,6 @@ func TestServerServesHostGitTable(t *testing.T) {
 	}
 }
 
-// TestHostGitTableCoversTheDomain fails when a host method gains no table
-// entry, so a remote panel cannot silently lose a read.
 func TestHostGitTableCoversTheDomain(t *testing.T) {
 	for _, method := range []string{
 		"git.repos", "git.status", "git.worktrees", "git.branches",
@@ -275,8 +259,6 @@ func TestHostGitTableCoversTheDomain(t *testing.T) {
 	}
 }
 
-// TestHostErrorCodes pins the shared host sentinels onto the wire codes the
-// client already handles.
 func TestHostErrorCodes(t *testing.T) {
 	cases := []struct {
 		err  error
@@ -294,12 +276,8 @@ func TestHostErrorCodes(t *testing.T) {
 	}
 }
 
-// TestClampGitDiffResultBoundsUntrackedTotal covers a whole-tree read with
-// many large untracked entries: every text is under the per-section cap, but
-// the encoded result would exceed one frame and Seal would drop it. The
-// clamp keeps a prefix that fits and marks the result truncated.
 func TestClampGitDiffResultBoundsUntrackedTotal(t *testing.T) {
-	large := strings.Repeat("+line with some text\n", 8000) // ~160 KiB
+	large := strings.Repeat("+line with some text\n", 8000)
 	result := GitFileDiffResult{
 		Work: GitText{Text: "diff --git a/a b/a\n"},
 	}
@@ -334,12 +312,8 @@ func TestClampGitDiffResultBoundsUntrackedTotal(t *testing.T) {
 	}
 }
 
-// TestClampGitDiffResultCutsOversizeSections covers the fallback: two section
-// texts that each pass the per-text cap can still encode past the frame once
-// JSON escapes them, so the clamp cuts them until the whole result fits.
 func TestClampGitDiffResultCutsOversizeSections(t *testing.T) {
-	// Control characters encode as six-byte JSON escapes, so 300 KiB of them
-	// becomes far more than the per-text cap after encoding.
+
 	escaped := strings.Repeat("\x01", maxGitTextBytes)
 	result := GitFileDiffResult{
 		Staged: GitText{Text: escaped},

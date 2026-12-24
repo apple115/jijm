@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// ProjectOwner resolves a project's explicit owner. A project with no owner
-// and no legacy primary record has none: only an unmigrated project that still
-// holds its primary bot keeps the old implicit answer. A home is never a
-// target.
 func ProjectOwner(p Project) (homeID, botID string) {
 	if p.BotHome {
 		return "", ""
@@ -26,8 +22,6 @@ func ProjectOwner(p Project) (homeID, botID string) {
 	return "", ""
 }
 
-// BotProjects returns work directories only. Existing local bots remain
-// collaborators when someone assigns another owner to their original project.
 func BotProjects(projects []Project, homeID, botID string) []Project {
 	botID = NormalizeChatRef(botID)
 	out := make([]Project, 0)
@@ -43,8 +37,6 @@ func BotProjects(projects []Project, homeID, botID string) []Project {
 	return out
 }
 
-// A standalone bot has its own storage namespace from day one. Its stable
-// key is independent of any directory subsequently assigned to it.
 func NewBotHome(name, instructions, model string, now time.Time) (Project, error) {
 	b := DefaultBot(NewProjectID(), now)
 	if name = strings.Join(strings.Fields(name), " "); name != "" {
@@ -58,9 +50,6 @@ func NewBotHome(name, instructions, model string, now time.Time) (Project, error
 	return Project{ID: b.ProjectID, Name: b.Name, Created: b.Created, BotHome: true, Bots: []Bot{b}}, nil
 }
 
-// SetProjectOwner changes just the owner reference on an already loaded row.
-// Clearing both fields restores the legacy default. Keys from older releases
-// are local to a project, so two distinct records must not share a work key.
 func SetProjectOwner(target *Project, home *Project, botID string) error {
 	if target.BotHome || target.ID == "" {
 		return ErrBotProjectMissing
@@ -85,7 +74,6 @@ func SetProjectOwner(target *Project, home *Project, botID string) error {
 	return nil
 }
 
-// WorkProjects excludes storage namespaces from directory pickers and counts.
 func WorkProjects(projects []Project) []Project {
 	var out []Project
 	for _, p := range projects {

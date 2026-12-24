@@ -42,8 +42,6 @@ func TestServerChatSendImages(t *testing.T) {
 	}
 }
 
-// TestServerChatSendImageBlobRef sends a picture by content address. The
-// bytes travel through blob.put, so chat.send carries no base64 image body.
 func TestServerChatSendImageBlobRef(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -66,9 +64,6 @@ func TestServerChatSendImageBlobRef(t *testing.T) {
 	}
 }
 
-// TestServerChatSendQueuedImageKeepsItemID covers the reconnect flush shape:
-// the phone re-sends a row it queued offline under its document id, with the
-// picture bytes attached, so the host can store them before executing it.
 func TestServerChatSendQueuedImageKeepsItemID(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -100,9 +95,6 @@ func TestServerChatSendQueuedImageKeepsItemID(t *testing.T) {
 	}
 }
 
-// TestServerChatSendImageOnlyAtBudget sends an image-only turn at the byte
-// cap. The client seals the request, so a successful round trip also proves
-// the base64 body fits one encrypted frame.
 func TestServerChatSendImageOnlyAtBudget(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -127,9 +119,6 @@ func TestServerChatSendImageOnlyAtBudget(t *testing.T) {
 	}
 }
 
-// TestServerChatSendImageAtBudgetWithText keeps the full image budget on a
-// real prompt, proving the raised cap still leaves frame room for text and the
-// request envelope.
 func TestServerChatSendImageAtBudgetWithText(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)

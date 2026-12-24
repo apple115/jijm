@@ -17,8 +17,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// The UI owns this state. Only the selected local checkout has a stream,
-// including when the Git panel is closed. Its identity fences late replies.
 type liveGitState struct {
 	cwd                string
 	cancel             context.CancelFunc
@@ -30,14 +28,9 @@ type liveGitState struct {
 	detailsSeq         int
 }
 
-// Local desktop chats also use the host protocol. Check ownership separately
-// from the transport before touching a project path on this machine.
 func (a *App) liveGitTarget() (string, bool) {
 	c := a.active()
-	// Every chat runs on a host (the embedded local one included) and
-	// the host watch + host Git reads are the one live path. The local
-	// stream below is only the fallback for a chat whose host has no
-	// link yet or predates git.watch.
+
 	if a.remoteGitLiveSupported(c) {
 		return "", false
 	}
@@ -158,7 +151,7 @@ func (a *App) applyLiveGit(refs, opening bool, changedPath string) {
 		data = gitData{}
 	}
 	data.Status, data.Stat, data.Err = l.status, l.stat, l.detail
-	// A save outside the selected file must not blank and reload its patch.
+
 	unchanged := changedPath != "" && a.git.selectedPath != "" && !a.git.allChanges && a.git.selectedPath != changedPath
 	if unchanged {
 		before, ok := a.selectedGitEntry()
@@ -178,8 +171,6 @@ func (a *App) applyLiveGit(refs, opening bool, changedPath string) {
 	}
 }
 
-// Metadata is needed only by the visible workbench selectors or history.
-// It never blocks the live summary or requests another status snapshot.
 func (a *App) loadLiveGitDetails() {
 	l := a.liveGit
 	history := a.git.historyTab
@@ -265,8 +256,6 @@ func readLiveGit(ctx context.Context, cwd string) liveGitResult {
 	return result
 }
 
-// Only a non-empty batch arms the timer. While a read is in flight the
-// callback merges all subsequent events, keeping a single pending batch.
 func runGitStream(ctx context.Context, cwd string, publish func(liveGitResult)) {
 	fail := func(err error) { publish(liveGitResult{warning: i18n.T("Watch failed", "监听异常"), err: err}) }
 	changes := make(chan gitwatch.Change, 8)

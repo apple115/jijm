@@ -32,9 +32,7 @@ func fetchChatFileDiff(ctx context.Context, client filesRPC, req filesRequest) f
 	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
 	file := req.file
 	changes, err := chatFileWorkspaceChanges(ctx, runner, req.target.On, file)
-	// A relative chat link can be joined against a repository container
-	// while it names a path inside a repository below it. Resolve only when
-	// git could not see the exact file, and only once.
+
 	if chatFileFallbackAllowed(req) && (err != nil || (!changes.Counted && changes.Diff.Work.Note == "no workspace diff")) {
 		if filesPathMissing(ctx, client, req.target, file) {
 			if fb := fetchChatFileFallback(ctx, client, req); fb != nil {
@@ -48,7 +46,7 @@ func fetchChatFileDiff(ctx context.Context, client filesRPC, req filesRequest) f
 					data.notice = chatFileMatchedNotice(fb, req.target.Root)
 					changes, err = chatFileWorkspaceChanges(ctx, runner, req.target.On, file)
 				default:
-					// Several candidates must not pick one for the person.
+
 					data.fallback = fb
 					return data
 				}
@@ -63,8 +61,6 @@ func fetchChatFileDiff(ctx context.Context, client filesRPC, req filesRequest) f
 	return data
 }
 
-// chatFileWorkspaceChanges reads one file's workspace diff, finding its
-// repository from the file's directory.
 func chatFileWorkspaceChanges(ctx context.Context, runner hcGitRunner, on, file string) (git.FileChanges, error) {
 	root, err := runner.Exec(ctx, on, filepath.Dir(file), []string{"git", "rev-parse", "--show-toplevel"})
 	if err == nil && (root.Code != 0 || root.Truncated || root.TimedOut) {

@@ -25,7 +25,6 @@ func TestWriteJSONAtomicAndReadJSONLines(t *testing.T) {
 		t.Fatalf("perm = %v, want 0600", got)
 	}
 
-	// TailIsolate: partial line is isolated on next append and skipped on read.
 	isolatePath := filepath.Join(dir, "isolate.jsonl")
 	if err := os.WriteFile(isolatePath, []byte(`{"id":"1","name":"one"}`+"\n"+`{"id":"2","name":"trunc`), 0o600); err != nil {
 		t.Fatal(err)
@@ -42,7 +41,6 @@ func TestWriteJSONAtomicAndReadJSONLines(t *testing.T) {
 		t.Fatalf("isolate read after append = %+v, %v", items, err)
 	}
 
-	// TailTruncate: partial tail is truncated on RepairTail/AppendJSONLine; middle corrupt line errors.
 	truncPath := filepath.Join(dir, "trunc.jsonl")
 	if err := os.WriteFile(truncPath, []byte(`{"id":"1","name":"one"}`+"\n"+`{"id":"2","name":"trunc`), 0o600); err != nil {
 		t.Fatal(err)

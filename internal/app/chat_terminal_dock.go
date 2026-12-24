@@ -22,8 +22,6 @@ const (
 
 type chatTerminalInfo = host.ChatTerminalInfo
 
-// chatTerminalBucket holds the lightweight UI state for one chat's terminals.
-// The processes themselves live on the chat's owning host (local or remote).
 type chatTerminalBucket struct {
 	open     bool
 	loading  bool
@@ -33,11 +31,6 @@ type chatTerminalBucket struct {
 	active   string
 }
 
-// chatTerminalDockState owns the single bottom terminal dock shared across
-// chats. Only the active chat's selected terminal holds a live attach stream
-// and emulator; switching chats or collapsing the dock detaches the stream
-// while keeping the PTY running on the host until closed or the chat is
-// archived/deleted.
 type chatTerminalDockState struct {
 	byChat map[string]*chatTerminalBucket
 	height float32
@@ -99,8 +92,6 @@ func (a *App) chatTerminalDockVisible() bool {
 	return b != nil && b.open
 }
 
-// isLocalHostID reports whether hostID refers to this machine: its bundled
-// local host, or a row written before chats carried a host binding.
 func (a *App) isLocalHostID(hostID string) bool {
 	if a.mobileMode {
 		return false
@@ -115,13 +106,10 @@ func (a *App) isLocalHostID(hostID string) bool {
 	return false
 }
 
-// projectOnRemoteHost reports whether a project is bound to another jijm
-// host, whose paths mean nothing on this machine.
 func (a *App) projectOnRemoteHost(p Project) bool {
 	return !a.isLocalHostID(p.HostID)
 }
 
-// remoteChatHostLabel names one chat's host for panel headers.
 func (a *App) remoteChatHostLabel(c *chatState) string {
 	if c == nil {
 		return ""
@@ -168,8 +156,6 @@ func (c hostTerminalConnector) AttachTerminal(ctx context.Context, _ string, add
 	return c.app.hc.Attach(ctx, address, hc.AttachOptions{Cols: uint16(cols), Rows: uint16(rows)})
 }
 
-// chatTerminalHost returns the Host that owns chat's terminals (local
-// jijm-host over Unix socket, paired remote jijm-host, or embedded LocalHost).
 func (a *App) chatTerminalHost(chat *chatState) (host.Host, string, error) {
 	if chat == nil || strings.TrimSpace(chat.meta.ID) == "" {
 		return nil, "", errors.New("no active chat")
@@ -196,8 +182,6 @@ func (a *App) chatTerminalHost(chat *chatState) (host.Host, string, error) {
 	return nil, hostID, errors.New(i18n.T("Host is unavailable", "主机不可用"))
 }
 
-// hostChatTerminals supplies the chat terminal backend for the
-// in-process LocalHost (unit tests and the phone's built-in runtime).
 func (a *App) hostChatTerminals() host.ChatTerminalsBackend {
 	return host.NewHCChatTerminals(host.HCChatTerminalsConfig{
 		HC: func() host.ChatTerminalsHC {
@@ -235,8 +219,6 @@ func (a *App) hostChatTerminals() host.ChatTerminalsBackend {
 	})
 }
 
-// toggleChatTerminalDock opens or collapses the active chat's bottom terminal
-// dock. Opening when the chat has no terminals automatically starts Terminal 1.
 func (a *App) toggleChatTerminalDock() {
 	chat, b := a.activeChatTerminalBucket()
 	if chat == nil || b == nil {
@@ -256,8 +238,6 @@ func (a *App) toggleChatTerminalDock() {
 	a.publishUI()
 }
 
-// openChatTerminalDock ensures the dock is open for the active chat and starts
-// a terminal if none exists yet.
 func (a *App) openChatTerminalDock() {
 	chat, b := a.activeChatTerminalBucket()
 	if chat == nil || b == nil {
@@ -270,8 +250,6 @@ func (a *App) openChatTerminalDock() {
 	a.publishUI()
 }
 
-// newChatTerminal opens the dock (if closed) and creates a new terminal tab
-// inside the active chat.
 func (a *App) newChatTerminal() {
 	chat, b := a.activeChatTerminalBucket()
 	if chat == nil || b == nil || b.creating {
@@ -284,7 +262,6 @@ func (a *App) newChatTerminal() {
 	a.publishUI()
 }
 
-// selectChatTerminal switches the active chat's dock to address.
 func (a *App) selectChatTerminal(address string) {
 	chat, b := a.activeChatTerminalBucket()
 	if chat == nil || b == nil {
@@ -301,7 +278,6 @@ func (a *App) selectChatTerminal(address string) {
 	a.publishUI()
 }
 
-// closeChatTerminal kills and removes one terminal from the active chat.
 func (a *App) closeChatTerminal(address string) {
 	chat, b := a.activeChatTerminalBucket()
 	if chat == nil || b == nil {
@@ -349,8 +325,6 @@ func (a *App) closeChatTerminal(address string) {
 	}()
 }
 
-// closeAllChatTerminals tears down all terminals belonging to chatID when the
-// chat is archived or deleted.
 func (a *App) closeAllChatTerminals(chat *chatState) {
 	if chat == nil {
 		return
@@ -376,8 +350,6 @@ func (a *App) closeAllChatTerminals(chat *chatState) {
 	}()
 }
 
-// syncChatTerminalOnChatSwitch detaches the previous chat's terminal stream
-// and refreshes/attaches the newly selected chat's dock if open.
 func (a *App) syncChatTerminalOnChatSwitch() {
 	dock := a.chatTerminalDock()
 	chat, b := a.activeChatTerminalBucket()

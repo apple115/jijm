@@ -10,10 +10,6 @@ import (
 	githubpkg "jijm/internal/github"
 )
 
-// fixtureGitHub answers the gh and git commands one snapshot runs, so a
-// local and a remote read are fed identical GitHub state.
-
-// testGitHubClientFactory builds the concrete client for host tests.
 func testGitHubClientFactory(gitPath string, runner GitHubRunner, timeout time.Duration) GitHubClient {
 	if runner == nil {
 		runner = githubpkg.ExecRunner{}
@@ -72,9 +68,6 @@ func (fixtureGitHub) Run(_ context.Context, dir string, argv []string) (githubpk
 	return githubpkg.Result{Code: 1, Stderr: "unexpected " + line}, nil
 }
 
-// TestLocalAndRemoteGitHubAgree feeds one fixture to both GitHub
-// implementations and requires identical snapshots: the panel data comes from
-// one mapping, so the transport cannot change what is shown.
 func TestLocalAndRemoteGitHubAgree(t *testing.T) {
 	ctx := context.Background()
 	deps := GitHubDeps{
@@ -118,8 +111,6 @@ func TestLocalAndRemoteGitHubAgree(t *testing.T) {
 	}
 }
 
-// TestRemoteGitHubKeepsHostFatalStates pins the section that a remote panel
-// renders specially: a missing gh is the host's state, not a transport error.
 func TestRemoteGitHubKeepsHostFatalStates(t *testing.T) {
 	ctx := context.Background()
 	deps := GitHubDeps{

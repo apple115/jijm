@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// TestPiLiveTurn exercises the installed Pi binary end to end. It is opt-in
-// because it needs Pi's own credentials and a reachable provider.
 func TestPiLiveTurn(t *testing.T) {
 	if os.Getenv("JIJM_PI_LIVE") == "" {
 		t.Skip("set JIJM_PI_LIVE=1 to run against the installed pi")

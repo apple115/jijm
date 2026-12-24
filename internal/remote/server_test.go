@@ -50,20 +50,16 @@ type keyCall struct {
 	keys  []string
 }
 
-// gitRepoCall is one repo-aware Git read as the backend saw it.
 type gitRepoCall struct {
 	projectID string
 	repo      string
 }
 
-// botCall is one bot.* request as the backend saw it: which method and which
-// project id it carried.
 type botCall struct {
 	method    string
 	projectID string
 }
 
-// gitCommitCall is one git.commit request as the backend saw it.
 type gitCommitCall struct {
 	projectID string
 	repo      string
@@ -170,9 +166,6 @@ type fakeBackend struct {
 	shellKeyCalls   [][]string
 	shellKeysErr    error
 
-	// syncEngine, when set, backs the sync method; syncErr forces a failure.
-	// syncOut, when non-nil, is returned verbatim instead of running an
-	// engine, so a test can hand the server an arbitrary reply size.
 	syncEngine  *localsync.Engine
 	syncOut     []localsync.Message
 	syncErr     error
@@ -180,7 +173,6 @@ type fakeBackend struct {
 	syncBatches [][]localsync.Message
 }
 
-// shellInputCall is one shell.input request as the backend saw it.
 type shellInputCall struct {
 	text  string
 	enter bool
@@ -192,30 +184,25 @@ type chatImageCall struct {
 	index  int
 }
 
-// filesListCall is one files.list request as the backend saw it.
 type filesListCall struct {
 	projectID string
 	dir       string
 }
 
-// filesReadCall is one files.read request as the backend saw it.
 type filesReadCall struct {
 	projectID string
 	path      string
 }
 
-// dirListCall is one dir.list request as the backend saw it.
 type dirListCall struct {
 	path string
 }
 
-// blobPutCall is one complete blob the server handed to the backend.
 type blobPutCall struct {
 	id   string
 	data []byte
 }
 
-// blobGetCall is one blob.get page request as the backend saw it.
 type blobGetCall struct {
 	id     string
 	offset int64
@@ -452,8 +439,6 @@ func (b *fakeBackend) ChatSettings(chatID string) (ChatSettings, error) {
 	return settings, nil
 }
 
-// setSettings replaces one chat's projection, proving the next Publish
-// notices the change.
 func (b *fakeBackend) setSettings(chatID string, settings ChatSettings) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -468,8 +453,7 @@ func (b *fakeBackend) SetChatModel(chatID, value string) error {
 		return ErrUnknownChat
 	}
 	settings.Model = value
-	// The write just started; the pending flag is exactly what the app's
-	// setter leaves behind, so the response must describe it.
+
 	settings.ModelPending = true
 	b.settings[chatID] = settings
 	b.modelSets = append(b.modelSets, value)
@@ -588,8 +572,6 @@ func (g fakeBackendGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ str
 	return host.FileDiffResult{}, ErrUnsupported
 }
 
-// Write keeps this fixture read-only: the fake backend serves reads, and a
-// write answers unsupported exactly as a host without the RPC does.
 func (g fakeBackendGit) Write(_ context.Context, _ host.ProjectRef, _ string, _ host.WriteOp) (host.WriteResult, error) {
 	return host.WriteResult{}, ErrUnsupported
 }
@@ -606,7 +588,6 @@ func (f fakeBackendFiles) Read(_ context.Context, project host.ProjectRef, path 
 	return f.b.FilesRead(project.ProjectID, path)
 }
 
-// Save keeps this fixture read-only, as Write does for Git.
 func (f fakeBackendFiles) Save(_ context.Context, _ host.ProjectRef, _, _, _ string) (host.FilesSaveResult, error) {
 	return host.FilesSaveResult{}, ErrUnsupported
 }
@@ -735,7 +716,6 @@ func (b *fakeBackend) BotMemory(projectID string, _ ...string) (BotMemoryResult,
 	return b.botMemory, nil
 }
 
-// githubSnapshotCall is one github.snapshot request as the backend saw it.
 type githubSnapshotCall struct {
 	projectID string
 	repo      string
@@ -781,7 +761,6 @@ func (b *fakeBackend) ChatImage(chatID, itemID string, index int) (ChatImageResu
 	return b.chatImage, nil
 }
 
-// settingsWrites reports the values each setter received.
 func (b *fakeBackend) settingsWrites() (models, efforts, permissions []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -807,14 +786,12 @@ func (b *fakeBackend) setAnswerErr(err error) {
 	b.answerErr = err
 }
 
-// answerWrites reports every chat.answer_question the backend received.
 func (b *fakeBackend) answerWrites() []answerCall {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]answerCall(nil), b.answerCalls...)
 }
 
-// BlobCheck reports the requested ids the fake store does not hold.
 func (b *fakeBackend) BlobCheck(ids []string) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -830,7 +807,6 @@ func (b *fakeBackend) BlobCheck(ids []string) ([]string, error) {
 	return missing, nil
 }
 
-// BlobPut stores one assembled blob and records the call.
 func (b *fakeBackend) BlobPut(id string, data []byte) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -845,7 +821,6 @@ func (b *fakeBackend) BlobPut(id string, data []byte) error {
 	return nil
 }
 
-// BlobGet serves one page from the fake store.
 func (b *fakeBackend) BlobGet(id string, offset int64, max int) (BlobGetResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -874,8 +849,6 @@ func (b *fakeBackend) BlobGet(id string, offset int64, max int) (BlobGetResult, 
 	}, nil
 }
 
-// Sync records the authenticated device and, when an engine is configured,
-// answers with the engine's replies.
 func (b *fakeBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
 	b.mu.Lock()
 	b.syncDevices = append(b.syncDevices, deviceID)
@@ -908,15 +881,12 @@ func (b *fakeBackend) setSnapshot(s Snapshot) {
 	b.snapshot = s
 }
 
-// setSyncOut makes Sync return messages verbatim instead of running an
-// engine, so a test can control the reply size.
 func (b *fakeBackend) setSyncOut(messages []localsync.Message) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.syncOut = append([]localsync.Message(nil), messages...)
 }
 
-// syncCallCount reports how many batches reached the backend.
 func (b *fakeBackend) syncCallCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -938,9 +908,6 @@ func newTestServer(t *testing.T) (*Server, *fakeBackend, Device, []byte) {
 	return srv, backend, device, certPEM
 }
 
-// newTestServerWith starts a loopback host serving backend. A backend that
-// implements an optional interface (ShellBackend, ComputerBackend, …) makes
-// the host answer those methods.
 func newTestServerWith(t *testing.T, backend Backend) (*Server, Device, []byte) {
 	t.Helper()
 	certPEM, keyPEM, err := GenerateCertificate()
@@ -1007,9 +974,6 @@ func randomNonce() string {
 	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
-// testV2Handshake completes the v2 hello/welcome exchange over stream as a
-// paired client would: a fresh X25519 key, PSK proofs bound to the full
-// transcript, and the same per-direction frame keys the server derives.
 func testV2Handshake(stream StreamConn, psk []byte, deviceID, deviceName, nonce string) (*FrameCodec, error) {
 	clientKey, err := NewEphemeralKey()
 	if err != nil {
@@ -1429,7 +1393,6 @@ func TestServerChatSendDeduplicatesClientMsgID(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	// A rejected send (e.g. busy) must NOT be marked as seen, so retrying succeeds.
 	backend.setSendErr(ErrBusy)
 	resp := client.request(t, "chat.send", map[string]any{
 		"chat_id": "chat-1", "text": "hello", "client_msg_id": "outbox-1",
@@ -1638,7 +1601,6 @@ func TestServerChatInterrupt(t *testing.T) {
 		t.Fatalf("chat interrupt calls = %v", calls)
 	}
 
-	// A missing chat id is a bad request and never reaches the backend.
 	for _, params := range []map[string]any{{}, {"chat_id": ""}} {
 		resp = client.request(t, "chat.interrupt", params)
 		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
@@ -1649,7 +1611,6 @@ func TestServerChatInterrupt(t *testing.T) {
 		t.Fatalf("rejected interrupts reached the backend: %v", calls)
 	}
 
-	// Backend errors map onto the protocol codes like chat.send.
 	backend.setChatInterruptErr(ErrNotReady)
 	resp = client.request(t, "chat.interrupt", map[string]any{"chat_id": "chat-1"})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "not_ready" {
@@ -1679,8 +1640,6 @@ func TestServerAnswerQuestion(t *testing.T) {
 		t.Fatalf("answer calls = %+v", calls)
 	}
 
-	// An empty map and a missing chat id are bad requests and never reach the
-	// backend.
 	for _, params := range []map[string]any{
 		{"chat_id": "chat-1", "permission_id": 3, "answers": map[string]string{}},
 		{"chat_id": "", "permission_id": 3, "answers": answers},
@@ -1694,7 +1653,6 @@ func TestServerAnswerQuestion(t *testing.T) {
 		t.Fatalf("rejected answers reached the backend: %+v", calls)
 	}
 
-	// Backend errors map onto the protocol codes exactly like approval.resolve.
 	backend.setAnswerErr(ErrUnsupported)
 	resp = client.request(t, "chat.answer_question", map[string]any{
 		"chat_id": "chat-1", "permission_id": 3, "answers": answers,
@@ -1899,7 +1857,7 @@ func TestServerDisconnectClearsSubscription(t *testing.T) {
 	}
 	client.close()
 	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
-	srv.Publish() // must not panic or block on the dead connection
+	srv.Publish()
 }
 
 func TestServerSetDevicesClosesRemovedConnections(t *testing.T) {
@@ -1907,7 +1865,6 @@ func TestServerSetDevicesClosesRemovedConnections(t *testing.T) {
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 	client.readEvent(t, "hello", 2*time.Second)
 
-	// Keeping the device in the list leaves its connection alone.
 	srv.SetDevices([]Device{device})
 	if got := srv.Connected(); got != 1 {
 		t.Fatalf("connected after keeping device = %d, want 1", got)
@@ -1947,9 +1904,6 @@ func TestServerPairingURI(t *testing.T) {
 	}
 }
 
-// TestServerPairingURICarriesWorkspaceIdentity covers the GUI pairing modal:
-// the listener's own link names the workspace, host and kind so a phone can
-// join this host's document set instead of minting another workspace.
 func TestServerPairingURICarriesWorkspaceIdentity(t *testing.T) {
 	certPEM, keyPEM, err := GenerateCertificate()
 	if err != nil {
@@ -2000,8 +1954,6 @@ func TestServerNotice(t *testing.T) {
 	}
 }
 
-// testSSHLogsAdapter delegates to the real sshlogs store over a temp
-// filename, as the production composition root does.
 type testSSHLogsAdapter struct{}
 
 func (testSSHLogsAdapter) List(filename, project string) (map[string]model.SSHResource, error) {

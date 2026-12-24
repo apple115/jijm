@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// boardTestChats is one project's chats: a running one, one waiting on a
-// permission card, one waiting on a blocked worker, a finished one, a chat
-// whose last turn failed, a chat whose worker was lost, plus the rows that must
-// stay off the board.
 func boardTestChats() []BoardChat {
 	return []BoardChat{
 		{ID: "aaaa0001", Title: "修登录", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1",
@@ -37,14 +33,11 @@ func boardTestRuns() []BoardRun {
 			CreatedMS: 1200},
 		{ChatID: "aaaa0006", State: "lost", Status: "lost", Message: "terminal went away",
 			CreatedMS: 1100, FinishedMS: 1300},
-		// A finished run is work that happened; it must not hide the chat.
+
 		{ChatID: "aaaa0003", State: "finished", Status: "done", CreatedMS: 2500, FinishedMS: 3500},
 	}
 }
 
-// TestBuildBoardGroups is the deterministic board: four groups in the design's
-// order, each row a jump target with a title, a status line and a last
-// activity, driven only by chat and run state.
 func TestBuildBoardGroups(t *testing.T) {
 	board := BuildBoard("p1", "p1", boardTestChats(), boardTestRuns())
 
@@ -80,8 +73,7 @@ func TestBuildBoardGroups(t *testing.T) {
 	if got := strings.Join(ids(BoardGroupDone), ","); got != "aaaa0003" {
 		t.Fatalf("done rows %q", got)
 	}
-	// A broken chat outranks everything, including the run that carried the
-	// failure; newest activity first inside the group.
+
 	if got := strings.Join(ids(BoardGroupAnomaly), ","); got != "aaaa0004,aaaa0006" {
 		t.Fatalf("anomaly rows %q", got)
 	}
@@ -108,8 +100,6 @@ func TestBuildBoardGroups(t *testing.T) {
 	}
 }
 
-// TestBuildBoardIsOrderIndependent keeps the function pure: the same chats and
-// runs produce the same board whatever order they arrive in.
 func TestBuildBoardIsOrderIndependent(t *testing.T) {
 	chats := boardTestChats()
 	runs := boardTestRuns()
@@ -142,9 +132,6 @@ func TestBuildBoardIsOrderIndependent(t *testing.T) {
 	}
 }
 
-// TestBuildBoardRunStates covers the run-only states a chat's own flags do not
-// carry: a running worker, a blocked worker of an unknown kind and a worker
-// that errored.
 func TestBuildBoardRunStates(t *testing.T) {
 	chats := []BoardChat{
 		{ID: "bbbb0001", Title: "worker 在跑", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1", Turns: 1},
@@ -157,8 +144,7 @@ func TestBuildBoardRunStates(t *testing.T) {
 		{ChatID: "bbbb0002", State: "live", Status: "blocked", CreatedMS: 20},
 		{ChatID: "bbbb0003", State: "finished", Status: "error", Message: "exit 1",
 			CreatedMS: 30, FinishedMS: 40},
-		// A terminal that stays open after its program reported done is not
-		// still running.
+
 		{ChatID: "bbbb0004", State: "live", Status: "done", CreatedMS: 50},
 	}
 	board := BuildBoard("p1", "p1", chats, runs)
@@ -179,9 +165,6 @@ func TestBuildBoardRunStates(t *testing.T) {
 	}
 }
 
-// TestChatStatusSubtitleIsDeterministic is the sidebar rule: the subtitle is a
-// template over real state, the same words the board uses, and the same input
-// always renders the same line. No model writes it.
 func TestChatStatusSubtitleIsDeterministic(t *testing.T) {
 	cases := []struct {
 		name string
@@ -265,8 +248,6 @@ func TestChatStatusSubtitleIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestBoardRowStatusMatchesSubtitle keeps the two surfaces on one source: a
-// chat's board row status and its sidebar subtitle are the same string.
 func TestBoardRowStatusMatchesSubtitle(t *testing.T) {
 	chats := boardTestChats()
 	runs := boardTestRuns()

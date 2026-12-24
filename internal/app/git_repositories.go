@@ -99,11 +99,10 @@ func (a *App) applyGitRepositories(seq int, base gitRequest, result gitDiscovery
 		a.loadGit()
 		a.publishUI()
 	}
-	// A project may be a container of repositories rather than a checkout.
+
 	if r.selected == "" && len(r.paths) > 0 {
 		choice := defaultGitRepositoryChoice(r.paths, base.cwd)
-		// Discovery can finish after a person has already chosen a worktree.
-		// Establish its repository without undoing that newer choice.
+
 		if a.git.worktreePath != "" {
 			r.selected = choice
 			return
@@ -170,8 +169,6 @@ func (a *App) isLinkedWorktreePath(path, baseCwd string, remote bool) bool {
 	return false
 }
 
-// gitRailWorktrees returns the active repository's main checkout and its
-// linked worktrees, the main one first.
 func (a *App) gitRailWorktrees() []git.Worktree {
 	base, ok := a.gitBaseTarget()
 	if !ok {

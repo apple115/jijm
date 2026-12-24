@@ -12,12 +12,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// projectMemoryListScript lists the memory directory named by
-// JIJM_PROJECT_MEMORY_DIR as "name<TAB>size" lines. The directory arrives
-// through ExecSpec.Env and is never interpolated into this line. MEMORY.md
-// is the index and comes first; the other *.md files follow in byte order
-// because $LC_ALL=C disables locale collation. Exit 3 means the directory
-// does not exist, exit 4 that it cannot be entered.
 const projectMemoryListScript = `dir=${JIJM_PROJECT_MEMORY_DIR:-}
 [ -d "$dir" ] || exit 3
 cd "$dir" 2>/dev/null || exit 4
@@ -33,13 +27,6 @@ for f in *.md; do
 done
 `
 
-// projectMemoryReadScript reads one member of that directory. The file
-// name arrives through ExecSpec.Env, never in this line. The case rejects
-// a separator or a leading dash so a listing cannot steer the read out of
-// memoryDir or turn the name into an option; the Go side rejects the same
-// names before they reach a machine. The first stdout line carries the
-// real size, then at most 64 KiB of bytes follow. Exit 5 is a refused
-// name, exit 6 a missing file.
 const projectMemoryReadScript = `dir=${JIJM_PROJECT_MEMORY_DIR:-}
 file=${JIJM_PROJECT_MEMORY_FILE:-}
 case "$file" in
@@ -53,16 +40,10 @@ printf 'JIJM_SIZE=%s\n' "$size"
 head -c 65536 < "$file"
 `
 
-// projectMemoryRPC is the part of *hc.Client the panel uses. It is an
-// interface only so tests can answer without a connection. Every read runs
-// on the project's own machine, even for a local project, so the panel
-// never touches a remote path here.
 type projectMemoryRPC interface {
 	Exec(ctx context.Context, spec hc.ExecSpec) (hc.ExecResult, error)
 }
 
-// fetchProjectMemory reads one listing or one document on the target
-// machine. It is pure data: no App and no ui.Element cross the goroutine.
 func fetchProjectMemory(ctx context.Context, client projectMemoryRPC, req projectMemoryRequest) projectMemoryData {
 	if req.full {
 		return fetchProjectMemoryListing(ctx, client, req)
@@ -123,9 +104,6 @@ func listProjectMemoryFiles(ctx context.Context, client projectMemoryRPC, target
 	}
 }
 
-// fetchProjectMemoryFile reads one document at most
-// projectMemoryPanelMaxFileBytes long and annotates a cut in the text
-// itself, so the person sees why it ends early.
 func fetchProjectMemoryFile(ctx context.Context, client projectMemoryRPC, target projectMemoryTarget, dir, name string) projectMemoryData {
 	data := projectMemoryData{dir: dir, file: name}
 	if !validProjectMemoryFileName(name) {
@@ -173,7 +151,7 @@ func fetchProjectMemoryFile(ctx context.Context, client projectMemoryRPC, target
 		len(data.text) > projectMemoryPanelMaxFileBytes
 	if len(data.text) > projectMemoryPanelMaxFileBytes {
 		data.text = data.text[:projectMemoryPanelMaxFileBytes]
-		// Do not cut a UTF-8 rune in half at the boundary.
+
 		for len(data.text) > 0 {
 			r, size := utf8.DecodeLastRuneInString(data.text)
 			if r != utf8.RuneError || size > 1 {
@@ -191,8 +169,6 @@ func fetchProjectMemoryFile(ctx context.Context, client projectMemoryRPC, target
 	return data
 }
 
-// projectMemoryExitReason keeps the remote's own words when it wrote any;
-// otherwise the exit code is all there is to report.
 func projectMemoryExitReason(result hc.ExecResult) string {
 	if msg := strings.TrimSpace(result.Stderr); msg != "" && result.Code != nil {
 		return fmt.Sprintf(i18n.T("exit code %d: %s", "退出码 %d：%s"), *result.Code, msg)

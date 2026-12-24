@@ -12,21 +12,10 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// A reply or a document often carries a picture on a line of its own. The
-// Markdown view draws those as plain pictures with no destination of their
-// own, so a click had nothing to open. The app draws them instead: as wide as
-// the column allows, and a click opens the app's own image preview — the same
-// one a link to the file opens.
-
-// chatImageParagraph matches a paragraph made of images alone. Each image
-// keeps its description and its destination; a title in the destination's
-// parentheses is dropped with it, as the Markdown parser does.
 var chatImageParagraph = regexp.MustCompile(`(?m)^\s*(?:!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*)+$`)
 
 var chatImageToken = regexp.MustCompile(`!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
 
-// chatMarkdownChunk is one piece of a message: prose the Markdown view still
-// draws, or pictures the app draws itself.
 type chatMarkdownChunk struct {
 	text   string
 	images []chatImageRef
@@ -37,9 +26,6 @@ type chatImageRef struct {
 	dest string
 }
 
-// splitChatImageParagraphs cuts a message at its picture-only paragraphs.
-// A message without one comes back as a single prose chunk, so every other
-// message takes the old path untouched.
 func splitChatImageParagraphs(src string) []chatMarkdownChunk {
 	if !strings.Contains(src, "![") {
 		return []chatMarkdownChunk{{text: src}}
@@ -77,9 +63,6 @@ func splitChatImageParagraphs(src string) []chatMarkdownChunk {
 	return chunks
 }
 
-// chatMarkdownChunks draws a message cut into prose and pictures: each prose
-// piece keeps every option the whole message had, and each picture opens the
-// app's preview.
 func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrigin, itemID string, anchor *ui.Signal[string], base *markdown.Options, streaming bool, proseMaxWidth float32, stripImages bool) {
 	fontSize := textSize(textBody, 0)
 	maxWidth := proseMaxWidth
@@ -91,7 +74,7 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 		for _, chunk := range chunks {
 			if len(chunk.images) > 0 {
 				if stripImages {
-					// The message draws its own pictures below the text.
+
 					continue
 				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(fontSize*0.4)).Children(func() {
@@ -122,10 +105,6 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 	})
 }
 
-// chatImageBlock draws one picture: as wide as its column allows, keeping the
-// picture's shape, and a click opens the preview. A remote chat, an unreadable
-// file and a file that is not a picture fall back to one quiet row that still
-// opens the preview, so the message is never a dead picture.
 func (a *App) chatImageBlock(ref chatImageRef, origin chatFileOrigin, maxWidth float32) {
 	t := ui.Current().Theme()
 	open := func() { a.openChatImageLinkFrom(ref.dest, origin) }
@@ -141,7 +120,7 @@ func (a *App) chatImageBlock(ref chatImageRef, origin chatFileOrigin, maxWidth f
 		height := float32(0)
 		if w > 0 && h > 0 {
 			height = width * h / w
-			// A tall picture gives way first: it never takes the whole column.
+
 			if height > 360 {
 				height = 360
 				width = 360 * w / h
@@ -173,9 +152,6 @@ func (a *App) chatImageBlock(ref chatImageRef, origin chatFileOrigin, maxWidth f
 	})
 }
 
-// chatImageBlockSource reads and decodes a local picture once, keeping it in
-// the same cache the preview fills: opening the preview then costs nothing.
-// A remote chat's picture is not read here; the preview owns that read.
 func (a *App) chatImageBlockSource(dest string, origin chatFileOrigin) (ui.ImageSource, float32, float32) {
 	if origin.Err != "" || isRemoteFilesTarget(origin.Target) {
 		return nil, 0, 0
@@ -204,7 +180,6 @@ func (a *App) chatImageBlockSource(dest string, origin chatFileOrigin) (ui.Image
 	return entry.src, w, h
 }
 
-// pictureSize is a decoded picture's pixel size, 0 when it has none.
 func pictureSize(src ui.ImageSource) (float32, float32) {
 	switch pic := src.(type) {
 	case *ui.Bitmap:

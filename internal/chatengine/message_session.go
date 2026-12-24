@@ -14,8 +14,6 @@ import (
 	"jijm/internal/model"
 )
 
-// CatalogEffortChoices returns the advertised choices for the selected model.
-// An empty model uses the catalog default when no effective ID is known.
 func CatalogEffortChoices(models []model.ClaudeModelInfo, model string) []string {
 	for _, entry := range models {
 		if entry.Reasoning != nil && ((model != "" && entry.Value == model) || (model == "" && entry.Reasoning.IsDefault)) {

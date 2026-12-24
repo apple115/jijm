@@ -10,38 +10,24 @@ import (
 )
 
 const (
-	// ProjectsDoc is the hc document holding the project list. It is the
-	// only copy: the GUI restarting does not lose it (docs/architecture.md
-	// 8.3).
 	ProjectsDoc = "jijm.projects"
-	// ProjectsDocLimit is hc's value limit for one document.
+
 	ProjectsDocLimit = 1 << 20
 )
 
-// ProjectsDocValue is the value stored under ProjectsDoc.
 type ProjectsDocValue struct {
 	Projects []Project `json:"projects"`
 }
 
-// ProjectsWireDoc is the document shape DocGet returns and LoadProjects
-// decodes: the persisted project fields plus the workspace-owned host
-// binding. SaveProjects writes ProjectsDocValue, whose Project has no host_id
-// field, so an ordinary projects save can never invent a binding and the
-// legacy hc document never gains one.
 type ProjectsWireDoc struct {
 	Projects []ProjectWire `json:"projects"`
 }
 
-// ProjectWire is one project on the read path. The embedded Project keeps
-// the persisted shape; HostID is the binding only the workspace document
-// owns, so it travels beside the persisted fields rather than inside them.
 type ProjectWire struct {
 	Project
 	HostID string `json:"host_id,omitempty"`
 }
 
-// ProjectWireList maps a project projection to the read shape, carrying the
-// workspace host binding the persisted project fields never hold.
 func ProjectWireList(projects []Project) []ProjectWire {
 	out := make([]ProjectWire, len(projects))
 	for i, p := range projects {
@@ -50,10 +36,6 @@ func ProjectWireList(projects []Project) []ProjectWire {
 	return out
 }
 
-// LoadProjects reads the project list and the version a later SaveProjects
-// must carry. A document that does not exist yet is an empty list at
-// version 0, not an error. A project without a name takes the last element
-// of its path.
 func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error) {
 	raw, version, err := docs.DocGet(ctx, ProjectsDoc)
 	if err != nil {
@@ -85,9 +67,7 @@ func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error)
 		if p.Name == "" && p.Path != "" {
 			p.Name = filepath.Base(p.Path)
 		}
-		// The read migration: a row with only the legacy Bot reads as a
-		// one-element Bots list. The stored document is left alone, so the
-		// first real write is what moves the row to the new shape.
+
 		bots, diags := NormalizeProjectBots(p.ID, p.Bots, p.Bot)
 		for _, diag := range diags {
 			log.Printf("jijm projects: %s", diag)
@@ -102,17 +82,8 @@ func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error)
 	return projects, version, nil
 }
 
-// SaveProjects writes the list with the version LoadProjects returned. A
-// version conflict is merged three ways against baseline, the last list
-// read from or written to the document: additions from both instances
-// survive, a deletion applies only to an entry the other side left alone,
-// and a same-id change on both sides resolves to the remote copy. The
-// merged list is written back with the version just read, up to
-// DocSaveRetries times.
 func SaveProjects(ctx context.Context, docs DocStore, projects []Project, version uint64, baseline []Project) (SaveResult[Project], error) {
-	// Every write carries the authoritative list only: the legacy alias is
-	// synthesized into Bots when needed, then cleared. The returned items
-	// are the shape that was written.
+
 	local := ProjectsWriteList(CloneProjects(projects))
 	base := ProjectsWriteList(CloneProjects(baseline))
 	conflicts := 0
@@ -154,25 +125,17 @@ func SaveProjects(ctx context.Context, docs DocStore, projects []Project, versio
 	}
 }
 
-// ProjectID is the identity a projects merge matches entries by.
 func ProjectID(p Project) string { return p.ID }
 
-// BotKey is the identity a bot-list merge matches entries by.
 func BotKey(b Bot) string { return b.Key() }
 
-// ProjectsWriteList returns the value a save marshals: the legacy Bot alias is
-// cleared, so a write only ever produces the authoritative bots list. A row
-// that had only Bot reaches here with Bots already synthesized by the load, so
-// the first save is the migration.
 func ProjectsWriteList(projects []Project) []Project {
 	if projects == nil {
 		return nil
 	}
 	out := make([]Project, len(projects))
 	for i, p := range projects {
-		// A caller that built the row in memory may still carry only the
-		// legacy record; synthesize the list from it so the first write is
-		// the one that moves the row to the new shape.
+
 		bots, _ := NormalizeProjectBots(p.ID, p.Bots, p.Bot)
 		p.Bots = bots
 		p.Bot = nil
@@ -181,11 +144,6 @@ func ProjectsWriteList(projects []Project) []Project {
 	return out
 }
 
-// CloneProjects deep-copies a project list, keeping nil as nil. Each bot and
-// each skill slice is detached, because the three-way merge compares a
-// baseline against the live list: a shared backing array would make an edit
-// look like it had already happened on both sides. The legacy Bot pointer is
-// copied too, though it is only read.
 func CloneProjects(projects []Project) []Project {
 	if projects == nil {
 		return nil
@@ -208,15 +166,10 @@ func CloneProjects(projects []Project) []Project {
 	return out
 }
 
-// SameProjectFields is the project-row equality the three-way merge uses. The
-// bot list is deliberately excluded: it is merged record by record, so a bot
-// change does not hide (or cause) a row-level conflict.
 func SameProjectFields(a, b Project) bool {
 	return sameProjectCore(a, b) && sameProjectOwner(a, b)
 }
 
-// sameProjectCore compares everything but the owner pair; the two groups are
-// merged independently so a rename never conflicts with a reassignment.
 func sameProjectCore(a, b Project) bool {
 	return a.ID == b.ID && a.Name == b.Name && a.Machine == b.Machine &&
 		a.Path == b.Path && a.Created == b.Created && a.BotHome == b.BotHome
@@ -226,9 +179,6 @@ func sameProjectOwner(a, b Project) bool {
 	return a.OwnerHomeID == b.OwnerHomeID && a.OwnerBotID == b.OwnerBotID
 }
 
-// mergeProjectGroups combines a row both sides changed when each field group
-// changed on at most one side. It reports false when a group changed
-// differently on both sides, which stays an ordinary row conflict.
 func mergeProjectGroups(base, local, remote Project) (Project, bool) {
 	pick := func(same func(a, b Project) bool) (fromLocal, ok bool) {
 		switch {
@@ -256,19 +206,10 @@ func mergeProjectGroups(base, local, remote Project) (Project, bool) {
 	return out, true
 }
 
-// SameProject is full equality, including the bot list compared by Key and
-// fields in any order. SameDocList uses it to decide whether a merged list
-// still needs a write.
 func SameProject(a, b Project) bool {
 	return SameProjectFields(a, b) && SameBotList(a.Bots, b.Bots)
 }
 
-// MergeProjects merges the project rows three ways, then merges each row's bot
-// list three ways on its own. The second step is what lets one instance create
-// a bot while another creates a different bot without either losing: the row
-// merge sees unchanged scalar fields, and the list merge keeps both additions.
-// A reorder of the list is not a change; a same-bot edit on both sides resolves
-// to the remote copy and counts as a conflict.
 func MergeProjects(base, local, remote []Project) ([]Project, int) {
 	remote = CloneProjects(remote)
 	local = CloneProjects(local)
@@ -290,8 +231,7 @@ func MergeProjects(base, local, remote []Project) ([]Project, int) {
 		if SameProjectFields(l, b) || SameProjectFields(r, b) || SameProjectFields(l, r) {
 			continue
 		}
-		// Both sides changed the row. Disjoint field groups combine; the
-		// bot list is merged separately below from the untouched copies.
+
 		if combined, ok := mergeProjectGroups(b, l, r); ok {
 			local[i], remote[j] = combined, combined
 			local[i].Bots, remote[j].Bots = l.Bots, r.Bots
@@ -324,10 +264,6 @@ func MergeProjects(base, local, remote []Project) ([]Project, int) {
 	return merged, conflicts
 }
 
-// ProjectPrompt is appended to the supervisor prompt while a project is
-// active. It names the project and makes its cwd, machine and label part
-// of every worker the orchestrator starts. The labels say "Project" so they
-// cannot be mistaken for the orchestrator's own cwd and machine.
 func ProjectPrompt(p Project) string {
 	if strings.TrimSpace(p.ID) == "" {
 		return ""
@@ -357,6 +293,4 @@ func ProjectPrompt(p Project) string {
 	return b.String()
 }
 
-// NewProjectID is 8 lowercase hex. It is short enough for a doc name and a
-// label value, and never a secret.
 func NewProjectID() string { return NewHexID(4) }

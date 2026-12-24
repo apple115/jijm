@@ -7,8 +7,6 @@ import (
 	s "github.com/egoist/mygo/style"
 )
 
-// IDs carry enough context for a click after a restart or worker removal.
-// Old run:<id> notifications remain readable.
 type notificationTarget struct {
 	Run      string `json:"run,omitempty"`
 	Chat     string `json:"chat,omitempty"`

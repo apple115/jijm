@@ -8,17 +8,11 @@ import (
 	"jijm/internal/doc"
 )
 
-// sessionHostProjectID and sessionHostChatID are the ids from the confirmed
-// cross-host bug: a Work project owned by a remote Linux host whose chat row
-// a replica wrote with its own host binding.
 const (
 	sessionHostProjectID = "6af8fec1"
 	sessionHostChatID    = "1c2d3e4f"
 )
 
-// importSessionStamp records a chat.session op written by hostID, the way a
-// row synced from the host arrives: the session field carries the writer's
-// device, which names the host that owns the transcript.
 func importSessionStamp(t *testing.T, svc *localDocsService, chatID, hostID, sessionID string) {
 	t.Helper()
 	hlc := doc.HLC{MS: time.Now().Add(time.Minute).UnixMilli()}
@@ -32,9 +26,6 @@ func importSessionStamp(t *testing.T, svc *localDocsService, chatID, hostID, ses
 	}
 }
 
-// seedStaleSessionRow reproduces the bad row: the chat is written before its
-// project is known, so this replica's missing-row fallback binds it here, and
-// the session stamp still names the remote host that created it.
 func seedStaleSessionRow(t *testing.T, svc *localDocsService, hostID, sessionID string) {
 	t.Helper()
 	writeLocalChats(t, svc, []Chat{{
@@ -47,7 +38,6 @@ func seedStaleSessionRow(t *testing.T, svc *localDocsService, hostID, sessionID 
 	importSessionStamp(t, svc, sessionHostChatID, hostID, sessionID)
 }
 
-// lastChatSessionOp returns the last chat.session op naming id.
 func lastChatSessionOp(t *testing.T, dir, id string) (chatSessionOp, bool) {
 	t.Helper()
 	var found chatSessionOp
@@ -67,10 +57,6 @@ func lastChatSessionOp(t *testing.T, dir, id string) (chatSessionOp, bool) {
 	return found, ok
 }
 
-// TestRepairChatSessionHostsMovesRowToSessionOwner is the recovery for the
-// confirmed bug: the session's device stamp names the remote host, the chat's
-// project is live on that host, and the row still says this machine. The
-// repair writes one chat.upsert, so a second call has nothing left to do.
 func TestRepairChatSessionHostsMovesRowToSessionOwner(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -119,10 +105,6 @@ func TestRepairChatSessionHostsMovesRowToSessionOwner(t *testing.T) {
 	}
 }
 
-// TestRepairChatSessionHostsLeavesOtherRowsAlone covers the rows the repair
-// must not touch: no session, a session written here, a session owned by a
-// host the project is not bound to, a projectless chat, and a chat whose
-// project row has not synced.
 func TestRepairChatSessionHostsLeavesOtherRowsAlone(t *testing.T) {
 	const missingProjectID = "0badf00d"
 	cases := []struct {
@@ -210,10 +192,6 @@ func TestRepairChatSessionHostsLeavesOtherRowsAlone(t *testing.T) {
 	}
 }
 
-// TestCreateChatRowFollowsTheProjectHost covers the missing-row fallback: a
-// replica that never saw the chat row must bind a project chat to the
-// project's host, whatever its in-memory binding says. Projectless and
-// unknown-project chats keep the binding they were given.
 func TestCreateChatRowFollowsTheProjectHost(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -231,7 +209,6 @@ func TestCreateChatRowFollowsTheProjectHost(t *testing.T) {
 		t.Fatalf("remote project chat host = %q, want %q", got, remoteHostTestID)
 	}
 
-	// A local project (its host is this device) overrides a stale remote hint.
 	writeTestProjects(t, svc, []Project{
 		{ID: sessionHostProjectID, Name: "Work", Path: "/srv/work", HostID: remoteHostTestID},
 		{ID: "7b1c2d3e", Name: "Local", Path: "/Users/u/Local"},
@@ -245,8 +222,6 @@ func TestCreateChatRowFollowsTheProjectHost(t *testing.T) {
 		t.Fatalf("local project chat host = %q, want the local device %q", got, svc.DeviceID())
 	}
 
-	// An unknown project keeps the caller's binding; a repair restores the
-	// real one once the project row syncs.
 	if err := svc.CreateChatRow(Chat{
 		ID: "3e4f5061", Title: "Early", ProjectID: "9f9f9f9f", HostID: remoteHostTestID,
 	}); err != nil {
@@ -263,9 +238,6 @@ func TestCreateChatRowFollowsTheProjectHost(t *testing.T) {
 	}
 }
 
-// TestNewChatRowInChatListFollowsTheProjectHost covers the same rule on the
-// list write a replica without the row uses: the new row takes the project
-// host, not the stale binding that replica carries in memory.
 func TestNewChatRowInChatListFollowsTheProjectHost(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -288,8 +260,6 @@ func TestNewChatRowInChatListFollowsTheProjectHost(t *testing.T) {
 	}
 }
 
-// TestRebindChatHostClearsSessionOnMove proves an explicit move does not
-// carry the old host's transcript id: the row moves and chat.session empties.
 func TestRebindChatHostClearsSessionOnMove(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -316,15 +286,12 @@ func TestRebindChatHostClearsSessionOnMove(t *testing.T) {
 	}
 }
 
-// TestRebindProjectHostClearsMovedChatSession covers the project move: every
-// chat that actually follows the project loses the old host's session id.
 func TestRebindProjectHostClearsMovedChatSession(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
 	writeTestHost(t, svc, remoteHostTestID, "VPS")
 	writeTestHost(t, svc, otherHostTestID, "Studio")
-	// The rows are written before the project so each keeps the explicit
-	// binding it carries; the project then arrives bound to the VPS.
+
 	writeLocalChats(t, svc, []Chat{
 		{ID: sessionHostChatID, Title: "own", ProjectID: sessionHostProjectID, SessionID: "sess-moved", HostID: remoteHostTestID},
 		{ID: "2d3e4f50", Title: "elsewhere", ProjectID: sessionHostProjectID, SessionID: "sess-stays", HostID: otherHostTestID},
@@ -353,9 +320,6 @@ func TestRebindProjectHostClearsMovedChatSession(t *testing.T) {
 	}
 }
 
-// TestApplyChatHostBindingClearsSessionOnHostChange covers the in-memory
-// half: the row write clears the document, and the runtime drops the id the
-// next start on the old host would otherwise resume.
 func TestApplyChatHostBindingClearsSessionOnHostChange(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -382,11 +346,6 @@ func TestApplyChatHostBindingClearsSessionOnHostChange(t *testing.T) {
 	}
 }
 
-// TestAdoptChatMetasStopsSidecarWhenRowMovesRemote covers the synced row that
-// re-creates a stale binding: the runtime state bound to the previous host
-// must be dropped instead of answering for the new one. The session is left
-// for the repair to judge, because the row may be moving back to its
-// session's owner.
 func TestAdoptChatMetasStopsSidecarWhenRowMovesRemote(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)

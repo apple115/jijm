@@ -19,7 +19,6 @@ type call struct {
 	argv []string
 }
 
-// fakeRunner returns one canned result and records every invocation.
 type fakeRunner struct {
 	result Result
 	err    error
@@ -42,8 +41,6 @@ func assertArgv(t *testing.T, got, want []string) {
 	}
 }
 
-// records builds status -z output: every field, including the branch
-// header and rename's old path, ends with NUL.
 func records(fields ...string) string {
 	return strings.Join(fields, "\x00") + "\x00"
 }
@@ -233,7 +230,7 @@ func TestStatusTruncatedKeepsCompletePrefix(t *testing.T) {
 		name    string
 		out     string
 		entries int
-		path    string // first entry's path, when entries > 0
+		path    string
 	}{
 		{
 			name:    "partial path",
@@ -417,7 +414,7 @@ func TestDiffByteLimit(t *testing.T) {
 }
 
 func TestDiffByteLimitKeepsValidUTF8(t *testing.T) {
-	// The cut lands inside the two-byte é, which must be dropped.
+
 	out := strings.Repeat("a", maxDiffBytes-1) + "é" + "x"
 	fake := &fakeRunner{result: Result{Stdout: out}}
 	diff, err := New(fake, "", "/w").Diff(context.Background())
@@ -514,8 +511,6 @@ func TestCommitDiffRootFallsBackToShow(t *testing.T) {
 	})
 }
 
-// localGit runs git for a throwaway repository, isolated from the machine's
-// configuration so a signing hook or an alias cannot change the outcome.
 func localGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -543,8 +538,6 @@ func writeFile(t *testing.T, dir, name, text string) {
 	}
 }
 
-// execRunner runs the argv on this machine, the way the panel's machine
-// runner would for a local target.
 type execRunner struct{}
 
 func (execRunner) Exec(ctx context.Context, on, cwd string, argv []string) (Result, error) {
@@ -605,8 +598,7 @@ func TestCommitDiffRealMergeAndRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("merge commit: %v", err)
 	}
-	// git show prints nothing for a merge; the first-parent diff has the
-	// side branch's addition.
+
 	if mergeDiff.Text == "" || !strings.Contains(mergeDiff.Text, "side.txt") {
 		t.Errorf("merge commit diff = %q, want the side branch's change", mergeDiff.Text)
 	}
@@ -776,8 +768,8 @@ func TestLogTruncated(t *testing.T) {
 
 func TestLogMalformed(t *testing.T) {
 	cases := []string{
-		"abc\x1fa\x1fAda\x1f1700000000\n",      // missing subject
-		"abc\x1fa\x1fAda\x1fnot-a-time\x1fx\n", // bad timestamp
+		"abc\x1fa\x1fAda\x1f1700000000\n",
+		"abc\x1fa\x1fAda\x1fnot-a-time\x1fx\n",
 	}
 	for _, out := range cases {
 		fake := &fakeRunner{result: Result{Stdout: out}}
@@ -1019,11 +1011,6 @@ func TestFileDiffNoRunner(t *testing.T) {
 	}
 }
 
-// TestFileDiffRealRenameShowsRename covers a rename in both places it can
-// land: the index after git mv, and the working tree once an intent-to-add
-// path is compared with the tracked one. With only the new name as the
-// pathspec, git has no old blob to compare against and prints the whole
-// file as a new addition.
 func TestFileDiffRealRenameShowsRename(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
@@ -1093,8 +1080,6 @@ func entryNamed(entries []Entry, path string) (Entry, bool) {
 	return Entry{}, false
 }
 
-// assertRenamePatch checks that a patch is git's rename form, not an
-// addition of the whole new file.
 func assertRenamePatch(t *testing.T, where, text, from, to string) {
 	t.Helper()
 	for _, want := range []string{"rename from " + from, "rename to " + to} {
@@ -1359,9 +1344,9 @@ func TestWorktreesEmpty(t *testing.T) {
 
 func TestWorktreesBadOutput(t *testing.T) {
 	cases := []string{
-		"HEAD 1111111111111111111111111111111111111111\n", // no worktree line first
-		"worktree /src\nHEAD 111\nnonsense\n",             // unknown key
-		"worktree \nHEAD 111\n",                           // empty path
+		"HEAD 1111111111111111111111111111111111111111\n",
+		"worktree /src\nHEAD 111\nnonsense\n",
+		"worktree \nHEAD 111\n",
 	}
 	for _, out := range cases {
 		fake := &fakeRunner{result: Result{Stdout: out}}
@@ -1454,8 +1439,8 @@ func TestBranchesEmpty(t *testing.T) {
 
 func TestBranchesBadOutput(t *testing.T) {
 	for _, out := range []string{
-		"main\n",                 // no fields at all
-		"*\x00\x00origin/main\n", // empty name
+		"main\n",
+		"*\x00\x00origin/main\n",
 	} {
 		fake := &fakeRunner{result: Result{Stdout: out}}
 		branches, err := New(fake, "", "/w").Branches(context.Background())
@@ -1927,8 +1912,6 @@ func TestRemoveWorktreeEmptyPath(t *testing.T) {
 	}
 }
 
-// contextArgv is the global prefix every command shares, followed by the
-// subcommand and its own arguments. It keeps the context tests readable.
 func contextArgv(args ...string) []string {
 	return append([]string{
 		"git", "--no-pager",
@@ -1937,8 +1920,6 @@ func contextArgv(args ...string) []string {
 	}, args...)
 }
 
-// ContextLines puts --unified exactly between the subcommand's options and
-// the pathspec, so every patch read widens the same way.
 func TestContextLinesWidenDiffCommands(t *testing.T) {
 	t.Run("diff", func(t *testing.T) {
 		fake := &fakeRunner{}
@@ -2032,8 +2013,6 @@ func TestContextLinesWidenDiffCommands(t *testing.T) {
 	})
 }
 
-// Zero keeps git's own default, so every argv that worked before the
-// selector existed stays byte for byte the same.
 func TestContextLinesZeroKeepsGitDefault(t *testing.T) {
 	fake := &fakeRunner{}
 	repo := New(fake, "", "/w")
@@ -2048,7 +2027,6 @@ func TestContextLinesZeroKeepsGitDefault(t *testing.T) {
 	}
 }
 
-// The stat view is a summary, not a patch: a context height never changes it.
 func TestContextLinesLeaveDiffStatAlone(t *testing.T) {
 	fake := &fakeRunner{}
 	repo := New(fake, "", "/w")

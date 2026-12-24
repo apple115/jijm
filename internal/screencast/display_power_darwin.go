@@ -62,9 +62,6 @@ var loadDisplayPower = sync.OnceValues(func() (*displayPowerAPI, error) {
 	return api, nil
 })
 
-// KeepDisplayAwake wakes the physical display and holds a display-sleep
-// assertion until the returned release function runs. ScreenCaptureKit does
-// not deliver virtual-display samples while the Mac's physical display sleeps.
 func KeepDisplayAwake() (func(), error) {
 	api, err := loadDisplayPower()
 	if err != nil {
@@ -93,8 +90,6 @@ func KeepDisplayAwake() (func(), error) {
 		return nil, fmt.Errorf("IOPMAssertionCreateWithName: 0x%x", uint32(kr))
 	}
 
-	// Capture starts as soon as the backend returns, so wait for WindowServer
-	// to finish powering the physical display before the stream opens.
 	if mainID := api.mainDisplayID(); mainID != 0 {
 		deadline := time.Now().Add(2 * time.Second)
 		for api.displayIsAsleep(mainID) != 0 && time.Now().Before(deadline) {

@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// Event is one durable inbox record. It is the only shape that reaches a run.
-// TurnID is optional; it is the middle component of the dedupe key described
-// by the design (chat id + turn id + state).
 type Event struct {
 	ID        string          `json:"id"`
 	Type      string          `json:"type"`
@@ -21,17 +18,12 @@ type Event struct {
 	State     string          `json:"state,omitempty"`
 }
 
-// TypeAnomaly is appended by the inbox when an event exhausts its retries.
 const TypeAnomaly = "anomaly"
 
-// DedupeKey builds the stable key for a state change: chat id, turn id and
-// state. Sources should use this rather than inventing their own keys.
 func DedupeKey(chatID, turnID, state string) string {
 	return strings.Join([]string{chatID, turnID, state}, "\x1f")
 }
 
-// Key returns the event's explicit dedupe key, or derives one from its chat,
-// turn and state. An event without any of those components is never deduped.
 func (e Event) Key() string {
 	if e.DedupeKey != "" {
 		return e.DedupeKey
@@ -42,7 +34,6 @@ func (e Event) Key() string {
 	return DedupeKey(e.ChatID, e.TurnID, e.State)
 }
 
-// Clone returns a copy with its payload detached from the caller's buffer.
 func (e Event) Clone() Event {
 	if e.Payload != nil {
 		e.Payload = append(json.RawMessage(nil), e.Payload...)
@@ -50,25 +41,19 @@ func (e Event) Clone() Event {
 	return e
 }
 
-// EventGroup is a run of consecutive events for one chat. Events without a
-// chat id are never merged with anything.
 type EventGroup struct {
 	ChatID string  `json:"chat_id,omitempty"`
 	Events []Event `json:"events"`
 }
 
-// Len returns the number of raw events in the group.
 func (g EventGroup) Len() int { return len(g.Events) }
 
-// RunRequest is what a Runner receives. Groups preserve inbox order and
-// merge consecutive events for the same chat.
 type RunRequest struct {
 	ID        string       `json:"id"`
 	Groups    []EventGroup `json:"groups"`
 	StartedAt time.Time    `json:"started_at"`
 }
 
-// Events flattens the groups in inbox order.
 func (r RunRequest) Events() []Event {
 	n := 0
 	for _, g := range r.Groups {
@@ -81,7 +66,6 @@ func (r RunRequest) Events() []Event {
 	return out
 }
 
-// EventIDs returns the ids of every event in the request, in inbox order.
 func (r RunRequest) EventIDs() []string {
 	events := r.Events()
 	ids := make([]string, 0, len(events))
@@ -91,15 +75,11 @@ func (r RunRequest) EventIDs() []string {
 	return ids
 }
 
-// RunResult is the caller's report for a completed run. SessionID is carried
-// into the run record so the app can resume a bot chat session after a restart
-// or a deferred permission.
 type RunResult struct {
 	SessionID string `json:"session_id,omitempty"`
 	Summary   string `json:"summary,omitempty"`
 }
 
-// Run statuses recorded before and after a run.
 const (
 	RunStatusRunning     = "running"
 	RunStatusCompleted   = "completed"
@@ -107,9 +87,6 @@ const (
 	RunStatusInterrupted = "interrupted"
 )
 
-// RunRecord is the durable before/after record of one run. A run is written
-// with RunStatusRunning before the Runner is called and appended again with a
-// terminal status afterwards. Readers keep the last record for an id.
 type RunRecord struct {
 	ID         string     `json:"id"`
 	Status     string     `json:"status"`
@@ -122,20 +99,17 @@ type RunRecord struct {
 	Error      string     `json:"error,omitempty"`
 }
 
-// MessageClass is the reason a bot wants to speak. It also names the board
-// group a message belongs to.
 type MessageClass string
 
 const (
-	// ClassWaiting is the "waiting for you" board group (decision or approval).
 	ClassWaiting MessageClass = "waiting"
-	// ClassAnomaly is the "anomaly" board group.
+
 	ClassAnomaly MessageClass = "anomaly"
-	// ClassProgress is the "in progress" board group.
+
 	ClassProgress MessageClass = "progress"
-	// ClassDone is the "done" board group.
+
 	ClassDone MessageClass = "done"
-	// ClassInfo carries a note that is useful in the bot chat but not a state.
+
 	ClassInfo MessageClass = "info"
 )
 
@@ -147,15 +121,13 @@ func (c MessageClass) valid() bool {
 	return false
 }
 
-// ProactiveLevel controls which classes are allowed to notify the user.
 type ProactiveLevel string
 
 const (
-	// ProactiveQuiet is the v1 default: only waiting and anomaly notify.
 	ProactiveQuiet ProactiveLevel = "quiet"
-	// ProactiveNormal also notifies completion and blocked work.
+
 	ProactiveNormal ProactiveLevel = "normal"
-	// ProactiveActive also notifies progress and informational messages.
+
 	ProactiveActive ProactiveLevel = "active"
 )
 
@@ -167,8 +139,6 @@ func (p ProactiveLevel) valid() bool {
 	return false
 }
 
-// ShouldNotify is the pure quiet policy. A false result means the message is
-// still recorded on the board but must not become a notification.
 func ShouldNotify(class MessageClass, level ProactiveLevel) bool {
 	if !class.valid() {
 		return false
@@ -186,10 +156,6 @@ func ShouldNotify(class MessageClass, level ProactiveLevel) bool {
 	}
 }
 
-// Outbound is one message queued for delivery. IDs and timestamps are filled
-// in by Outbox when the caller leaves them empty. Revision changes whenever a
-// queued message is merged, which lets a dispatch commit only the snapshot it
-// actually sent.
 type Outbound struct {
 	ID        string          `json:"id"`
 	ChatID    string          `json:"chat_id,omitempty"`
@@ -213,7 +179,6 @@ func outboundKey(m Outbound) string {
 	return strings.Join([]string{string(m.Class), m.ChatID}, "\x1f")
 }
 
-// Timer is a persisted wake-up. Both one-shot and recurring timers emit inbox events.
 type Timer struct {
 	Cron      *CronSchedule   `json:"cron,omitempty"`
 	ID        string          `json:"id"`

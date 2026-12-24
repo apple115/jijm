@@ -95,9 +95,6 @@ func TestParseSample(t *testing.T) {
 	}
 }
 
-// TestParseLine parses one JSONL line, with or without its trailing newline,
-// and returns the same items Parse would produce for it. It is the helper the
-// legacy migration uses to keep per-line offsets and hashes.
 func TestParseLine(t *testing.T) {
 	line := []byte(`{"type":"assistant","uuid":"a1","timestamp":"2026-11-04T08:22:57Z","message":{"role":"assistant","content":[{"type":"text","text":"running it"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}` + "\n")
 	items := ParseLine(line)
@@ -170,8 +167,6 @@ func TestParseEmpty(t *testing.T) {
 	}
 }
 
-// TestParseImageBlock keeps only the fact of the picture: its base64 payload
-// is megabytes and the chat renders a placeholder.
 func TestParseImageBlock(t *testing.T) {
 	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":[` +
 		`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},` +
@@ -191,8 +186,6 @@ func TestParseImageBlock(t *testing.T) {
 	}
 }
 
-// TestParseSkipsSidechain drops subagent turns: they belong to another
-// conversation and would otherwise be spliced into the main chat.
 func TestParseSkipsSidechain(t *testing.T) {
 	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"main"}}
 {"type":"assistant","uuid":"s1","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"subagent"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}
@@ -226,7 +219,6 @@ func TestParseOnlyBadLines(t *testing.T) {
 	}
 }
 
-// longLine ensures the scanner accepts lines larger than its 64 KiB default.
 func TestParseLongLine(t *testing.T) {
 	const size = 128 << 10
 	text := strings.Repeat("x", size)
@@ -247,7 +239,6 @@ func TestParseLongLine(t *testing.T) {
 	}
 }
 
-// overlongLine returns one valid JSON line whose content exceeds maxLineBytes.
 func overlongLine() string {
 	return `{"type":"user","uuid":"huge","message":{"role":"user","content":"` +
 		strings.Repeat("x", maxLineBytes+1) + `"}}`
@@ -275,7 +266,7 @@ func TestParseSkipsOverlongLineInMiddle(t *testing.T) {
 
 func TestParseSkipsOverlongLineAtEOF(t *testing.T) {
 	before := `{"type":"user","uuid":"before","message":{"role":"user","content":"first"}}`
-	jsonl := before + "\n" + overlongLine() // no trailing newline
+	jsonl := before + "\n" + overlongLine()
 
 	items, err := Parse(strings.NewReader(jsonl))
 	if err != nil {

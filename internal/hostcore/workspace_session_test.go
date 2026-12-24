@@ -37,8 +37,6 @@ func TestChatRuntimeWorkspaceCwdAndSessionReset(t *testing.T) {
 		t.Fatalf("prompt does not name the workspace %q", wt)
 	}
 
-	// A workspace change in the document invalidates the old engine session;
-	// the stale session id is cleared from both the live row and the store.
 	c := &runtimeSession{
 		meta: core.Chat{
 			ID: meta.ID, ProjectID: meta.ProjectID, RepoPath: repo, WorktreePath: wt, SessionID: "stale-session",

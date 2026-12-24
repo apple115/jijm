@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestWorkspaceAutoTitleOp checks the eligibility flag's workspace
-// round trip: an explicit value applies, an upsert that omits it leaves the
-// row alone, an explicit false is a real write, and the snapshot JSON keeps
-// the field.
 func TestWorkspaceAutoTitleOp(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	apply := func(seq uint64, payload map[string]any) {
@@ -27,7 +23,7 @@ func TestWorkspaceAutoTitleOp(t *testing.T) {
 	if chat := w.Chats["c1"]; chat == nil || !chat.AutoTitle {
 		t.Fatalf("chat after create %+v", chat)
 	}
-	// A later upsert that does not mention the field must not clear it.
+
 	apply(2, map[string]any{"id": "c1", "title": "renamed"})
 	if !w.Chats["c1"].AutoTitle {
 		t.Fatal("a title-only upsert cleared auto_title")
@@ -39,17 +35,13 @@ func TestWorkspaceAutoTitleOp(t *testing.T) {
 	if !strings.Contains(string(raw), `"auto_title":true`) {
 		t.Fatalf("snapshot lost auto_title: %s", raw)
 	}
-	// The pointer payload makes an explicit false a real write too.
+
 	apply(3, map[string]any{"id": "c1", "auto_title": false})
 	if w.Chats["c1"].AutoTitle {
 		t.Fatal("an explicit false did not clear auto_title")
 	}
 }
 
-// TestWorkspaceEngineOp checks the chat engine's round trip: an explicit
-// value applies, an upsert that omits it leaves the row alone, an empty
-// string is a real write (the chat is back on Claude Code), and the
-// snapshot keeps the field.
 func TestWorkspaceEngineOp(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	apply := func(seq uint64, payload map[string]any) {
@@ -230,7 +222,6 @@ func TestWorkspaceApplyProjectAndChatFields(t *testing.T) {
 		t.Fatalf("host = %+v", h)
 	}
 
-	// Device b's seq 2 arrives first and must wait for seq 1.
 	apply("b", 2, HLC{MS: 200}, "chat.upsert", map[string]any{
 		"id": "c2", "host_id": "h1", "title": "second", "created_at": int64(2000),
 	})
@@ -244,7 +235,6 @@ func TestWorkspaceApplyProjectAndChatFields(t *testing.T) {
 		t.Fatalf("chat c2 = %+v, want title second after gap fill", got)
 	}
 
-	// Duplicate ops are no-ops.
 	apply("a", 1, HLC{MS: 100}, "project.upsert", map[string]any{"id": "p1", "name": "duplicate"})
 	if w.Projects["p1"].Name != "renamed" {
 		t.Fatalf("duplicate seq changed project name to %q", w.Projects["p1"].Name)
@@ -254,10 +244,6 @@ func TestWorkspaceApplyProjectAndChatFields(t *testing.T) {
 	}
 }
 
-// TestWorkspaceProjectMachineLWW pins the machine as an ordinary last-writer
-// wins project field: a newer write wins, a stale one loses, an unrelated
-// update leaves it alone, and an explicit empty value (the local machine) is
-// a real write rather than "no change".
 func TestWorkspaceProjectMachineLWW(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	apply := func(device string, seq uint64, hlc HLC, typ string, payload any) {
@@ -278,31 +264,26 @@ func TestWorkspaceProjectMachineLWW(t *testing.T) {
 		t.Fatalf("project machine = %q, want studio", got)
 	}
 
-	// A stale machine write loses to the stored stamp.
 	apply("a", 2, HLC{MS: 99}, "project.upsert", map[string]any{"id": "p1", "machine": "stale"})
 	if got := w.Projects["p1"].Machine; got != "studio" {
 		t.Fatalf("stale machine write changed machine to %q", got)
 	}
 
-	// A newer machine write wins.
 	apply("a", 3, HLC{MS: 101}, "project.upsert", map[string]any{"id": "p1", "machine": "gpu"})
 	if got := w.Projects["p1"].Machine; got != "gpu" {
 		t.Fatalf("project machine = %q, want gpu", got)
 	}
 
-	// An unrelated update leaves the machine alone.
 	apply("a", 4, HLC{MS: 102}, "project.upsert", map[string]any{"id": "p1", "name": "renamed"})
 	if got := w.Projects["p1"].Machine; got != "gpu" {
 		t.Fatalf("name update changed machine to %q", got)
 	}
 
-	// An explicit empty value moves the project back to the local machine.
 	apply("a", 5, HLC{MS: 103}, "project.upsert", map[string]any{"id": "p1", "machine": ""})
 	if got := w.Projects["p1"].Machine; got != "" {
 		t.Fatalf("explicit empty machine write = %q, want empty", got)
 	}
 
-	// A stale empty write must not clear a newer machine.
 	apply("a", 6, HLC{MS: 104}, "project.upsert", map[string]any{"id": "p1", "machine": "studio"})
 	apply("a", 7, HLC{MS: 103, Counter: 1}, "project.upsert", map[string]any{"id": "p1", "machine": ""})
 	if got := w.Projects["p1"].Machine; got != "studio" {
@@ -310,10 +291,6 @@ func TestWorkspaceProjectMachineLWW(t *testing.T) {
 	}
 }
 
-// TestWorkspaceHostBindingLWW pins host_id as an ordinary last-writer-wins
-// field on both projects and chats: a newer rebind wins, a stale old-host
-// write loses, an unrelated update leaves the binding alone, and an equal HLC
-// resolves by device like every other field.
 func TestWorkspaceHostBindingLWW(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	apply := func(device string, seq uint64, hlc HLC, typ string, payload any) {
@@ -334,7 +311,6 @@ func TestWorkspaceHostBindingLWW(t *testing.T) {
 		"id": "c1", "host_id": "h1", "project_id": "p1", "title": "chat", "created_at": int64(2000),
 	})
 
-	// A delayed old-host write from another device loses to the creation.
 	apply("b", 1, HLC{MS: 99}, "project.upsert", map[string]any{"id": "p1", "host_id": "old"})
 	apply("b", 2, HLC{MS: 100}, "chat.upsert", map[string]any{"id": "c1", "host_id": "old"})
 	if got := w.Projects["p1"].HostID; got != "h1" {
@@ -344,7 +320,6 @@ func TestWorkspaceHostBindingLWW(t *testing.T) {
 		t.Fatalf("chat host after stale write = %q, want h1", got)
 	}
 
-	// A rebind with a newer HLC wins on both rows.
 	apply("a", 3, HLC{MS: 102}, "project.upsert", map[string]any{"id": "p1", "host_id": "h2"})
 	apply("a", 4, HLC{MS: 103}, "chat.upsert", map[string]any{"id": "c1", "host_id": "h2"})
 	if got := w.Projects["p1"].HostID; got != "h2" {
@@ -354,7 +329,6 @@ func TestWorkspaceHostBindingLWW(t *testing.T) {
 		t.Fatalf("chat host after rebind = %q, want h2", got)
 	}
 
-	// An unrelated update leaves the binding alone.
 	apply("a", 5, HLC{MS: 104}, "project.upsert", map[string]any{"id": "p1", "name": "renamed"})
 	apply("a", 6, HLC{MS: 104, Counter: 1}, "chat.upsert", map[string]any{"id": "c1", "title": "renamed"})
 	if got := w.Projects["p1"].HostID; got != "h2" {
@@ -364,7 +338,6 @@ func TestWorkspaceHostBindingLWW(t *testing.T) {
 		t.Fatalf("chat rename changed host to %q", got)
 	}
 
-	// Equal HLC: the greater device id wins, on projects and chats.
 	apply("a", 7, HLC{MS: 105}, "project.upsert", map[string]any{"id": "p1", "host_id": "h3"})
 	apply("b", 3, HLC{MS: 105}, "project.upsert", map[string]any{"id": "p1", "host_id": "h4"})
 	if got := w.Projects["p1"].HostID; got != "h4" {
@@ -376,17 +349,12 @@ func TestWorkspaceHostBindingLWW(t *testing.T) {
 		t.Fatalf("chat host at equal HLC = %q, want h4 (device b wins)", got)
 	}
 
-	// An explicit empty binding is a real write: it names the legacy local
-	// value, not "unchanged".
 	apply("a", 9, HLC{MS: 107}, "project.upsert", map[string]any{"id": "p1", "host_id": ""})
 	if got := w.Projects["p1"].HostID; got != "" {
 		t.Fatalf("explicit empty host write = %q, want empty", got)
 	}
 }
 
-// TestWorkspaceSnapshotKeepsProjectMachine covers the snapshot file: the
-// machine survives a marshal/unmarshal round trip, and a project that never
-// named a machine stays empty.
 func TestWorkspaceSnapshotKeepsProjectMachine(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	payloads := []map[string]any{
@@ -420,9 +388,6 @@ func TestWorkspaceSnapshotKeepsProjectMachine(t *testing.T) {
 	}
 }
 
-// TestWorkspaceSnapshotRestoresRowIDs pins the snapshot row identity: the JSON
-// carries each id only as its map key, so decoding must write the key back into
-// the row.
 func TestWorkspaceSnapshotRestoresRowIDs(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	for _, op := range []Op{
@@ -454,9 +419,6 @@ func TestWorkspaceSnapshotRestoresRowIDs(t *testing.T) {
 	}
 }
 
-// TestWorkspaceUnmarshalDropsNilRows checks the decoded snapshot is safe to
-// apply into: a null row is dropped instead of leaving a nil pointer, and the
-// row field stamps are initialized.
 func TestWorkspaceUnmarshalDropsNilRows(t *testing.T) {
 	var w Workspace
 	const raw = `{"schema":1,"projects":{"p1":{"name":"one"},"gone":null},"chats":{},"hosts":{}}`
@@ -471,10 +433,6 @@ func TestWorkspaceUnmarshalDropsNilRows(t *testing.T) {
 	}
 }
 
-// TestWorkspaceBotsUpsert pins the multi-bot row shape: a legacy `bot` write
-// still lands, a `bots` write replaces the whole list and clears the legacy
-// alias in the same op, an upsert without `bots` leaves the list alone, and an
-// explicit empty list means "this project has no bots".
 func TestWorkspaceBotsUpsert(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	seq := uint64(0)
@@ -508,28 +466,22 @@ func TestWorkspaceBotsUpsert(t *testing.T) {
 		t.Fatalf("second bot = %+v", proj.Bots[1])
 	}
 
-	// A field-only upsert leaves the list alone.
 	apply(map[string]any{"id": "p1", "name": "renamed"})
 	if proj := w.Projects["p1"]; len(proj.Bots) != 2 || proj.Name != "renamed" {
 		t.Fatalf("field-only upsert = %+v", proj)
 	}
 
-	// A legacy writer that still sends `bot` does not erase the list.
 	apply(map[string]any{"id": "p1",
 		"bot": map[string]any{"project_id": "p1", "name": "old", "created": 1}})
 	if proj := w.Projects["p1"]; len(proj.Bots) != 2 || proj.Bot == nil {
 		t.Fatalf("legacy write after bots = %+v", proj)
 	}
 
-	// An explicit empty list clears the project's bots.
 	apply(map[string]any{"id": "p1", "bots": []map[string]any{}})
 	if proj := w.Projects["p1"]; len(proj.Bots) != 0 || proj.Bot != nil {
 		t.Fatalf("empty bots write = %+v", proj)
 	}
 
-	// The legacy alias stays cleared across a snapshot round trip. An empty
-	// list is omitted from the JSON (omitempty), so the decoded row is the
-	// check: no alias and no records.
 	raw, err := json.Marshal(w.Snapshot())
 	if err != nil {
 		t.Fatalf("marshal snapshot: %v", err)
@@ -543,9 +495,6 @@ func TestWorkspaceBotsUpsert(t *testing.T) {
 	}
 }
 
-// TestWorkspaceChatWorkspaceOp checks the per-chat repository and worktree
-// fields: each applies on its own, an upsert that omits them leaves them
-// alone, an explicit empty string clears them, and snapshots keep both.
 func TestWorkspaceChatWorkspaceOp(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	apply := func(seq uint64, payload map[string]any) {
@@ -578,8 +527,7 @@ func TestWorkspaceChatWorkspaceOp(t *testing.T) {
 	if !strings.Contains(string(raw), `"repo_path":"/work/repo-a"`) || !strings.Contains(string(raw), `"worktree_path":"/work/repo-a-wt"`) {
 		t.Fatalf("snapshot lost workspace fields: %s", raw)
 	}
-	// Absent and explicitly empty are different: an empty repo clears it
-	// while omitting it earlier left it alone.
+
 	apply(4, map[string]any{"id": "c1", "repo_path": ""})
 	if chat := w.Chats["c1"]; chat.RepoPath != "" || chat.WorktreePath != "/work/repo-a-wt" {
 		t.Fatalf("explicit repo clear = %+v", chat)

@@ -11,15 +11,13 @@ import (
 	"time"
 )
 
-// fakeTerminalConn is one attached screen a test drives by hand: it records the
-// bytes the terminal wrote, the sizes it asked for and whether it was closed.
 type fakeTerminalConn struct {
 	mu      sync.Mutex
 	writes  [][]byte
 	resizes [][2]int
 	closed  bool
 	done    chan struct{}
-	// hostFeed is what reading the screen returns, as a pty's VT would.
+
 	hostFeed *bytes.Buffer
 }
 
@@ -84,7 +82,6 @@ func (c *fakeTerminalConn) lastResize() ([2]int, bool) {
 	return c.resizes[len(c.resizes)-1], true
 }
 
-// fakeTerminalConnector is the app's hc attach path as internal/host sees it.
 type fakeTerminalConnector struct {
 	mu        sync.Mutex
 	addresses []ProjectRef
@@ -135,9 +132,6 @@ func (c *fakeTerminalConnector) lastConn() *fakeTerminalConn {
 	return c.conns[len(c.conns)-1]
 }
 
-// TestLocalTerminalAttachReachesThePty is the local half of the contract: the
-// personal shell and one run resolve to their own hc addresses, input bytes
-// reach the pty, a resize reaches it, and closing the Conn closes the stream.
 func TestLocalTerminalAttachReachesThePty(t *testing.T) {
 	connector := &fakeTerminalConnector{}
 	local := NewLocalHost("local", nil, nil, Caps{}).WithTerminal(connector)
@@ -182,7 +176,6 @@ func TestLocalTerminalAttachReachesThePty(t *testing.T) {
 		t.Fatal("closing the Conn did not close the hc stream")
 	}
 
-	// A run id attaches that run's terminal, not the personal shell.
 	runConn, err := local.Terminal().Attach(ctx, ProjectRef{RunID: "run-9"}, 0, 0)
 	if err != nil {
 		t.Fatalf("run attach: %v", err)
@@ -196,8 +189,6 @@ func TestLocalTerminalAttachReachesThePty(t *testing.T) {
 	}
 }
 
-// TestLocalTerminalAttachReportsAnAbsentScreen: a host without an hc client or
-// with no shell to attach answers the one sentinel its panels show.
 func TestLocalTerminalAttachReportsAnAbsentScreen(t *testing.T) {
 	ctx := context.Background()
 	if _, err := NewLocalHost("local", nil, nil, Caps{}).Terminal().Attach(ctx, ProjectRef{}, 80, 24); !errors.Is(err, ErrNotReady) {
@@ -210,8 +201,6 @@ func TestLocalTerminalAttachReportsAnAbsentScreen(t *testing.T) {
 	}
 }
 
-// terminalLink answers the terminal wire methods and pushes frames, so a
-// RemoteHost can be driven without a network.
 type terminalLink struct {
 	mu       sync.Mutex
 	methods  []string
@@ -284,12 +273,10 @@ func (l *terminalLink) lastParams() map[string]any {
 	return l.params[len(l.params)-1]
 }
 
-// encodeFrame is one VT frame as the wire's JSON carries it: base64.
 func encodeFrame(screen string) string {
 	return base64.StdEncoding.EncodeToString([]byte(screen))
 }
 
-// readN reads up to n bytes from conn, failing the test on a timeout.
 func readN(t *testing.T, conn Conn, n int) string {
 	t.Helper()
 	got := make([]byte, 0, n)
@@ -308,10 +295,6 @@ func readN(t *testing.T, conn Conn, n int) string {
 	return string(got)
 }
 
-// TestRemoteTerminalAttachSpeaksTheShellFamily is the remote half: the personal
-// shell attaches with shell.attach, its frames arrive as the screen's bytes,
-// input and resize travel back as shell.raw and shell.resize, and Close sends
-// shell.detach.
 func TestRemoteTerminalAttachSpeaksTheShellFamily(t *testing.T) {
 	link := newTerminalLink()
 	remote := NewRemoteHost("box", link, Caps{Version: HostAPIVersion, Domains: DomainsAll})
@@ -332,7 +315,6 @@ func TestRemoteTerminalAttachSpeaksTheShellFamily(t *testing.T) {
 		t.Fatalf("the personal shell's attach names a run: %+v", params)
 	}
 
-	// The binding goes in before the reader takes its first sized frame.
 	frames := make(chan [2]int, 4)
 	conn.(FrameResizer).BindFrameSize(func(cols, rows int) {
 		select {
@@ -344,8 +326,7 @@ func TestRemoteTerminalAttachSpeaksTheShellFamily(t *testing.T) {
 	if got := readN(t, conn, 5); got != "hello" {
 		t.Fatalf("the screen read %q, want the host's frame", got)
 	}
-	// The attach reply's own size arrives first, as a size-only frame; the
-	// host's first frame then sets the size it was drawn at.
+
 	want := [][2]int{{100, 30}, {80, 24}}
 	var got [][2]int
 	for len(got) < len(want) {
@@ -362,7 +343,6 @@ func TestRemoteTerminalAttachSpeaksTheShellFamily(t *testing.T) {
 		}
 	}
 
-	// A frame for another run is not this screen.
 	link.pushFrame("terminal.frame", `{"run_id":"other","data":"d3Jvbmc="}`)
 
 	if _, err := conn.Write([]byte("hi")); err != nil {
@@ -408,8 +388,6 @@ func TestRemoteTerminalAttachSpeaksTheShellFamily(t *testing.T) {
 	}
 }
 
-// TestRemoteTerminalAttachCarriesTheRun: one run's terminal attaches with the
-// terminal.* family and names the run in attach, raw, resize and detach.
 func TestRemoteTerminalAttachCarriesTheRun(t *testing.T) {
 	link := newTerminalLink()
 	remote := NewRemoteHost("box", link, Caps{Version: HostAPIVersion, Domains: DomainsAll})
@@ -437,9 +415,6 @@ func TestRemoteTerminalAttachCarriesTheRun(t *testing.T) {
 	}
 }
 
-// TestRemoteTerminalRunEnd: a run's screen that ends closes the Conn and
-// reports the exit through ExitInfo, so a panel can keep the last screen with
-// the run's state.
 func TestRemoteTerminalRunEnd(t *testing.T) {
 	link := newTerminalLink()
 	remote := NewRemoteHost("box", link, Caps{Version: HostAPIVersion, Domains: DomainsAll})
@@ -466,8 +441,6 @@ func TestRemoteTerminalRunEnd(t *testing.T) {
 	}
 }
 
-// TestAttachParity: one host screen fed the same frames yields the same bytes
-// through a local Conn and a remote one. Only the transport differs.
 func TestAttachParity(t *testing.T) {
 	ctx := context.Background()
 	connector := &fakeTerminalConnector{address: "t-parity"}

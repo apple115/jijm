@@ -75,9 +75,6 @@ func (a *App) dismissNotificationPrompt(c *chatState, item ChatItem) {
 	}
 }
 
-// HandleNotificationAction runs on the UI thread. Tokens are only valid in the
-// process and sidecar generation that issued them. A cold click can still
-// open the original card, including cards restored from the document.
 func (a *App) HandleNotificationAction(id, action string) {
 	if action != platform.NotificationAllowOnce && action != platform.NotificationDeny {
 		return

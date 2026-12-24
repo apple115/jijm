@@ -9,9 +9,6 @@ import (
 	"jijm/internal/claude"
 )
 
-// parseSlashCommand extracts a leading "/command" token and its remaining text.
-// Paths like "/Users/foo/bar" contain a second slash in the first token and
-// are not treated as slash commands.
 func parseSlashCommand(raw string) (name, args string, ok bool) {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "/") {
@@ -48,8 +45,6 @@ func filterSupportedSlashCommands(cmds []claude.SlashCommand) []claude.SlashComm
 	return out
 }
 
-// withBuiltinSlashCommands ensures jijm's built-in commands (/btw, /context,
-// /usage) are advertised without duplicating entries from the sidecar.
 func withBuiltinSlashCommands(cmds []claude.SlashCommand) []claude.SlashCommand {
 	has := make(map[string]bool, len(cmds))
 	for _, cmd := range cmds {

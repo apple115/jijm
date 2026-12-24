@@ -13,9 +13,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// chatPathRPC answers by operation: reads from files, directory listings
-// from dirs, and "路径不存在" for anything else. It records every call so a
-// test can prove a directory was never read as a file.
 type chatPathRPC struct {
 	mu    sync.Mutex
 	ops   []filesOperation
@@ -45,7 +42,6 @@ func (f *chatPathRPC) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, 
 		return okExec(`{"error":"路径不存在"}`), nil
 	}
 
-	// listPathDir probes with a silent test -d before every listing.
 	if len(spec.Argv) == 3 && spec.Argv[0] == "test" && spec.Argv[1] == "-d" {
 		f.mu.Lock()
 		_, ok := f.dirs[spec.Argv[2]]
@@ -118,8 +114,8 @@ func TestChatFileDirectoryWithoutSlashBrowsesIt(t *testing.T) {
 	if a.files.req.file != "/srv/project/docs" {
 		t.Fatalf("first request %+v", a.files.req)
 	}
-	nextPost(t, posted) // the read reports a directory and asks for a listing
-	nextPost(t, posted) // the listing arrives
+	nextPost(t, posted)
+	nextPost(t, posted)
 	if a.files.req.dir != "/srv/project/docs" || a.files.req.file != "" || a.files.req.target.On != "chat-box" {
 		t.Fatalf("directory was not browsed: %+v", a.files.req)
 	}
@@ -151,8 +147,8 @@ func TestChatFileTrailingSlashBrowsesDirectory(t *testing.T) {
 			if a.files.req.target.Root != tc.root || a.files.req.target.On != "chat-box" {
 				t.Fatalf("browsing boundary %+v", a.files.req.target)
 			}
-			nextPost(t, posted) // stat confirms a directory and asks for a listing
-			nextPost(t, posted) // the listing arrives
+			nextPost(t, posted)
+			nextPost(t, posted)
 			if a.files.req.dir != tc.dir || a.files.req.file != "" {
 				t.Fatalf("directory was not browsed: %+v", a.files.req)
 			}

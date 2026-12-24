@@ -6,20 +6,13 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
-// ANSI styles that force both module colors. A plain QR drawn with the
-// terminal's default foreground/background is inverted on dark themes, so the
-// renderer sets black and white itself.
 const (
-	ansiBlack        = "\x1b[40m"    // black background
-	ansiWhite        = "\x1b[47m"    // white background
-	ansiBlackOnWhite = "\x1b[30;47m" // black foreground on white background
+	ansiBlack        = "\x1b[40m"
+	ansiWhite        = "\x1b[47m"
+	ansiBlackOnWhite = "\x1b[30;47m"
 	ansiReset        = "\x1b[0m"
 )
 
-// terminalQR renders payload as a QR code for a terminal. Each character packs
-// two module rows with half blocks, so modules stay square and a long pairing
-// URI fits in roughly 160 columns. go-qrcode's bitmap includes the required
-// 4-module quiet zone.
 func terminalQR(payload string) (string, error) {
 	code, err := qrcode.New(payload, qrcode.Medium)
 	if err != nil {
@@ -28,9 +21,6 @@ func terminalQR(payload string) (string, error) {
 	return renderQR(code.Bitmap()), nil
 }
 
-// renderQR draws modules with explicit black and white ANSI colors. The last
-// odd row is completed with white; QR symbols always have an odd number of
-// rows and the final row is part of the quiet zone.
 func renderQR(modules [][]bool) string {
 	if len(modules) == 0 || len(modules[0]) == 0 {
 		return ""

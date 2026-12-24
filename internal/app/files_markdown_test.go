@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// filesMarkdownReply is the Files helper's answer for a text read.
 func filesMarkdownReply(text, revision string) string {
 	payload, _ := json.Marshal(map[string]any{
 		"text": text, "size": len(text), "revision": revision,
@@ -16,8 +15,6 @@ func filesMarkdownReply(text, revision string) string {
 	return string(payload)
 }
 
-// openFilesMarkdown opens a Markdown document through the panel's own
-// navigation, so the default view mode is the one an open really gets.
 func openFilesMarkdown(t *testing.T, name, text, revision string, line int) (*App, *ui.Tester) {
 	t.Helper()
 	a := filesPanelApp(nil)
@@ -40,9 +37,6 @@ func openFilesMarkdown(t *testing.T, name, text, revision string, line int) (*Ap
 	return a, tt
 }
 
-// clickFilesMarkdownLink clicks the text at its leading edge. A paragraph
-// holding only a link has the same label as the link itself, and Find
-// returns the paragraph first; its center can lie past the link's text.
 func clickFilesMarkdownLink(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
 	r, ok := tt.Find(label)
@@ -52,8 +46,6 @@ func clickFilesMarkdownLink(t *testing.T, tt *ui.Tester, label string) {
 	tt.ClickAt(ui.Point{X: r.X + 10, Y: r.Y + r.H/2})
 }
 
-// filesMarkdownDocumentApp is a Files panel showing one Markdown document
-// in memory, without a read behind it.
 func filesMarkdownDocumentApp(text, original, revision string) *App {
 	a := New("")
 	a.git.open = true
@@ -68,8 +60,6 @@ func filesMarkdownDocumentApp(text, original, revision string) *App {
 	return a
 }
 
-// Every extension check follows the same rule, including the ones mixed
-// with other characters that only look like Markdown.
 func TestFilesMarkdownPathDetection(t *testing.T) {
 	for path, want := range map[string]bool{
 		"/a/README.md": true, "/a/README.MD": true, "/a/NOTES.Markdown": true,

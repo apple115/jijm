@@ -242,7 +242,6 @@ func TestStandaloneBotsTrayAndDelete(t *testing.T) {
 		t.Fatal("the deleted bot's home is still a project")
 	}
 
-	// Deleting an owner releases its projects and archives its work chats.
 	if err := tt.RightClick("bot row Bot"); err != nil {
 		t.Fatal(err)
 	}

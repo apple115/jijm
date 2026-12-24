@@ -15,9 +15,6 @@ import (
 
 var _ remote.SyncPolicyBackend = (*hostRuntime)(nil)
 
-// TestHostRuntimeCountsClockSkewRejections covers the metric: a sync batch
-// whose op is beyond the skew bound is refused with the typed error and the
-// dedicated counter moves.
 func TestHostRuntimeCountsClockSkewRejections(t *testing.T) {
 	tempHostPaths(t)
 	ctx, cancel := context.WithCancel(context.Background())

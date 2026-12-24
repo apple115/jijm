@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-// ChatDoc is one chat's document: items, append-only text chunks, tool fields,
-// blob references, exec state, and the document version vector.
 type ChatDoc struct {
 	Schema  int              `json:"schema"`
 	ChatID  string           `json:"chat_id"`
@@ -18,7 +16,6 @@ type ChatDoc struct {
 	pending pendingOps       `json:"-"`
 }
 
-// Item is one transcript row. The map key is its id.
 type Item struct {
 	ID        string           `json:"-"`
 	Kind      string           `json:"kind"`
@@ -31,8 +28,6 @@ type Item struct {
 	Exec      *Exec            `json:"exec,omitempty"`
 }
 
-// TextChunk is one append-only piece of an item's text. Device and Seq make
-// it idempotent; HLC is its sort key.
 type TextChunk struct {
 	Device string `json:"device"`
 	Seq    uint64 `json:"seq"`
@@ -40,15 +35,11 @@ type TextChunk struct {
 	Text   string `json:"text"`
 }
 
-// Field is one LWW item field. Value is a decoded JSON scalar, object or
-// array so a tool row can carry a string, bool or number without a second
-// schema. Numbers are canonicalized through encoding/json.
 type Field struct {
 	Value any   `json:"value"`
 	Stamp Stamp `json:"stamp"`
 }
 
-// BlobRef is one attachment reference. The bytes live in the blob store.
 type BlobRef struct {
 	BlobID    string `json:"blob_id"`
 	Name      string `json:"name,omitempty"`
@@ -58,7 +49,6 @@ type BlobRef struct {
 	H         int    `json:"h,omitempty"`
 }
 
-// Exec is the host-owned execution state of one item.
 type Exec struct {
 	State   string `json:"state"`
 	Attempt int    `json:"attempt,omitempty"`
@@ -66,7 +56,6 @@ type Exec struct {
 	Stamp   Stamp  `json:"stamp"`
 }
 
-// NewChatDoc returns an empty chat document.
 func NewChatDoc(id string) *ChatDoc {
 	return &ChatDoc{
 		Schema: Schema,
@@ -76,8 +65,6 @@ func NewChatDoc(id string) *ChatDoc {
 	}
 }
 
-// Snapshot returns a copy of the materialized state without the pending
-// out-of-order buffer.
 func (c *ChatDoc) Snapshot() ChatDoc {
 	cp := *c
 	cp.pending = nil
@@ -107,8 +94,6 @@ func (c *ChatDoc) CloneSnapshot() *ChatDoc {
 	}
 }
 
-// PendingOps returns the buffered out-of-order ops in deterministic order.
-// Compaction writes them back to the log so a gap is not lost.
 func (c *ChatDoc) PendingOps() []Op {
 	return c.pending.sorted()
 }
@@ -253,8 +238,6 @@ func localExecWins(local, peer *Exec) bool {
 	}
 }
 
-// Apply applies one chat op. Duplicates are ignored, and an op with a
-// sequence gap is buffered until the gap fills.
 func (c *ChatDoc) Apply(op Op) error {
 	if err := op.validate(); err != nil {
 		return err
@@ -265,10 +248,6 @@ func (c *ChatDoc) Apply(op Op) error {
 	return applySequenced(c.VV, &c.pending, op, c.applyOne)
 }
 
-// ReferencedBlobIDs returns every blob id this document names, sorted and
-// deduplicated. Buffered out-of-order item.blob ops count as references: the
-// bytes must survive until the missing sequence arrives and the rows
-// materialize, or a blob could be evicted just before it becomes in use.
 func (c *ChatDoc) ReferencedBlobIDs() []string {
 	seen := make(map[string]bool)
 	add := func(id string) {
@@ -299,7 +278,6 @@ func (c *ChatDoc) ReferencedBlobIDs() []string {
 	return ids
 }
 
-// MaterializedText returns the item's chunks sorted by (HLC, device, seq).
 func (i *Item) MaterializedText() string {
 	chunks := append([]TextChunk(nil), i.Text...)
 	sort.SliceStable(chunks, func(a, b int) bool {
@@ -526,13 +504,7 @@ func (c *ChatDoc) applyItemExec(id string, op Op, p itemPayload) {
 func (c *ChatDoc) applyItemRetry(id string, op Op, p itemPayload) {
 	item := c.item(id)
 	stamp := Stamp{HLC: op.HLC, Device: op.Device}
-	// Attempt is a monotonic command counter, so a newer retry wins even when its
-	// wall-clock stamp ties or trails the state it replaces: the host marks a
-	// crashed running row interrupted with a fresh stamp at open, and a phone
-	// retry landing in the same millisecond would otherwise lose the tie by
-	// device id and vanish without an error. Ops without a counter (attempt 0,
-	// legacy writers) keep the stamp-only rule. Within one attempt the stamp
-	// still decides, so a replayed op never resurrects a row the host moved on.
+
 	if item.Exec != nil {
 		switch {
 		case *p.Attempt == 0:

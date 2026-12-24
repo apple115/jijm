@@ -24,10 +24,6 @@ func (a *App) chatTerminalToggleSummary() chatTerminalToggleSummary {
 	return chatTerminalToggleSummary{open: b.open, count: len(b.items)}
 }
 
-// chatTerminalToggle is the quiet Terminal action at the right of the
-// composer's status line: one click (or ⌘J) opens or hides the current chat's
-// bottom terminal dock. A successful dot marks a live terminal; the label
-// turns to ink while the dock is open.
 func (a *App) chatTerminalToggle() {
 	wideAtBuild := ui.Current().Size().Get().Width >= mobileWideBreakpoint
 	b := ui.ButtonBase().KeepFocus().Label("chat terminal toggle").
@@ -76,8 +72,6 @@ type chatTerminalDockKey struct {
 	bucketErr string
 }
 
-// chatTerminalDockView draws the Lody-style collapsible, resizable bottom
-// terminal dock inside the active chat column. When closed it renders nothing.
 func (a *App) chatTerminalDockView() {
 	open := sel(a, a.chatTerminalDockVisible)
 	ui.Show(open, func() {

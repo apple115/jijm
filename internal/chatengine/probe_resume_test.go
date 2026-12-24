@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// TestProbeBogusResume runs the installed CLIs against a session id none of
-// them has. Every engine must report it as ErrSessionNotFound, because the
-// runtimes rely on that to clear the id and start over.
 func TestProbeBogusResume(t *testing.T) {
 	if os.Getenv("JIJM_RESUME_PROBE") != "1" {
 		t.Skip("set JIJM_RESUME_PROBE=1 to run against installed CLIs")
@@ -47,9 +44,6 @@ func TestProbeBogusResume(t *testing.T) {
 	}
 }
 
-// TestProbeLiveResumeKeepsTheConversation runs each installed CLI twice and
-// checks the second run still knows the first one's marker. It is the guard
-// against "resume" that silently starts a blank conversation.
 func TestProbeLiveResumeKeepsTheConversation(t *testing.T) {
 	if os.Getenv("JIJM_RESUME_LIVE") != "1" {
 		t.Skip("set JIJM_RESUME_LIVE=1 to run against installed CLIs")

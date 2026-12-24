@@ -26,11 +26,6 @@ var (
 	reExpDefIdent = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*;?[ \t]*(?:\r?\n|$)`)
 )
 
-// TranspileJSX prepares an LLM-authored JSX/TSX snippet for compilation via
-// moejs.CompileScriptWith(..., CompileOptions{TypeScript: true}).
-// The returned script is wrapped in an IIFE so streaming hot-reloads never
-// collide on top-level declarations, and evaluates to the entry component
-// function as its completion value.
 func TranspileJSX(src string, streaming bool) (string, error) {
 	if len(src) > MaxSourceBytes {
 		return "", fmt.Errorf("ui source exceeds %d bytes", MaxSourceBytes)
@@ -106,7 +101,7 @@ func stripImports(src string) (string, error) {
 			return match
 		}
 		spec := strings.TrimSpace(sub[1])
-		// Keep comment-only lines untouched if regex accidentally crossed them.
+
 		if strings.HasPrefix(strings.TrimSpace(match), "//") {
 			return match
 		}
@@ -114,7 +109,7 @@ func stripImports(src string) (string, error) {
 			firstErr = fmt.Errorf("unsupported import %q", spec)
 			return match
 		}
-		// Preserve line count for readable error stacks.
+
 		return strings.Repeat("\n", strings.Count(match, "\n"))
 	})
 	if firstErr != nil {
@@ -126,7 +121,6 @@ func stripImports(src string) (string, error) {
 func rewriteExports(src string) (string, string) {
 	entryName := ""
 
-	// export default function App(...) -> function App(...)
 	if loc := reExpDefFunc.FindStringSubmatchIndex(src); loc != nil {
 		indent := src[loc[2]:loc[3]]
 		asyncKW := ""
@@ -148,13 +142,12 @@ func rewriteExports(src string) (string, string) {
 		}
 	}
 
-	// Strip remaining `export ` modifiers on declarations.
 	src = reExportDecl.ReplaceAllString(src, "$1$2")
 	return src, entryName
 }
 
 func detectEntryComponent(src string) string {
-	// Prefer explicit App component.
+
 	for _, m := range reTopFunc.FindAllStringSubmatch(src, -1) {
 		if m[1] == "App" {
 			return "App"
@@ -165,7 +158,7 @@ func detectEntryComponent(src string) string {
 			return "App"
 		}
 	}
-	// Otherwise prefer the last top-level capitalized function/const component.
+
 	last := ""
 	bestIdx := -1
 	for _, loc := range reTopFunc.FindAllStringSubmatchIndex(src, -1) {
@@ -230,22 +223,18 @@ type jsxParser struct {
 	truncated bool
 }
 
-// parseJS parses JavaScript/TS until EOF, or when stopBrace > 0 until the
-// matching '}' at brace depth 0.
 func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 	var out strings.Builder
 	depth := 0
 	for p.pos < len(p.src) {
 		c := p.src[p.pos]
 
-		// Whitespace
 		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
 			out.WriteByte(c)
 			p.pos++
 			continue
 		}
 
-		// Comments
 		if c == '/' && p.pos+1 < len(p.src) {
 			next := p.src[p.pos+1]
 			if next == '/' {
@@ -276,7 +265,6 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 			}
 		}
 
-		// Strings
 		if c == '\'' || c == '"' {
 			lit, err := p.scanString(c)
 			if err != nil {
@@ -287,7 +275,6 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 			continue
 		}
 
-		// Template literal (may contain ${...} with nested JSX!)
 		if c == '`' {
 			lit, err := p.scanTemplate()
 			if err != nil {
@@ -298,7 +285,6 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 			continue
 		}
 
-		// Regex literal vs division
 		if c == '/' && p.canStartRegex() {
 			lit, err := p.scanRegex()
 			if err != nil {
@@ -309,7 +295,6 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 			continue
 		}
 
-		// Potential JSX
 		if c == '<' && p.looksLikeJSX() {
 			jsx, ok, err := p.parseJSXElement()
 			if err != nil {
@@ -320,13 +305,12 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 				p.prevKind = tokClose
 				continue
 			}
-			// Streaming truncation right at an incomplete opening tag.
+
 			if p.truncated {
 				return out.String(), nil
 			}
 		}
 
-		// Brace tracking for JSX expression containers
 		if c == '{' {
 			depth++
 			out.WriteByte(c)
@@ -348,7 +332,6 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 			continue
 		}
 
-		// Arrow =>
 		if c == '=' && p.pos+1 < len(p.src) && p.src[p.pos+1] == '>' {
 			out.WriteString("=>")
 			p.pos += 2
@@ -356,7 +339,6 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 			continue
 		}
 
-		// Identifiers / keywords
 		if isIdentStart(c) {
 			start := p.pos
 			p.pos++
@@ -373,7 +355,6 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 			continue
 		}
 
-		// Numbers
 		if c >= '0' && c <= '9' {
 			start := p.pos
 			p.pos++
@@ -385,7 +366,6 @@ func (p *jsxParser) parseJS(stopBrace int) (string, error) {
 			continue
 		}
 
-		// Punctuators
 		out.WriteByte(c)
 		p.pos++
 		switch c {
@@ -412,7 +392,7 @@ func (p *jsxParser) looksLikeJSX() bool {
 	if i >= len(p.src) {
 		return p.streaming
 	}
-	// Fragment <>
+
 	if p.src[i] == '>' {
 		return true
 	}
@@ -426,7 +406,7 @@ func (p *jsxParser) looksLikeJSX() bool {
 	}
 	name := p.src[start:i]
 	if i >= len(p.src) {
-		// Streaming incomplete tag like `<Card` at EOF.
+
 		return p.streaming
 	}
 	ch := p.src[i]
@@ -434,12 +414,12 @@ func (p *jsxParser) looksLikeJSX() bool {
 		return true
 	}
 	if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
-		// Avoid confusing TypeScript generics like `<T extends Foo>` with JSX.
+
 		rest := skipLeadingSpaceAndComments(p.src[i:])
 		if strings.HasPrefix(rest, "extends ") || strings.HasPrefix(rest, "extends\t") || strings.HasPrefix(rest, "extends\n") {
 			return false
 		}
-		// Single-letter tag name followed by `=` or `,` is likely a TS generic.
+
 		if len(name) == 1 && (strings.HasPrefix(rest, ",") || strings.HasPrefix(rest, "=")) {
 			return false
 		}
@@ -453,9 +433,8 @@ func (p *jsxParser) parseJSXElement() (string, bool, error) {
 	if p.pos >= len(p.src) || p.src[p.pos] != '<' {
 		return "", false, nil
 	}
-	p.pos++ // skip '<'
+	p.pos++
 
-	// Fragment <>...</>
 	if p.pos < len(p.src) && p.src[p.pos] == '>' {
 		p.pos++
 		children, err := p.parseJSXChildren("")
@@ -547,7 +526,6 @@ func (p *jsxParser) parseJSXProps() (string, bool, bool, error) {
 			return "", false, false, nil
 		}
 
-		// Spread {...expr}
 		if c == '{' {
 			p.pos++
 			p.skipWS()
@@ -570,7 +548,6 @@ func (p *jsxParser) parseJSXProps() (string, bool, bool, error) {
 			return "", false, false, fmt.Errorf("invalid jsx attribute expression")
 		}
 
-		// Attribute name
 		nameStart := p.pos
 		for p.pos < len(p.src) && (isIdentPart(p.src[p.pos]) || p.src[p.pos] == '-' || p.src[p.pos] == ':') {
 			p.pos++
@@ -594,7 +571,7 @@ func (p *jsxParser) parseJSXProps() (string, bool, bool, error) {
 			entries = append(entries, jsxPropEntry{key: name, val: "true"})
 			continue
 		}
-		p.pos++ // skip '='
+		p.pos++
 		p.skipWS()
 		if p.pos >= len(p.src) {
 			if p.streaming {
@@ -715,7 +692,7 @@ func (p *jsxParser) parseJSXChildren(openTag string) ([]string, error) {
 	for p.pos < len(p.src) {
 		c := p.src[p.pos]
 		if c == '<' {
-			// Closing tag </...>
+
 			if p.pos+1 < len(p.src) && p.src[p.pos+1] == '/' {
 				flushText()
 				p.pos += 2
@@ -731,7 +708,7 @@ func (p *jsxParser) parseJSXChildren(openTag string) ([]string, error) {
 						return children, nil
 					}
 					if p.streaming {
-						// Mismatched close while streaming: stop closing at this level.
+
 						return children, nil
 					}
 					return nil, fmt.Errorf("mismatched jsx closing tag </%s> for <%s>", closeTag, openTag)
@@ -742,14 +719,14 @@ func (p *jsxParser) parseJSXChildren(openTag string) ([]string, error) {
 				}
 				return nil, fmt.Errorf("unterminated jsx closing tag </%s>", closeTag)
 			}
-			// Streaming EOF right at '<'
+
 			if p.pos+1 >= len(p.src) && p.streaming {
 				flushText()
 				p.pos = len(p.src)
 				p.truncated = true
 				return children, nil
 			}
-			// Child JSX element
+
 			flushText()
 			child, ok, err := p.parseJSXElement()
 			if err != nil {
@@ -853,7 +830,7 @@ func stripJSCommentsOnly(s string) string {
 	if trimmed == "" {
 		return ""
 	}
-	// Quick check for JSX comment-only expressions {/* ... */}.
+
 	if strings.HasPrefix(trimmed, "/*") && strings.HasSuffix(trimmed, "*/") && strings.Count(trimmed, "*/") == 1 {
 		return ""
 	}
@@ -862,7 +839,7 @@ func stripJSCommentsOnly(s string) string {
 
 func (p *jsxParser) scanString(quote byte) (string, error) {
 	start := p.pos
-	p.pos++ // skip opening quote
+	p.pos++
 	for p.pos < len(p.src) {
 		c := p.src[p.pos]
 		if c == '\\' {
@@ -892,7 +869,7 @@ func (p *jsxParser) scanString(quote byte) (string, error) {
 func (p *jsxParser) scanTemplate() (string, error) {
 	var b strings.Builder
 	b.WriteByte('`')
-	p.pos++ // skip '`'
+	p.pos++
 	for p.pos < len(p.src) {
 		c := p.src[p.pos]
 		if c == '\\' {
@@ -934,7 +911,7 @@ func (p *jsxParser) scanTemplate() (string, error) {
 
 func (p *jsxParser) scanRegex() (string, error) {
 	start := p.pos
-	p.pos++ // skip '/'
+	p.pos++
 	inClass := false
 	for p.pos < len(p.src) {
 		c := p.src[p.pos]

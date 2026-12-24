@@ -9,9 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestOpenMobileLinkGating pins the fallback contract: anything the sheet
-// cannot take reports false so the caller opens the URL externally, exactly
-// as before the sheet existed. Desktop never takes the sheet path.
 func TestOpenMobileLinkGating(t *testing.T) {
 	desktop := New("")
 	desktop.linkWebFactory = func() (*mygo.WebView, error) {
@@ -45,9 +42,6 @@ func TestOpenMobileLinkGating(t *testing.T) {
 	}
 }
 
-// TestMobileLinkSheetOpenClose renders the phone chat with the sheet open:
-// the page area shows where the thread was, the composer is still there,
-// and close returns to the thread.
 func TestMobileLinkSheetOpenClose(t *testing.T) {
 	a := NewMobile()
 	sonnet := newChatState("Sonnet", "")
@@ -71,8 +65,7 @@ func TestMobileLinkSheetOpenClose(t *testing.T) {
 	a.mobileUI.linkChatID = sonnet.meta.ID
 	a.publishUI()
 	tt.Frame()
-	// Let the sheet's rise-in finish: mid-animation its controls are
-	// still traveling from the Enter pose to their places.
+
 	tt.Advance(400 * time.Millisecond)
 
 	if _, ok := tt.Find("mobile.link.close"); !ok {
@@ -111,9 +104,6 @@ func textsOf(tt *ui.Tester) string {
 	return s
 }
 
-// TestLinkPeek covers the strip at the sheet's foot: after sending from
-// below the open sheet it confirms the send, then shows the agent's reply
-// once a newer assistant row lands — and stays silent for another chat.
 func TestLinkPeek(t *testing.T) {
 	a := NewMobile()
 	c := newChatState("Chat", "")

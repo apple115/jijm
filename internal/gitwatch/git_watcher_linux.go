@@ -16,9 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Linux watches are inotify watches, one per directory. The walk skips the
-// heavyweight Git object/log directories and nested .git directories because
-// the caller watches the repository's git dir and common dir explicitly.
 const linuxWatchMask = unix.IN_MODIFY | unix.IN_ATTRIB | unix.IN_CLOSE_WRITE |
 	unix.IN_CREATE | unix.IN_DELETE | unix.IN_MOVED_FROM | unix.IN_MOVED_TO |
 	unix.IN_DELETE_SELF | unix.IN_MOVE_SELF | unix.IN_ONLYDIR
@@ -37,9 +34,6 @@ type linuxWatch struct {
 	closedFD bool
 }
 
-// WatchPaths starts a recursive inotify watcher for the given directories.
-// It reports absolute paths of changed entries; moved, deleted or overflowed
-// events also set rescan when the watched tree can no longer be trusted.
 func WatchPaths(roots []string, send func([]string, bool, error)) (func(), error) {
 	if len(roots) == 0 {
 		return nil, errors.New("inotify: no paths")
@@ -131,9 +125,7 @@ func (w *linuxWatch) addTree(root string) error {
 		if path != root {
 			name := d.Name()
 			if !rootGitDir && name == ".git" {
-				// A normal checkout keeps its git dir inside the worktree. Watch
-				// that metadata directory explicitly (without objects/logs) and
-				// skip it in the worktree walk so refs and index events arrive.
+
 				_ = w.addTree(path)
 				return filepath.SkipDir
 			}
@@ -145,8 +137,7 @@ func (w *linuxWatch) addTree(root string) error {
 			if path == root {
 				return err
 			}
-			// A directory that vanished or denied a watch is reported as a
-			// rescan-worthy gap rather than aborting the whole tree.
+
 			return nil
 		}
 		return nil

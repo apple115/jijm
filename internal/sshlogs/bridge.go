@@ -22,7 +22,6 @@ import (
 
 var errSourceDenied = errors.New("SSH log source is unavailable to this project")
 
-// Resource is defined in internal/model; aliased here.
 type Resource = model.SSHResource
 
 func resourcesFor(filename, project string) (map[string]Resource, error) {
@@ -38,8 +37,6 @@ func resourcesFor(filename, project string) (map[string]Resource, error) {
 	return resources, nil
 }
 
-// StartBridge returns a Claude MCP configuration for a single project session.
-// The listener and its credential expire together when the session closes.
 func StartBridge(ctx context.Context, filename, project, chat string, allowed func(context.Context) bool) (string, func(), error) {
 	empty := func() {}
 	resources, err := resourcesFor(filename, project)

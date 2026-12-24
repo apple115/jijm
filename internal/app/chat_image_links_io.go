@@ -14,8 +14,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// The Markdown parser already removed angle brackets and an optional title.
-// Do not split its destination at spaces: they may be part of the filename.
 func imageLinkPath(dest string) (string, bool) {
 	if strings.HasPrefix(dest, "<") && strings.HasSuffix(dest, ">") {
 		dest = dest[1 : len(dest)-1]
@@ -43,8 +41,6 @@ func imageLinkPath(dest string) (string, bool) {
 	return path, ok
 }
 
-// imageLinkTarget captures the chat's origin before any I/O. An unresolved
-// project must never silently become a local project with the same path.
 func (a *App) imageLinkTarget() (dirs []string, on string, err error) {
 	if c := a.active(); c != nil && c.meta.ProjectID != "" {
 		if _, ok := a.projectByID(c.meta.ProjectID); !ok {
@@ -54,8 +50,7 @@ func (a *App) imageLinkTarget() (dirs []string, on string, err error) {
 	if p, ok := a.chatProject(); ok && strings.TrimSpace(p.Machine) != "" {
 		return []string{p.Path}, p.Machine, nil
 	}
-	// A chat without a project can still own a remote run. Never interpret
-	// that run's absolute paths on this machine.
+
 	if _, ok := a.chatProject(); !ok {
 		chatID := a.activeChatID
 		for _, r := range a.runs {
@@ -88,9 +83,6 @@ func imageLinkCacheKey(on, path string) string {
 	return "remote:" + on + "\x00" + path
 }
 
-// openChatImageLink opens a loading overlay immediately, then resolves, stats,
-// reads and decodes in the existing bounded decode pool. No UI objects cross
-// goroutines. Closing, another picture, or a chat/project switch drops replies.
 func (a *App) openChatImageLink(dest string) {
 	a.openChatImageLinkFrom(dest, a.chatFileOriginFor(a.active()))
 }
@@ -223,9 +215,7 @@ func (a *App) openPairedRemoteChatImageLink(dest string, origin chatFileOrigin) 
 	panelTarget, ok := a.remoteFilesPanelTarget()
 	if !ok || panelTarget.link == nil || panelTarget.link.State() != remoteChatOnline ||
 		remoteFilesTarget(panelTarget) != origin.Target {
-		// The preview overlay has no place for a reason: without a picture
-		// it renders nothing. Refuse in the Files panel's error state,
-		// like a file link, instead of a global notice.
+
 		a.showRemoteChatLinkHostOffline(origin.Target)
 		return
 	}

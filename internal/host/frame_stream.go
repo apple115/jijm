@@ -13,7 +13,6 @@ const (
 	defaultFrameStreamFrame   = 192 << 10
 )
 
-// Frame is defined in internal/model; aliased here.
 type Frame = model.TerminalFrame
 
 type frameChunk struct {
@@ -97,8 +96,6 @@ func (s *FrameStream) Size() (cols, rows int) {
 	return s.cols, s.rows
 }
 
-// SetWakeHook registers fn to be invoked off-lock whenever new bytes, a remote
-// size notification, or stream completion becomes available to Frame().
 func (s *FrameStream) SetWakeHook(fn func()) {
 	s.mu.Lock()
 	s.wake = fn

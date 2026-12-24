@@ -16,18 +16,6 @@ type TunnelOpener = core.TunnelOpener
 
 type Transport = core.Transport
 
-// NewRelayTransport returns the transport for a paired host that is reachable
-// through the relay. Every OpenClient opens another device socket in one link
-// group (RelayClientConfig.Link), and the relay counts a group as one device
-// slot, so a desktop that keeps a sync connection and a live chat connection
-// uses one of the room's eight slots instead of two.
-//
-// Direct addresses in cfg are still tried first, exactly as they are for a
-// single-connection dial; the relay is the last candidate.
-//
-// dial is how one logical connection is opened; nil uses Dial. It exists so a
-// test or a fixture can keep deciding how bytes are dialed while still going
-// through the link group.
 func NewRelayTransport(relay RelayClientConfig, dial func(context.Context, ClientConfig) (*Client, error)) Transport {
 	if dial == nil {
 		dial = Dial
@@ -50,9 +38,7 @@ func (t *relayTransport) OpenClient(ctx context.Context, cfg ClientConfig) (core
 	if closed {
 		return nil, ErrClientClosed
 	}
-	// The relay candidate is appended here so a caller never has to know that
-	// this transport speaks the relay; an address list that already carries it
-	// (ClientConfigWithRelay) is left alone.
+
 	if !hasRelayCandidate(cfg.Addrs) {
 		cfg.Addrs = append(append([]string(nil), cfg.Addrs...), RelayCandidateAddr)
 	}
@@ -71,7 +57,6 @@ func (t *relayTransport) OpenTunnel(context.Context, ClientConfig, string, int) 
 	return nil, ErrTunnelNeedsDirect
 }
 
-// hasRelayCandidate reports whether addrs already names the relay.
 func hasRelayCandidate(addrs []string) bool {
 	for _, addr := range addrs {
 		if addr == RelayCandidateAddr {

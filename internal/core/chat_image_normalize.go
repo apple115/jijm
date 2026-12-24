@@ -7,18 +7,6 @@ import (
 	"strings"
 )
 
-// NormalizeAssistantImageRefs rewrites the ways an engine naturally refers
-// to a local picture — an inline Markdown image inside prose, a bare path in
-// a sentence or on its own line, a plain Markdown link to a picture file —
-// into the canonical form the chat renders inline: the picture alone in its
-// own paragraph. The engine never has to know this channel exists; jijm
-// normalizes at the boundary where a reply becomes a chat item.
-//
-// resolve maps a written destination to the absolute local path to embed,
-// reporting false for anything that is not a readable picture file. The text
-// is returned unchanged when nothing resolves. Fenced and indented code keep
-// their bytes, at most MaxMessageImages pictures are embedded, and a file
-// referenced twice is embedded once.
 func NormalizeAssistantImageRefs(text string, resolve func(dest string) (string, bool)) string {
 	if resolve == nil || !strings.Contains(text, ".") {
 		return text
@@ -66,8 +54,6 @@ type imageRef struct {
 	alt, dest  string
 }
 
-// normalizeImageSegments walks the text line by line, keeping fenced and
-// indented code verbatim and normalizing the prose between them.
 func normalizeImageSegments(text string, resolve func(string) (string, bool), state *imageNormState) (string, bool) {
 	var blocks []string
 	var pending []string
@@ -125,7 +111,7 @@ func normalizeImageParagraphs(segment string, resolve func(string) (string, bool
 		out, ch := normalizeImageParagraph(para, resolve, state)
 		changed = changed || ch
 		if ch && strings.TrimSpace(para) != "" && strings.TrimSpace(out) == "" {
-			continue // a duplicate picture, removed entirely
+			continue
 		}
 		kept = append(kept, out)
 	}
@@ -136,7 +122,7 @@ func normalizeImageParagraph(para string, resolve func(string) (string, bool), s
 	if strings.TrimSpace(para) == "" {
 		return para, false
 	}
-	// A lone path on its own line, spaces and all.
+
 	if !strings.Contains(para, "\n") {
 		if abs, ok := resolveImageDest(strings.TrimSpace(para), resolve); ok {
 			switch state.accept(abs) {
@@ -190,7 +176,7 @@ func normalizeImageParagraph(para string, resolve func(string) (string, bool), s
 		}
 		kind := state.accept(abs)
 		if kind == imageFull {
-			continue // stays in the prose, unembedded
+			continue
 		}
 		remove = append(remove, [2]int{ref.start, ref.end})
 		if kind == imageAccepted {
@@ -211,8 +197,6 @@ func normalizeImageParagraph(para string, resolve func(string) (string, bool), s
 	return strings.Join(parts, "\n\n"), true
 }
 
-// resolveImageDest unwraps one written destination and asks the host whether
-// it names a readable picture. Remote URLs never resolve to a local file.
 func resolveImageDest(dest string, resolve func(string) (string, bool)) (string, bool) {
 	dest = strings.TrimSpace(dest)
 	if strings.HasPrefix(dest, "<") && strings.HasSuffix(dest, ">") {
@@ -291,8 +275,6 @@ func inSpans(pos int, spans [][2]int) bool {
 	return false
 }
 
-// inlineCodeRanges returns the byte ranges of backtick code spans, so paths
-// mentioned inside code stay text.
 func inlineCodeRanges(text string) [][2]int {
 	var ranges [][2]int
 	for i := 0; i < len(text); {

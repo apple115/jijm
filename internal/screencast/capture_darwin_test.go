@@ -241,10 +241,10 @@ func TestHEVCKeyframePayloadPrefixesVPS_SPS_PPS(t *testing.T) {
 	accessUnit := []byte{0, 0, 0, 2, 0x40, 0x01}
 	got := hevcKeyframePayload(accessUnit, []byte{0x40}, []byte{0x42, 0x01}, []byte{0x44, 0x01, 0x02})
 	want := []byte{
-		0, 1, 0x40, // VPS
-		0, 2, 0x42, 0x01, // SPS
-		0, 3, 0x44, 0x01, 0x02, // PPS
-		0, 0, 0, 2, 0x40, 0x01, // access unit
+		0, 1, 0x40,
+		0, 2, 0x42, 0x01,
+		0, 3, 0x44, 0x01, 0x02,
+		0, 0, 0, 2, 0x40, 0x01,
 	}
 	for i := range want {
 		if i >= len(got) || got[i] != want[i] {
@@ -254,7 +254,7 @@ func TestHEVCKeyframePayloadPrefixesVPS_SPS_PPS(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("hevc keyframe payload = %v, want %v", got, want)
 	}
-	// H.264 form is unchanged: two length-prefixed sets.
+
 	got264 := h264KeyframePayload(accessUnit, []byte{0x67}, []byte{0x68, 0x01})
 	want264 := []byte{0, 1, 0x67, 0, 2, 0x68, 0x01, 0, 0, 0, 2, 0x40, 0x01}
 	if string(got264) != string(want264) {

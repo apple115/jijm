@@ -259,7 +259,6 @@ func sidebarTrailing(t *ui.Theme, visible func() bool, count int, width float32,
 	})
 }
 
-// sidebarAction is one 20 DIP control revealed by its row's hover.
 func sidebarAction(label string, ic *ui.SVG, tip string, fn func()) {
 	b := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 		s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).Label(label).Tooltip(tip)
@@ -271,32 +270,25 @@ func sidebarAction(label string, ic *ui.SVG, tip string, fn func()) {
 
 type workbenchChatRowKey struct {
 	deleting bool
-	// hibernated marks the resting row of a chat whose engine the host
-	// reclaimed: only a row with nothing else to say ever shows it.
+
 	hibernated bool
-	// dot is the trailing mark's colour; the zero Color (not set) draws no
-	// mark at all, which is how an idle or sleeping chat stays quiet. ring
-	// draws a hollow mark for an unread update instead of a solid dot.
+
 	dot     s.Color
 	ring    bool
 	title   string
 	botTag  string
 	age     string
 	preview string
-	// workspace and status carry the hover detail card's extra context;
-	// status is empty for idle or finished chats.
+
 	workspace   string
 	status      string
 	statusColor s.Color
-	// subLabel/subText are the row's second line: a status word and what
-	// the chat is doing or last said. Both empty on a quiet row.
+
 	subLabel string
 	subColor s.Color
 	subText  string
 }
 
-// chatRowBackdropKey is what a chat row's hover scrim must fade to: the
-// colour actually behind the row (selected pill, unread wash, or dock).
 type chatRowBackdropKey struct {
 	active   bool
 	fresh    bool
@@ -381,11 +373,9 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 			}
 			return 1
 		}))
-	// A row with a new reply since last read gets one quiet warm wash and an
-	// ink rule beside its title; the selected row keeps its white pill instead.
+
 	rowStyle = s.Of(rowStyle, s.When(func() bool { return fresh.Get() && !active.Get() && !deleting.Get() }, s.Background(t.Text.Alpha(.055))))
-	// In a sliding-highlight list the one moving pill is the only row
-	// highlight: a per-row hover fill would ghost straight over it.
+
 	if hl == nil {
 		rowStyle = s.Of(rowStyle, s.When(func() bool { return active.Get() }, sidebarActiveRow(t)),
 			s.When(func() bool { return !active.Get() && !deleting.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover))))
@@ -407,10 +397,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 				ui.Box().Label("chat updated "+chat.meta.ID).Style(
 					s.Position(s.Absolute), s.Left(0), s.Top(9), s.Bottom(9), s.Width(2.5), s.Radius(jui.RadiusXS), s.Background(t.Text))
 			}
-			// Title first, then — only while running, waiting, or fresh
-			// within the hour — one quiet line saying what the chat is
-			// doing. Unread leads with a solid ink dot and a heavier
-			// title so it is found before reading.
+
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					if row.ring {
@@ -457,9 +444,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 				}
 			})
 		})
-		// Hover actions ride a scrim over the row's tail: transparent at
-		// its left edge, the colour behind the row at its right, so the
-		// title stays readable and only its end under the icons fades.
+
 		ui.DynamicOn(backdrop.Get, func(key chatRowBackdropKey) {
 			if key.deleting {
 				return
@@ -527,9 +512,6 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 	})
 }
 
-// chatRowAction is one icon button of a chat row's hover actions. It
-// stays disabled until the row is hovered, so an invisible button can
-// never take the click that should open the chat.
 func (a *App) chatRowAction(t *ui.Theme, label string, ic *ui.SVG, tip string, hovered *ui.Signal[bool], fn func()) {
 	b := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 		s.Hover(s.Background(t.Text.Alpha(.09)))).Label(label).Tooltip(tip).
@@ -540,8 +522,6 @@ func (a *App) chatRowAction(t *ui.Theme, label string, ic *ui.SVG, tip string, h
 	b.OnClick(fn)
 }
 
-// workbenchChatBotTag draws the source of a work chat the bot opened: the
-// owning bot's face and name, on the title line after the title.
 func (a *App) workbenchChatBotTag(chat *chatState, name string) {
 	c := ui.Current()
 	t := c.Theme()
@@ -588,14 +568,11 @@ func (a *App) workbenchChatPage() {
 	})
 }
 
-// workbenchVisibleChats applies the chat list header's own text filter
-// without touching the rail's project filter.
 func (a *App) workbenchVisibleChats(chats []*chatState) []*chatState {
 	if a.workbenchChatFilter == "" {
 		return chats
 	}
-	// The chat being read is never the row a filter hides: seeing it vanish
-	// reads as the filter being broken.
+
 	active := a.active()
 	out := make([]*chatState, 0, len(chats))
 	for _, chat := range chats {
@@ -891,8 +868,6 @@ func gitLogListItems(commits []model.Commit, now time.Time) []gitLogListItem {
 	return items
 }
 
-// gitLogCommitRow is one history row: subject above hash, author, age and
-// refs. The whole row is clickable, so no leading disclosure arrow is shown.
 func (a *App) gitLogCommitRow(commit model.Commit, selected, compact bool, now time.Time) ui.Element {
 	return a.gitLogCommitRowDynamic(commit, func() bool { return selected }, compact, now)
 }
@@ -1046,11 +1021,6 @@ func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int,
 	})
 }
 
-// sidebarTrailing is a row's one trailing slot: a quiet count at rest, and
-// the row's controls on hover or keyboard focus. The slot overlays the
-// row's right padding, so the count sits on the rail's edge and the
-// controls replace it in the same place instead of shifting the row.
-
 func (a *App) workbenchFilesTreeHeader() {
 	target := a.files.req.target
 	root := filepath.Base(target.Root)
@@ -1081,8 +1051,6 @@ func (a *App) workbenchFilesSearch() {
 		})
 	})
 }
-
-// sidebarAction is one 20 DIP control revealed by its row's hover.
 
 func (a *App) workbenchFilesPathBar() {
 	c := ui.Current()
@@ -1241,8 +1209,7 @@ func (a *App) workbenchGitPage() {
 								if len(files) == 0 {
 									return
 								}
-								// No enclosing box: the file chips are the objects, the counts are
-								// plain facts on the same baseline as the heading.
+
 								ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(jui.Space8), s.Align(s.Baseline), s.Padding(jui.Space8, 0)).Children(func() {
 									ui.Text(fmt.Sprintf("%d 个文件", len(files))).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoShrink(true))
 									if counts[0] > 0 {

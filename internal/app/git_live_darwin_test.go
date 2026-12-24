@@ -104,10 +104,7 @@ func TestLiveGitPanelAndBadge(t *testing.T) {
 		a.loadGit()
 	})
 	f.waitGit("local status", func(a *App) bool { return a.git.remote.loaded && a.git.data.Status.Branch == "main" })
-	// The local host takes the same host-watch path as a remote one when
-	// it advertises git.watch (the UI stream remains the fallback when
-	// it does not): either way the watched changes above must not turn
-	// into a per-frame stream of panel queries.
+
 	path := filepath.Join(root, "new.txt")
 	if err := os.WriteFile(path, []byte("change"), 0600); err != nil {
 		t.Fatal(err)

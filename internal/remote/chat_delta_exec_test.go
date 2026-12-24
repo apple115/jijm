@@ -2,11 +2,6 @@ package remote
 
 import "testing"
 
-// TestBuildChatDeltaCarriesExecOnlyChanges pins the regression that hid a
-// settled turn from the phone: a row whose exec state, attempt or error moved
-// while every other field stayed put must still be upserted. chat.interrupt
-// settles a running reply exactly like this, so dropping it left the iOS
-// composer showing its stop button forever.
 func TestBuildChatDeltaCarriesExecOnlyChanges(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -70,8 +65,6 @@ func TestBuildChatDeltaCarriesExecOnlyChanges(t *testing.T) {
 	}
 }
 
-// TestBuildChatDeltaSkipsUnchangedRows is the other half of the contract: the
-// exec comparison must not turn every delta into a full rewrite.
 func TestBuildChatDeltaSkipsUnchangedRows(t *testing.T) {
 	row := ChatItem{ID: "row-1", Kind: "user", Text: "same", ExecState: "done", ExecAttempt: 1}
 	prev := deviceChatSeen{
@@ -87,10 +80,6 @@ func TestBuildChatDeltaSkipsUnchangedRows(t *testing.T) {
 	}
 }
 
-// TestBuildChatDeltaCarriesObservedCheckout pins the observed-workspace
-// projection: a delta in which only the host-decided checkout moved must
-// still carry the new pair and revision, or clients keep showing the
-// main checkout after the agent moved into a linked worktree.
 func TestBuildChatDeltaCarriesObservedCheckout(t *testing.T) {
 	prev := deviceChatSeen{
 		version:          4,

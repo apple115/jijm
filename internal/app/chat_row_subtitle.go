@@ -8,15 +8,10 @@ import (
 	"jijm/internal/i18n"
 )
 
-// chatRowRecentWindow is how long a finished chat keeps showing its newest
-// reply under its title. Older quiet rows stay on the single line.
 const chatRowRecentWindow = time.Hour
 
-// chatRowSubtitle is the sidebar row's second line: what the chat is doing
-// now, or what it last said while that is still fresh. It is extracted from
-// live chat state at render time, never model-generated, so a running chat's
 // line follows its tools and narration as they arrive. A chat with nothing
-// current to say returns no label and no text and draws one line only.
+
 func chatRowSubtitle(chat *chatState, activity chatRowActivity, run Run, now time.Time) (label, text string) {
 	if chat == nil {
 		return "", ""
@@ -59,8 +54,6 @@ func firstChatRowText(values ...string) string {
 	return ""
 }
 
-// runningToolText is the newest unfinished tool call's command or name: the
-// most truthful one line for what a running turn is doing right now.
 func runningToolText(chat *chatState) string {
 	for i := len(chat.items) - 1; i >= 0; i-- {
 		item := chat.items[i]
@@ -72,9 +65,6 @@ func runningToolText(chat *chatState) string {
 	return ""
 }
 
-// latestAssistantRowText is the newest assistant reply of the current turn
-// (after the last user message), markdown-stripped the way previews are. A
-// reply from an earlier turn never stands in for the current one.
 func latestAssistantRowText(chat *chatState) string {
 	lastUser := -1
 	for i, item := range chat.items {

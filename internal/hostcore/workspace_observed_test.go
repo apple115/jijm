@@ -71,12 +71,12 @@ func TestDetectObservedCheckoutFollowsNewestWrite(t *testing.T) {
 	if _, gotWT, found := detectObservedCheckout(items, repo, repo); !found || gotWT != wt {
 		t.Fatalf("worktree edit = (%q; %v), want %q", gotWT, found, wt)
 	}
-	// A newer edit back in the main checkout returns there.
+
 	items = append(items, edit("tool:2", filepath.Join(repo, "main.go")))
 	if gotRepo, gotWT, found := detectObservedCheckout(items, repo, repo); !found || gotRepo != repo || gotWT != "" {
 		t.Fatalf("main edit = (%q, %q, %v), want main checkout", gotRepo, gotWT, found)
 	}
-	// A newer plain shell command naming no checkout changes nothing.
+
 	items = append(items, edit("tool:3", filepath.Join(wt, "main.go")))
 	items = append(items, core.ChatItem{ID: "tool:3b", Kind: core.ChatTool, ToolName: "Bash", ToolInput: []byte(`{"command":"go test ./..."}`)})
 	if _, gotWT, found := detectObservedCheckout(items, repo, repo); !found || gotWT != wt {
@@ -84,13 +84,8 @@ func TestDetectObservedCheckoutFollowsNewestWrite(t *testing.T) {
 	}
 }
 
-// TestWorkspaceMonitorAttributionSetsObservedCheckout covers the second
-// host-side source: a file the monitor attributes to the chat inside a
-// linked worktree moves the chat's observed checkout there, with no
-// tool-scan involved.
 func TestWorkspaceMonitorAttributionSetsObservedCheckout(t *testing.T) {
-	// The monitor skips `.worktrees/` by name, so this fixture uses the
-	// task-worktrees layout: worktree edits are still attributed.
+
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
 	wt := filepath.Join(repo, "task-wts", "feat")

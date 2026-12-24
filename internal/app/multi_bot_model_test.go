@@ -11,17 +11,11 @@ import (
 	"jijm/internal/doc"
 )
 
-// legacyBotProjectDoc is a projects document written before multi-bot: the
-// project row carries one bot in the legacy `bot` field and no `bots` list.
 const legacyBotProjectDoc = `{"projects":[{"id":"1a2b3c4d","name":"jijm",` +
 	`"path":"/tmp/jijm","created":1762764000,` +
 	`"bot":{"project_id":"1a2b3c4d","name":"PM","instructions":"only dispatch",` +
 	`"created":1762764000}}]}`
 
-// TestLoadProjectsSynthesizesBotsFromLegacyBot is the read migration: a row
-// with only `bot` reads as a one-element `Bots` list whose Key is the project
-// id, the record is normalized with the defaults, and the read writes nothing
-// back.
 func TestLoadProjectsSynthesizesBotsFromLegacyBot(t *testing.T) {
 	store := newMemDocStore()
 	store.setRaw(ProjectsDoc, legacyBotProjectDoc, 3)
@@ -56,8 +50,6 @@ func TestLoadProjectsSynthesizesBotsFromLegacyBot(t *testing.T) {
 		t.Fatalf("ListBots = %+v, %v", bots, err)
 	}
 
-	// Reading is not a migration: the stored document is byte for byte what
-	// it was.
 	stored, _, err := store.DocGet(ctx, ProjectsDoc)
 	if err != nil {
 		t.Fatalf("DocGet: %v", err)
@@ -67,9 +59,6 @@ func TestLoadProjectsSynthesizesBotsFromLegacyBot(t *testing.T) {
 	}
 }
 
-// TestLoadProjectsPrefersBotsOverLegacyBot pins the conflict rule: when a row
-// carries both shapes, `bots` wins, the legacy `bot` stays readable, and the
-// divergence is reported as a diagnostic.
 func TestLoadProjectsPrefersBotsOverLegacyBot(t *testing.T) {
 	store := newMemDocStore()
 	store.setRaw(ProjectsDoc, `{"projects":[{"id":"p1","name":"jijm","path":"/tmp/jijm",`+
@@ -98,11 +87,9 @@ func TestLoadProjectsPrefersBotsOverLegacyBot(t *testing.T) {
 	}
 }
 
-// TestLoadProjectsNormalizesBotList covers dedupe, ordering, project id fill,
-// defaults and the 16 record cap.
 func TestLoadProjectsNormalizesBotList(t *testing.T) {
 	var records []string
-	// A duplicate of the primary, written twice, plus out-of-order new bots.
+
 	records = append(records, `{"project_id":"p1","name":"Bot","created":5}`)
 	records = append(records, `{"id":"bbbbbbbb","project_id":"p1","name":"Bot 3","created":9}`)
 	records = append(records, `{"id":"cccccccc","name":"Bot 2","created":7}`)
@@ -162,9 +149,6 @@ func TestLoadProjectsNormalizesBotList(t *testing.T) {
 	}
 }
 
-// TestSaveProjectsWritesOnlyBots is the write rule: the legacy `bot` alias is
-// cleared before marshal, so a document that had `bot` gains `bots` and loses
-// `bot` on the first write.
 func TestSaveProjectsWritesOnlyBots(t *testing.T) {
 	store := newMemDocStore()
 	store.setRaw(ProjectsDoc, legacyBotProjectDoc, 3)
@@ -205,10 +189,6 @@ func TestSaveProjectsWritesOnlyBots(t *testing.T) {
 	}
 }
 
-// TestLocalDocsLegacyBotRowWritesBotsOnly is the same migration through the
-// production document service: a legacy row reads as one bot, reading appends
-// no op, and the first write emits one project.upsert carrying `bots` and no
-// `bot`, clearing the stored alias in the same op.
 func TestLocalDocsLegacyBotRowWritesBotsOnly(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -265,9 +245,6 @@ func TestLocalDocsLegacyBotRowWritesBotsOnly(t *testing.T) {
 	}
 }
 
-// TestLocalDocsProjectUpsertReplacesWholeBotsList pins the pointer rule: nil
-// leaves the list alone, a non-nil list replaces it, and an empty list means
-// the project has no bots.
 func TestLocalDocsProjectUpsertReplacesWholeBotsList(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -290,7 +267,6 @@ func TestLocalDocsProjectUpsertReplacesWholeBotsList(t *testing.T) {
 		t.Fatalf("Bots = %+v", projects[0].Bots)
 	}
 
-	// nil means "leave the stored list alone": a name-only edit keeps both.
 	if err := svc.UpsertProject(Project{ID: "p1", Name: "renamed", Path: "/tmp/one"}); err != nil {
 		t.Fatalf("UpsertProject rename: %v", err)
 	}
@@ -302,7 +278,6 @@ func TestLocalDocsProjectUpsertReplacesWholeBotsList(t *testing.T) {
 		t.Fatalf("a nil bots list erased the stored one: %+v", projects[0].Bots)
 	}
 
-	// A non-nil empty list removes every bot.
 	if err := svc.UpsertProject(Project{ID: "p1", Name: "renamed", Path: "/tmp/one", Bots: []Bot{}}); err != nil {
 		t.Fatalf("UpsertProject empty: %v", err)
 	}
@@ -315,9 +290,6 @@ func TestLocalDocsProjectUpsertReplacesWholeBotsList(t *testing.T) {
 	}
 }
 
-// TestMergeProjectsBotLists pins the three-way merge on bot lists: a reorder
-// alone is not a conflict, each side's addition survives, and a same-bot
-// change on both sides resolves to the remote copy with a conflict.
 func TestMergeProjectsBotLists(t *testing.T) {
 	primary := Bot{ID: "p1", ProjectID: "p1", Name: "Bot", Created: 1}
 	bot2 := Bot{ID: "b2b2b2b2", ProjectID: "p1", Name: "Bot 2", Created: 2}
@@ -326,8 +298,6 @@ func TestMergeProjectsBotLists(t *testing.T) {
 		return Project{ID: "p1", Name: name, Path: "/tmp/p1", Created: 1, Bots: bots}
 	}
 
-	// Reorder only: base and remote hold the same list, the local one is
-	// reversed. The merge keeps the local order and reports no conflict.
 	merged, conflicts := mergeProjects(
 		[]Project{project("one", primary, bot2)},
 		[]Project{project("one", bot2, primary)},
@@ -339,7 +309,6 @@ func TestMergeProjectsBotLists(t *testing.T) {
 		t.Fatalf("merged bots = %+v", merged)
 	}
 
-	// Each side adds one bot: both additions survive.
 	merged, conflicts = mergeProjects(
 		[]Project{project("one", primary)},
 		[]Project{project("one", primary, bot2)},
@@ -360,7 +329,6 @@ func TestMergeProjectsBotLists(t *testing.T) {
 		}
 	}
 
-	// Both sides change the same bot: the remote copy wins.
 	remoteEdit := bot2
 	remoteEdit.Name = "remote"
 	localEdit := bot2
@@ -376,7 +344,6 @@ func TestMergeProjectsBotLists(t *testing.T) {
 		t.Fatalf("merged bots = %+v, want the remote copy", merged)
 	}
 
-	// A local deletion is not resurrected by a remote edit.
 	merged, conflicts = mergeProjects(
 		[]Project{project("one", primary, bot2)},
 		[]Project{project("one", primary)},
@@ -388,7 +355,6 @@ func TestMergeProjectsBotLists(t *testing.T) {
 		t.Fatalf("merged bots = %+v, want the remote edit", merged)
 	}
 
-	// A project field change still conflicts: the remote name wins.
 	merged, conflicts = mergeProjects(
 		[]Project{project("one", primary)},
 		[]Project{project("local", primary)},
@@ -398,8 +364,6 @@ func TestMergeProjectsBotLists(t *testing.T) {
 	}
 }
 
-// TestSameBotListIgnoresOrder pins the list equality the project comparison
-// uses: same keys and fields in any order are equal; a field change is not.
 func TestSameBotListIgnoresOrder(t *testing.T) {
 	a := Bot{ID: "a", ProjectID: "p1", Name: "A", Created: 1}
 	b := Bot{ID: "b", ProjectID: "p1", Name: "B", Created: 2}
@@ -416,8 +380,6 @@ func TestSameBotListIgnoresOrder(t *testing.T) {
 	}
 }
 
-// TestDefaultBotCarriesPrimaryID pins the write shape: the project's default
-// bot stores an explicit id equal to the project id.
 func TestDefaultBotCarriesPrimaryID(t *testing.T) {
 	bot := DefaultBot("p1", time.Unix(10, 0))
 	if bot.ID != "p1" || bot.Key() != "p1" {
@@ -426,8 +388,7 @@ func TestDefaultBotCarriesPrimaryID(t *testing.T) {
 	if err := bot.Validate(); err != nil {
 		t.Fatalf("the default record must validate: %v", err)
 	}
-	// The legacy record has no explicit id and still validates, with Key
-	// falling back to the project id.
+
 	legacy := Bot{ProjectID: "p1", Name: "Bot"}
 	if err := legacy.Validate(); err != nil {
 		t.Fatalf("a legacy record must validate: %v", err)
@@ -437,15 +398,12 @@ func TestDefaultBotCarriesPrimaryID(t *testing.T) {
 	}
 }
 
-// TestBotValidateChecksExplicitID is the write gate for the new identity: an
-// explicit id must be usable as a directory name, and a project's list may not
-// repeat a Key.
 func TestBotValidateChecksExplicitID(t *testing.T) {
 	base := Bot{ID: "a1b2c3d4", ProjectID: "p1", Name: "Bot 2"}
 	if err := base.Validate(); err != nil {
 		t.Fatalf("a valid explicit id was rejected: %v", err)
 	}
-	// The primary's explicit id equals the project id, which is valid.
+
 	if primary := (Bot{ID: "p1", ProjectID: "p1", Name: "Bot"}); primary.Validate() != nil {
 		t.Fatalf("the primary id was rejected: %v", primary.Validate())
 	}

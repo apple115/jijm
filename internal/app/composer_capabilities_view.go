@@ -13,8 +13,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// composerKey is called only through OnTextKey. k sees text typed in the
-// same input batch, and mygo leaves composing keys to the input method.
 func (a *App) composerKey(chat *chatState, k ui.TextKey) bool {
 	if chat == nil || a.active() != chat || k.Mods != 0 {
 		return false
@@ -23,9 +21,7 @@ func (a *App) composerKey(chat *chatState, k ui.TextKey) bool {
 	s := &chat.composer
 	if s.permissionOpen {
 		if ChatRoleOf(chat.meta) == ChatRoleBot {
-			// The bot has no permission setting: a palette left open can
-			// neither draw nor change the mode. Close it and let the key
-			// keep its ordinary meaning.
+
 			s.permissionOpen = false
 		} else {
 			switch k.Key {
@@ -98,7 +94,7 @@ func (a *App) composerKey(chat *chatState, k ui.TextKey) bool {
 			s.caretEnd = true
 			s.dismissSlash(draft)
 		}
-		// Loading and empty results must not accidentally submit a turn.
+
 		return true
 	}
 	return false
@@ -115,14 +111,12 @@ func stepComposerCursor(cursor, count int, key ui.Key) int {
 	return (cursor + delta + count) % count
 }
 
-// composerSlashStatus is what the slash palette's header says of the list.
 type composerSlashStatus struct {
 	status  string
 	pending bool
 	failure string
 }
 
-// composerSlashCursor is the slash palette's keyboard choice.
 type composerSlashCursor struct {
 	cursor int
 	reveal bool
@@ -229,8 +223,6 @@ func (a *App) composerSlashView(chat *chatState, in *ui.TextAreaElement, box ui.
 	})
 }
 
-// commandsPending reports whether the command list is still loading, so the
-// first open of the palette can wait at its loading height.
 func (a *App) commandsPending(chat *chatState) bool {
 	c := ui.Current()
 	s := a.chatCommands(chat)
@@ -243,7 +235,6 @@ func (a *App) commandsPending(chat *chatState) bool {
 	return c.Now().Sub(s.started) < composerCommandsTimeout
 }
 
-// composerModelSnap is what the model palette draws.
 type composerModelSnap struct {
 	loaded   bool
 	failure  string
@@ -374,7 +365,6 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 	})
 }
 
-// composerEngineSnap is what the engine palette draws.
 type composerEngineSnap struct {
 	pending bool
 	err     string
@@ -383,9 +373,6 @@ type composerEngineSnap struct {
 	remote  bool
 }
 
-// composerEngineView is the one selector that decides who runs the chat's
-// next turn. It is shown for user chats on this device; the choice keeps the
-// chat, its rows and every engine's own session.
 func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 	c := ui.Current()
 	if chat == nil {
@@ -463,8 +450,7 @@ func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 						a.publishUI()
 					})
 				}
-				// A host chat switches with the host's own carry setting; this
-				// client's toggle would write its local store and change nothing.
+
 				if !v.remote {
 					toggle := ui.ButtonBase().Key("engine carry").KeepFocus().
 						Style(style.Width(style.Fill), style.Padding(jui.Space8, jui.Space12), style.Radius(jui.RadiusSM), style.Gap(jui.Space8), style.Hover(style.Background(style.Palette.SurfaceHover))).
@@ -486,7 +472,6 @@ func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 	})
 }
 
-// composerEffortSnap is what the effort palette draws.
 type composerEffortSnap struct {
 	pending bool
 	err     string

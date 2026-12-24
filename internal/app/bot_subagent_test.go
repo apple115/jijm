@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// TestBotConversationViewHidesSubagentRows renders the real Bot page: the
-// subagent's note and tool line must not be on screen, while the Bot's reply
-// and Task capsule are.
 func TestBotConversationViewHidesSubagentRows(t *testing.T) {
 	a, tt, bot, _, _, _ := botSurfaceFixture(t)
 	now := time.Now()

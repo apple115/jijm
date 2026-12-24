@@ -1,4 +1,3 @@
-// archcheck runs jijm's Clean Architecture go/analysis analyzers.
 package main
 
 import (

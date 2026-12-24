@@ -11,14 +11,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// Path fields the picker can write back. The picker never edits a field
-// directly: it names its target, and only confirm applies the result.
-//
-// The settings fields are local files, not directories: the picker starts
-// in the file's directory, lists it from this process's filesystem (hc is
-// not needed to correct the hc path) and lets one file be chosen. Every
-// field still goes through the one picker, its one footer and its one set
-// of errors.
 const (
 	pathPickerNewWorkerCwd = "new-worker.cwd"
 	pathPickerProjectPath  = "project.path"
@@ -28,8 +20,6 @@ const (
 	pathPickerGitHubRepos  = "settings.github.repos"
 )
 
-// pathPickerMode is what confirming writes: a directory on hc's machine,
-// one local file, or one local directory.
 type pathPickerMode int
 
 const (
@@ -38,15 +28,11 @@ const (
 	pathPickerModeLocalDir
 )
 
-// pathPickerRecent is one remembered directory. Paths are absolute on
-// their own machine, so the machine is part of the identity: the same
-// path can name different places on two hosts.
 type pathPickerRecent struct {
 	on   string
 	path string
 }
 
-// pathPickerModeFor is the mode a field confirms in.
 func pathPickerModeFor(field string) pathPickerMode {
 	if field == pathPickerGitHubRepos {
 		return pathPickerModeLocalDir
@@ -57,8 +43,6 @@ func pathPickerModeFor(field string) pathPickerMode {
 	return pathPickerModeDir
 }
 
-// pathPickerTarget maps a settings field to the settings path target, or
-// "" for the directory fields.
 func pathPickerTarget(field string) string {
 	switch field {
 	case pathPickerHCPath:
@@ -73,7 +57,6 @@ func pathPickerTarget(field string) string {
 	return ""
 }
 
-// pathPickerField maps a settings target to its picker field.
 func pathPickerField(target string) string {
 	switch target {
 	case pathTargetClaude:
@@ -87,59 +70,41 @@ func pathPickerField(target string) string {
 	}
 }
 
-// pathEntry is one child of the directory the picker shows. Name is the
-// base name without the trailing slash ls adds for a directory.
 type pathEntry struct {
 	Name string
 	Dir  bool
 	Size int64
 }
 
-// pathPickerState is the picker's whole state, owned by the UI thread.
-// seq drops a listing that finished after the person moved elsewhere.
 type pathPickerState struct {
 	open    bool
-	field   string // pathPickerNewWorkerCwd or pathPickerProjectPath
-	on      string // "" is this machine
-	hostID  string // a paired jijm host; takes precedence over on
-	path    string // absolute path being shown
-	start   string // first readable directory, retained as a location
+	field   string
+	on      string
+	hostID  string
+	path    string
+	start   string
 	entries []pathEntry
 	loading bool
 	err     string
 	seq     uint64
 
-	// mode says what confirm writes. picked is the file a file-mode picker
-	// will write; fieldErr is a refused confirm's reason, shown in place
-	// without replacing the listing.
 	mode     pathPickerMode
 	picked   string
 	fieldErr string
 
-	// recent keeps directories this picker used, newest first, across
-	// opens. Entries carry their machine so a remote path never appears as
-	// a local location.
 	recent []pathPickerRecent
 
-	// rows caches the List's rows for this listing, and rowsSeq is the
-	// listing's seq, so a frame does not join every child path again.
 	rows    []pathPickerRow
 	rowsSeq uint64
 	list    *ui.ListElement[pathPickerRow, string]
 
-	// pathPickerViewState holds list, the rows' place and choice. selected is
-	// the row it chose, -1 for none, kept as a field so the List can hold it
-	// across the layout passes of a frame.
 	pathPickerViewState
 	selected  int
 	scrollTop bool
-	// builtRows counts the rows the List built in the last frame, so a
-	// test can prove a huge directory is not built whole.
+
 	builtRows int
 }
 
-// pathPickerOn turns a form's machine choice into machine.exec's on. Both
-// the project Select's "local" and an empty new-worker host mean here.
 func pathPickerOn(machine string) string {
 	machine = strings.TrimSpace(machine)
 	if machine == "local" {
@@ -148,8 +113,6 @@ func pathPickerOn(machine string) string {
 	return machine
 }
 
-// pickerMachineLabel names the picker's target the way the forms do:
-// "local" for this machine, the machine name for a remote.
 func pickerMachineLabel(on string) string {
 	if on == "" {
 		return "local"
@@ -157,9 +120,6 @@ func pickerMachineLabel(on string) string {
 	return on
 }
 
-// localPickerStart is where a local file picker opens: the configured
-// file's directory, or this process's home when there is no absolute
-// value. It never requires hc, so a wrong hc path can still be corrected.
 func localPickerStart(value string) string {
 	value = strings.TrimSpace(value)
 	if value != "" && filepath.IsAbs(value) {
@@ -169,8 +129,6 @@ func localPickerStart(value string) string {
 	return localPickerHome()
 }
 
-// rememberRecent records a used directory for its machine. The newest use
-// moves to the front, and the list stays small enough to read at a glance.
 func (p *pathPickerState) rememberRecent(on, path string) {
 	path = strings.TrimSpace(path)
 	if path == "" || !filepath.IsAbs(path) {
@@ -191,9 +149,6 @@ func (p *pathPickerState) rememberRecent(on, path string) {
 	p.recent = next
 }
 
-// seedRecents teaches the picker the project directories on this machine,
-// so the first open already offers somewhere useful without waiting for a
-// confirm.
 func (a *App) seedRecents(on string) {
 	for _, project := range a.projects {
 		if pathPickerOn(project.Machine) != on || project.Path == "" {
@@ -203,9 +158,6 @@ func (a *App) seedRecents(on string) {
 	}
 }
 
-// recentKey is the identity recents are remembered under. A paired host is
-// a host, never a machine name, so the same path on two targets stays two
-// locations.
 func (p *pathPickerState) recentKey() string {
 	if p.hostID != "" {
 		return "host:" + p.hostID
@@ -213,7 +165,6 @@ func (p *pathPickerState) recentKey() string {
 	return p.on
 }
 
-// seedHostRecents teaches the picker the projects already bound to hostID.
 func (a *App) seedHostRecents(hostID string) {
 	for _, project := range a.projects {
 		if project.Path == "" ||
@@ -224,9 +175,6 @@ func (a *App) seedHostRecents(hostID string) {
 	}
 }
 
-// pickerOpenHostPath is pickerOpenPath for a paired host: the field's value
-// is listed first, and the host's home is listed instead when that fails
-// once, so a path from another machine does not strand the picker.
 func pickerOpenHostPath(ctx context.Context, caller projectHostCaller, value string) (string, []pathEntry, error) {
 	value = strings.TrimSpace(value)
 	start, entries, err := listHostPathDir(ctx, caller, value)
@@ -240,10 +188,6 @@ func pickerOpenHostPath(ctx context.Context, caller projectHostCaller, value str
 	return home, entries, nil
 }
 
-// pickerOpenPath decides what the picker starts with. An absolute field
-// value is listed first; when the target machine cannot list it (a path
-// from another machine, for instance), the machine's home is listed
-// instead, once. The field itself is never changed here.
 func pickerOpenPath(ctx context.Context, exec execCaller, on, value string) (string, []pathEntry, error) {
 	value = strings.TrimSpace(value)
 	start, err := pickerStartPath(ctx, exec, on, value)
@@ -269,12 +213,10 @@ func pickerOpenPath(ctx context.Context, exec execCaller, on, value string) (str
 	return home, entries, nil
 }
 
-// pickerChildPath is the path of name inside dir.
 func pickerChildPath(dir, name string) string {
 	return filepath.Join(dir, name)
 }
 
-// pickerParentPath is the parent of path; it equals path at the root.
 func pickerParentPath(path string) string {
 	return filepath.Dir(path)
 }
@@ -283,7 +225,6 @@ func pickerCanGoUp(path string) bool {
 	return path != "" && pickerParentPath(path) != path
 }
 
-// pathPickerValue is the field the picker will write on confirm.
 func (a *App) pathPickerValue(field string) string {
 	switch field {
 	case pathPickerNewWorkerCwd:
@@ -317,9 +258,6 @@ func (a *App) setPathPickerValue(field, value string) {
 	}
 }
 
-// loadHostPathPicker lists the current path on the picker's host. A link
-// that is not online yet leaves the reason on screen; the link's own
-// completion reloads the listing.
 func (a *App) loadHostPathPicker(value string) {
 	p := &a.pathPicker
 	if !p.open || p.hostID == "" {
@@ -349,10 +287,6 @@ func (a *App) loadHostPathPicker(value string) {
 	}()
 }
 
-// openLocalFilePicker is the settings targets' open: this process lists
-// the configured file's directory, with no hc round trip. The configured
-// file is selected up front, so confirming an unchanged value stays one
-// click.
 func (a *App) openLocalFilePicker(value string) {
 	p := &a.pathPicker
 	p.on = ""
@@ -371,8 +305,6 @@ func (a *App) openLocalFilePicker(value string) {
 	}()
 }
 
-// openLocalDirPicker opens the same directory listing without hc: the
-// GitHub repos folder is on this Mac, and the picker itself only reads it.
 func (a *App) openLocalDirPicker(value string) {
 	p := &a.pathPicker
 	p.on = ""
@@ -388,8 +320,6 @@ func (a *App) openLocalDirPicker(value string) {
 	}()
 }
 
-// localDirPickerStart prefers the configured directory, then this
-// process's home, then the root.
 func localDirPickerStart(value string) string {
 	value = strings.TrimSpace(value)
 	if value != "" && filepath.IsAbs(value) {
@@ -398,14 +328,10 @@ func localDirPickerStart(value string) string {
 	return localPickerHome()
 }
 
-// pathPickerRowsReset forgets the rows joined for the previous listing, so
-// a reused picker state never paints another directory for one frame.
 func (a *App) pathPickerRowsReset() {
 	a.pathPicker.rows = nil
 }
 
-// enterPathPickerDir moves into one child and lists it. The path changes
-// at once so the header shows where the person is going.
 func (a *App) enterPathPickerDir(name string) {
 	if name == "" {
 		return
@@ -418,7 +344,6 @@ func (a *App) enterPathPickerDir(name string) {
 	a.loadPathPicker()
 }
 
-// pathPickerUp moves to the parent; at the root it does nothing.
 func (a *App) pathPickerUp() {
 	if !pickerCanGoUp(a.pathPicker.path) {
 		return
@@ -431,8 +356,6 @@ func (a *App) pathPickerUp() {
 	a.loadPathPicker()
 }
 
-// loadPathPicker lists the current path again. A newer request makes an
-// older listing land harmlessly.
 func (a *App) loadPathPicker() {
 	p := &a.pathPicker
 	if !p.open {
@@ -478,13 +401,10 @@ func (a *App) loadPathPicker() {
 	}()
 }
 
-// retryPathPicker repeats the last step. With no path yet the failure was
-// the home lookup, so the whole open runs again; otherwise the current
-// directory is listed again.
 func (a *App) retryPathPicker() {
 	p := &a.pathPicker
 	if p.hostID != "" {
-		// A host that was offline is dialed again on an explicit retry.
+
 		a.retryProjectHostLink(p.hostID)
 		if p.path == "" {
 			a.openHostPathPicker(p.field, p.hostID)
@@ -500,15 +420,12 @@ func (a *App) retryPathPicker() {
 	a.loadPathPicker()
 }
 
-// applyPathListing installs one listing unless the person has moved on or
-// closed the picker.
 func (a *App) applyPathListing(seq uint64, path string, entries []pathEntry, err error) {
 	p := &a.pathPicker
 	if !p.open || p.seq != seq {
 		return
 	}
-	// The listing changed even though its request's seq did not, so the
-	// rows cached from the previous one must not outlive it.
+
 	p.rows = nil
 	p.path = path
 	p.loading = false
@@ -521,9 +438,6 @@ func (a *App) applyPathListing(seq uint64, path string, entries []pathEntry, err
 	p.entries = entries
 }
 
-// pathPickerConfirmReason says why the confirm glyph is disabled. The
-// reason is drawn beside it, so a disabled control never leaves the why
-// to a tooltip.
 func (a *App) pathPickerConfirmReason() string {
 	p := &a.pathPicker
 	switch {
@@ -548,10 +462,6 @@ func (a *App) pathPickerConfirmReason() string {
 	return ""
 }
 
-// confirmPathPicker writes the current absolute path back to the field
-// and closes. A failed listing or a path that is not absolute is never
-// confirmed. A settings file is validated first; a refused file leaves
-// the picker open with the reason in place instead of a toast.
 func (a *App) confirmPathPicker() {
 	p := &a.pathPicker
 	if !p.open || p.loading || p.err != "" {
@@ -591,22 +501,15 @@ func (a *App) confirmPathPicker() {
 	a.releaseProjectHostLinkIfUnused()
 }
 
-// pathPickerIsSettingsField reports whether the picker is serving the
-// settings modal. That modal is drawn after the global picker call, so a
-// settings picker is drawn at the end of settingsView instead; otherwise
-// the settings dialog would cover its own chooser.
 func (a *App) pathPickerIsSettingsField() bool {
 	return a.settingsOpen && pathPickerTarget(a.pathPicker.field) != ""
 }
 
-// closePathPicker closes the picker and drops the host connection once no
-// project surface still names its host.
 func (a *App) closePathPicker() {
 	a.pathPicker.open = false
 	a.releaseProjectHostLinkIfUnused()
 }
 
-// pickedOrPath is what confirm will write, for the button's tooltip.
 func (p *pathPickerState) pickedOrPath() string {
 	if p.mode == pathPickerModeFile && p.picked != "" {
 		return p.picked
@@ -624,9 +527,6 @@ func (a *App) navigatePathPicker(path string) {
 	a.loadPathPicker()
 }
 
-// pathPickerRow is one row of the picker's list. path is what the row
-// stands for, the child's absolute path or the parent's for "..", which
-// the List keys its rows by.
 type pathPickerRow struct {
 	name    string
 	dir     bool
@@ -635,9 +535,6 @@ type pathPickerRow struct {
 	path    string
 }
 
-// pathPickerRows is ".." followed by the listing. The root keeps its ".."
-// row, muted, as it always showed it. The rows are plain data, built once
-// per listing; the List builds only those in view.
 func (a *App) pathPickerRows() []pathPickerRow {
 	p := &a.pathPicker
 	if p.rows != nil && p.rowsSeq == p.seq {

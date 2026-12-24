@@ -91,8 +91,6 @@ func TestServerGitUnknownProject(t *testing.T) {
 	}
 }
 
-// TestServerGitDoesNotBlockChat proves a Git read runs off the read loop:
-// chat.open still answers on the same connection while GitStatus is blocked.
 func TestServerGitDoesNotBlockChat(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -134,9 +132,6 @@ func TestServerGitDoesNotBlockChat(t *testing.T) {
 	}
 }
 
-// TestServerGitRepos covers the discovery RPC: a valid project returns the
-// container's repository roots, a missing id is a bad request, and a backend
-// error keeps its protocol code.
 func TestServerGitRepos(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -183,8 +178,6 @@ func TestServerGitRepos(t *testing.T) {
 	}
 }
 
-// TestServerGitReposClampsPaths proves a large repository list still fits one
-// encrypted frame: the tail is dropped and the reply is marked limited.
 func TestServerGitReposClampsPaths(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -216,8 +209,6 @@ func TestServerGitReposClampsPaths(t *testing.T) {
 	}
 }
 
-// noGitReposBackend is a Backend that predates repository discovery; the new
-// methods must answer unsupported instead of guessing.
 type noGitReposBackend struct{ Backend }
 
 func TestServerGitReposUnsupportedBackend(t *testing.T) {
@@ -252,16 +243,12 @@ func TestServerGitReposUnsupportedBackend(t *testing.T) {
 		t.Fatalf("repo status response = %+v, want unsupported", resp)
 	}
 
-	// The commit patch is a newer optional method; a backend without it must
-	// say unsupported so the client keeps its history read-only.
 	resp = client.request(t, "git.commit", map[string]any{"project_id": "proj-1", "hash": "abc1234"})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
 		t.Fatalf("commit response = %+v, want unsupported", resp)
 	}
 }
 
-// TestServerGitStatusWithRepo proves the optional repo is forwarded to the
-// repo-aware backend method while the bare request keeps the old one.
 func TestServerGitStatusWithRepo(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -293,7 +280,6 @@ func TestServerGitStatusWithRepo(t *testing.T) {
 		t.Fatalf("repo status calls = %+v", calls)
 	}
 
-	// Without repo the old backend method still answers.
 	resp = client.request(t, "git.status", map[string]any{"project_id": "proj-1"})
 	if !resp.OK {
 		t.Fatalf("plain git.status failed: %+v", resp.Error)
@@ -306,7 +292,6 @@ func TestServerGitStatusWithRepo(t *testing.T) {
 	}
 }
 
-// TestServerGitDiffWithRepo is the diff half of the repo-aware forwarding.
 func TestServerGitDiffWithRepo(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -342,8 +327,6 @@ func TestServerGitStatusCapsText(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	// The cut lands in the middle of a multi-byte rune; the clamped text
-	// must stop at the boundary before it.
 	text := strings.Repeat("a", maxGitTextBytes-1) + "é" + strings.Repeat("b", 1024)
 	backend.mu.Lock()
 	backend.gitStatus.Stat = GitText{Text: text}
@@ -371,10 +354,6 @@ func TestServerGitStatusCapsText(t *testing.T) {
 	}
 }
 
-// TestServerGitCommit covers the commit patch RPC: a valid repository and
-// hash reach the backend with the panel's context height, an invalid
-// repository keeps its bad_request code, and an unknown project keeps
-// unknown_project.
 func TestServerGitCommit(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -408,7 +387,6 @@ func TestServerGitCommit(t *testing.T) {
 		t.Fatalf("commit calls = %+v, want %+v", calls, want)
 	}
 
-	// A hash that is not a commit id never reaches git.
 	for _, hash := range []string{"", "--output=/tmp/x", "not-a-hash"} {
 		resp = client.request(t, "git.commit", map[string]any{
 			"project_id": "proj-1", "hash": hash,
@@ -439,8 +417,6 @@ func TestServerGitCommit(t *testing.T) {
 	}
 }
 
-// TestServerGitCommitCapsText proves an oversize commit patch still fits one
-// encrypted frame and is marked truncated.
 func TestServerGitCommitCapsText(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)

@@ -20,9 +20,6 @@ var (
 	axIsProcessTrustedWithOptions  func(options objc.ID) bool
 )
 
-// loadPermissionAPI binds the two macOS TCC entry points the screencast needs.
-// Permission checks stay in this L2 adapter using purego so infra packages do
-// not depend on the GUI framework.
 func loadPermissionAPI() bool {
 	permissionOnce.Do(func() {
 		cg, err := openFramework(frameworkCoreGraphics)

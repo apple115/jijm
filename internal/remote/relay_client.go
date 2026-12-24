@@ -15,44 +15,19 @@ import (
 	"github.com/coder/websocket"
 )
 
-// RelayClientConfig names the relay a desktop client dials when no direct
-// host address answers. The phone builds the same URL from its pairing.
-//
-// URL is the Worker base as the desktop setting stores it
-// (https://<name>.workers.dev) or its canonical wss form; a base path is
-// preserved. Room is the 32-lowercase-hex id the pairing carries.
-//
-// PingInterval keeps an idle device socket alive; zero uses relayPingInterval
-// and a negative value disables pings. ConnectTimeout bounds the WebSocket
-// dial; zero uses relayDialTimeout.
 type RelayClientConfig struct {
 	URL            string
 	Room           string
 	PingInterval   time.Duration
 	ConnectTimeout time.Duration
-	// Link is the opaque group id every device socket of one desktop shares.
-	// The relay counts a group as one of the room's device slots, so a desktop
-	// that keeps a sync connection and a live chat connection uses one slot
-	// instead of two. Empty opens an ungrouped socket, which is what every
-	// build before this one does; the relay then counts that socket on its own.
-	// Format: 1-64 characters of [0-9a-z].
+
 	Link string
 }
 
-// RelayCandidateAddr is the synthetic Addrs entry ClientConfigWithRelay
-// appends. No direct host address can collide with it, and the relay dialer
-// ignores it.
 const RelayCandidateAddr = model.RelayCandidateAddr
 
-// relayClientPingTimeout bounds one WebSocket ping. A failure means the
-// socket is dead, so the stream closes; it is a variable so tests can shorten
-// the idle window.
 var relayClientPingTimeout = relayWriteTimeout
 
-// RelayFallbackDialer serves every candidate but RelayCandidateAddr with
-// direct (nil means pinned QUIC) and RelayCandidateAddr with the relay device
-// socket. Client tries candidates in Addrs order, so ClientConfigWithRelay
-// makes the relay the last resort.
 func RelayFallbackDialer(direct Dialer, relay RelayClientConfig) Dialer {
 	if direct == nil {
 		direct = dialQUIC
@@ -66,11 +41,6 @@ func RelayFallbackDialer(direct Dialer, relay RelayClientConfig) Dialer {
 	}
 }
 
-// ClientConfigWithRelay returns cfg with the relay appended as its final
-// candidate. Every direct address is still tried first, with the same Dialer
-// cfg already had (pinned QUIC by default); only when all of them fail does
-// Dial reach the relay device socket. The caller's Addrs slice is not
-// modified.
 func ClientConfigWithRelay(cfg ClientConfig, relay RelayClientConfig) ClientConfig {
 	addrs := make([]string, 0, len(cfg.Addrs)+1)
 	addrs = append(addrs, cfg.Addrs...)
@@ -80,9 +50,6 @@ func ClientConfigWithRelay(cfg ClientConfig, relay RelayClientConfig) ClientConf
 	return cfg
 }
 
-// ValidRelayLink reports whether link is a usable device-group id: 1-64
-// characters of [0-9a-z]. The relay treats it as opaque routing metadata — it
-// never parses a payload — so the format only has to be URL- and log-safe.
 func ValidRelayLink(link string) bool {
 	if len(link) == 0 || len(link) > 64 {
 		return false
@@ -104,8 +71,6 @@ func (c RelayClientConfig) connectTimeout() time.Duration {
 	return relayDialTimeout
 }
 
-// pingIntervalValue maps zero to the protocol default and a negative value to
-// "no keepalive".
 func (c RelayClientConfig) pingIntervalValue() time.Duration {
 	switch {
 	case c.PingInterval < 0:
@@ -117,9 +82,6 @@ func (c RelayClientConfig) pingIntervalValue() time.Duration {
 	}
 }
 
-// validateRelayClientConfig applies the phone's relay rules: a 32-hex room,
-// a canonical URL with no credentials/query/fragment, and ws only for the
-// loopback fixture.
 func validateRelayClientConfig(cfg RelayClientConfig) error {
 	if strings.TrimSpace(cfg.URL) == "" {
 		return errors.New("remote: relay client has no URL")
@@ -134,10 +96,6 @@ func validateRelayClientConfig(cfg RelayClientConfig) error {
 	return err
 }
 
-// relayClientBaseURL canonicalizes a relay base like the phone does: https
-// and wss become wss, http and ws become ws only for a loopback host, any
-// other scheme is rejected, and credentials, a query or a fragment are
-// refused. The returned path has no trailing slash.
 func relayClientBaseURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
@@ -171,7 +129,6 @@ func relayLoopbackHost(host string) bool {
 	}
 }
 
-// relayClientDeviceURL renders wss(s)://<relay><base>/v1/device?room=<room>.
 func relayClientDeviceURL(cfg RelayClientConfig) (string, error) {
 	u, err := relayClientBaseURL(cfg.URL)
 	if err != nil {
@@ -190,9 +147,6 @@ func relayClientDeviceURL(cfg RelayClientConfig) (string, error) {
 	return u.String(), nil
 }
 
-// dialRelayClientStream opens one device WebSocket and wraps it as a
-// StreamConn. websocket.Dial returns only after the TLS and HTTP upgrade, so
-// a returned stream is already paired with the Worker.
 func dialRelayClientStream(ctx context.Context, cfg RelayClientConfig) (StreamConn, error) {
 	if err := validateRelayClientConfig(cfg); err != nil {
 		return nil, err
@@ -217,19 +171,13 @@ func dialRelayClientStream(ctx context.Context, cfg RelayClientConfig) (StreamCo
 	return newRelayClientStream(ws, cfg.pingIntervalValue()), nil
 }
 
-// relayClientStream adapts one device WebSocket to the byte-stream seam the
-// client handshake and frame loop use. WebSocket message boundaries carry no
-// protocol meaning: received messages append their bytes, and writes split
-// into messages of at most relayMaxBinaryMessage.
 type relayClientStream struct {
 	ws           *websocket.Conn
 	pingInterval time.Duration
 
-	// ctx ends when the stream closes, so a blocked ping or write unblocks.
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// writeMu serializes message writes so a frame's chunks stay contiguous.
 	writeMu sync.Mutex
 
 	streamBuffer
@@ -241,8 +189,7 @@ type relayClientStream struct {
 }
 
 func newRelayClientStream(ws *websocket.Conn, pingInterval time.Duration) *relayClientStream {
-	// The stream outlives the dial context: Dial cancels that context as soon
-	// as it returns.
+
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &relayClientStream{
 		ws:           ws,
@@ -258,8 +205,6 @@ func newRelayClientStream(ws *websocket.Conn, pingInterval time.Duration) *relay
 	return s
 }
 
-// readPump is the only reader on the socket. It turns every text or binary
-// message into stream bytes and ends the stream on any read failure.
 func (s *relayClientStream) readPump() {
 	defer close(s.readDone)
 	for {
@@ -275,17 +220,12 @@ func (s *relayClientStream) readPump() {
 	}
 }
 
-// deliver appends one received message. A stalled consumer is bounded by the
-// same buffer the host applies; beyond it the stream closes rather than
-// growing without limit.
 func (s *relayClientStream) deliver(p []byte) {
 	if !s.bufferIncoming(p) {
 		s.shutdown()
 	}
 }
 
-// pingLoop keeps an idle socket alive. A failed ping closes the stream, like
-// the host's ping loop.
 func (s *relayClientStream) pingLoop() {
 	defer close(s.pingDone)
 	if s.pingInterval <= 0 {
@@ -347,8 +287,7 @@ func (s *relayClientStream) writeMessage(deadline time.Time, data []byte) error 
 		defer cancel()
 	}
 	if err := s.ws.Write(ctx, websocket.MessageBinary, data); err != nil {
-		// coder/websocket closes the connection on any write error, including
-		// a context deadline, so this stream cannot be reused either way.
+
 		s.shutdown()
 		if errors.Is(err, context.DeadlineExceeded) {
 			return os.ErrDeadlineExceeded
@@ -365,8 +304,6 @@ func (s *relayClientStream) Close() error {
 	return nil
 }
 
-// shutdown tears the socket down, wakes every blocked Read, and stops the
-// pumps. It is idempotent and safe from any goroutine.
 func (s *relayClientStream) shutdown() {
 	s.closeOnce.Do(func() {
 		s.closeRead()
@@ -382,10 +319,6 @@ func (s *relayClientStream) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
-// StreamDialer returns the Dialer seam Client uses: the address and the
-// pairing certificate fingerprint are ignored, because the relay's TLS trust
-// is the system chain and the host is named by the config. Each call opens
-// one /v1/device WebSocket.
 func (c RelayClientConfig) StreamDialer() Dialer {
 	return func(ctx context.Context, _, _ string) (StreamConn, error) {
 		return dialRelayClientStream(ctx, c)

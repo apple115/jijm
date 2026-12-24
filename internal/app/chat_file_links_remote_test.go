@@ -10,8 +10,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// forbiddenFilesRPC fails the test if the Files panel reads this machine
-// while a remote origin should have used the host link.
 type forbiddenFilesRPC struct{ t *testing.T }
 
 func (f *forbiddenFilesRPC) Exec(context.Context, hc.ExecSpec) (hc.ExecResult, error) {
@@ -24,9 +22,6 @@ func (f *forbiddenFilesRPC) FileRead(context.Context, string, string) (string, e
 	return "", nil
 }
 
-// TestChatFileOriginRemoteHost pins the three origins: a paired host project
-// is the remote Files source, a local project stays local, and a legacy
-// hc-machine project keeps its machine.
 func TestChatFileOriginRemoteHost(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	hostID := "cccccccccccccccc"
@@ -137,9 +132,6 @@ func TestOpenChatFileRemoteOfflineShowsInFilesPanel(t *testing.T) {
 	}
 }
 
-// hostOfflineText accepts the offline reason in either UI language: the
-// refusal uses i18n.T("Host offline", "host 离线"), and tests run under
-// whichever language the harness picked.
 func hostOfflineText(s string) bool {
 	return strings.Contains(s, "Host offline") || strings.Contains(s, "host 离线")
 }
@@ -153,10 +145,6 @@ func hasNotice(a *App, want string) bool {
 	return false
 }
 
-// TestRemoteChatFileOpensOnHost is the host-bound chat's file jump: an
-// absolute reference under the project path becomes project-relative, the
-// read crosses the live link, the line jump survives, and no local read
-// happens.
 func TestRemoteChatFileOpensOnHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setFilesRead("src/main.go", remote.FilesReadResult{
@@ -203,9 +191,6 @@ func TestRemoteChatFileOpensOnHost(t *testing.T) {
 	}
 }
 
-// TestRemoteChatFileDirectoryFallsBackToListing proves a path without a
-// trailing slash that turns out to be a directory lists it instead of
-// reporting an error, like the local flow.
 func TestRemoteChatFileDirectoryFallsBackToListing(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.panelMu.Lock()

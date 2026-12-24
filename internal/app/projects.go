@@ -11,12 +11,8 @@ import (
 	"jijm/internal/host"
 )
 
-// projectExecTimeout bounds the directory check.
 const projectExecTimeout = 10 * time.Second
 
-// ValidateProject checks that Path is an absolute directory on the
-// project's machine. hc's machine.exec runs test -d there, so the answer
-// comes from the machine that will run the workers, not from this one.
 func ValidateProject(ctx context.Context, exec execCaller, p Project) error {
 	path := strings.TrimSpace(p.Path)
 	if path == "" {
@@ -48,10 +44,6 @@ func ValidateProject(ctx context.Context, exec execCaller, p Project) error {
 	return nil
 }
 
-// MatchRun reports whether a run belongs to a project. A matching
-// jijm.project label is enough. Otherwise the run must be on the same
-// machine and its cwd must be inside the project path; the path is
-// compared on a separator boundary, so /a/b does not claim /a/bc.
 func MatchRun(p Project, r Run) bool {
 	if p.ID != "" && strings.TrimSpace(r.Project) == p.ID {
 		return true
@@ -62,8 +54,6 @@ func MatchRun(p Project, r Run) bool {
 	return pathWithin(p.Path, r.Cwd)
 }
 
-// pathWithin reports whether child is root or below it. Both paths are
-// absolute paths on the target machine.
 func pathWithin(root, child string) bool {
 	return host.PathWithin(root, child)
 }

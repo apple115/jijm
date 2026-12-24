@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestServerGitHubSnapshot covers the host-read snapshot RPC: the project id
-// and optional repository reach the backend, and every section of the answer
-// crosses the wire unchanged.
 func TestServerGitHubSnapshot(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -88,7 +85,6 @@ func TestServerGitHubSnapshot(t *testing.T) {
 		t.Fatalf("github.snapshot calls = %+v", calls)
 	}
 
-	// An empty repo means the project root and must reach the backend as "".
 	resp = client.request(t, "github.snapshot", map[string]any{"project_id": "proj-1"})
 	if !resp.OK {
 		t.Fatalf("root github.snapshot failed: %+v", resp.Error)
@@ -101,8 +97,6 @@ func TestServerGitHubSnapshot(t *testing.T) {
 	}
 }
 
-// TestServerGitHubSnapshotCarriesHostErrorsInResult proves the fatal host
-// states travel inside a successful answer instead of as transport errors.
 func TestServerGitHubSnapshotCarriesHostErrorsInResult(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -132,8 +126,6 @@ func TestServerGitHubSnapshotCarriesHostErrorsInResult(t *testing.T) {
 	}
 }
 
-// TestServerGitHubSnapshotErrors covers the dispatch contract: a missing
-// project id is a bad request, and backend failures keep their protocol code.
 func TestServerGitHubSnapshotErrors(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -162,8 +154,6 @@ func TestServerGitHubSnapshotErrors(t *testing.T) {
 	}
 }
 
-// noGitHubBackend is a Backend that predates host-side GitHub reads; the new
-// method must answer unsupported instead of guessing on the client machine.
 type noGitHubBackend struct{ Backend }
 
 func TestServerGitHubSnapshotUnsupportedBackend(t *testing.T) {

@@ -11,9 +11,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// settingsHostManagerForTest builds a manager over a fresh hosts.json that
-// holds the given records. It is not started: the settings UI only reads
-// the registry state in these tests.
 func settingsHostManagerForTest(t *testing.T, records ...remoteHostRecord) *remoteHostManager {
 	t.Helper()
 	reg := newRemoteHostRegistry(t.TempDir() + "/hosts.json")
@@ -185,7 +182,6 @@ func TestSettingsHostAddDialogKeepsOpenOnError(t *testing.T) {
 		t.Fatalf("a refused link persisted hosts %+v", got)
 	}
 
-	// An empty field is refused in place as well.
 	a.settingsForm.hosts.addURI = "   "
 	a.settingsForm.hosts.addErr = ""
 	a.submitAddRemoteHost()
@@ -227,7 +223,6 @@ func TestSettingsHostRemoveNeedsConfirmation(t *testing.T) {
 		t.Fatalf("confirmed removal left hosts %+v", got)
 	}
 
-	// A host already gone reports its error instead of pretending.
 	a.requestRemoveRemoteHost(hostID)
 	a.confirmRemoveRemoteHost()
 	if len(a.notices) == 0 || !a.notices[len(a.notices)-1].isErr {
@@ -323,7 +318,6 @@ func TestHostRoleDisableNeedsConfirmation(t *testing.T) {
 		t.Fatal("confirm did not disable the host role")
 	}
 
-	// Turning it back on needs no confirmation.
 	a.changeHostRole(true)
 	if a.settingsForm.mobileOffConfirm {
 		t.Fatal("turning the host role on asked for confirmation")

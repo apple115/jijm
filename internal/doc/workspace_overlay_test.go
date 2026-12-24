@@ -2,9 +2,6 @@ package doc
 
 import "testing"
 
-// overlayFixture is one imported row and one local row with the same id. The
-// imported row is the peer's decoded snapshot; the local row is the state the
-// import must not lose.
 func overlayFixture(t *testing.T) (*Workspace, *Workspace) {
 	t.Helper()
 	imported := NewWorkspace("d3fe88db7f784348", 1)
@@ -30,9 +27,6 @@ func overlayFixture(t *testing.T) (*Workspace, *Workspace) {
 	return imported, local
 }
 
-// TestOverlayLocalStateKeepsValueThePeerCannotCarry is the bot-name loss: the
-// imported row keeps the field stamp but has no value, so the local record
-// survives even though its stamp is exactly equal.
 func TestOverlayLocalStateKeepsValueThePeerCannotCarry(t *testing.T) {
 	imported, local := overlayFixture(t)
 	imported.OverlayLocalState(local)
@@ -58,9 +52,6 @@ func TestOverlayLocalStateKeepsArchivedValuePeerCannotCarry(t *testing.T) {
 	}
 }
 
-// TestOverlayLocalStateKeepsEnginePeerCannotCarry is the lossy-replica case
-// for the engine field: the imported row keeps the stamp but an old replica
-// dropped the value, so the local selection survives.
 func TestOverlayLocalStateKeepsEnginePeerCannotCarry(t *testing.T) {
 	imported := NewWorkspace("d3fe88db7f784348", 1)
 	local := NewWorkspace("d3fe88db7f784348", 1)
@@ -94,9 +85,6 @@ func TestOverlayLocalStateTakesNewerPeerArchiveClear(t *testing.T) {
 	}
 }
 
-// TestOverlayLocalStateTakesNewerPeerClear proves the merge is not a blind
-// fallback: an empty imported list with a strictly newer stamp is a real
-// clear and wins.
 func TestOverlayLocalStateTakesNewerPeerClear(t *testing.T) {
 	imported, local := overlayFixture(t)
 	imported.Projects["1862dd32"].Fields["bots"] = Stamp{HLC: HLC{MS: 200}, Device: "e6963910f70c6a91"}
@@ -106,8 +94,6 @@ func TestOverlayLocalStateTakesNewerPeerClear(t *testing.T) {
 	}
 }
 
-// TestOverlayLocalStateKeepsNewerLocalWrite covers a local write the peer has
-// not seen: the local value and its stamp both survive.
 func TestOverlayLocalStateKeepsNewerLocalWrite(t *testing.T) {
 	imported, local := overlayFixture(t)
 	local.Projects["1862dd32"].Name = "local name"
@@ -122,8 +108,6 @@ func TestOverlayLocalStateKeepsNewerLocalWrite(t *testing.T) {
 	}
 }
 
-// TestOverlayLocalStateTakesNewerPeerValue covers the ordinary direction: a
-// peer write the local replica has not seen lands in the imported row.
 func TestOverlayLocalStateTakesNewerPeerValue(t *testing.T) {
 	imported, local := overlayFixture(t)
 	imported.Projects["1862dd32"].Name = "peer name"
@@ -134,9 +118,6 @@ func TestOverlayLocalStateTakesNewerPeerValue(t *testing.T) {
 	}
 }
 
-// TestOverlayLocalStateKeepsLocalOnlyRowsAndTombstones: a complete snapshot
-// expresses deletion as a tombstone, never as a missing row, so a local row
-// the snapshot lacks is kept, and a local tombstone still wins.
 func TestOverlayLocalStateKeepsLocalOnlyRowsAndTombstones(t *testing.T) {
 	imported, local := overlayFixture(t)
 	local.Projects["5e6f7a8b"] = &Project{ID: "5e6f7a8b", Name: "only local"}
@@ -151,9 +132,6 @@ func TestOverlayLocalStateKeepsLocalOnlyRowsAndTombstones(t *testing.T) {
 	}
 }
 
-// TestOverlayLocalStateMergesChatWorkspacePerField proves repo_path and
-// worktree_path merge independently: a newer peer repo lands while an
-// untouched local worktree survives.
 func TestOverlayLocalStateMergesChatWorkspacePerField(t *testing.T) {
 	imported := NewWorkspace("d3fe88db7f784348", 1)
 	local := NewWorkspace("d3fe88db7f784348", 1)

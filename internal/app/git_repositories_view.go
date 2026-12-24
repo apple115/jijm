@@ -13,10 +13,7 @@ import (
 
 func (a *App) gitRepositorySelector() {
 	r := &a.git.repositories
-	// A single repository needs no picker; the header already names the
-	// working tree. The same holds when every repository is a worktree the
-	// header's selector already offers. Keep the row while discovery is
-	// running, failed or truncated so its status stays visible.
+
 	if len(r.paths) <= 1 && !r.loading && r.err == "" && !r.limited {
 		return
 	}

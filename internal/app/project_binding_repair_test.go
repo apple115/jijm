@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// seedWipedBinding writes the history the stale host produced: the project
-// and its chat first, then the empty project_id it synced back after seeing
-// an unknown id in its old list.
 func seedWipedBinding(t *testing.T, svc *localDocsService, projectID, chatID string) {
 	t.Helper()
 	writeLocalProjects(t, svc, []Project{{ID: projectID, Name: "Work", Path: "/home/u/Work"}})
@@ -15,10 +12,6 @@ func seedWipedBinding(t *testing.T, svc *localDocsService, projectID, chatID str
 	writeLocalChats(t, svc, []Chat{{ID: chatID, Title: "上传了"}})
 }
 
-// TestRepairChatProjectBindingsRestoresTheWipedBinding is the recovery for
-// the chats a stale host ungrouped. The most recent non-empty project_id in
-// the workspace history wins, and the repair is a normal chat.upsert, so a
-// second launch has nothing left to do.
 func TestRepairChatProjectBindingsRestoresTheWipedBinding(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -64,8 +57,6 @@ func TestRepairChatProjectBindingsRestoresTheWipedBinding(t *testing.T) {
 	}
 }
 
-// TestRepairSkipsAProjectThatIsGone covers history whose last binding names
-// a project the person has since deleted: the chat stays ungrouped.
 func TestRepairSkipsAProjectThatIsGone(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -74,7 +65,7 @@ func TestRepairSkipsAProjectThatIsGone(t *testing.T) {
 		chatID    = "9a1b401f"
 	)
 	seedWipedBinding(t, svc, projectID, chatID)
-	writeLocalProjects(t, svc, nil) // project.delete
+	writeLocalProjects(t, svc, nil)
 	before := len(readWorkspaceOpsFile(t, dir))
 
 	repaired, err := svc.RepairChatProjectBindings()
@@ -92,9 +83,6 @@ func TestRepairSkipsAProjectThatIsGone(t *testing.T) {
 	}
 }
 
-// TestRepairLeavesAGenuinelyUngroupedChat covers a chat that never had a
-// project (the host-created "chat 1"): its history has no non-empty binding,
-// so the repair must not invent one.
 func TestRepairLeavesAGenuinelyUngroupedChat(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)

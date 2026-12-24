@@ -21,9 +21,6 @@ const (
 	testHostGit = "/usr/bin/git"
 )
 
-// stubHostGitHubTools replaces the host's executable resolution so a test
-// describes a machine without touching this one's PATH. The gh resolver
-// asserts the host path is never taken from the client's settings.
 func stubHostGitHubTools(t *testing.T, ghPath, gitPath string, ghErr, gitErr error) {
 	t.Helper()
 	oldGH, oldGit := hostFindGH, hostFindGit
@@ -65,8 +62,6 @@ const testGitHubIssuesJSON = `[{
 	"updatedAt": "2026-11-11T08:00:00Z"
 }]`
 
-// githubSnapshotExec answers a whole host snapshot by argv. prChecksErr makes
-// the detailed checks read fail after the rollup succeeded.
 func githubSnapshotExec(prChecksErr string) *scriptedExecClient {
 	return &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
 		line := strings.Join(spec.Argv, " ")
@@ -96,9 +91,6 @@ func githubSnapshotExec(prChecksErr string) *scriptedExecClient {
 	}}
 }
 
-// TestMobileGitHubSnapshotProjection pins one complete host read: the repo is
-// inspected with the host's git, gh runs with the host's own gh, and every
-// section lands in the wire result.
 func TestMobileGitHubSnapshotProjection(t *testing.T) {
 	stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
 	a := remoteGitTestApp(t)
@@ -165,8 +157,6 @@ func TestMobileGitHubSnapshotProjection(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotProjectRoot reads the project path itself when no
-// repository is named.
 func TestMobileGitHubSnapshotProjectRoot(t *testing.T) {
 	stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
 	a := remoteGitTestApp(t)
@@ -202,8 +192,6 @@ func TestMobileGitHubSnapshotProjectRoot(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotGHMissing keeps a missing host gh in the result,
-// names the host, and never falls back to the client's gh settings.
 func TestMobileGitHubSnapshotGHMissing(t *testing.T) {
 	stubHostGitHubTools(t, "", testHostGit, errors.New("未找到 gh；已搜索：PATH"), nil)
 	a := remoteGitTestApp(t)
@@ -251,8 +239,6 @@ func TestMobileGitHubSnapshotGHMissing(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotNotLoggedIn keeps an unauthenticated host gh in the
-// result and points at the host's own login command.
 func TestMobileGitHubSnapshotNotLoggedIn(t *testing.T) {
 	stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
 	a := remoteGitTestApp(t)
@@ -290,7 +276,6 @@ func TestMobileGitHubSnapshotNotLoggedIn(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotNoRemote answers no_remote without running gh.
 func TestMobileGitHubSnapshotNoRemote(t *testing.T) {
 	stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
 	a := remoteGitTestApp(t)
@@ -334,8 +319,6 @@ func TestMobileGitHubSnapshotNoRemote(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotInvalidRepo proves the host boundary: a path
-// outside the project is refused before git or gh runs.
 func TestMobileGitHubSnapshotInvalidRepo(t *testing.T) {
 	stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
 	a := remoteGitTestApp(t)
@@ -357,9 +340,6 @@ func TestMobileGitHubSnapshotInvalidRepo(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotRemoteTargetUsesBareTools pins the other-machine
-// rule: this process's executable paths need not exist on the target, so a
-// remote project runs bare gh and git and the target resolves them itself.
 func TestMobileGitHubSnapshotRemoteTargetUsesBareTools(t *testing.T) {
 	oldGH, oldGit := hostFindGH, hostFindGit
 	hostFindGH = func(string) (string, error) {
@@ -420,8 +400,6 @@ func TestMobileGitHubSnapshotRemoteTargetUsesBareTools(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotRemoteToolMissing keeps a bare command the target
-// does not have in the result, not in the transport.
 func TestMobileGitHubSnapshotRemoteToolMissing(t *testing.T) {
 	oldGH, oldGit := hostFindGH, hostFindGit
 	hostFindGH = func(string) (string, error) { t.Error("resolved gh locally"); return "", nil }
@@ -468,9 +446,6 @@ func TestMobileGitHubSnapshotRemoteToolMissing(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotRemoteGitMissing keeps a bare git the target does
-// not have in the result: the probe fails before inspection can mistake the
-// empty checkout for a repository without an origin.
 func TestMobileGitHubSnapshotRemoteGitMissing(t *testing.T) {
 	oldGH, oldGit := hostFindGH, hostFindGit
 	hostFindGH = func(string) (string, error) { t.Error("resolved gh locally"); return "", nil }
@@ -502,9 +477,6 @@ func TestMobileGitHubSnapshotRemoteGitMissing(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotLocalGitMissing makes a missing local git a fatal
-// result for both the project root and an explicit repository, never a silent
-// no_remote or a transport error.
 func TestMobileGitHubSnapshotLocalGitMissing(t *testing.T) {
 	stubHostGitHubTools(t, testHostGH, "", nil, errors.New("未找到 git；已搜索：PATH"))
 	a := remoteGitTestApp(t)
@@ -530,8 +502,6 @@ func TestMobileGitHubSnapshotLocalGitMissing(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotProjectUnreadable distinguishes a project path the
-// host cannot enter from a checkout without a GitHub remote.
 func TestMobileGitHubSnapshotProjectUnreadable(t *testing.T) {
 	stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
 	a := remoteGitTestApp(t)
@@ -561,9 +531,6 @@ func TestMobileGitHubSnapshotProjectUnreadable(t *testing.T) {
 	}
 }
 
-// TestMobileGitHubSnapshotHostTextNeverNamesThisMac pins the wording of every
-// fatal state for a project this process serves: a client must read it as the
-// host's problem, never its own machine's.
 func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
 	t.Run("gh missing", func(t *testing.T) {
 		stubHostGitHubTools(t, "", testHostGit, errors.New("未找到 gh"), nil)
@@ -646,9 +613,6 @@ func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
 	})
 }
 
-// TestMobileGitHubSnapshotSectionErrorsStayIndependent pins the local
-// Snapshot contract: a failed checks read still leaves the PR, Actions and
-// Issues in place.
 func TestMobileGitHubSnapshotSectionErrorsStayIndependent(t *testing.T) {
 	stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
 	a := remoteGitTestApp(t)

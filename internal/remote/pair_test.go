@@ -52,9 +52,6 @@ func TestPairingURIRoundTrip(t *testing.T) {
 	}
 }
 
-// TestPairingURICarriesWorkspaceIdentity covers the M5 pairing identity: a
-// new link names the workspace, this host and its kind, while the transport
-// host addresses keep their own place in the link.
 func TestPairingURICarriesWorkspaceIdentity(t *testing.T) {
 	p := testPairing()
 	p.WorkspaceID = "0123456789abcdef"
@@ -83,9 +80,6 @@ func TestPairingURICarriesWorkspaceIdentity(t *testing.T) {
 	}
 }
 
-// TestPairingURIOldLinkParsesWithoutIdentity covers compatibility: a link
-// rendered before identity existed still parses, with the identity fields
-// empty.
 func TestPairingURIOldLinkParsesWithoutIdentity(t *testing.T) {
 	uri, err := PairingURI(testPairing())
 	if err != nil {
@@ -103,9 +97,6 @@ func TestPairingURIOldLinkParsesWithoutIdentity(t *testing.T) {
 	}
 }
 
-// TestPairingURIRejectsIncompleteIdentity covers partial or invalid identity:
-// identity is all-or-none, ids are never empty and the kind is one of the
-// three host roles the spec names.
 func TestPairingURIRejectsIncompleteIdentity(t *testing.T) {
 	valid := testPairing()
 	valid.WorkspaceID, valid.HostID, valid.HostKind = "0123456789abcdef", "fedcba9876543210", "macos"
@@ -205,7 +196,6 @@ func TestPairingURIRejectsMalformed(t *testing.T) {
 	}
 }
 
-// relayTestRoom is a valid 32-character lowercase hex room id.
 const relayTestRoom = "0123456789abcdef0123456789abcdef"
 
 func TestPairingRelayRoundTrip(t *testing.T) {
@@ -216,8 +206,7 @@ func TestPairingRelayRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The link carries the canonical wss base the phone accepts (spec §9.3);
-	// the stored setting stays https.
+
 	const wantRelay = "wss://jijm-relay.example.workers.dev"
 	if got := relayQuery(t, uri); got != wantRelay {
 		t.Fatalf("link relay = %q, want %q", got, wantRelay)
@@ -234,8 +223,6 @@ func TestPairingRelayRoundTrip(t *testing.T) {
 	}
 }
 
-// relayQuery returns the relay parameter of a pairing URI, failing the test
-// when the URI does not parse.
 func relayQuery(t *testing.T, uri string) string {
 	t.Helper()
 	u, err := url.Parse(uri)

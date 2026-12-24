@@ -11,13 +11,11 @@ import (
 	"jijm/internal/hc"
 )
 
-// openProjectSettingsForTest shows the project page without starting the app.
 func openProjectSettingsForTest(a *App) {
 	a.settingsOpen = true
 	a.settingsForm.section = settingsSectionProjects
 }
 
-// Only the production views run: no app start, notification service or sidecar.
 func managementFixture(screen, appearance string) *App {
 	a := New("")
 	a.cfg.Theme = appearance
@@ -60,10 +58,7 @@ func managementScrollSettings(t *testing.T, tt *ui.Tester, dy float32) {
 	}
 	tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, dy)
 	tt.Frame()
-	// Sections after the program paths grow the content, so a long downward
-	// scroll lands past the rows these tests act on. Nudge back until the
-	// last path row is fully on screen, which is what the callers need. The
-	// range covers every section that has been added after the paths.
+
 	if dy > 0 {
 		for range 240 {
 			top, ok := tt.Find("hc path")
@@ -79,7 +74,7 @@ func managementScrollSettings(t *testing.T, tt *ui.Tester, dy float32) {
 
 func TestManagementProjectCreateAndNestedPicker(t *testing.T) {
 	a := managementFixture("projects", "light")
-	a.hc = hc.New(hc.Options{}) // disconnected; no process or real server
+	a.hc = hc.New(hc.Options{})
 	defer a.hc.Close()
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, float32(600), float32(520))
@@ -190,9 +185,6 @@ func TestManagementSettingsShowsTheRunningVersion(t *testing.T) {
 	}
 }
 
-// TestSettingsProjectsWideAndNarrowLayouts keeps every project control inside
-// the settings column at the wide desktop size and at the narrow one, both
-// with the list and with an inline form open.
 func TestSettingsProjectsWideAndNarrowLayouts(t *testing.T) {
 	for _, size := range [][2]int{{1528, 960}, {820, 520}, {390, 520}} {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
@@ -225,9 +217,6 @@ func TestSettingsProjectsWideAndNarrowLayouts(t *testing.T) {
 	}
 }
 
-// TestSettingsProjectsShots writes the wide and narrow pages the report
-// shows. It renders the production view offscreen and never runs unless the
-// screenshot env is set, so the PNGs stay out of the test run and the repo.
 func TestSettingsProjectsShots(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the settings project screenshots")

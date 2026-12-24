@@ -11,26 +11,16 @@ import (
 	"jijm/internal/blobstore"
 )
 
-// The lazy chat document layer (spec 2026-11-13-memory-lazy-docs-design.md 7).
-// These tests read the service's private state under its lock, like the other
-// document tests.
-
-// loadedChatIDs lists the chat documents currently resident in the service.
 func loadedChatIDs(svc *localDocsService) []string {
 	return svc.LoadedChatIDs()
 }
 
-// lazyChatRow is one live workspace chat row bound to this device.
 func lazyChatRow(id string) Chat {
 	return Chat{ID: id, Title: "chat " + id, Created: 1762764000, Updated: 1762764000000}
 }
 
-// lazyPhoneDevice authors the rows a phone synced, so the executor may run
-// them: a row this device authored is never a queued item.
 const lazyPhoneDevice = "ffffffffffffffff"
 
-// appendLazyPhoneItem writes one remote-authored user item into a chat
-// document.
 func appendLazyPhoneItem(t *testing.T, svc *localDocsService, chatID, itemID, text string) {
 	t.Helper()
 	err := svc.AppendChatOp(chatID, "item.add", chatItemAdd{
@@ -50,9 +40,6 @@ func appendLazyPhoneItem(t *testing.T, svc *localDocsService, chatID, itemID, te
 	}
 }
 
-// TestLazyChatDocsStayBounded covers design 5.2/5.4: opening the service
-// keeps no chat document resident, and accessing more chats than the limit
-// keeps only the most recently used ones.
 func TestLazyChatDocsStayBounded(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -88,8 +75,6 @@ func TestLazyChatDocsStayBounded(t *testing.T) {
 	}
 }
 
-// TestActiveChatDocIsPinned covers design 5.4: the shown chat is never
-// evicted, however many other documents are touched.
 func TestActiveChatDocIsPinned(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -112,7 +97,6 @@ func TestActiveChatDocIsPinned(t *testing.T) {
 		t.Fatalf("the active chat %s was evicted: %v", ids[0], loadedChatIDs(svc))
 	}
 
-	// Moving the pin lets the old chat go and keeps the new one.
 	svc.SetActiveChatDoc(ids[4])
 	if _, err := svc.LoadChatItems(ids[1]); err != nil {
 		t.Fatalf("LoadChatItems(%s): %v", ids[1], err)
@@ -126,9 +110,6 @@ func TestActiveChatDocIsPinned(t *testing.T) {
 	}
 }
 
-// TestEvictedChatReadsAndWritesStayCorrect covers design 5.4 and the
-// local-first invariant: a re-read after eviction sees the durable log, and a
-// write through the reloaded document is readable again later.
 func TestEvictedChatReadsAndWritesStayCorrect(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -183,9 +164,6 @@ func TestEvictedChatReadsAndWritesStayCorrect(t *testing.T) {
 	}
 }
 
-// TestStartupChatExecScanCoversEveryDocument covers design 5.3: the scan
-// visits every chat document, recovers running items on this host, leaves
-// another host's chat alone, and returns the chats the executor should pump.
 func TestStartupChatExecScanCoversEveryDocument(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -223,9 +201,7 @@ func TestStartupChatExecScanCoversEveryDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartupChatExecScan: %v", err)
 	}
-	// plainChat's row carries no exec state: under the single sending
-	// semantics it is history, not a stranded deposit, so the scan
-	// does not return it.
+
 	if want := []string{localChat}; !reflect.DeepEqual(candidates, want) {
 		t.Fatalf("candidates = %v, want %v", candidates, want)
 	}
@@ -239,8 +215,6 @@ func TestStartupChatExecScanCoversEveryDocument(t *testing.T) {
 		t.Fatalf("another host's running item = %q, want running", state)
 	}
 
-	// MarkRunningItemsInterrupted keeps its old contract: it recovers and
-	// reports write errors.
 	if err := reopened.SetChatItemExec(localChat, "1111111111111111", "running", 2, ""); err != nil {
 		t.Fatalf("set running again: %v", err)
 	}
@@ -252,8 +226,6 @@ func TestStartupChatExecScanCoversEveryDocument(t *testing.T) {
 	}
 }
 
-// TestStartupChatExecScanReturnsEmptySlice covers the contract that a scan
-// with no runnable item reports an empty, non-nil candidate slice.
 func TestStartupChatExecScanReturnsEmptySlice(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -266,9 +238,6 @@ func TestStartupChatExecScanReturnsEmptySlice(t *testing.T) {
 	}
 }
 
-// TestStartupChatExecScanReportsCorruptChat covers design 5.3 and 7.6: one
-// corrupt document is reported through LoadWarning, and the remaining
-// documents are still scanned.
 func TestStartupChatExecScanReportsCorruptChat(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -303,8 +272,6 @@ func TestStartupChatExecScanReportsCorruptChat(t *testing.T) {
 	}
 }
 
-// TestBlobWaitersSurviveEviction covers design 5.5: the waiting index still
-// names an evicted chat, and leaving waiting_blob removes it.
 func TestBlobWaitersSurviveEviction(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -349,9 +316,6 @@ func TestBlobWaitersSurviveEviction(t *testing.T) {
 	}
 }
 
-// TestReleaseChatImageCaches covers design 6: a chat switch frees both
-// decoded caches, keeps the failure throttle, and a load started before the
-// switch cannot install its result.
 func TestReleaseChatImageCaches(t *testing.T) {
 	if chatImageCacheMaxBytes != 128<<20 {
 		t.Fatalf("chatImageCacheMaxBytes = %d, want 128 MiB", chatImageCacheMaxBytes)
@@ -393,7 +357,6 @@ func TestReleaseChatImageCaches(t *testing.T) {
 			imageGen, a.chatImageGen, blobGen, a.chatBlobImageGen)
 	}
 
-	// A decode started before the release must not refill the cache.
 	a.installChatImageLoad("a.png", imageGen, chatImageEntry{bytes: 10})
 	if _, ok := a.chatImageCache["a.png"]; ok {
 		t.Fatal("a stale decode installed after the release")
@@ -404,8 +367,6 @@ func TestReleaseChatImageCaches(t *testing.T) {
 	}
 }
 
-// TestSwitchChatReleasesImageCaches covers design 6.5: switching the shown
-// chat releases the caches, while re-showing the same chat does not.
 func TestSwitchChatReleasesImageCaches(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)

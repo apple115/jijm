@@ -14,9 +14,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// engineAdapter is the production hostcore.EnginePort over the engine
-// registry. It lives in the composition root so internal/hostcore
-// stays free of the engine package.
 type engineAdapter struct{}
 
 func (engineAdapter) Open(ctx context.Context, id model.EngineID, opts core.EngineOptions) (core.Turn, error) {
@@ -31,8 +28,6 @@ func (engineAdapter) DiscoverModels(ctx context.Context, id model.EngineID, cwd 
 	return engine.DiscoverModels(ctx, id, cwd)
 }
 
-// claudeStarterAdapter is the production core.ClaudeStarter over the
-// internal/claude package.
 type claudeStarterAdapter struct{}
 
 func (claudeStarterAdapter) Start(ctx context.Context, opts core.ClaudeOptions) (core.ClaudeSession, error) {
@@ -47,8 +42,6 @@ func (claudeStarterAdapter) LocalModels() []model.ClaudeModelInfo {
 	return claude.LocalModels()
 }
 
-// nativeFactoryAdapter is the production core.NativeFactory over the
-// internal/chatengine package.
 type nativeFactoryAdapter struct{}
 
 func (nativeFactoryAdapter) Models(ctx context.Context, id model.EngineID, cwd string) ([]model.ChatModel, error) {
@@ -79,8 +72,6 @@ func (nativeFactoryAdapter) OpenNativeSession(ctx context.Context, id model.Engi
 	return chatengine.OpenNativeSessionEngine(ctx, id, native, opts, resume, handoff)
 }
 
-// init wires the concrete session engines into the registry this
-// binary serves through hostcore.
 func init() {
 	engine.SetClaudeStarter(claudeStarterAdapter{})
 	engine.SetNativeFactory(nativeFactoryAdapter{})
@@ -92,9 +83,6 @@ func init() {
 	})
 }
 
-// syncStoreFactoryAdapter is the production core.SyncStoreFactory
-// over the internal/localstore constructors. The assertion is safe:
-// the only DocService this binary wires is the concrete Service.
 type syncStoreFactoryAdapter struct{}
 
 func (syncStoreFactoryAdapter) NewSyncStore(docs core.DocService, boundOnly bool) core.SyncStore {
@@ -105,8 +93,6 @@ func (syncStoreFactoryAdapter) NewClientSyncStore(docs core.DocService, hostID s
 	return localstore.NewClientSyncStore(docs.(*localstore.Service), hostID, beginApply, endApply)
 }
 
-// transportFactoryAdapter is the production hostcore transport
-// factory over the internal/remote transports.
 type transportFactoryAdapter struct{}
 
 func (transportFactoryAdapter) Dial(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
@@ -153,8 +139,6 @@ func pairedHostDial(spec core.DialSpec) remote.PairedHostDial {
 	}
 }
 
-// serverFactoryAdapter is the production hostcore server factory
-// over the internal/remote servers.
 type serverFactoryAdapter struct{}
 
 func (serverFactoryAdapter) NewServer(cfg core.RemoteConfig, backend core.Backend, post func(func()), sshLogs model.SSHLogsPort) hostcore.Server {

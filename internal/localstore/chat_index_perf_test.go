@@ -105,7 +105,6 @@ func TestAppendChatItemDoesNotBlockOnCacheWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Step 1: hold SQLite writer lock during c1's cache write, verify AppendChatItem("c2") returns immediately.
 	svc.mu.Lock()
 	delete(svc.chats, "c1")
 	started := make(chan struct{})
@@ -157,7 +156,6 @@ func TestAppendChatItemDoesNotBlockOnCacheWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Capture c1's current VV before invalidation, confirm it is cached.
 	docC1, err := svc.ChatDoc("c1")
 	if err != nil {
 		t.Fatal(err)
@@ -166,8 +164,6 @@ func TestAppendChatItemDoesNotBlockOnCacheWriter(t *testing.T) {
 		t.Fatal("expected c1 to be cached after flushChatItemCache")
 	}
 
-	// Step 2: hold SQLite writer lock on c2's cache write, verify AppendChatItem("c1")
-	// invalidates cached c1 in O(1) without blocking, and clears SQLite after writer frees.
 	svc.mu.Lock()
 	delete(svc.chats, "c2")
 	started2 := make(chan struct{})
@@ -362,8 +358,7 @@ func TestChatExecCandidatesSkipsHostAuthoredColdChats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The sender stamps its deposit queued in the same batch; author
-	// alone never admits a row to the executor.
+
 	execOp, err := doc.NewOp("chat-c1", "phone-dev", 2, doc.HLC{MS: time.Now().UnixMilli()}, "item.exec", map[string]any{
 		"item_id": "rem1", "state": "queued",
 	})

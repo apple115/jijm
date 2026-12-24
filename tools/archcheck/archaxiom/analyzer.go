@@ -1,6 +1,3 @@
-// Package archaxiom enforces the project-wide architectural axioms from
-// docs/architecture.md §0 (no local embedded databases, no unauthorized
-// network listeners).
 package archaxiom
 
 import (
@@ -22,9 +19,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// localDBAllowedFiles are the local-first stores: the desktop keeps a bounded
-// projection and the bot keeps its own local notebook; hc remains the shared
-// source of truth for chats, terminals and sync.
 var localDBAllowedFiles = map[string]bool{
 	"jijm/internal/bot/sqlite.go":            true,
 	"jijm/internal/localstore/chat_index.go": true,
@@ -48,7 +42,6 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 
-	// 1. Axiom: no local database engines (docs/architecture.md §0).
 	for _, f := range pass.Files {
 		if rules.IsTestFile(pass, f) {
 			continue
@@ -67,7 +60,6 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 
-	// 2. Axiom: no unauthorized network listeners outside explicit transport packages.
 	if rules.ListenAllowedPackages[pkgPath] {
 		return nil, nil
 	}

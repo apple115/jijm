@@ -50,26 +50,26 @@ func TestAgentChangeBeforeAfter(t *testing.T) {
 	if !ok || before != home {
 		t.Fatalf("replace inverse = %q ok=%v", before, ok)
 	}
-	// Two edits to one file invert newest-first.
+
 	ops = append(ops, chatFileEdit{Kind: "replace", OldText: "func a()", NewText: "func b()"})
 	edited2 := strings.Replace(edited, "func a()", "func b()", 1)
 	before, ok = agentChangeBeforeAfter(edited2, ops)
 	if !ok || before != home {
 		t.Fatalf("two-edit inverse = %q ok=%v", before, ok)
 	}
-	// A file this chat created inverts to empty.
+
 	if before, ok = agentChangeBeforeAfter("package d\n", []chatFileEdit{{Kind: "write", NewText: "package d\n"}}); !ok || before != "" {
 		t.Fatalf("create inverse = %q ok=%v", before, ok)
 	}
-	// A write over a pre-existing file cannot be inverted.
+
 	if _, ok = agentChangeBeforeAfter("x\n", []chatFileEdit{{Kind: "replace", OldText: "x\n", NewText: "y\n"}, {Kind: "write", NewText: "x\n"}}); ok {
 		t.Fatal("write over existing file claimed an inverse")
 	}
-	// A pure deletion lost its insertion point.
+
 	if _, ok = agentChangeBeforeAfter("a\nc\n", []chatFileEdit{{Kind: "replace", OldText: "b\n", NewText: ""}}); ok {
 		t.Fatal("pure deletion claimed an inverse")
 	}
-	// An apply_patch body is its own inverse.
+
 	patch := "*** Update File: a.go\n@@\n-\told()\n+\tnew()\n*** End Patch\n"
 	patchOps := []chatFileEdit{{Kind: "patch", Patch: patch}}
 	patched := strings.Replace(home, "\told()\n", "\tnew()\n", 1)
@@ -158,7 +158,6 @@ func TestAgentChangeSummaryTracksSnapshotChanges(t *testing.T) {
 		t.Fatalf("repeat summary = %+v, want %+v", again, sum)
 	}
 
-	// A newer snapshot of the same file must not reuse the cached counts.
 	chat.items[0].Files[0] = chatFileRef{
 		Path: "main.go", Tool: true, Counted: true, Patch: "--- a/main.go\n+++ b/main.go\n",
 		BeforeSnapshot: "b2", AfterSnapshot: "a2",
@@ -187,13 +186,13 @@ func TestAgentChangesPanelOpenAndExpand(t *testing.T) {
 	if !tt.HasExactText("Changes") {
 		t.Fatalf("toggle label missing: %q", tt.Texts())
 	}
-	// Expanding the row reads the file and draws the whole-file diff.
+
 	st := &a.agentChanges
 	st.ensure()
 	st.expanded[a.agentChangeFiles()[0].key()] = true
 	a.loadAgentChangeFiles()
 	tt.Frame()
-	// The read runs on a goroutine; drain posted submits until loaded.
+
 	for i := 0; i < 80; i++ {
 		select {
 		case fn := <-posted:
@@ -209,7 +208,7 @@ func TestAgentChangesPanelOpenAndExpand(t *testing.T) {
 	if _, ok := tt.Find("agent change diff main.go"); !ok {
 		t.Fatalf("diff missing: %q", tt.Texts())
 	}
-	// Closing returns to a closed card, and Git's tab still opens its own.
+
 	a.toggleAgentChanges()
 	if a.git.open || a.agentChangesOpen() {
 		t.Fatalf("close left card open: git.open=%v", a.git.open)
@@ -220,7 +219,6 @@ func TestAgentChangesPanelOpenAndExpand(t *testing.T) {
 	}
 }
 
-// TestAgentChangesShots renders the journal open with one file expanded.
 func TestAgentChangesShots(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the agent changes screenshots")
@@ -253,10 +251,6 @@ func TestAgentChangesShots(t *testing.T) {
 	saveShot(t, filepath.Join(dir, "agent-changes.png"), tt)
 }
 
-// TestAssistantChangeListFromToolInput pins the reported disappearance:
-// rows restored from the document or the live wire carry their edits in
-// ToolInput but an empty Files chip list, and the reply's change list
-// must rebuild its files and counts from the input alone.
 func TestAssistantChangeListFromToolInput(t *testing.T) {
 	a, tt, origin, _ := chatChangeFixture(t, []ChatItem{
 		{ID: "tool:edit", ToolName: "Edit", ToolDone: true, ToolOK: true,
@@ -285,8 +279,6 @@ func TestAssistantChangeListFromToolInput(t *testing.T) {
 	}
 }
 
-// TestAssistantChangeRowOpensAgentPanel: clicking a reply's file row opens
-// the side journal with that file expanded.
 func TestAssistantChangeRowOpensAgentPanel(t *testing.T) {
 	a, tt, origin, _ := chatChangeFixture(t, []ChatItem{
 		{ID: "tool:edit", ToolName: "Edit", ToolDone: true, ToolOK: true,
@@ -309,8 +301,6 @@ func TestAssistantChangeRowOpensAgentPanel(t *testing.T) {
 	}
 }
 
-// TestAssistantChangeShots renders the reply's change list, then the
-// journal it opens on a row click.
 func TestAssistantChangeShots(t *testing.T) {
 	if os.Getenv(shotEnv) != "1" {
 		t.Skip("set " + shotEnv + "=1 to write the assistant change screenshots")
@@ -433,7 +423,7 @@ func TestAgentChangeMissingCompletionStillShowsEdit(t *testing.T) {
 }
 
 func TestAgentChangeCrossEngineAndPatchEdgeCases(t *testing.T) {
-	// Codex fileChange (add, update, delete)
+
 	codex := json.RawMessage(`{"type":"fileChange","changes":[
 		{"path":"new.md","kind":{"type":"add"},"diff":"# Hi\nline2\n"},
 		{"path":"mod.go","kind":{"type":"update"},"diff":"@@ -1,2 +1,2 @@\n-old\n+new\n ctx\n"},
@@ -444,14 +434,12 @@ func TestAgentChangeCrossEngineAndPatchEdgeCases(t *testing.T) {
 		t.Fatalf("codex refs = %+v", refs)
 	}
 
-	// Claude MultiEdit with old_string/new_string
 	multi := json.RawMessage(`{"file_path":"a.go","edits":[{"old_string":"a\n","new_string":"b\n"},{"old_string":"c\n","new_string":"d\n","replace_all":true}]}`)
 	refs = chatToolFiles("MultiEdit", multi)
 	if len(refs) != 1 || len(refs[0].Ops) != 2 || refs[0].Ops[0].OldText != "a\n" || !refs[0].Ops[1].ReplaceAll {
 		t.Fatalf("claude MultiEdit = %+v", refs)
 	}
 
-	// Agy edit_file Target/Replacement and Edits
 	agySingle := json.RawMessage(`{"Path":"x.go","Target":"old","Replacement":"new"}`)
 	if r := chatToolFiles("edit_file", agySingle); len(r) != 1 || len(r[0].Ops) != 1 || r[0].Ops[0].NewText != "new" {
 		t.Fatalf("agy single = %+v", r)
@@ -461,7 +449,6 @@ func TestAgentChangeCrossEngineAndPatchEdgeCases(t *testing.T) {
 		t.Fatalf("agy multi = %+v", r)
 	}
 
-	// apply_patch Add File counts, context hunk @@ func foo(), Delete File op
 	patch := "*** Begin Patch\n*** Add File: add.go\n+package p\n+var x = 1\n*** Update File: upd.go\n@@ func foo()\n-old\n+new\n*** Delete File: rm.go\n*** End Patch\n"
 	pIn, _ := json.Marshal(map[string]string{"patch": patch})
 	pRefs := chatToolFiles("apply_patch", pIn)
@@ -478,18 +465,15 @@ func TestAgentChangeCrossEngineAndPatchEdgeCases(t *testing.T) {
 		t.Fatalf("Delete File op = %+v", pRefs[2])
 	}
 
-	// Ambiguous replace must fail instead of guessing LastIndex.
 	if _, ok := agentChangeBeforeAfter("return err\nfoo()\nreturn err\n", []chatFileEdit{{Kind: "replace", OldText: "return nil", NewText: "return err"}}); ok {
 		t.Fatal("ambiguous replace claimed an exact inverse")
 	}
 
-	// Pure deletion hunk with no context must fail instead of inserting at EOF.
 	delPatch := "@@\n-deleted()\n"
 	if _, ok := agentChangeBeforeAfter("keep()\n", []chatFileEdit{{Kind: "patch", Patch: delPatch}}); ok {
 		t.Fatal("pure deletion patch hunk claimed an exact inverse")
 	}
 
-	// Write with Overwrite=true cannot pretend file was newly created.
 	if _, ok := agentChangeBeforeAfter("package p\n", []chatFileEdit{{Kind: "write", NewText: "package p\n", Overwrite: true}}); ok {
 		t.Fatal("overwrite write claimed creation inverse")
 	}
@@ -524,7 +508,7 @@ func TestAgentChangeCacheInvalidatesOnSecondEdit(t *testing.T) {
 	if got := a.agentChanges.files[f1.key()]; !got.loaded || got.text != v1 {
 		t.Fatalf("first load = %+v", got)
 	}
-	// Second edit updates disk and adds a new op; loadAgentChangeFile must reload.
+
 	v2 := "package p\n\nfunc a() {\n\tthree()\n}\n"
 	if err := os.WriteFile(mainPath, []byte(v2), 0o644); err != nil {
 		t.Fatal(err)
@@ -576,7 +560,7 @@ func TestTurnChangeRefsPrefersObservedAndNetSnapshotCounts(t *testing.T) {
 	if len(refs) != 1 || refs[0].Path != "a.go" || !refs[0].Counted || refs[0].Added != 0 || refs[0].Deleted != 0 {
 		t.Fatalf("expected net 0/0 from snapshots, got %+v", refs)
 	}
-	// Mixed snapshot + non-snapshot clears HasSnapshot in agentChangeFiles.
+
 	chat := a.active()
 	chat.items = []ChatItem{
 		{ID: "t1", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true,

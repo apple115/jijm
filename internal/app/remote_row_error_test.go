@@ -6,8 +6,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// A host notice that carries an error reaches the row as one, so the sidebar
-// can keep the chat in the Unread list after the turn failed.
 func TestRemoteRowKeepsTheNoticeErrorMark(t *testing.T) {
 	link := &remoteChatLink{}
 	if row := link.remoteRow(remote.ChatItem{ID: "n1", Kind: "notice", Text: "magpie API error (429)", IsErr: true}); !row.IsErr {

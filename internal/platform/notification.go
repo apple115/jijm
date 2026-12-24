@@ -5,7 +5,6 @@ const (
 	NotificationDeny      = "jijm.approval.deny"
 )
 
-// NotificationAuth is the OS-level notification authorization status.
 type NotificationAuth uint8
 
 const (

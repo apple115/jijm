@@ -11,10 +11,6 @@ import (
 
 const botAvatarVariantCount = 100
 
-// botAvatarVariant maps a bot identifier to one of 100 deterministic
-// pixel-robot styles (10 head silhouettes × 10 eye expressions), matching the
-// iOS BotAvatarVariant FNV-1a 64-bit hash so a bot keeps the same look across
-// Mac and iOS.
 func botAvatarVariant(botID string) int {
 	key := normalizeChatRef(botID)
 	if key == "" {
@@ -28,8 +24,6 @@ func botAvatarVariant(botID string) int {
 	return int(h % botAvatarVariantCount)
 }
 
-// pixelBotPalette is the pixel robot's five colors, formatted as hex so the
-// cache key and the SVG builder agree.
 type pixelBotPalette struct {
 	signal string
 	body   string
@@ -63,9 +57,9 @@ func (p pixelBotPalette) svg(variant int) string {
 
 	headWidth := 10
 	switch head {
-	case 2: // 长脸
+	case 2:
 		headWidth = 8
-	case 3: // 宽屏
+	case 3:
 		headWidth = 12
 	}
 	headY := 3
@@ -79,7 +73,6 @@ func (p pixelBotPalette) svg(variant int) string {
 	}
 	seg := func(x, y, w, h int) { rect(x, y, w, h, p.body) }
 
-	// Head silhouette + inner face (y=4..9 so the center pixel is always face).
 	if head == 1 || head == 7 {
 		seg(baseX, headY+1, headWidth, 6)
 		seg(baseX+1, headY, headWidth-2, 8)
@@ -88,7 +81,6 @@ func (p pixelBotPalette) svg(variant int) string {
 	}
 	rect(baseX+1, headY+1, headWidth-2, 6, p.face)
 
-	// Body & chest badge.
 	bodyY := 12
 	if head != 0 {
 		bodyY = 11
@@ -109,7 +101,6 @@ func (p pixelBotPalette) svg(variant int) string {
 		rect(6, bodyY+1, 4, 1, p.stripe)
 	}
 
-	// Ears / side modules.
 	if head != 3 && head != 8 {
 		earH, earY := 2, headY+3
 		if head == 7 {
@@ -119,95 +110,92 @@ func (p pixelBotPalette) svg(variant int) string {
 		rect(baseX+headWidth, earY, 1, earH, p.muted)
 	}
 
-	// Top accessory / antennas.
 	antennaY := headY - 3
 	switch head {
-	case 0, 1: // 方头 / 圆角
+	case 0, 1:
 		rect(7, headY-1, 2, 1, p.muted)
 		rect(7, antennaY, 2, 2, p.signal)
-	case 2: // 长脸
+	case 2:
 		rect(10, headY-1, 1, 1, p.muted)
 		rect(10, antennaY, 2, 2, p.signal)
-	case 3: // 宽屏
+	case 3:
 		rect(6, headY-1, 4, 1, p.muted)
 		rect(7, headY-2, 2, 1, p.signal)
-	case 4: // 猫耳
+	case 4:
 		seg(baseX+1, headY-2, 2, 2)
 		seg(baseX+headWidth-3, headY-2, 2, 2)
 		rect(baseX+1, headY-1, 1, 1, p.signal)
 		rect(baseX+headWidth-2, headY-1, 1, 1, p.signal)
-	case 5: // 兔耳
+	case 5:
 		seg(baseX+1, headY-3, 2, 3)
 		seg(baseX+headWidth-3, headY-3, 2, 3)
 		rect(baseX+2, headY-2, 1, 1, p.signal)
-	case 6: // 双天线
+	case 6:
 		rect(5, headY-2, 1, 2, p.muted)
 		rect(10, headY-2, 1, 2, p.muted)
 		rect(4, headY-3, 2, 1, p.signal)
 		rect(10, antennaY, 2, 1, p.signal)
-	case 7: // 耳机
+	case 7:
 		rect(5, headY-2, 6, 1, p.muted)
 		rect(4, headY-1, 1, 1, p.muted)
 		rect(11, headY-1, 1, 1, p.muted)
 		rect(7, headY-2, 2, 1, p.signal)
-	case 8: // 工帽
+	case 8:
 		rect(5, headY-2, 6, 2, p.muted)
 		rect(4, headY-1, 8, 1, p.signal)
-	default: // 王冠
+	default:
 		rect(5, headY-2, 1, 2, p.signal)
 		rect(7, headY-3, 2, 3, p.signal)
 		rect(10, headY-2, 1, 2, p.signal)
 		rect(5, headY-1, 6, 1, p.muted)
 	}
 
-	// Eyes / visor (y=4..6 so y=7..9 at the center stays face).
 	eyeY := headY + 1
 	switch eye {
-	case 0: // 经典
+	case 0:
 		seg(5, eyeY, 2, 2)
 		seg(9, eyeY, 2, 2)
-	case 1: // 亮眼
+	case 1:
 		seg(5, eyeY, 2, 3)
 		seg(9, eyeY, 2, 3)
 		rect(5, eyeY, 1, 1, p.face)
 		rect(9, eyeY, 1, 1, p.face)
-	case 2: // 独眼
+	case 2:
 		seg(6, eyeY, 4, 3)
 		rect(7, eyeY+1, 2, 1, p.signal)
-	case 3: // 护目镜
+	case 3:
 		seg(4, eyeY, 8, 3)
 		rect(5, eyeY+1, 2, 1, p.face)
 		rect(9, eyeY+1, 2, 1, p.face)
 		rect(7, eyeY+1, 2, 1, p.muted)
-	case 4: // 墨镜
+	case 4:
 		seg(4, eyeY, 8, 2)
 		seg(5, eyeY+2, 2, 1)
 		seg(9, eyeY+2, 2, 1)
 		rect(5, eyeY, 1, 1, p.face)
-	case 5: // 微笑
+	case 5:
 		seg(5, eyeY+1, 2, 1)
 		seg(6, eyeY, 1, 1)
 		seg(9, eyeY+1, 2, 1)
 		seg(9, eyeY, 1, 1)
-	case 6: // 爱心
+	case 6:
 		rect(5, eyeY, 2, 2, p.signal)
 		rect(9, eyeY, 2, 2, p.signal)
 		rect(5, eyeY+2, 1, 1, p.signal)
 		rect(10, eyeY+2, 1, 1, p.signal)
-	case 7: // 准星
+	case 7:
 		seg(5, eyeY+1, 2, 1)
 		seg(9, eyeY+1, 2, 1)
 		rect(5, eyeY, 1, 3, p.signal)
 		rect(10, eyeY, 1, 3, p.signal)
-	case 8: // 扫描
+	case 8:
 		rect(4, eyeY+1, 8, 1, p.muted)
 		rect(7, eyeY+1, 2, 1, p.signal)
-	default: // 呆萌
+	default:
 		seg(5, eyeY, 1, 2)
 		seg(9, eyeY+1, 2, 1)
 	}
 
-	// Signature waving arm on variant 0.
 	if variant == 0 {
 		seg(12, 11, 2, 2)
 		seg(13, 9, 2, 2)
@@ -217,14 +205,10 @@ func (p pixelBotPalette) svg(variant int) string {
 	return b.String()
 }
 
-// pixelBotAvatar decodes the default (variant 0) pixel robot once per palette.
-// UI thread only.
 func (a *App) pixelBotAvatar(t *ui.Theme) ui.ImageSource {
 	return a.pixelBotAvatarFor(t, "")
 }
 
-// pixelBotAvatarFor decodes one bot's deterministic pixel robot once per
-// (variant, palette). UI thread only.
 func (a *App) pixelBotAvatarFor(t *ui.Theme, botID string) ui.ImageSource {
 	variant := botAvatarVariant(botID)
 	p := pixelBotPaletteOf(t)

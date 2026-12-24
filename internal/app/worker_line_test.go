@@ -10,9 +10,6 @@ import (
 	"jijm/internal/engine"
 )
 
-// agentStatusFixture gives the app three hc workers in different states, all
-// owned by the active chat. They are the host's half of the activity chip, so
-// they must appear there without a separate line above the composer.
 func agentStatusFixture(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	settingsFile(t)
@@ -28,9 +25,6 @@ func agentStatusFixture(t *testing.T) (*App, *ui.Tester) {
 	return a, tt
 }
 
-// TestAgentStatusChipShowsHostWorkers pins the merged surface: a chat's own
-// workers are activities, so they read in the chip and nothing is left as a
-// second count line above the composer.
 func TestAgentStatusChipShowsHostWorkers(t *testing.T) {
 	_, tt := agentStatusFixture(t)
 
@@ -53,11 +47,6 @@ func TestAgentStatusChipShowsHostWorkers(t *testing.T) {
 	}
 }
 
-// TestAgentStatusBarAlignsWithComposerOnPhone pins the phone bottom dock
-// to one guide: the status bar and the composer capsule share their left
-// and right edges (the chat column, 12pt in on a 390-wide phone). The bar
-// used to left-flush at the screen edge because its centering relied on
-// the desktop column wrapper a phone pane does not have.
 func TestAgentStatusBarAlignsWithComposerOnPhone(t *testing.T) {
 	a := NewMobile()
 	c := newChatState("Chat", "")
@@ -92,7 +81,6 @@ func TestAgentStatusBarAlignsWithComposerOnPhone(t *testing.T) {
 	}
 }
 
-// TestAgentStatusChipHidesWhenNothingRuns keeps an idle window quiet.
 func TestAgentStatusChipHidesWhenNothingRuns(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -103,8 +91,6 @@ func TestAgentStatusChipHidesWhenNothingRuns(t *testing.T) {
 	}
 }
 
-// TestAgentStatusChipScopesToTheActiveChat: another chat's workers and
-// unlabelled workers are not this chat's business.
 func TestAgentStatusChipScopesToTheActiveChat(t *testing.T) {
 	a, tt := agentStatusFixture(t)
 	other := newChatState("other", "")
@@ -125,8 +111,6 @@ func TestAgentStatusChipScopesToTheActiveChat(t *testing.T) {
 	}
 }
 
-// TestAgentStatusCardStopsAHostWorker: the card's stop control hands a live
-// worker to the run's own kill confirmation instead of ending it locally.
 func TestAgentStatusCardStopsAHostWorker(t *testing.T) {
 	a, tt := agentStatusFixture(t)
 	if err := tt.Click("agent status bar"); err != nil {
@@ -151,9 +135,6 @@ func TestAgentStatusCardStopsAHostWorker(t *testing.T) {
 	}
 }
 
-// TestAgentStatusCardShowsAnEngineBackgroundTask: the case the chip used to
-// miss entirely — a command the engine left running reports as one row, with
-// the engine's own stop descriptor and the task id a person can act on.
 func TestAgentStatusCardShowsAnEngineBackgroundTask(t *testing.T) {
 	settingsFile(t)
 	a := New("")

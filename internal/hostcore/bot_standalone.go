@@ -10,9 +10,6 @@ import (
 	"jijm/internal/model"
 )
 
-// CreateProjectBot creates a standalone Bot on this host. A project id, when
-// given, assigns that unowned local project to the new bot; the empty id is
-// the normal path.
 func (r *BotRuntime) CreateProjectBot(projectID, name, instructions, modelName string) (model.BotCreateResult, error) {
 	if r == nil || r.cfg.Docs == nil {
 		return model.BotCreateResult{}, model.ErrNotReady
@@ -82,8 +79,6 @@ func (r *BotRuntime) CreateProjectBot(projectID, name, instructions, modelName s
 	}, nil
 }
 
-// SetBotOwner assigns one local project to a standalone bot, transfers it, or
-// clears the pair. Only this host's projects and homes are eligible.
 func (r *BotRuntime) SetBotOwner(projectID, homeID, botID string) (model.BotOwnerResult, error) {
 	if r == nil || r.cfg.Docs == nil {
 		return model.BotOwnerResult{}, model.ErrNotReady
@@ -122,9 +117,6 @@ func (r *BotRuntime) SetBotOwner(projectID, homeID, botID string) (model.BotOwne
 	return result, r.cfg.Docs.UpsertProject(project)
 }
 
-// DeleteBot removes a standalone bot home, clears ownership on any projects
-// assigned to it, stops its live runtime, and archives its bot and work chats
-// without deleting transcripts.
 func (r *BotRuntime) DeleteBot(homeID, botID string) (model.BotDeleteResult, error) {
 	if r == nil || r.cfg.Docs == nil {
 		return model.BotDeleteResult{}, model.ErrNotReady
@@ -220,8 +212,6 @@ func (r *BotRuntime) DeleteBot(homeID, botID string) (model.BotDeleteResult, err
 	}, nil
 }
 
-// newBotHomeID mints a project id no live row holds, so a storage row never
-// shadows a directory.
 func (r *BotRuntime) newBotHomeID() (string, error) {
 	used := make(map[string]bool)
 	for _, project := range r.cfg.Docs.ProjectList() {

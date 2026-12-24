@@ -30,7 +30,7 @@ func TestChatRowSubtitleRunningShowsToolThenNarration(t *testing.T) {
 	if label != "Running" || text != "先拆调用结构" {
 		t.Fatalf("running narration subtitle = %q / %q", label, text)
 	}
-	// A reply from an earlier turn never stands in for the current one.
+
 	chat.items = append(chat.items, ChatItem{Kind: ChatUser, Text: "新问题"})
 	chat.touchItems()
 	label, text = chatRowSubtitle(chat, chatRowWorking, Run{}, now)

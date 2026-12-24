@@ -18,21 +18,15 @@ import (
 )
 
 const (
-	// diagramMaxCode bounds what the page is asked to parse. Mermaid has its
-	// own limits, but a huge fence must not reach a WebView at all.
 	diagramMaxCode = 32 << 10
-	// diagramCacheMax bounds live WebViews. One assistant message rarely
-	// shows more, and a frame touches the visible ones, so the LRU keeps the
-	// diagrams on screen and drops those scrolled away.
+
 	diagramCacheMax = 8
-	// diagramWidthBucket keeps a window resize from making a page per pixel.
+
 	diagramWidthBucket = 24
 	diagramMaxHeight   = 2400
 	diagramTimeout     = 10 * time.Second
 )
 
-// diagramPane is the part of the page the chat's diagram cache drives. A
-// test injects a fake so no window, WebKit or renderer is needed.
 type diagramPane interface {
 	LoadFile(path string) error
 	OnDidFinishLoad(func()) func()
@@ -42,7 +36,6 @@ type diagramPane interface {
 	Element() ui.Element
 }
 
-// diagramWebView adapts the window's WebView to diagramPane.
 type diagramWebView struct{ *mygo.WebView }
 
 func (v diagramWebView) LoadFile(path string) error { return v.Page().LoadFile(path) }
@@ -58,9 +51,6 @@ func (v diagramWebView) EvalContext(ctx context.Context, code string) (any, erro
 func (v diagramWebView) Destroy()            { v.WebView.Destroy() }
 func (v diagramWebView) Element() ui.Element { return ui.WebView(v.WebView) }
 
-// diagramKey names one rendering: the same source in the same block with the
-// same theme and width is the same picture. The code is hashed so a key is
-// small and comparable.
 type diagramKey struct {
 	chatID string
 	itemID string
@@ -70,10 +60,6 @@ type diagramKey struct {
 	width  int
 }
 
-// sameDiagram reports whether k names the same block and source as o, whatever
-// theme or width either was rendered at. The enlarged view keeps the key of
-// the inline entry it came from, so a theme or width change under it still
-// hides that entry while it shows.
 func (k diagramKey) sameDiagram(o diagramKey) bool {
 	return k.chatID == o.chatID && k.itemID == o.itemID && k.block == o.block && k.code == o.code
 }
@@ -81,7 +67,7 @@ func (k diagramKey) sameDiagram(o diagramKey) bool {
 type diagramEntry struct {
 	key    diagramKey
 	pane   diagramPane
-	width  float32 // the width the page was asked to lay out at
+	width  float32
 	height float32
 	ready  bool
 	err    string
@@ -94,7 +80,7 @@ type diagramEntry struct {
 type diagramState struct {
 	entries  map[diagramKey]*diagramEntry
 	pending  map[diagramKey]bool
-	dead     map[string]bool // chats whose pages were dropped
+	dead     map[string]bool
 	factory  func() (diagramPane, error)
 	pagePath string
 	max      int
@@ -121,8 +107,6 @@ func (st *diagramState) touch(e *diagramEntry) {
 	e.used = st.seen
 }
 
-// attachDiagrams gives the window its diagram pages. Like Browser tabs, a
-// page is made only after a frame asks for one, never while the view builds.
 func (a *App) attachDiagrams(w *mygo.Window) {
 	a.diagrams.pagePath = diagramPagePath()
 	a.diagrams.factory = func() (diagramPane, error) {
@@ -138,10 +122,6 @@ func (a *App) attachDiagrams(w *mygo.Window) {
 	}
 }
 
-// chatDiagram is markdown.Options.Code["mermaid"]. A block still streaming,
-// too large, without a window, or already failed falls back to the ordinary
-// code block. A cache miss draws the code too and asks for a page after the
-// frame.
 func (a *App) chatDiagram(b *markdown.CodeBlockView, origin chatFileOrigin, itemID string) {
 	a.chatDiagramAt(b, origin, itemID, 0)
 }
@@ -199,7 +179,6 @@ func (a *App) chatDiagramAt(b *markdown.CodeBlockView, origin chatFileOrigin, it
 	})
 }
 
-// startChatDiagram runs on the UI thread after the frame that asked for it.
 func (a *App) startChatDiagram(key diagramKey, code string, width float32, dark bool, font string) {
 	defer a.bumpDiagrams()
 	if a.stopping {
@@ -289,11 +268,6 @@ func diagramRenderJS(code string, width float32, dark bool, font string) string 
 		codeJSON, int(math.Ceil(float64(width))), dark, fontJSON)
 }
 
-// diagramViewRenderJS renders the enlarged view. The page lays out at the
-// natural size of the diagram instead of the width of the dialog, so the
-// text keeps its authored size however wide the diagram is. The dialog
-// scrolls a page wider than itself; fitting a complex graph into the dialog
-// is what made its text a few pixels tall.
 func diagramViewRenderJS(code string, dark bool, font string) string {
 	codeJSON, _ := json.Marshal(code)
 	fontJSON, _ := json.Marshal(font)
@@ -343,10 +317,7 @@ func (a *App) diagramElement(b *markdown.CodeBlockView, e *diagramEntry) {
 				ui.Dynamic(func() {
 					sig.Get()
 					if a.diagramModal.open && a.diagramModal.key.sameDiagram(e.key) {
-						// The enlarged view shows this block. Keep the same
-						// room, but leave its page out: a live page there paints
-						// over the dialog and reads as the same diagram rendered
-						// twice.
+
 						ui.Box().Style(style.Height(e.height), style.Width(style.Fill))
 						return
 					}
@@ -395,8 +366,6 @@ func (st *diagramState) destroy(e *diagramEntry) {
 	}
 }
 
-// dropChatDiagrams closes the pages of a deleted chat and forgets their
-// entries. A page still loading ignores the late callbacks through its key.
 func (a *App) dropChatDiagrams(chatID string) {
 	st := &a.diagrams
 	st.init()

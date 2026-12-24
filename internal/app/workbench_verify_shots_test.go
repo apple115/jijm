@@ -235,7 +235,7 @@ func TestWorkbenchVerifyShots(t *testing.T) {
 	t.Run("stop control", func(t *testing.T) {
 		a, tt := workbenchFixture(t)
 		chat := a.active()
-		// The stop control belongs to a turn running on the chat's host.
+
 		chat.meta.HostID = "host-1"
 		a.remoteChats = map[string]*remoteChatLink{"host-1": {
 			app: a, state: remoteChatOnline, chatID: chat.meta.ID,

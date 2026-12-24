@@ -270,8 +270,6 @@ func TestOpenRemotePreviewForwardsThroughTheTunnel(t *testing.T) {
 		t.Fatalf("opened URL lost its request: %q", localURL)
 	}
 
-	// The app keeps its own authority even though the browser reached a
-	// different local port: hosts that validate the authority would refuse it.
 	req, err := http.NewRequest(http.MethodGet, localURL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -299,9 +297,6 @@ func TestOpenRemotePreviewForwardsThroughTheTunnel(t *testing.T) {
 	}
 }
 
-// TestPreviewMirrorPrefersALocalOrigin pins the routing rule: a directly
-// reachable host is served from this client's loopback; a relay-only or older
-// host keeps the host-side proxy.
 func TestPreviewMirrorPrefersALocalOrigin(t *testing.T) {
 	tunnelCaller := &fakePreviewProxyCaller{caps: host.Caps{Version: host.HostTunnelAPIVersion}}
 	oldCaller := &fakePreviewProxyCaller{caps: host.Caps{Version: host.HostTunnelAPIVersion - 1}}
@@ -480,7 +475,6 @@ func TestOpenRemotePreviewWithProxyUsesPreviewOpenOnV10AndFallsBackOnV9(t *testi
 		t.Fatalf("v10 unexpectedly dialed tunnel opener: %+v", calls)
 	}
 
-	// RPC error on v10 notifies without falling back to tunnel opener.
 	errCaller := &fakePreviewProxyCaller{
 		caps: host.Caps{Version: host.HostPreviewProxyAPIVersion},
 		call: func(string, any, any) error {
@@ -497,7 +491,6 @@ func TestOpenRemotePreviewWithProxyUsesPreviewOpenOnV10AndFallsBackOnV9(t *testi
 		t.Fatal("timed out waiting for error notice")
 	}
 
-	// v9 host falls back to the tunnel opener path.
 	v9Caller := &fakePreviewProxyCaller{
 		caps: host.Caps{Version: 9},
 		call: func(string, any, any) error {

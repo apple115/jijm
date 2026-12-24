@@ -227,8 +227,6 @@ func createProjectChat(t *testing.T, svc *localstore.Service, chatID, projectID,
 	return meta
 }
 
-// testEngineAdapter satisfies hostcore.EnginePort with the real engine
-// registry (production wiring lives in cmd/jijm-host).
 type testEngineAdapter struct{}
 
 func (testEngineAdapter) Open(ctx context.Context, id model.EngineID, opts core.EngineOptions) (core.Turn, error) {
@@ -243,8 +241,6 @@ func (testEngineAdapter) DiscoverModels(ctx context.Context, id model.EngineID, 
 	return engine.DiscoverModels(ctx, id, cwd)
 }
 
-// init wires the real session engines into the registry, as
-// cmd/jijm-host does in production.
 func init() {
 	engine.SetClaudeStarter(testClaudeStarter{})
 	engine.SetNativeFactory(testNativeFactory{})
@@ -308,8 +304,6 @@ func (testNativeFactory) OpenNativeSession(ctx context.Context, id model.EngineI
 	return chatengine.OpenNativeSessionEngine(ctx, id, native, opts, resume, handoff)
 }
 
-// testSSHLogsAdapter satisfies hostcore.SSHLogsPort with the real sshlogs
-// package (production wiring lives in cmd/jijm-host).
 type testSSHLogsAdapter struct{}
 
 func (testSSHLogsAdapter) StartBridge(ctx context.Context, filename, project, chat string, allowed func(context.Context) bool) (string, func(), error) {
@@ -1386,7 +1380,7 @@ func TestChatRuntimeCreateChatIdempotent(t *testing.T) {
 		if id != "ab12cd34" {
 			t.Fatalf("CreateChat id = %q, want ab12cd34", id)
 		}
-		// A duplicate call without a title keeps the row unchanged.
+
 		id2, err := r.CreateChat(remote.NewChatParams{
 			ProjectID: "p1",
 			ChatID:    "ab12cd34",
@@ -1394,7 +1388,7 @@ func TestChatRuntimeCreateChatIdempotent(t *testing.T) {
 		if err != nil || id2 != "ab12cd34" {
 			t.Fatalf("idempotent CreateChat = (%q, %v)", id2, err)
 		}
-		// An explicit title updates the existing row idempotently.
+
 		id3, err := r.CreateChat(remote.NewChatParams{
 			ProjectID: "p1",
 			ChatID:    "ab12cd34",
@@ -1410,8 +1404,6 @@ func TestChatRuntimeCreateChatIdempotent(t *testing.T) {
 	})
 }
 
-// A chat created from a local draft must keep the engine, model, effort and
-// mode the creator already chose instead of the host's row defaults.
 func TestChatRuntimeCreateChatKeepsClientSettings(t *testing.T) {
 	svc := openRuntimeService(t)
 	loop := newSessionLoop()
@@ -1443,7 +1435,6 @@ func TestChatRuntimeCreateChatKeepsClientSettings(t *testing.T) {
 			t.Fatalf("stored chat meta = %+v, want claude/opus/inherit/auto", meta)
 		}
 
-		// No settings keeps the product defaults.
 		id2, err := r.CreateChat(remote.NewChatParams{ProjectID: "p1", ChatID: "ab12cd35"})
 		if err != nil {
 			t.Fatalf("CreateChat with defaults: %v", err)
@@ -1456,7 +1447,6 @@ func TestChatRuntimeCreateChatKeepsClientSettings(t *testing.T) {
 			t.Fatalf("default chat meta = %+v, want engine=%q effort=%q empty model", plain, core.DefaultChatEngine, core.DefaultEffort)
 		}
 
-		// The runtime session must already see the created row's settings.
 		settings, err := r.ChatSettings(id)
 		if err != nil {
 			t.Fatalf("ChatSettings: %v", err)
@@ -1488,7 +1478,6 @@ func TestChatRuntimeTextDeltaStreamingAndFinalize(t *testing.T) {
 			t.Fatalf("rev = %d, want %d", c.rev, rev0+2)
 		}
 
-		// Reloading persisted items during SubscribeChat must preserve in-flight streamItems.
 		if err := r.SubscribeChat(meta.ID); err != nil {
 			t.Fatalf("SubscribeChat: %v", err)
 		}
@@ -1500,7 +1489,6 @@ func TestChatRuntimeTextDeltaStreamingAndFinalize(t *testing.T) {
 			t.Fatalf("streaming snapshot = %+v", snap.Items)
 		}
 
-		// Streaming deltas must not write per-token items to localstore.
 		persisted, err := svc.LoadChatItems(meta.ID)
 		if err != nil {
 			t.Fatalf("LoadChatItems: %v", err)
@@ -1509,7 +1497,6 @@ func TestChatRuntimeTextDeltaStreamingAndFinalize(t *testing.T) {
 			t.Fatalf("persisted items during stream = %+v, want only user row", persisted)
 		}
 
-		// Final text drops the stream row and persists once with a durable docID.
 		r.applyText(c, engine.Event{Kind: engine.TextFinal, ReplyID: "as:m1:0", Text: "Hello world!"})
 		if len(c.streamItems) != 0 {
 			t.Fatalf("streamItems not cleared on final: %+v", c.streamItems)
@@ -1519,7 +1506,6 @@ func TestChatRuntimeTextDeltaStreamingAndFinalize(t *testing.T) {
 			t.Fatalf("persisted items after final = %+v (%v)", persisted, err)
 		}
 
-		// Partial stream without TextFinal flushes on Ended.
 		r.applyTextDelta(c, engine.Event{Kind: engine.TextDelta, ReplyID: "as:m2:0", Text: "partial tail"})
 		r.finishTurn(c, engine.Event{Kind: engine.Ended})
 		if len(c.streamItems) != 0 {
@@ -1575,7 +1561,6 @@ func TestChatRuntimeRefreshCommandsOnActiveSessionAndScopeCache(t *testing.T) {
 	loop.do(t, r.Start)
 	defer loop.do(t, r.Stop)
 
-	// Start and mark session ready without commands (simulating Claude -p before first user turn).
 	loop.do(t, func() {
 		c := r.chat(meta.ID)
 		sess := &fakeCommandRefresherChat{fakeRuntimeChat: newFakeRuntimeChat("sess-cmd")}
@@ -1602,7 +1587,6 @@ func TestChatRuntimeRefreshCommandsOnActiveSessionAndScopeCache(t *testing.T) {
 		t.Fatalf("RefreshCommands calls = %d, want 1", calls)
 	}
 
-	// Second chat in same (project, engine) and project-level lookup inherit discovered commands.
 	loop.do(t, func() {
 		projSnap, err := r.ProjectCommandsSnapshot("proj-1", "claude")
 		if err != nil || !projSnap.Loaded || len(projSnap.Commands) != 2 {

@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// TestPreviewMirrorKeepsTheHostAuthority pins what a mirror has to preserve: the
-// app on the host still sees its own loopback authority, so an app that refuses
-// foreign authorities (Artideck answers 403 Forbidden host) keeps working even
-// when this client had to take a different port.
 func TestPreviewMirrorKeepsTheHostAuthority(t *testing.T) {
 	port := freePort(t)
 	wantAuthority := fmt.Sprintf("localhost:%d", port)
@@ -34,7 +30,6 @@ func TestPreviewMirrorKeepsTheHostAuthority(t *testing.T) {
 		_, _ = io.WriteString(w, "ok")
 	})
 
-	// An app already listening on the port forces the fallback port path.
 	taken, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatalf("occupy %d: %v", port, err)
@@ -103,8 +98,6 @@ func TestPreviewMirrorKeepsThePortWhenItIsFree(t *testing.T) {
 	}
 }
 
-// TestPreviewMirrorServesASecondPort walks the shape an artboard has: the page
-// fetches a second loopback port, and both ports are mirrored.
 func TestPreviewMirrorServesASecondPort(t *testing.T) {
 	main, board := freePort(t), freePort(t)
 	if main == board {
@@ -153,8 +146,6 @@ func fetch(t *testing.T, url string) []byte {
 	return data
 }
 
-// pipeOpener runs an HTTP handler over one in-memory stream per connection, so a
-// test needs no listener for the app itself.
 func pipeOpener(handler http.Handler) StreamOpener {
 	return func(context.Context, string, int) (StreamConn, error) {
 		server, client := net.Pipe()
@@ -166,7 +157,6 @@ func pipeOpener(handler http.Handler) StreamOpener {
 	}
 }
 
-// oneConnListener serves the single connection it was built with.
 type oneConnListener struct {
 	conn net.Conn
 	once sync.Once
@@ -191,7 +181,6 @@ func (l *oneConnListener) Close() error {
 
 func (l *oneConnListener) Addr() net.Addr { return l.conn.LocalAddr() }
 
-// freePort reserves a port, then releases it so a mirror can take the number.
 func freePort(t *testing.T) int {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")

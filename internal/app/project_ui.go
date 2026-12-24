@@ -12,9 +12,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// inlineFieldError draws one field's failure directly under the field, so
-// a refused submit explains itself where the value lives. An empty text
-// draws nothing.
 func inlineFieldError(label, text string) {
 	if text == "" {
 		return
@@ -26,7 +23,6 @@ func inlineFieldError(label, text string) {
 	})
 }
 
-// machineStatusColor gives the state the same weight the sidebar uses.
 func (a *App) machineStatusColor(t *ui.Theme, machine string) s.Color {
 	name := formMachine(machine)
 	if name == "local" {
@@ -40,8 +36,6 @@ func (a *App) machineStatusColor(t *ui.Theme, machine string) s.Color {
 	return t.TextMuted
 }
 
-// projectTargetStatusColor keeps a host status as quiet as a local one and
-// an hc machine's as loud as the sidebar draws it.
 func (a *App) projectTargetStatusColor(t *ui.Theme, machine, hostID string) s.Color {
 	if a.remoteProjectHostID(machine, hostID) != "" {
 		return t.TextMuted
@@ -49,9 +43,6 @@ func (a *App) projectTargetStatusColor(t *ui.Theme, machine, hostID string) s.Co
 	return a.machineStatusColor(t, machine)
 }
 
-// projectPathEditPanel is the page body while a path is edited: the
-// fixed machine, a read-only path with the directory chooser, and the
-// error the last save showed. The path is never typed by hand.
 func (a *App) projectPathEditPanel() {
 	d := &a.projectPathEdit
 	p, _ := a.projectByID(d.id)
@@ -141,8 +132,6 @@ func (a *App) settingsProjects() {
 	})
 }
 
-// projectEditorCard frames the one inline form the page shows cleanly without
-// nested borders or card shadows.
 func (a *App) projectEditorCard(title string, body func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space16, 0)).
 		Label("project editor " + title).Children(func() {
@@ -151,8 +140,6 @@ func (a *App) projectEditorCard(title string, body func()) {
 	})
 }
 
-// projectList draws the rows or the empty state. The settings content is
-// already a scroll view, so a long list scrolls with the page.
 func (a *App) projectList() {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Label("settings project list").Children(func() {
 		projects := a.filteredProjects()
@@ -188,9 +175,6 @@ func (a *App) projectList() {
 	})
 }
 
-// projectCreateForm is the create body: name, machine, directory, then the
-// one submit that explains itself. Every refusal is under its field; the
-// footer repeats the first reason beside the disabled action.
 func (a *App) projectCreateForm(t *ui.Theme) {
 	a.prefillProjectCreateName()
 	nameSig := a.bindString(&a.projectForm.Name)
@@ -260,9 +244,6 @@ func (a *App) projectCreateForm(t *ui.Theme) {
 	})
 }
 
-// projectRenamePanel renames one project in place. The name is the only
-// field, and its error is drawn under it; the save stays disabled with the
-// reason beside it until the name is usable.
 func (a *App) projectRenamePanel() {
 	st := &a.projectPathEdit
 	nameSig := a.bindString(&st.renameName)
@@ -328,9 +309,6 @@ func (a *App) projectRenamePanel() {
 	})
 }
 
-// Keep directory values selectable and copyable, without an empty input box.
-// The browse action is only offered where the directory can actually be
-// read: this machine, an hc machine, or a paired host that is online.
 func (a *App) projectDirectoryRow(label, browseLabel, machine, hostID string, browse func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Height(34), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconFolder).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true))
@@ -357,9 +335,6 @@ func (a *App) projectDirectoryRow(label, browseLabel, machine, hostID string, br
 	})
 }
 
-// projectTargetChooser is the create form's target control: this machine,
-// every paired jijm host, then legacy hc machines. The choice keeps its
-// identity kind, so a host is never stored as a machine name.
 func (a *App) projectTargetChooser() {
 	choice := ui.NewSignal(a.projectFormTargetKey())
 	if id := a.remoteProjectHostID(a.projectForm.Machine, a.projectForm.HostID); id != "" {
@@ -399,10 +374,6 @@ func (a *App) projectTargetChooser() {
 	})
 }
 
-// projectSettingsRow is one project plus its rename and delete glyphs. The
-// row itself selects the project; the glyphs are siblings so the clicks
-// never nest. The path is shown read-only, and a remote project names its
-// machine.
 func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 	selected := p.ID == a.selectedProjectID
 	color := s.Palette.TextMuted
@@ -420,8 +391,7 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 		rowTip += "\n" + projectHostUnpairedModalTip
 	}
 	if hostID := a.remoteProjectHostID(p.Machine, p.HostID); hostID != "" {
-		// The row's visible text keeps its host label; the state is one
-		// more line in the tooltip.
+
 		word, tip, _ := projectHostStatus(hostID, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
 		rowTip += "\n" + word
 		if !unpaired {
@@ -444,9 +414,7 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 				ui.Row().Style(s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 					ui.Text(p.Name).Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 					host := ui.Text(hostText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(hostWidth)).Tooltip(hostTip)
-					// "local" also names the composer's host; give this
-					// row's copy its own accessibility handle so it stays
-					// scoped to the project.
+
 					if hostText == "local" {
 						host.Label("project host " + p.Name)
 					}

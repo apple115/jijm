@@ -22,9 +22,6 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// Client-side defaults. They match the phone's timeouts: a direct LAN dial
-// normally finishes in milliseconds, and a request that waits longer than
-// ten seconds is a request the desktop should retry.
 const (
 	defaultClientConnectTimeout   = 5 * time.Second
 	defaultClientHandshakeTimeout = 5 * time.Second
@@ -34,14 +31,10 @@ const (
 )
 
 var (
-	// ErrCertificatePin means the host presented a certificate whose
-	// SHA-256 fingerprint differs from the pairing's.
 	ErrCertificatePin = model.ErrCertificatePin
-	// ErrHandshake covers every post-TLS hello/welcome failure: an unknown
-	// device, a wrong PSK, a malformed welcome or a replayed nonce.
+
 	ErrHandshake = model.ErrHandshake
-	// ErrClientClosed is returned to calls waiting when the client is closed
-	// intentionally.
+
 	ErrClientClosed = model.ErrClientClosed
 )
 
@@ -53,7 +46,6 @@ type Event = model.RemoteEvent
 
 type ProtocolError = model.ProtocolError
 
-// CallResult is the outcome delivered to one waiting call.
 type callResult struct {
 	result json.RawMessage
 	err    error
@@ -61,16 +53,11 @@ type callResult struct {
 
 type ServerHello = model.ServerHello
 
-// Client is an authenticated connection to a remote jijm host. Call is safe
-// for concurrent use; every call gets its own request id and response. The
-// frame loop owns reading; Done and Err report why it stopped.
 type Client struct {
 	cfg    ClientConfig
 	stream StreamConn
 	codec  frameCoder
 
-	// sendMu covers Seal and the frame write together, so frame nonce order
-	// equals wire order even when callers race.
 	sendMu sync.Mutex
 
 	mu          sync.Mutex
@@ -86,28 +73,15 @@ type Client struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
-	// quicConn is the QUIC connection this client's stream rides, or nil when
-	// the transport is not the built-in QUIC dialer. A Transport reads it to
-	// open its next logical connection on the same connection.
 	quicConn *quic.Conn
-	// serverStreams is the host's answer to "may I open another stream on this
-	// connection": the welcome's capability bit. False means an older host,
-	// and the caller must dial its own connection.
+
 	serverStreams bool
 }
 
-// Dial connects to the first candidate address that completes the QUIC dial
-// and the PSK hello/welcome exchange. A failed candidate is closed and the
-// next one tried; the returned error joins every attempt.
 func Dial(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	return dial(ctx, cfg, streamOwnsConn)
 }
 
-// streamOwner says who closes the QUIC connection a stream rides on. A plain
-// Dial owns it: closing the Client tears the connection down, which is what
-// every caller expects of a connection that carries one protocol stream. A
-// Transport owns it instead, so closing one logical connection only cancels
-// that stream and the sibling keeps working.
 type streamOwner bool
 
 const (
@@ -185,8 +159,6 @@ func validateClientConfig(c ClientConfig) error {
 	return nil
 }
 
-// dialCandidate performs the QUIC dial and the plaintext hello/welcome
-// handshake for one address, then starts the frame loop.
 func dialCandidate(ctx context.Context, cfg ClientConfig, addr string, owner streamOwner) (*Client, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
 	defer cancel()
@@ -199,10 +171,7 @@ func dialCandidate(ctx context.Context, cfg ClientConfig, addr string, owner str
 	}
 	client, err := handshakeStream(stream, cfg)
 	if err != nil {
-		// A rejected handshake must not leave the stream (or the connection it
-		// owns) open behind a failed candidate. A stream still in transit does
-		// not own its connection yet, so close that connection explicitly: the
-		// transport never published it and no sibling stream can exist yet.
+
 		_ = stream.Close()
 		if quicStream, ok := stream.(*quicClientStream); ok {
 			_ = quicStream.conn.CloseWithError(0, "")
@@ -212,10 +181,6 @@ func dialCandidate(ctx context.Context, cfg ClientConfig, addr string, owner str
 	return client, nil
 }
 
-// handshakeStream runs the plaintext hello/welcome exchange with the host's
-// PSK proof on an already-open byte stream, then starts the frame loop. It is
-// the same exchange for a fresh QUIC connection's first stream and for a
-// second stream a Transport opened on an existing connection.
 func handshakeStream(stream StreamConn, cfg ClientConfig) (*Client, error) {
 	if cfg.Local {
 		return handshakeLocalStream(stream, cfg)
@@ -305,8 +270,6 @@ func handshakeStream(stream StreamConn, cfg ClientConfig) (*Client, error) {
 	return client, nil
 }
 
-// dialQUIC is the default Dialer: QUIC with TLS 1.3 pinned to the pairing
-// fingerprint, carrying the protocol on one client-opened stream.
 func dialQUIC(ctx context.Context, addr, fingerprint string) (StreamConn, error) {
 	var pinFailed atomic.Bool
 	tlsConfig := &tls.Config{
@@ -350,16 +313,10 @@ func dialQUIC(ctx context.Context, addr, fingerprint string) (StreamConn, error)
 	return &quicClientStream{conn: conn, stream: stream}, nil
 }
 
-// quicClientStream makes one QUIC stream behave like a closable byte stream.
-// ownsConn says whether this stream is the only reason the QUIC connection
-// exists: a plain Dial owns it and closing tears the connection down, while a
-// stream a Transport opened only cancels itself so its sibling keeps running.
 type quicClientStream struct {
 	conn   *quic.Conn
 	stream *quic.Stream
-	// ownsConn is set before the frame loop starts and may be flipped once by a
-	// Transport after the welcome. It is atomic because Close runs on the frame
-	// loop, which can stop before the flip is observed.
+
 	ownsConn atomic.Bool
 }
 
@@ -368,10 +325,7 @@ func (s *quicClientStream) Write(p []byte) (int, error) { return s.stream.Write(
 
 func (s *quicClientStream) Close() error {
 	if !s.ownsConn.Load() {
-		// Cancel both directions: the peer's read loop ends now instead of
-		// waiting for a final size, and the connection stays up for the other
-		// stream. Closing only the send side would leave the server's reads
-		// pending until the connection idles out.
+
 		s.stream.CancelRead(streamCancelCode)
 		s.stream.CancelWrite(streamCancelCode)
 		return nil
@@ -381,9 +335,6 @@ func (s *quicClientStream) Close() error {
 	return err
 }
 
-// streamCancelCode is the application error code a cancelled logical
-// connection reports to its peer. Any non-zero value ends the stream; the
-// number itself carries no meaning.
 const streamCancelCode = quic.StreamErrorCode(1)
 
 func (s *quicClientStream) SetReadDeadline(t time.Time) error {
@@ -394,26 +345,16 @@ func (s *quicClientStream) SetWriteDeadline(t time.Time) error {
 	return s.stream.SetWriteDeadline(t)
 }
 
-// Events returns the server-pushed events. The channel closes when the frame
-// loop stops. A consumer that falls more than 256 events behind loses the
-// newest ones rather than stalling response handling.
 func (c *Client) Events() <-chan Event { return c.events }
 
-// Done closes when the frame loop stops, whether by Close or by a connection
-// failure.
 func (c *Client) Done() <-chan struct{} { return c.done }
 
-// Err reports why the frame loop stopped. It is nil while the loop runs and
-// after an intentional Close; it is the transport error after a failure.
 func (c *Client) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.loopErr
 }
 
-// Hello is the last hello event's host contract, and whether one arrived.
-// Panels read it to decide a single upgrade prompt and one disabled state per
-// domain, without probing methods.
 func (c *Client) Hello() (ServerHello, bool) {
 	if c == nil {
 		return ServerHello{}, false
@@ -423,10 +364,6 @@ func (c *Client) Hello() (ServerHello, bool) {
 	return c.hello, c.helloSeen
 }
 
-// Call sends one id-tagged request and decodes its response into result. It
-// is safe for concurrent callers. params may be nil; result may be nil when
-// the caller ignores the response. The configured RequestTimeout (and the
-// caller's ctx, whichever comes first) bounds the wait.
 func (c *Client) Call(ctx context.Context, method string, params, result any) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -479,8 +416,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	_ = c.stream.SetWriteDeadline(time.Time{})
 	c.sendMu.Unlock()
 	if writeErr != nil {
-		// The frame loop cannot trust this transport any more; closing it
-		// makes the loop exit and fails every other pending call.
+
 		_ = c.stream.Close()
 		return fmt.Errorf("remote: %s: write: %w", method, writeErr)
 	}
@@ -510,9 +446,6 @@ func (c *Client) forget(id int64) {
 	c.mu.Unlock()
 }
 
-// Close tears the connection down. The frame loop notices, stops, and
-// unblocks every waiting call; Err then reports nil for this intentional
-// close.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	c.intentional = true
@@ -521,8 +454,6 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// readLoop owns all reading. It exits on any transport or authentication
-// failure and reports it through Done/Err.
 func (c *Client) readLoop() {
 	c.finish(c.runFrames())
 }
@@ -541,8 +472,6 @@ func (c *Client) runFrames() error {
 	}
 }
 
-// dispatch routes one plaintext frame: a binary event envelope, a pushed
-// event, or the response to a pending call.
 func (c *Client) dispatch(plaintext []byte) {
 	if len(plaintext) > 0 && plaintext[0] == 0 {
 		c.dispatchBinary(plaintext)
@@ -578,7 +507,7 @@ func (c *Client) dispatch(plaintext []byte) {
 	}
 	c.mu.Unlock()
 	if replies == nil {
-		// A response to a call that already timed out.
+
 		return
 	}
 	if envelope.OK {
@@ -592,9 +521,6 @@ func (c *Client) dispatch(plaintext []byte) {
 	replies <- callResult{err: &ProtocolError{Code: code, Message: message}}
 }
 
-// dispatchBinary parses the binary event shape used by computer.frame:
-// a 0x00 marker, a big-endian JSON header length, the header, then the raw
-// payload.
 func (c *Client) dispatchBinary(plaintext []byte) {
 	if len(plaintext) < 5 {
 		return
@@ -614,7 +540,6 @@ func (c *Client) dispatchBinary(plaintext []byte) {
 	c.emit(Event{Name: header.Event, Data: header.Data, Binary: payload})
 }
 
-// emit queues one event without ever blocking the frame loop.
 func (c *Client) emit(ev Event) {
 	select {
 	case c.events <- ev:
@@ -622,8 +547,6 @@ func (c *Client) emit(ev Event) {
 	}
 }
 
-// finish records the terminal state exactly once, fails every waiting call,
-// and closes Done and Events.
 func (c *Client) finish(loopErr error) {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()

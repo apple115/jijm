@@ -12,12 +12,8 @@ import (
 
 const imagePreviewMaxZoom = 16
 
-// A press that travels further than imagePreviewClickSlop is a pan, not a
-// click on the canvas.
 const imagePreviewClickSlop = 3
 
-// imagePreviewState holds only decoded pixels and navigation state. Link
-// loads use request to discard late answers after closing or opening another.
 type imagePreviewState struct {
 	open         bool
 	src          ui.ImageSource
@@ -38,7 +34,6 @@ type imagePreviewState struct {
 	openedAt     time.Time
 }
 
-// openImagePreview shares the already decoded thumbnail with the overlay.
 func (a *App) openImagePreview(src ui.ImageSource, label string) {
 	a.openImagePreviewAt(src, label, ui.Rect{})
 }
@@ -79,8 +74,6 @@ func (p *imagePreviewState) constrain(w, h float32) {
 	p.y = min(by, max(-by, p.y))
 }
 
-// onImage reports whether a point in the viewport's local coordinates lands
-// on the drawn picture rather than on the canvas beside it.
 func (p *imagePreviewState) onImage(w, h, x, y float32) bool {
 	fw, fh := p.fitted(w, h)
 	iw, ih := fw*p.zoom, fh*p.zoom
@@ -95,15 +88,12 @@ func (p *imagePreviewState) zoomAt(w, h, x, y, factor float32) {
 	before := p.zoom
 	p.zoom = min(imagePreviewMaxZoom, max(1, before*factor))
 	ratio := p.zoom / before
-	// Keep the pixel beneath the pointer fixed until an edge is reached.
+
 	p.x = (p.x-(x-w/2))*ratio + x - w/2
 	p.y = (p.y-(y-h/2))*ratio + y - h/2
 	p.constrain(w, h)
 }
 
-// DialogBase owns Escape and focus restoration. The image viewport captures
-// drags, including releases outside it; a click on the canvas beside a fitted
-// picture closes, as do the margin and the X.
 func (a *App) imagePreviewView() {
 	c := ui.Current()
 	p := &a.imagePreview
@@ -173,9 +163,7 @@ func (a *App) imagePreviewView() {
 						return
 					}
 					p.drag = false
-					// A press that never moved is a click. On the picture it still only
-					// takes focus; the letterboxed blank beside a fitted picture closes,
-					// like the margin and the X.
+
 					if !p.moved && !p.onImage(vw, vh, ev.X, ev.Y) {
 						a.closeImagePreview()
 						return
@@ -253,8 +241,6 @@ func (a *App) imagePreviewView() {
 	})
 }
 
-// previewableImage draws one chat picture so a click opens its preview.
-// A nil source (a replayed placeholder) stays inert.
 func (a *App) previewableImage(src ui.ImageSource, label string, draw func()) ui.Element {
 	if src == nil {
 		draw()

@@ -93,7 +93,6 @@ func TestBuildChatArgsForkAndEphemeral(t *testing.T) {
 		}
 	}
 
-	// Without Resume, --fork-session must be omitted even if ForkSession is true.
 	fresh := buildChatArgs(Options{
 		ForkSession:          true,
 		NoSessionPersistence: true,
@@ -222,9 +221,7 @@ func TestParseBotEnvelope(t *testing.T) {
 			wantReply: "",
 		},
 		{
-			// The doubled-pipe form a real DeepSeek-family model emitted in
-			// the bot chat (stored chat-cbc338bf): it must parse into calls,
-			// not leak as a raw reply bubble.
+
 			name:      "dsml doubled-pipe invoke with args param",
 			input:     "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"project_board\">\n<｜｜DSML｜｜ parameter name=\"args\" string=\"false\">{\"project_id\": \"1862dd32\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n<｜｜DSML｜｜ invoke name=\"chat_list\">\n<｜｜DSML｜｜ parameter name=\"args\" string=\"false\">{\"project_id\": \"1862dd32\", \"include_archived\": false, \"limit\": 50}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
 			wantOK:    true,
@@ -262,7 +259,6 @@ func TestParseBotEnvelope(t *testing.T) {
 		})
 	}
 
-	// Verify parsed DSML tool name and args payload.
 	env, ok := ParseBotEnvelope(`< | DSML | calls> < | DSML | invoke name="chat_archive"> < | DSML | parameter name="args" string="false">{"archived": true, "chat_id": "48029286"}</ | DSML | parameter> </ | DSML | invoke> </ | DSML | calls>`)
 	if !ok || len(env.Calls) != 1 || env.Calls[0].Tool != "chat_archive" {
 		t.Fatalf("unexpected DSML invoke parse: %+v", env)
@@ -275,7 +271,6 @@ func TestParseBotEnvelope(t *testing.T) {
 		t.Fatalf("unexpected DSML invoke args %s: err=%v got=%+v", string(env.Calls[0].Args), err, gotArgs)
 	}
 
-	// The doubled-pipe sample must recover both calls with their args.
 	env, ok = ParseBotEnvelope("<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"project_board\">\n<｜｜DSML｜｜ parameter name=\"args\" string=\"false\">{\"project_id\": \"1862dd32\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n<｜｜DSML｜｜ invoke name=\"chat_list\">\n<｜｜DSML｜｜ parameter name=\"args\" string=\"false\">{\"project_id\": \"1862dd32\", \"limit\": 50}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>")
 	if !ok || len(env.Calls) != 2 || env.Calls[0].Tool != "project_board" || env.Calls[1].Tool != "chat_list" {
 		t.Fatalf("unexpected doubled-pipe DSML parse: %+v", env)
@@ -667,7 +662,6 @@ done
 	}
 	defer sess.Close()
 
-	// Wait for ready without spawning claude while idle.
 	for m := range sess.Events() {
 		if m.Type == "ready" {
 			break

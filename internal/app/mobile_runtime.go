@@ -63,26 +63,21 @@ const (
 	wbTabCron
 )
 
-// mobileUIState holds adaptive iPhone/iPad navigation and overlay state.
-// Every field is read and written on the UI thread unless noted otherwise.
 type mobileUIState struct {
 	foreground atomic.Bool
 	inTicker   atomic.Bool
 
-	// Shared navigation state.
 	activeMod mobileModule
 	pairInput string
 	pairErr   string
 	pairing   bool
 
-	// iPad wide workspace state.
 	ipadSidebarOpen bool
 	ipadFilter      string
 	ipadShowArchive bool
 	ipadShowTools   bool
-	ipadBotTab      int // 0=chat, 1=board, 2=goals, 3=memory
+	ipadBotTab      int
 
-	// iPhone compact stack state.
 	phoneTab               phoneTab
 	phoneRouter            *ui.Router
 	phoneProjectFilter     string
@@ -90,7 +85,7 @@ type mobileUIState struct {
 	phoneSearchOn          bool
 	phoneSearch            string
 	phoneWBTab             workbenchTab
-	phoneBotTab            int // 0=chat, 1=board, 2=goals, 3=memory
+	phoneBotTab            int
 	phoneMoreOpen          bool
 	phoneArchive           bool
 	phoneHostSheet         bool
@@ -104,21 +99,17 @@ type mobileUIState struct {
 	phoneCollapsed         map[string]bool
 	chatChangeOpen         map[string]bool
 	confirmRemoveHostID    string
-	// expandedHostID is the paired host whose detail block is open in
-	// mobile settings; empty means every host row is collapsed.
+
 	expandedHostID string
 	scrubber       mobileScrubState
 
-	// Overlays.
-	// linkOpen is the in-chat web sheet (mobile_link_sheet.go): the thread
-	// area shows the page while the composer keeps its place below it.
 	linkOpen         bool
 	linkURL          string
 	linkErr          string
 	linkLoading      bool
 	linkChatID       string
 	linkPeekText     string
-	linkPeekBase     string // ID of the latest assistant row when the peeked message was sent
+	linkPeekBase     string
 	qrOpen           bool
 	qrStatus         string
 	castOpen         bool
@@ -132,8 +123,6 @@ type mobileUIState struct {
 	botMemFilter     int
 }
 
-// NewMobile creates the unified iPhone/iPad shell running in pure-remote mode
-// with no local hc client or bundled host daemon.
 func NewMobile() *App {
 	a := New("")
 	a.mobileMode = true
@@ -143,10 +132,6 @@ func NewMobile() *App {
 	return a
 }
 
-// StartMobile opens the sandbox local document library (localstore, in the
-// gui-cache "docs" subdirectory), restores its chats and projects
-// immediately, connects all paired hosts with live sync sessions against
-// that library, and starts the adaptive housekeeping ticker.
 func (a *App) StartMobile(parent context.Context) {
 	ctx := a.startContext(parent)
 	if ctx == nil {
@@ -180,8 +165,7 @@ func (a *App) startMobileHousekeepingLoop(ctx context.Context) {
 			if !a.mobileUI.foreground.Load() {
 				continue
 			}
-			// Only wake the UI thread when there is time-driven work pending so
-			// CADisplayLink stays paused at 0 Hz while idle.
+
 			if a.mobileUI.inTicker.Load() {
 				continue
 			}
@@ -211,8 +195,6 @@ func (a *App) mobileNeedsTick() bool {
 	return false
 }
 
-// mobileHousekeepingPass replaces startHousekeeping()'s unconditional 120 Hz
-// ui.OnFrame loop on iOS/iPadOS.
 func (a *App) mobileHousekeepingPass() {
 	if a.stopping || a.uiCtx == nil {
 		return
@@ -230,8 +212,6 @@ func (a *App) mobileHousekeepingPass() {
 	a.drainNotices()
 }
 
-// SetMobileForeground pauses non-essential ticks in the background and wakes
-// paired host links when returning to the foreground.
 func (a *App) SetMobileForeground(active bool) {
 	prev := a.mobileUI.foreground.Swap(active)
 	if active && !prev {
@@ -240,8 +220,6 @@ func (a *App) SetMobileForeground(active bool) {
 	}
 }
 
-// mobilePrimaryHostID returns the best default host when a mobile chat or
-// project carries an empty host ID.
 func (a *App) mobilePrimaryHostID() string {
 	if a.remoteHosts == nil {
 		return ""
@@ -258,12 +236,10 @@ func (a *App) mobilePrimaryHostID() string {
 	return records[0].HostID
 }
 
-// mobileHasPairedHosts reports whether at least one remote host is paired.
 func (a *App) mobileHasPairedHosts() bool {
 	return a.remoteHosts != nil && len(a.remoteHosts.registry.list()) > 0
 }
 
-// mobileConnectedHostCount returns how many paired host links are online.
 func (a *App) mobileConnectedHostCount() int {
 	n := 0
 	for _, l := range a.remoteChats {
@@ -274,7 +250,6 @@ func (a *App) mobileConnectedHostCount() int {
 	return n
 }
 
-// HandleMobileURL handles jijm://pair?... and jijm://chat/<id> deep links.
 func (a *App) HandleMobileURL(raw string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -295,7 +270,6 @@ func (a *App) HandleMobileURL(raw string) {
 	}
 }
 
-// HandleIncomingPairingURL pairs with a host described by a jijm://pair?... URI.
 func (a *App) HandleIncomingPairingURL(raw string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -334,7 +308,6 @@ func (a *App) HandleIncomingPairingURL(raw string) {
 	a.mobileHousekeepingPass()
 }
 
-// OpenChatFromDeepLink switches directly to chatID on both iPad and iPhone layouts.
 func (a *App) OpenChatFromDeepLink(chatID string) {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
@@ -346,7 +319,6 @@ func (a *App) OpenChatFromDeepLink(chatID string) {
 	a.mobileHousekeepingPass()
 }
 
-// mobileRemoveHost removes a paired host and tears down its live link.
 func (a *App) mobileRemoveHost(hostID string) {
 	if a.remoteHosts == nil {
 		return
@@ -360,8 +332,6 @@ func (a *App) mobileRemoveHost(hostID string) {
 	a.mobileHousekeepingPass()
 }
 
-// mobileReconnectAll re-opens every paired host link (e.g. after returning from
-// background or tapping reconnect in Settings).
 func (a *App) mobileReconnectAll() {
 	if a.remoteHosts == nil {
 		return
@@ -375,7 +345,6 @@ func (a *App) mobileReconnectAll() {
 	a.publishUI()
 }
 
-// mobileOpenHostSelect picks a chat and opens it on the current layout.
 func (a *App) mobileOpenChat(chatID string) {
 	a.mobileUI.linkOpen = false
 	a.mobileUI.composerOptsOpen = false
@@ -390,15 +359,10 @@ func (a *App) mobileOpenChat(chatID string) {
 	a.mobileHousekeepingPass()
 }
 
-// mobileNewChat creates a new chat in projectID (or a General chat when empty)
-// and navigates directly to it on both iPhone and iPad layouts.
 func (a *App) mobileNewChat(projectID string) {
 	a.mobileNewChatOnHost(projectID, "")
 }
 
-// mobileNewChatOnHost creates a new chat in projectID (or a General chat on
-// hostID when projectID is empty) without triggering desktop-only host picker
-// popovers.
 func (a *App) mobileNewChatOnHost(projectID, hostID string) {
 	a.mobileUI.composerOptsOpen = false
 	a.mobileUI.phoneProjectSheet = false
@@ -426,7 +390,6 @@ func (a *App) mobileNewChatOnHost(projectID, hostID string) {
 	a.mobileHousekeepingPass()
 }
 
-// mobileNotifyLocal posts a local notification on iOS/iPadOS when enabled.
 func (a *App) mobileNotifyLocal(id, title, body string) {
 	if !a.cfg.notificationsEnabled() {
 		return
@@ -517,8 +480,7 @@ func (a *App) mobileOpenModule(mod mobileModule) {
 }
 
 func (a *App) mobilePhoneRouter() *ui.Router {
-	// The framework owns the slide direction (and fades instead under
-	// reduced motion); the tokens own how long it takes and its curve.
+
 	anim := ui.Animation{Duration: jui.ScaledMs(jui.Motion().TabDuration), Ease: jui.FastOut()}
 	if a.mobileUI.phoneRouter != nil {
 		a.mobileUI.phoneRouter.Animation = &anim

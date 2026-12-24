@@ -18,28 +18,21 @@ import (
 	"jijm/internal/remote"
 )
 
-// remoteHostTestApproval records one approval.resolve the host received.
 type remoteHostTestApproval struct {
 	ChatID       string
 	PermissionID int
 	Allow        bool
 }
 
-// remoteHostTestQuestion records one chat.answer_question the host received.
 type remoteHostTestQuestion struct {
 	ChatID       string
 	PermissionID int
 	Answers      map[string]string
 }
 
-// remoteHostTestBackend answers the transport's ordinary methods with the
-// zero value and delegates "sync" to a real engine over a document service,
-// exactly like App.Sync does. The chat methods serve one snapshot for the
-// live-link tests and record every decision they receive; non-chat methods
-// stay unused.
 type remoteHostTestBackend struct {
-	remote.Backend // nil: methods the live tests never call
-	svc            *localDocsService
+	remote.Backend
+	svc *localDocsService
 
 	mu      sync.Mutex
 	engines map[string]*localsync.Engine
@@ -47,11 +40,9 @@ type remoteHostTestBackend struct {
 
 	chatSnapshot remote.ChatSnapshot
 	snapshot     remote.Snapshot
-	// chatSnapshots overrides chatSnapshot for one chat id, so a host with
-	// two chats can serve a different projection to each.
+
 	chatSnapshots map[string]remote.ChatSnapshot
-	// chatGate blocks the next Chat call until released, so a test can hold
-	// chat.open in flight and observe the link before its projection lands.
+
 	chatGate        chan struct{}
 	chatSettings    remote.ChatSettings
 	unknownChats    map[string]bool
@@ -75,9 +66,7 @@ type remoteHostTestBackend struct {
 	createdChats    []remote.NewChatParams
 	onCreateChat    func(remote.NewChatParams)
 	onSend          func(chatID, text string)
-	// syncErr makes every Sync call fail with err. It fails the session while
-	// leaving the transport and the connection healthy, so a test can tell a
-	// session error from a transport error.
+
 	syncErr error
 
 	chatCommands      map[string]remote.ChatCommandsResult
@@ -93,16 +82,12 @@ func newRemoteHostTestBackend(svc *localDocsService) *remoteHostTestBackend {
 	return &remoteHostTestBackend{svc: svc, engines: make(map[string]*localsync.Engine)}
 }
 
-// setChatSnapshot installs the projection chat.open and Publish serve for
-// every chat without an explicit override.
 func (b *remoteHostTestBackend) setChatSnapshot(snapshot remote.ChatSnapshot) {
 	b.mu.Lock()
 	b.chatSnapshot = snapshot
 	b.mu.Unlock()
 }
 
-// setChatSnapshotFor installs one chat's projection, so a test can tell two
-// chats on the same host apart.
 func (b *remoteHostTestBackend) setChatSnapshotFor(chatID string, snapshot remote.ChatSnapshot) {
 	b.mu.Lock()
 	if b.chatSnapshots == nil {
@@ -112,8 +97,6 @@ func (b *remoteHostTestBackend) setChatSnapshotFor(chatID string, snapshot remot
 	b.mu.Unlock()
 }
 
-// holdChat makes the next Chat call block until release runs, so a test can
-// observe the link between a fresh connection and its first projection.
 func (b *remoteHostTestBackend) holdChat() (release func()) {
 	b.mu.Lock()
 	gate := make(chan struct{})
@@ -122,16 +105,12 @@ func (b *remoteHostTestBackend) holdChat() (release func()) {
 	return func() { close(gate) }
 }
 
-// setApprovalError makes every approval.resolve fail with err.
 func (b *remoteHostTestBackend) setApprovalError(err error) {
 	b.mu.Lock()
 	b.approvalErr = err
 	b.mu.Unlock()
 }
 
-// setSyncError makes every Sync call fail with err. It fails the session while
-// leaving the transport and the connection healthy, so a test can tell a
-// session error from a transport error.
 func (b *remoteHostTestBackend) setSyncError(err error) {
 	b.mu.Lock()
 	b.syncErr = err
@@ -280,8 +259,6 @@ func (b *remoteHostTestBackend) sentTexts() []string {
 	return append([]string(nil), b.sent...)
 }
 
-// RestartChat makes the loopback host a host that supports chat.restart, so a
-// test can watch the client's restart reach the host and nothing else.
 func (b *remoteHostTestBackend) RestartChat(chatID string) error {
 	b.mu.Lock()
 	b.restarts = append(b.restarts, chatID)
@@ -290,7 +267,6 @@ func (b *remoteHostTestBackend) RestartChat(chatID string) error {
 	return err
 }
 
-// restartCalls is the chat ids the host was asked to restart, in order.
 func (b *remoteHostTestBackend) restartCalls() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -380,7 +356,6 @@ func (b *remoteHostTestBackend) commandSnapshots() []string {
 	return append([]string(nil), b.commandReads...)
 }
 
-// SetChatModel records the live model choice the client sent.
 func (b *remoteHostTestBackend) SetChatModel(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -391,7 +366,6 @@ func (b *remoteHostTestBackend) SetChatModel(chatID, value string) error {
 	return nil
 }
 
-// SetChatEffort records the live reasoning-effort choice the client sent.
 func (b *remoteHostTestBackend) SetChatEffort(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -402,7 +376,6 @@ func (b *remoteHostTestBackend) SetChatEffort(chatID, value string) error {
 	return nil
 }
 
-// SetChatPermission records the live permission-mode choice the client sent.
 func (b *remoteHostTestBackend) SetChatPermission(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -414,8 +387,6 @@ func (b *remoteHostTestBackend) SetChatPermission(chatID, value string) error {
 	return nil
 }
 
-// SetChatEngine records the live engine choice and reports it as current,
-// the way the real backend persists the switch before answering.
 func (b *remoteHostTestBackend) SetChatEngine(chatID, value string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -546,7 +517,7 @@ func (b *remoteHostTestBackend) Sync(deviceID string, messages []localsync.Messa
 	}
 	engine := b.engines[deviceID]
 	if engine == nil {
-		// The host role serves only the chats bound to it, like App.Sync.
+
 		engine = localsync.New(localstore.NewSyncStore(b.svc, true), b.svc.WorkspaceID(), b.svc.DeviceID())
 		b.engines[deviceID] = engine
 	}
@@ -567,16 +538,11 @@ func (b *remoteHostTestBackend) syncCalls() int {
 	return b.calls
 }
 
-// startRemoteHostTestServer runs a real remote.Server on loopback whose sync
-// method delegates to a real localsync engine over svc.
 func startRemoteHostTestServer(t *testing.T, svc *localDocsService, device remote.Device) (*remote.Server, *remoteHostTestBackend, []byte) {
 	t.Helper()
 	return startRemoteHostTestServerAt(t, svc, device, "127.0.0.1:0")
 }
 
-// startRemoteHostTestServerAt starts the same server on a chosen address. A
-// fixed port lets a test stop and restart the host on the address its pairing
-// record already names.
 func startRemoteHostTestServerAt(t *testing.T, svc *localDocsService, device remote.Device, addr string) (*remote.Server, *remoteHostTestBackend, []byte) {
 	t.Helper()
 	certPEM, keyPEM, err := remote.GenerateCertificate()
@@ -601,9 +567,6 @@ func startRemoteHostTestServerAt(t *testing.T, svc *localDocsService, device rem
 	return srv, backend, certPEM
 }
 
-// remoteHostURIParts pairs a client device with a running loopback server.
-// workspaceID is what the link claims; the host's actual identity is still
-// whatever the server was started with.
 func remoteHostURIParts(t *testing.T, srv *remote.Server, certPEM []byte, workspaceID, hostID string, device remote.Device) string {
 	t.Helper()
 	addr, ok := srv.Addr().(*net.UDPAddr)
@@ -632,14 +595,11 @@ func remoteHostURIParts(t *testing.T, srv *remote.Server, certPEM []byte, worksp
 	return uri
 }
 
-// remoteHostURIForServer builds the link a host generates for itself.
 func remoteHostURIForServer(t *testing.T, srv *remote.Server, certPEM []byte, svc *localDocsService, device remote.Device) string {
 	t.Helper()
 	return remoteHostURIParts(t, srv, certPEM, svc.WorkspaceID(), svc.DeviceID(), device)
 }
 
-// newRemoteHostTestManager builds a manager with test-speed timings and a
-// registry that is loaded but not yet populated.
 func newRemoteHostTestManager(t *testing.T, svc *localDocsService, notices *noticeCollector, cfg remoteHostManagerConfig) *remoteHostManager {
 	t.Helper()
 	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
@@ -675,7 +635,6 @@ func waitForRemoteHost(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// chatHasText reports whether one chat's materialized rows contain text.
 func chatHasText(t *testing.T, svc *localDocsService, chatID, text string) bool {
 	t.Helper()
 	items, err := svc.LoadChatItems(chatID)
@@ -690,7 +649,6 @@ func chatHasText(t *testing.T, svc *localDocsService, chatID, text string) bool 
 	return false
 }
 
-// TestRemoteSyncBackoffSchedule pins the doubling and the 30s ceiling.
 func TestRemoteSyncBackoffSchedule(t *testing.T) {
 	initial := time.Second
 	max := 30 * time.Second
@@ -707,8 +665,6 @@ func TestRemoteSyncBackoffSchedule(t *testing.T) {
 	}
 }
 
-// seedChatBoundToHost applies the workspace rows a host snapshot would carry:
-// one project and one chat bound to hostID, written by device.
 func seedChatBoundToHost(t *testing.T, svc *localDocsService, device, hostID, projectID, chatID string) {
 	t.Helper()
 	ops := []doc.Op{
@@ -727,14 +683,11 @@ func seedChatBoundToHost(t *testing.T, svc *localDocsService, device, hostID, pr
 	}
 }
 
-// fixedReplySyncBackend answers every sync batch with a fixed reply and
-// records the batches it received, so the paging tests can assert what
-// actually crossed the wire without running a document engine.
 type fixedReplySyncBackend struct {
-	remote.Backend // nil: these tests only use sync
-	mu             sync.Mutex
-	batches        [][]localsync.Message
-	reply          []localsync.Message
+	remote.Backend
+	mu      sync.Mutex
+	batches [][]localsync.Message
+	reply   []localsync.Message
 }
 
 func (b *fixedReplySyncBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
@@ -754,18 +707,14 @@ func (b *fixedReplySyncBackend) received() [][]localsync.Message {
 	return out
 }
 
-// chunkAckSyncBackend models the host engine's chunk handling: it folds
-// sync.chunk frames until a transfer completes and only then answers with the
-// fixed reply. It records every raw batch so a test can prove the request was
-// paged.
 type chunkAckSyncBackend struct {
-	remote.Backend // nil: these tests only use sync
-	mu             sync.Mutex
-	batches        [][]localsync.Message
-	reassembler    localsync.Reassembler
-	reassembled    []byte
-	complete       bool
-	reply          []localsync.Message
+	remote.Backend
+	mu          sync.Mutex
+	batches     [][]localsync.Message
+	reassembler localsync.Reassembler
+	reassembled []byte
+	complete    bool
+	reply       []localsync.Message
 }
 
 func (b *chunkAckSyncBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
@@ -801,7 +750,6 @@ func (b *chunkAckSyncBackend) result() (batches int, payload []byte, complete bo
 	return len(b.batches), append([]byte(nil), b.reassembled...), b.complete
 }
 
-// startRemoteSyncTestServer runs a real listener over an arbitrary backend.
 func startRemoteSyncTestServer(t *testing.T, backend remote.Backend) (*remote.Server, []byte, remote.Device) {
 	t.Helper()
 	certPEM, keyPEM, err := remote.GenerateCertificate()
@@ -826,7 +774,6 @@ func startRemoteSyncTestServer(t *testing.T, backend remote.Backend) (*remote.Se
 	return srv, certPEM, device
 }
 
-// dialRemoteTestClient opens a real remote.Client against a loopback server.
 func dialRemoteTestClient(t *testing.T, srv *remote.Server, certPEM []byte, device remote.Device, requestTimeout time.Duration) *remote.Client {
 	t.Helper()
 	addr, ok := srv.Addr().(*net.UDPAddr)
@@ -852,8 +799,6 @@ func dialRemoteTestClient(t *testing.T, srv *remote.Server, certPEM []byte, devi
 	return client
 }
 
-// pagedSyncMessage builds a sync message whose encoded form is about size
-// bytes. The payload shape is irrelevant to the paging tests.
 func pagedSyncMessage(t *testing.T, size int, tag string) localsync.Message {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{

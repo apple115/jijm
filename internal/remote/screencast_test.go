@@ -231,7 +231,7 @@ func TestMissingControlPermissionRequestsAccessibilityGuide(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing Accessibility permission did not request the guide")
 	}
-	// A controller that already exists must not ask again.
+
 	existing := testScreenController{backend.actions}
 	if got := requestControlPermission(backend, existing); got == nil {
 		t.Fatal("existing controller was discarded")

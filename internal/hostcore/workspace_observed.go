@@ -8,18 +8,6 @@ import (
 	"jijm/internal/fileutil"
 )
 
-// The observed checkout is the working tree this chat's agent most
-// recently wrote in: a linked worktree it created or moved into, or the
-// main checkout. The host owns the files, so the host decides it -- from
-// the tool calls streaming through its own session and from the file
-// changes its workspace monitor attributes to the chat -- and projects it
-// on every ChatSnapshot. Clients render it identically whether this host
-// is the embedded local one or a remote jijm-host; the chat's saved
-// workspace still decides the engine's cwd.
-
-// noteObserved records a checkout the agent verifiably wrote in. It is a
-// no-op when the value does not change, so every call site (tool scan,
-// monitor attribution) may report freely.
 func noteObserved(c *runtimeSession, repo, worktree string) {
 	if c == nil || repo == "" {
 		return
@@ -35,8 +23,6 @@ func noteObserved(c *runtimeSession, repo, worktree string) {
 	c.observedRev++
 }
 
-// observedProjectRoot returns the host-side project path for a chat whose
-// project lives on this host, or "" when the chat has no such project.
 func (r *ChatRuntime) observedProjectRoot(meta core.Chat) string {
 	if r == nil || r.cfg.Docs == nil || strings.TrimSpace(meta.ProjectID) == "" {
 		return ""
@@ -49,8 +35,6 @@ func (r *ChatRuntime) observedProjectRoot(meta core.Chat) string {
 	return ""
 }
 
-// noteObservedPath resolves one absolute path the monitor attributed to
-// the chat into its checkout and records it.
 func (r *ChatRuntime) noteObservedPath(c *runtimeSession, root, abs string) {
 	if c == nil {
 		return
@@ -64,11 +48,6 @@ func (r *ChatRuntime) noteObservedPath(c *runtimeSession, root, abs string) {
 	}
 }
 
-// scanObservedCheckout re-derives the observed checkout from the chat's
-// recent tool calls, newest first. It runs at snapshot time keyed by the
-// session revision, so a host restart (which loses the in-memory value)
-// rebuilds it from the persisted items instead of needing persistence.
-// A scan that finds nothing leaves the monitor-attributed value alone.
 func (r *ChatRuntime) scanObservedCheckout(c *runtimeSession, items []core.ChatItem) {
 	if c == nil || c.observedScanRev == c.rev {
 		return
@@ -90,10 +69,6 @@ func (r *ChatRuntime) scanObservedCheckout(c *runtimeSession, items []core.ChatI
 	}
 }
 
-// detectObservedCheckout scans tool calls from newest to oldest and
-// returns the checkout the newest file-writing (or shell) action names.
-// A linked worktree wins over the main checkout when one tool names
-// both. No path a tool names outside the project's repositories counts.
 func detectObservedCheckout(items []core.ChatItem, projectRoot, engineCwd string) (repo, worktree string, found bool) {
 	projectRoot = filepath.Clean(projectRoot)
 	if engineCwd == "" {
@@ -119,11 +94,7 @@ func detectObservedCheckout(items []core.ChatItem, projectRoot, engineCwd string
 			if wt != "" {
 				return r, wt, true
 			}
-			// A bare shell command word often resolves to the engine's
-			// current checkout without naming a worktree. Only
-			// file-writing tools move the display back to the main
-			// checkout; a shell call switches only when it names a
-			// linked worktree (cd, git worktree add, -C, ...).
+
 			if writeTool && fallback == "" {
 				fallback = r
 			}

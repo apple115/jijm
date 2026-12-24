@@ -96,7 +96,6 @@ func TestServerChatAgentStatusPushAndClear(t *testing.T) {
 		t.Fatalf("loop lost: %+v", byID["cron-1"])
 	}
 
-	// Clearing everything pushes one empty non-nil snapshot so the client hides the chip.
 	backend.setStatus("chat-1", ChatAgentStatus{Version: 2})
 	srv.Publish()
 

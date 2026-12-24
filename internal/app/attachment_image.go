@@ -17,14 +17,10 @@ import (
 )
 
 const (
-	// attachmentMaxEdge keeps high-DPI screenshots detailed enough for the
-	// model to read their text instead of collapsing them to thumbnail size.
 	attachmentMaxEdge = 3072
-	// attachmentPreferredMinEdge is the resolution floor ordinary screenshots
-	// stay above while JPEG quality absorbs the byte budget.
+
 	attachmentPreferredMinEdge = 2048
-	// attachmentFallbackMinEdge is the last-resort long edge for unusually
-	// detailed pictures, still above the old 1568px attachment cap.
+
 	attachmentFallbackMinEdge = 1568
 
 	attachmentJPEGQuality            = 82
@@ -33,17 +29,6 @@ const (
 	attachmentJPEGQualityStep        = 8
 )
 
-// normalizeAttachmentImage writes a fresh image from pixels so no source
-// metadata survives into the chat blob or model request, and fits the encoded
-// bytes into maxBytes. Pictures first try lossless WebP (moego): screenshots
-// and flat graphics fit pixel-perfect at the largest preferred edge, and
-// transparent pictures keep their alpha losslessly down the whole edge plan.
-// Anything lossless cannot fit (typically photos) falls back to JPEG: the
-// long edge stays within 2048..3072 where the source allows, quality drops
-// to 60 before dimensions shrink, and only a picture that still cannot fit
-// trades below 2048 down to the 1568 fallback floor (with quality down to
-// 45). Transparency that no lossless size can keep is flattened onto white
-// and follows the same JPEG path.
 func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime string, err error) {
 	if len(raw) > maxImageBytes {
 		return nil, "", errImageLarge
@@ -78,8 +63,7 @@ func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime strin
 	}
 	preferred, fallback := attachmentEdgePlan(max(src.Bounds().Dx(), src.Bounds().Dy()))
 	if !opaque && (format == "png" || format == "gif" || format == "webp") {
-		// Alpha is worth resolution: walk the whole edge plan losslessly
-		// before giving it up.
+
 		edges := make([]int, 0, len(preferred)+len(fallback))
 		edges = append(edges, preferred...)
 		edges = append(edges, fallback...)
@@ -93,13 +77,10 @@ func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime strin
 				return data, "image/webp", nil
 			}
 		}
-		// Transparency cannot survive a byte budget that even the smallest
-		// lossless size exceeds: put the picture on white for the readable
-		// JPEG path.
+
 		src = flattenAttachmentImage(src)
 	} else {
-		// One lossless attempt at the largest preferred edge. Screenshots
-		// fit pixel-perfect here; photos fall through to the JPEG ladder.
+
 		first := orientAttachmentImage(fitAttachmentImage(src, preferred[0]), orientation)
 		data, ok, err := encodeAttachmentLosslessWebP(first, maxBytes)
 		if err != nil {
@@ -109,7 +90,7 @@ func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime strin
 			return data, "image/webp", nil
 		}
 	}
-	// Pass 1: keep the long edge in 2048..3072 while quality is at least 60.
+
 	for _, edge := range preferred {
 		oriented := orientAttachmentImage(fitAttachmentImage(src, edge), orientation)
 		data, ok, err := encodeAttachmentJPEG(oriented, maxBytes, attachmentJPEGQuality, attachmentReadableMinJPEGQuality)
@@ -120,8 +101,7 @@ func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime strin
 			return data, "image/jpeg", nil
 		}
 	}
-	// Pass 2: keep the same resolution but spend the remaining quality range
-	// before giving up any pixels.
+
 	for _, edge := range preferred {
 		oriented := orientAttachmentImage(fitAttachmentImage(src, edge), orientation)
 		data, ok, err := encodeAttachmentJPEG(oriented, maxBytes, attachmentReadableMinJPEGQuality-1, attachmentLowJPEGQuality)
@@ -132,8 +112,7 @@ func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime strin
 			return data, "image/jpeg", nil
 		}
 	}
-	// Pass 3: only a highly detailed picture under a very small share falls
-	// here, trading resolution down to 1568 at usable quality.
+
 	for _, edge := range fallback {
 		oriented := orientAttachmentImage(fitAttachmentImage(src, edge), orientation)
 		data, ok, err := encodeAttachmentJPEG(oriented, maxBytes, attachmentJPEGQuality, attachmentLowJPEGQuality)
@@ -147,8 +126,6 @@ func normalizeAttachmentImage(raw []byte, maxBytes int) (data []byte, mime strin
 	return nil, "", errImagesFull
 }
 
-// attachmentEdgePlan lists the long edges to try, largest first. Sources
-// smaller than a floor are never enlarged.
 func attachmentEdgePlan(long int) (preferred, fallback []int) {
 	start := min(long, attachmentMaxEdge)
 	preferredFloor := min(long, attachmentPreferredMinEdge)
@@ -199,9 +176,6 @@ func encodeAttachmentJPEG(picture image.Image, maxBytes, fromQuality, minQuality
 	}
 }
 
-// attachmentWebPBufferPool reuses moego encoder buffers across encodes;
-// a cold lossless encode of a large picture allocates heavily, and this
-// process prepares many attachments over its lifetime.
 var attachmentWebPBufferPool = sync.Pool{
 	New: func() any { return new(moegowebp.EncoderBuffer) },
 }
@@ -216,9 +190,6 @@ func (attachmentWebPPool) Put(buf *moegowebp.EncoderBuffer) {
 	attachmentWebPBufferPool.Put(buf)
 }
 
-// encodeAttachmentLosslessWebP encodes picture as lossless WebP via moego.
-// ok is false when the encoded bytes exceed maxBytes. WebP stores 8 bits
-// per channel, matching the JPEG fallback's depth.
 func encodeAttachmentLosslessWebP(picture image.Image, maxBytes int) ([]byte, bool, error) {
 	var output bytes.Buffer
 	enc := &moegowebp.Encoder{
@@ -234,8 +205,6 @@ func encodeAttachmentLosslessWebP(picture image.Image, maxBytes int) ([]byte, bo
 	return output.Bytes(), true, nil
 }
 
-// flattenAttachmentImage composites transparent pixels onto white so a last
-// resort JPEG does not turn them black.
 func flattenAttachmentImage(src image.Image) image.Image {
 	b := src.Bounds()
 	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
@@ -257,8 +226,6 @@ func fitAttachmentImage(src image.Image, edge int) image.Image {
 	return dst
 }
 
-// attachmentJPEGOrientation reads only the first IFD's orientation tag.
-// Everything else in the source segments is discarded by the encoder.
 func attachmentJPEGOrientation(raw []byte) int {
 	for offset := 2; offset+4 <= len(raw) && raw[offset] == 0xff; {
 		marker := raw[offset+1]
@@ -320,7 +287,7 @@ func orientAttachmentImage(src image.Image, orientation int) image.Image {
 		return src
 	}
 	w, h := src.Bounds().Dx(), src.Bounds().Dy()
-	// Matrices map source pixels to their upright destination positions.
+
 	transforms := [...]f64.Aff3{
 		2: {-1, 0, float64(w), 0, 1, 0},
 		3: {-1, 0, float64(w), 0, -1, float64(h)},

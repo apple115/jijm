@@ -8,8 +8,6 @@ import (
 	"jijm/internal/model"
 )
 
-// gitTreeRefKind is the semantic family of one decorated ref chip. It picks
-// both the chip palette and the stable display order.
 type gitTreeRefKind uint8
 
 const (
@@ -19,15 +17,11 @@ const (
 	gitTreeRefRemote
 )
 
-// gitTreeRef is one ref from git's %D decoration, already split into its
-// semantic kind and the label shown on the chip.
 type gitTreeRef struct {
 	Kind  gitTreeRefKind
 	Label string
 }
 
-// gitTreeLocalBranches collects the branch names the panel knows are local,
-// so a branch with a slash (release/0.15) is not mistaken for a remote ref.
 func gitTreeLocalBranches(data gitData) map[string]bool {
 	local := make(map[string]bool, len(data.Branches)+len(data.Worktrees)+1)
 	if data.Status.Branch != "" {
@@ -46,10 +40,6 @@ func gitTreeLocalBranches(data gitData) map[string]bool {
 	return local
 }
 
-// parseGitTreeRefs splits git's %D output into chips, sorted HEAD, branch,
-// tag, remote. git decorates local and remote branches both by bare name, so
-// a slash name known to be a local branch stays a branch and any other slash
-// name reads as a remote-tracking ref.
 func parseGitTreeRefs(raw string, localBranches map[string]bool) []gitTreeRef {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -98,9 +88,6 @@ func gitTreeRefOrder(kind gitTreeRefKind) int {
 	}
 }
 
-// findGitTreeCommit locates the commit a search should reveal. Exact ref
-// matches win across the whole page, then ref substrings, then short hash,
-// full hash, subject and author. It never filters the topology.
 func findGitTreeCommit(commits []model.Commit, query string, localBranches map[string]bool) (model.Commit, bool) {
 	needle := strings.ToLower(strings.TrimSpace(query))
 	if needle == "" {
@@ -164,10 +151,6 @@ func gitTreeNodeKindLabel(kind gitNodeKind) string {
 	}
 }
 
-// gitTreeCommitTooltip is the Tree row's hover card: everything the
-// single-line row omits (full hash, author, absolute time, node kind,
-// parents and every ref) stays here, and all of it is plain text the UI's
-// tooltip can wrap.
 func gitTreeCommitTooltip(commit model.Commit, row gitGraphRow, refs []gitTreeRef, byHash map[string]model.Commit, now time.Time) string {
 	lines := []string{commit.Subject, commit.Hash}
 	author := strings.TrimSpace(commit.Author)

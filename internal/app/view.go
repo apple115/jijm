@@ -12,33 +12,20 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// View is the window's only view. It speaks in layout and icons: text is
-// data (a run's name, an address, a path, terminal output), never prose.
-// It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View() {
 	c := ui.Current()
 	a.uiCtx = c
 	a.applyTheme()
 	c.SetTooltipStyle(jui.TooltipMotion())
-	// Popup menus are the app's own, not the desktop's: every right-click in
-	// this window is a row of paper, in the same ink and at the same 32 DIP
-	// rhythm as the lists it acts on. A system menu beside the paper UI
-	// would be the one surface this design does not own.
+
 	c.SetMenuPresentation(ui.PopoverMenus)
-	// Cmd+V normally reaches the focused composer's OnPaste. With the focus
-	// elsewhere the Edit menu's Paste is disabled, so a copied picture went
-	// nowhere. A window shortcut keeps the command enabled and lands it on
-	// the composer; a focused input still takes the command first, so text
-	// paste is untouched.
+
 	ui.Shortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
-	// Cmd+F opens the conversation's find bar, wherever the focus is.
+
 	ui.Shortcut(ui.Cmd, ui.KeyF, a.openChatSearch)
-	// Cmd+K opens the sidebar's filter row and hands it the keyboard; Cmd+N
-	// starts a conversation in the active chat's project from wherever the
-	// focus is. A waiting approval keeps Cmd+N as its deny key. Neither chord
-	// is claimed by an editor, a prompt, or the inspector.
+
 	ui.Shortcut(ui.Cmd, ui.KeyK, a.openSidebarSearch)
-	// Cmd+, opens Settings, as every Mac app does.
+
 	ui.Shortcut(ui.Cmd, ui.KeyComma, a.openSettings)
 	ui.Shortcut(ui.Cmd, ui.KeyN, a.newChatOrDeny)
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, a.openCommandPalette)
@@ -46,19 +33,14 @@ func (a *App) View() {
 		a.toggleSidebar()
 		a.publishUI()
 	})
-	// Cmd+J toggles the active chat's bottom terminal dock; Cmd+T opens a new
-	// terminal tab in the active chat. Escape is never claimed here, so the
-	// terminal's own Escape reaches it.
+
 	ui.Shortcut(ui.Cmd, ui.KeyJ, a.toggleChatTerminalDock)
 	ui.Shortcut(ui.Cmd, ui.KeyT, a.newChatTerminal)
-	// The older chord keeps working for anyone used to it.
+
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyN, a.newChat)
-	// A waiting prompt gets direct keys, so answering it never requires
-	// scrolling the transcript or fighting the composer for Enter.
+
 	a.pendingPromptShortcuts()
-	// The settings tab is not a modal dialog, so Escape is its one global
-	// close chord. An overlay above it owns Escape first, and the collapsed
-	// rail's peek drawer retracts before anything else.
+
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case a.commandPalette.open:
@@ -99,9 +81,6 @@ func (a *App) View() {
 	})
 }
 
-// startHousekeeping keeps the app's time- and state-driven side work on the
-// window's frame clock: deleted rows settle, pending references scroll into
-// view, notices become toasts, and widget signals and app fields meet.
 func (a *App) startHousekeeping() {
 	if a.mobileMode {
 		return
@@ -122,7 +101,6 @@ func (a *App) startHousekeeping() {
 	})
 }
 
-// toggleSidebar folds the rail away, or brings back the width it had.
 func (a *App) toggleSidebar() {
 	if a.sidebarCollapsed {
 		a.sidebarCollapsed = false
@@ -136,8 +114,6 @@ func (a *App) toggleSidebar() {
 	a.sidebarWidth = 0
 }
 
-// drainNotices shows queued outcomes once, after the frame that queued
-// them. Toasts are the only chrome with sentences: they report a failure.
 func (a *App) drainNotices() {
 	c := a.uiCtx
 	if c == nil {
@@ -162,9 +138,6 @@ func (a *App) drainNotices() {
 	a.notices = a.notices[:0]
 }
 
-// sidebarSettingsEntry is the footer's way into Settings: the gear and the
-// word at the default width, the gear alone when the sidebar is squeezed,
-// and the chord it answers to in the tooltip.
 func (a *App) sidebarSettingsEntry() {
 	t := ui.Current().Theme()
 	b := ui.ButtonBase().Style(
@@ -182,7 +155,6 @@ func (a *App) sidebarSettingsEntry() {
 	})
 }
 
-// connDot explains a connection error without a persistent status row.
 func (a *App) connDot() ui.Element {
 	c := ui.Current()
 	connState := sel(a, func() string {
@@ -242,9 +214,6 @@ func (a *App) connStatus(t *ui.Theme) (label string, color s.Color, hint string)
 	return label, color, hint
 }
 
-// chatColumnContent is the conversation below the bot page's header. The
-// project board lives on the Bot page, so the conversation keeps the page's
-// width.
 func (a *App) chatColumnContent() {
 	ui.Show(sel(a, func() bool { return a.activeBotChat() != nil }), func() {
 		ui.Column().Label("bot conversation").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
@@ -257,16 +226,11 @@ func (a *App) chatColumnContent() {
 	})
 }
 
-// conversationColumn is everything below the header for one chat: the thread
-// with its tool rail, the pending and outbox strips, the worker line and the
-// composer. The normal chat path and the bot page share it, so the bot's
-// conversation cannot drift from any other.
 func (a *App) conversationColumn() {
 	active := sel(a, func() bool { return a.active() != nil })
 	bot := sel(a, func() bool { return a.activeBotChat() != nil })
 	ui.Show(active, func() {
-		// Mobile link sheet: while a page is open it takes the thread's
-		// place; the composer below keeps its place either way.
+
 		linkOpen := sel(a, func() bool { return a.mobileMode && a.mobileUI.linkOpen })
 		ui.Show(linkOpen, func() { a.mobileLinkSheetView() }, func() {
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
@@ -339,7 +303,7 @@ func (a *App) conversationColumn() {
 						if bot.Peek() {
 							messages.Style(s.Grow(1), s.Width(s.Fill), s.Padding(jui.Space16, jui.Space32, jui.Space8, jui.Space32), s.Gap(0))
 						} else {
-							// Keep the scrollbar at the pane edge and the rows aligned with the composer.
+
 							pane := sel(a, a.chatPaneWidth)
 							messages.Style(s.Grow(1), s.Width(pane.Get), s.AlignSelf(s.Center),
 								s.Padding(jui.Space20, 0, jui.Space8, 0), s.PaddingX(func() float32 {
@@ -350,11 +314,7 @@ func (a *App) conversationColumn() {
 							messages.FollowEnd()
 						}
 						messages.FollowAnimation(ui.Smooth)
-						// FollowEnd() re-engages following on every call, so
-						// chatFollowEnd must tell the truth between rebuilds:
-						// track whether the list actually shows its end, or a
-						// rebuild after the person scrolled up (a resize, a
-						// remount) snaps the transcript back to the end.
+
 						followChatID := a.activeChatID
 						ui.Effect(func() {
 							atEnd := messages.AtEnd()
@@ -365,9 +325,7 @@ func (a *App) conversationColumn() {
 								}
 							}
 						})
-						// Escape belongs to the transcript while the focus is in
-						// it. Scoping it here, rather than to the window, leaves a
-						// text field elsewhere its own Escape handling.
+
 						messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold() })
 						a.chatList = messages
 						a.bindChatTurnMarks(messages, a.activeChatID)
@@ -384,10 +342,7 @@ func (a *App) conversationColumn() {
 			a.botComposer()
 		}, func() {
 			if a.mobileMode && ui.Current().Size().Get().Width >= mobileWideBreakpoint {
-				// The iPad chat gets the desktop status line back above its
-				// composer: workspace chip left, Changes/Git/Terminal right,
-				// aligned to the centered composer column under it. Phones
-				// keep having no status line; the modules live in the dock.
+
 				ui.Row().Label("ipad composer status line").Style(s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center), s.Height(32), s.Gap(jui.SpaceTight), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					a.chatGitToggle()
 					ui.Spacer()
@@ -397,10 +352,7 @@ func (a *App) conversationColumn() {
 				})
 			}
 			if !a.mobileMode && a.chatDeskVisible() {
-				// One quiet status line above the composer: workspace and changes
-				// on the left, the panel and terminal actions on the right. Its
-				// 8px inset is the composer's own, so the branch glyph and the
-				// terminal label share the input's content guides.
+
 				ui.Row().Label("composer status line").Style(s.Width(s.Fill), s.AlignSelf(s.Start), s.Height(24), s.Gap(jui.SpaceTight), s.Align(s.Center), s.Margin(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
 					a.chatGitToggle()
 					ui.Spacer()
@@ -414,9 +366,6 @@ func (a *App) conversationColumn() {
 	})
 }
 
-// chatEmptyState centers the one line a conversation says when it has
-// nothing to draw. Only the sentence differs: an empty chat invites a
-// message, a window with no visible chat states that there is none.
 func chatEmptyState(hint string) {
 	ui.Column().Label("chat messages").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space12)).Children(func() {
 		ui.Icon(jui.IconChat).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted)).Label("empty chat")
@@ -424,9 +373,6 @@ func chatEmptyState(hint string) {
 	})
 }
 
-// chatEmptyGuide is the context-aware, intent-driven empty state for an active
-// conversation: it names the active project/host context, offers one-click
-// starter intents, and surfaces keyboard shortcuts quietly.
 func (a *App) chatEmptyGuide() {
 	c := ui.Current()
 	t := c.Theme()
@@ -505,9 +451,6 @@ func (a *App) chatStarterChip(label string, onClick func()) {
 	b.OnClick(onClick)
 }
 
-// chatHeader is the chat pane's one 44 DIP row: the conversation's state mark
-// (only while a state needs attention), its title, and the actions that belong
-// to the column. The band above owns the window controls and the sidebar toggle.
 func (a *App) chatHeader() {
 	sig := sel(a, func() string {
 		archived := len(a.archivedChats())
@@ -532,15 +475,10 @@ func (a *App) chatHeader() {
 			sig.Get()
 			chat := a.active()
 			if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
-				// The bot page names the bot and its project instead of repeating
-				// the chat title, and carries its two page pills; its Memory page
-				// swaps the same row for its own header.
+
 				a.botChatHeaderContent(chat)
 			} else if chat != nil {
-				// Same rule as the sidebar row: only running and the states that
-				// wait on the person draw a mark, trailing the title. Unread
-				// stays a sidebar-only mark, since the open chat is by
-				// definition read.
+
 				var color s.Color
 				activity, _ := a.chatActivityFor(chat)
 				switch activity {
@@ -607,9 +545,6 @@ func (a *App) chatArchiveButton(count int) ui.Element {
 	return b
 }
 
-// chatAttention reports whether a chat waits on a person, and the one line
-// the red dot's tooltip carries. It is the same answer the sidebar row's
-// trailing dot and the chat header use.
 func (a *App) chatAttention(chat *chatState) (bool, string) {
 	if chat == nil {
 		return false, ""
@@ -632,8 +567,6 @@ func (a *App) chatAttention(chat *chatState) (bool, string) {
 	return false, ""
 }
 
-// composerHostLabel names where the active chat runs for the composer's
-// right edge. A chat with no remote binding is this machine.
 func (a *App) composerHostLabel(chat *chatState) (string, string) {
 	if chat == nil {
 		return "", ""
@@ -649,9 +582,6 @@ func (a *App) composerHostLabel(chat *chatState) (string, string) {
 	return name, "在 " + name + " 上运行"
 }
 
-// assistantMessage renders replies as Markdown and folds compaction drafts.
-// Pictures the reply names are drawn under the text as bounded thumbnails
-// (chat_images.go).
 func (a *App) assistantMessage(item ChatItem) {
 	if isContextSummary(item.Text, false) {
 		machineGuide(func() { a.contextSummaryRow(item) })
@@ -666,9 +596,6 @@ func (a *App) assistantMessage(item ChatItem) {
 	})
 }
 
-// machineGuide places a machine event behind the transcript's light left
-// rule. Tool calls, failures and worker events are log output: they stay
-// subordinate to the person's prose.
 func machineGuide(fn func()) {
 	c := ui.Current()
 	t := c.Theme()
@@ -676,7 +603,6 @@ func machineGuide(fn func()) {
 		Children(fn)
 }
 
-// toolFoldKind names the transcript row owning a fold.
 type toolFoldKind uint8
 
 const (
@@ -688,15 +614,11 @@ const (
 	toolFoldMessage
 )
 
-// toolFoldRef is the fold Escape closes: its row state key and the kind of
-// row that owns it.
 type toolFoldRef struct {
 	key  string
 	kind toolFoldKind
 }
 
-// toolFoldChanged stores a header's toggle and remembers the fold it just
-// opened, so Escape can close the one the person chose last.
 func (a *App) toolFoldChanged(key string, kind toolFoldKind, open bool) {
 	if a.toolGroups == nil {
 		a.toolGroups = make(map[string]bool)
@@ -711,8 +633,6 @@ func (a *App) toolFoldChanged(key string, kind toolFoldKind, open bool) {
 	}
 }
 
-// closeToolFold closes key from a footer or Escape, clears the remembered
-// fold, and asks the list to keep its place while the panel disappears.
 func (a *App) closeToolFold(key string) {
 	a.toolGroups[key] = false
 	if a.lastToolFold.key == key {
@@ -721,7 +641,6 @@ func (a *App) closeToolFold(key string) {
 	a.holdChatList = true
 }
 
-// forgetToolFold drops one key with the rows that owned it.
 func (a *App) forgetToolFold(key string) {
 	delete(a.toolGroups, key)
 	if a.lastToolFold.key == key {
@@ -729,9 +648,6 @@ func (a *App) forgetToolFold(key string) {
 	}
 }
 
-// collapseLastToolFold is the transcript's Escape action. A text field
-// keeps Escape for itself, and a fold already closed is a no-op rather
-// than a stale key acting on another row.
 func (a *App) collapseLastToolFold() {
 	c := ui.Current()
 	if c.FocusTakesText() {
@@ -744,8 +660,6 @@ func (a *App) collapseLastToolFold() {
 	a.closeToolFold(ref.key)
 }
 
-// toolFoldFooterLabel names the quiet close row for assistive technology
-// and tests, using the kind of fold it ends.
 func toolFoldFooterLabel(key string, kind toolFoldKind) string {
 	name := "tool fold"
 	switch kind {
@@ -765,9 +679,6 @@ func toolFoldFooterLabel(key string, kind toolFoldKind) string {
 	return "collapse " + name + " " + key
 }
 
-// toolFoldFooter is the one quiet way out at the end of an open fold. It
-// repeats the header's action where the person has finished reading, and
-// its full row is the click target.
 func (a *App) toolFoldFooter(key string, kind toolFoldKind) {
 	b := ui.ButtonBase().Style(
 		s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space4, jui.Space4), s.Radius(jui.RadiusXS),
@@ -782,16 +693,12 @@ func (a *App) toolFoldFooter(key string, kind toolFoldKind) {
 	})
 }
 
-// toolMessage is one tool call as a single quiet line. The command, raw
-// input and result wait behind the disclosure; only a failure is tinted.
 func (a *App) toolMessage(item ChatItem) {
 	machineGuide(func() {
 		a.toolMessageBody(item, textSize(textCode, 0))
 	})
 }
 
-// toolMessageBody is the lone call without its transcript guide, so the
-// bot page can place the same row in its centered system capsule.
 func (a *App) toolMessageBody(item ChatItem, lineSize float32) {
 	if item.ToolDone && !item.ToolOK {
 		a.toolFailureRow(item.ID, []ChatItem{item}, "tool failure "+item.ID)
@@ -800,8 +707,6 @@ func (a *App) toolMessageBody(item ChatItem, lineSize float32) {
 	a.toolFoldRow(item, lineSize)
 }
 
-// toolFoldRow is a successful, running or unknown lone call folded to one
-// line. Success draws no status glyph at all: quiet is the success signal.
 func (a *App) toolFoldRow(item ChatItem, lineSize float32) {
 	key := item.ID
 	open := a.foldSignal(key, toolFoldLone)
@@ -836,14 +741,10 @@ func (a *App) toolFoldRow(item ChatItem, lineSize float32) {
 			a.toolFoldFooter(key, toolFoldLone)
 		})
 	})
-	// A picture the call named stays under the folded line: output, not
-	// protocol detail, so it is visible without opening the row.
+
 	a.toolImage(item)
 }
 
-// toolFailureRow is the only tinted container in the transcript: a soft red
-// card with a red dot and the failure count. The command and age give it
-// context; the full run stays one click away.
 func (a *App) toolFailureRow(key string, tools []ChatItem, label string) {
 	c := ui.Current()
 	t := c.Theme()
@@ -883,9 +784,6 @@ func (a *App) toolFailureRow(key string, tools []ChatItem, label string) {
 	})
 }
 
-// toolDetail is a call's expanded body: its state, full command or raw
-// input, and shortened result. None of it is on the collapsed line; a
-// picture or file chips the call produced stay outside, under the row.
 func (a *App) toolDetail(item ChatItem) {
 	c := ui.Current()
 	t := c.Theme()
@@ -927,9 +825,6 @@ func (a *App) toolDetail(item ChatItem) {
 	})
 }
 
-// noticeMessage is the rare system sentence: an error or a notice the
-// person should see. It stays a row in the conversation, not a transient
-// toast, because it explains why the chat stopped.
 func (a *App) noticeMessage(item ChatItem) {
 	if item.IsErr {
 		a.errorNoticeMessage(item)
@@ -946,10 +841,6 @@ const (
 	userMessageCollapsedLines         = 8
 )
 
-// userMessage is a turn divider: the person's words start a full-width
-// section under a hairline, with the turn's one timestamp on the right.
-// Pictures and delivery state sit below the text. Long text folds to a few
-// lines so a pasted log cannot take over the transcript. Parked waits are worker events.
 func (a *App) userMessage(item ChatItem) {
 	c := ui.Current()
 	if ev, ok := chatParkedEventOf(item.Text); ok {
@@ -1001,8 +892,6 @@ func (a *App) userMessage(item ChatItem) {
 	})
 }
 
-// chatUserFoldKey names one person's message fold; the item id keeps the
-// state stable across re-renders and chat switches.
 func chatUserFoldKey(item ChatItem) string {
 	id := item.ID
 	if id == "" {
@@ -1011,7 +900,6 @@ func chatUserFoldKey(item ChatItem) string {
 	return "msg:" + id
 }
 
-// userMessageFold resolves the shared fold state of one person's message.
 func (a *App) userMessageFold(item ChatItem) (string, *ui.Signal[bool]) {
 	id := item.ID
 	if id == "" {
@@ -1020,9 +908,6 @@ func (a *App) userMessageFold(item ChatItem) (string, *ui.Signal[bool]) {
 	return id, a.foldSignal(chatUserFoldKey(item), toolFoldMessage)
 }
 
-// userMessagePartialText draws the person's words at the transcript's
-// reading width: long text is cut to a few lines until its fold opens, and
-// breaks between any graphemes so a pasted stack trace cannot widen the bubble.
 func (a *App) userMessagePartialText(item ChatItem, ink s.Color, open *ui.Signal[bool]) ui.Reader[bool] {
 	text := ui.Text(item.Text).Style(
 		s.Font(func() string { return a.fontFamily(fontBody) }),
@@ -1039,8 +924,6 @@ func (a *App) userMessagePartialText(item ChatItem, ink s.Color, open *ui.Signal
 	return text.Truncated()
 }
 
-// userMessageFoldControl is the quiet expand/collapse row under a long
-// person's message: hidden while the whole message fits.
 func (a *App) userMessageFoldControl(foldID string, open *ui.Signal[bool], cut ui.Reader[bool]) {
 	if foldID == "" && cut == nil {
 		return
@@ -1083,10 +966,6 @@ func (a *App) userMessageFoldControl(foldID string, open *ui.Signal[bool], cut u
 	})
 }
 
-// userMessageStateRows draws the one mark a person's row can carry: a failed
-// or interrupted host turn, whose state word is itself the retry, and an
-// undelivered turn, whose word is the resend. Progress and completion draw
-// nothing, so the transcript stays quiet unless the person must act.
 func (a *App) userMessageStateRows(item ChatItem, align s.Alignment) {
 	rowStyle := s.Of(s.Padding(jui.Space8, 0, 0, 0))
 	if align == s.End {
@@ -1124,17 +1003,12 @@ func (a *App) userMessageStateRows(item ChatItem, align s.Alignment) {
 	}
 }
 
-// parkedEventRow is a worker wake in the transcript's words: a state dot,
-// the worker's name, its state and the one relative time. The raw protocol
-// turn stays in the tooltip.
 func (a *App) parkedEventRow(item ChatItem, ev chatParkedEvent) {
 	machineGuide(func() {
 		a.parkedEventRowBody(item, ev, textSize(textInterface, 0))
 	})
 }
 
-// parkedEventRowBody is the worker event without the transcript guide, for
-// the bot page's centered system capsule.
 func (a *App) parkedEventRowBody(item ChatItem, ev chatParkedEvent, nameSize float32) {
 	c := ui.Current()
 	t := c.Theme()
@@ -1158,10 +1032,6 @@ func (a *App) parkedEventRowBody(item ChatItem, ev chatParkedEvent, nameSize flo
 	})
 }
 
-// runCard is the inline card for one run. It updates in place as status
-// events arrive rather than appending a message per event
-// (docs/architecture.md 10.1). The card is machine output, so it hangs
-// behind the transcript's guide line.
 func (a *App) runCard(r Run) {
 	id := r.ID
 	sig := sel(a, func() string {
@@ -1196,9 +1066,6 @@ func (a *App) runCardBody(r Run) {
 	}
 	open := a.bindBool(openPtr)
 
-	// A blocked run is waiting for a person and keeps a raised, neutral
-	// surface. A failed run is the one tinted container: a soft red card. A
-	// lost or removed worker is a failure too and keeps its status message.
 	blocked := r.Status == "blocked"
 	failed := r.Status == "error" || r.Status == "lost" || r.Status == "removed"
 	attention := blocked || failed
@@ -1245,15 +1112,12 @@ func (a *App) runCardBody(r Run) {
 				a.readLater(r.Terminal, readLines(r))
 				return
 			}
-			// Collapsing the card hides the composer inside it, so the field
-			// goes away with the controls instead of keeping the keyboard in
-			// something the person can no longer see.
+
 			if a.worker.send.runID == r.ID {
 				a.cancelWorkerSend()
 			}
 		})
-		// Closed, the attention card keeps the reason and the path in view;
-		// open, runFacts already draws both.
+
 		ui.Show(sel(a, func() bool { return attention && !open.Get() }), func() {
 			if r.Cwd != "" {
 				ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
@@ -1276,7 +1140,6 @@ func (a *App) runCardBody(r Run) {
 	})
 }
 
-// runFacts is the card's metadata as glyph + value rows, never a sentence.
 func (a *App) runFacts(r Run) {
 	c := ui.Current()
 	t := c.Theme()
@@ -1297,8 +1160,6 @@ func (a *App) runFacts(r Run) {
 	}
 }
 
-// outputPane is the terminal.read projection: the only large text in the
-// UI, because it is the worker's actual output.
 func (a *App) outputPane(r Run) {
 	sig := sel(a, func() string {
 		out := a.outputs[r.Terminal]
@@ -1338,8 +1199,7 @@ func (a *App) outputPane(r Run) {
 				})
 			}
 			if out.Text != "" && out.Err == "" {
-				// A read-only text area lays out only the paragraphs in view,
-				// so a long screen does not cost a full layout each frame.
+
 				ui.TextArea(a.bindString(&out.Text)).Lines(6, 32).ReadOnly(true).Style(s.BorderWidth(0), s.Padding(0), s.Background(s.Transparent), s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
 					Text))
 			}
@@ -1347,28 +1207,15 @@ func (a *App) outputPane(r Run) {
 	})
 }
 
-// runActions is the card's person controls. They act on this run, not on
-// whatever the sidebar has selected, and each one reconciles after it
-// finishes (worker_actions.go).
 func (a *App) runActions(r Run) {
 	a.runActionRow(r)
 }
 
-// pendingPromptShortcuts binds the keyboard to the active chat's waiting
-// prompt: Cmd+Y allows the oldest approval and Cmd+Enter submits the oldest
-// question once it is ready. Cmd+N denies only while an approval waits; the
-// window's own binding starts a conversation otherwise. Each press answers
-// exactly one card, and none fire while an input method composes into a
-// question's free-text field.
 func (a *App) pendingPromptShortcuts() {
 	ui.Shortcut(ui.Cmd, ui.KeyY, func() { a.answerPendingPermission(true) })
 	ui.Shortcut(ui.Cmd, ui.KeyEnter, a.submitPendingQuestion)
 }
 
-// pendingPromptKey lets the focused composer answer a waiting prompt with
-// the same keys as the window shortcuts. The text editor claims Cmd+Y for
-// redo before the window does, so OnTextKey must intercept it while an
-// approval waits; with no prompt the key keeps its editor meaning.
 func (a *App) pendingPromptKey(chat *chatState, k ui.TextKey) bool {
 	if k.Mods != ui.Cmd {
 		return false
@@ -1390,10 +1237,6 @@ func (a *App) pendingPromptKey(chat *chatState, k ui.TextKey) bool {
 	return false
 }
 
-// pendingPromptStrip keeps the active chat's oldest waiting prompt directly
-// above the composer: the tool or question, one line of what it will do, and
-// the same decision the card offers. A prompt can therefore be answered
-// without scrolling back through the transcript.
 func (a *App) pendingPromptStrip() {
 	sig := sel(a, func() string {
 		chat := a.active()
@@ -1479,7 +1322,6 @@ func (a *App) pendingPromptStrip() {
 	})
 }
 
-// promptQuestionSummary is the strip's one line for a question card.
 func promptQuestionSummary(item ChatItem) string {
 	if len(item.Questions) == 0 {
 		return ""
@@ -1487,8 +1329,6 @@ func promptQuestionSummary(item ChatItem) string {
 	return truncate(strings.Join(strings.Fields(item.Questions[0].Question), " "), 120)
 }
 
-// promptQuestionText is the strip's tooltip: every question the card waits
-// on, one per line.
 func promptQuestionText(item ChatItem) string {
 	lines := make([]string, 0, len(item.Questions))
 	for _, q := range item.Questions {
@@ -1499,10 +1339,6 @@ func promptQuestionText(item ChatItem) string {
 	return strings.Join(lines, "\n")
 }
 
-// outboxStrip is the one quiet line about turns that have not left yet. It
-// sits above the composer instead of inside the action row: at a narrow pane
-// the action row has no room for a sentence, and a squeezed chip used to
-// overlap the model and effort controls.
 func (a *App) outboxStrip() {
 	ui.Dynamic(func() {
 		_ = sel(a, func() string {
@@ -1522,9 +1358,8 @@ func (a *App) outboxStrip() {
 	})
 }
 
-// composer sends to the orchestrator: Enter sends, Shift+Enter breaks the
 // line (docs/architecture.md 10.1). Attachments, text and actions share one
-// surface; the command palette floats above it.
+
 func (a *App) composer() {
 	if a.mobileMode {
 		a.mobileComposer()
@@ -1549,14 +1384,12 @@ func (a *App) composer() {
 	)
 
 	box.Children(func() {
-		// Selected pictures sit above the input as removable thumbnails.
+
 		ui.Show(sel(a, func() bool {
 			c := a.active()
 			return c == nil || !c.btw.open
 		}), func() { a.draftImageView(); a.draftAttachmentView() })
-		// The row holds no padding of its own: the input's own inset is the
-		// one guide, so the first line of text starts on the same edge as
-		// the metadata row under it.
+
 		ui.DynamicOn(sel(a, func() string {
 			if chat := a.active(); chat != nil {
 				return chat.meta.ID
@@ -1567,12 +1400,7 @@ func (a *App) composer() {
 				a.composerInput(box, 36, 6)
 			})
 		})
-		// This row is built once per answer, so every control's own answer is
-		// part of the signature. The stop control's is the one that moves on
-		// its own: a host turn keeps running while its chat is not projected
-		// yet, and the control reads that window as disabled. Leaving its
-		// gate out of the signature keeps the answer it was drawn with, so it
-		// only wakes when something else in the row changes.
+
 		sig := sel(a, func() string {
 			chat := a.active()
 			btw := chat != nil && chat.btw.open
@@ -1617,9 +1445,7 @@ func (a *App) composer() {
 					ready, tip := a.composerStopReady(chat)
 					workbenchStopButton(tip, !ready, a.stopActiveChatTurn)
 				}
-				// The button and Enter share one readiness answer: a chat
-				// without a sidecar can still deliver when a run context can
-				// start one, and neither control pretends otherwise.
+
 				ready, note := a.composerSendReady(chat)
 				tip := "Send"
 				if btwOpen {
@@ -1646,16 +1472,8 @@ func (a *App) composer() {
 	})
 }
 
-// composerInput is the one text field both composers share. Enter sends,
-// Shift+Enter breaks the line, a paste carrying a picture attaches it, and
-// the command palettes float above the composer it belongs to.
 func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAreaElement {
-	// The design keeps the hint at the tertiary ink, a step lighter than a
-	// sentence: it says what the field is for without competing with the
-	// composer's own text.
-	// The vertical inset is the composer's own air above and below the line;
-	// its own horizontal inset is zero: the metadata row under the field sets
-	// the one edge both of them start on.
+
 	c := ui.Current()
 	draft := a.bindString(&a.draft)
 	maxLines := 6
@@ -1676,11 +1494,7 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 			return "Message jijm… Enter to send, Shift+Enter for a new line"
 		}).
 		OnPaste(a.pasteDraftImage)
-	// A paste carrying a picture attaches it instead of typing it.
-	// OnPaste is the hook Cmd+V reaches on every platform: macOS's Edit
-	// menu takes Cmd+V as an edit command before OnTextKey or the window
-	// sees it. Text that comes with no picture goes on to the normal paste
-	// path.
+
 	in.OnTextKey(func(k ui.TextKey) bool {
 		chat := a.active()
 		if in.Composing() && k.Mods == 0 {
@@ -1717,8 +1531,7 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 			focusComposer(in, &chat.composer, draft)
 		}
 	}
-	// Closing the find bar returns the keyboard here, where a person goes
-	// back to typing their turn.
+
 	restore := sel(a, func() bool { return a.chatSearch.restoreComposer || a.chatTerm.restoreComposer })
 	ui.Effect(func() {
 		if restore.Get() {
@@ -1731,9 +1544,6 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 	return in
 }
 
-// chatRunsFor returns the workers one chat owns. A worker belongs to the chat
-// whose id its jijm.chat label carries; unlabelled workers belong to no chat
-// and stay out of every chat's activities.
 func (a *App) chatRunsFor(chatID string) []Run {
 	runs := make([]Run, 0, len(a.runs))
 	for _, r := range a.runs {
@@ -1744,9 +1554,6 @@ func (a *App) chatRunsFor(chatID string) []Run {
 	return runs
 }
 
-// runEventMark is the transcript's worker state: a turning loader while it
-// works, the waiting glyph when it needs a person, a red dot when it
-// failed, and a quiet dot otherwise. Success stays neutral.
 func (a *App) runEventMark(r Run, key string) {
 	c := ui.Current()
 	t := c.Theme()
@@ -1770,8 +1577,6 @@ func (a *App) spinner(key string, color s.Color) ui.Element {
 	return ic
 }
 
-// terminalChip is a run's address as a quiet mono pill, so the title keeps
-// the row and the terminal reads as metadata.
 func terminalChip(text string) {
 	c := ui.Current()
 	t := c.Theme()
@@ -1799,8 +1604,6 @@ func workbenchStopButton(tip string, disabled bool, fn func()) {
 	})
 }
 
-// runStatusLabel is what the sidebar says for a run's state. The wire
-// word stays in the tooltip, where a report can still name it.
 func runStatusLabel(status string) string {
 	switch status {
 	case "working":
@@ -1824,7 +1627,6 @@ func runStatusLabel(status string) string {
 	}
 }
 
-// statusKindLabel names why a blocked run waits, in the same vocabulary.
 func statusKindLabel(kind string) string {
 	switch kind {
 	case "permission":
@@ -1838,9 +1640,6 @@ func statusKindLabel(kind string) string {
 	}
 }
 
-// statusTip is the icon's meaning for the pointer and assistive
-// technology; it is not drawn. The Chinese state leads and the original
-// words follow, so the sidebar never shows bare protocol names.
 func statusTip(r Run) string {
 	status := runStatusLabel(r.Status)
 	if r.Status != "" {
@@ -1860,9 +1659,6 @@ func statusTip(r Run) string {
 	return strings.Join(parts, "\n")
 }
 
-// runDetail is the one piece of status that never fits an icon: what a
-// blocked worker waits for, or why an error, lost or removed worker is
-// dead, in the program's own words.
 func runDetail(r Run) string {
 	switch r.Status {
 	case "blocked", "error", "lost", "removed":
@@ -1875,8 +1671,6 @@ func runDetail(r Run) string {
 	return r.StatusTitle
 }
 
-// statusColor only expresses the state's meaning: working, blocked, done,
-// error, unknown (docs/architecture.md 10.1).
 func statusColor(t *ui.Theme, status string) s.Color {
 	switch status {
 	case "working":
@@ -1905,7 +1699,6 @@ func machineColor(t *ui.Theme, m Machine) s.Color {
 	}
 }
 
-// machineUnavailableHint explains, in one line, why a row cannot do work.
 func machineUnavailableHint(m Machine) string {
 	switch m.State {
 	case "connected":

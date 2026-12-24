@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// botAvatarTestPNG encodes a picture the avatar store can read.
 func botAvatarTestPNG(t *testing.T, img image.Image) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -24,8 +23,6 @@ func botAvatarTestPNG(t *testing.T, img image.Image) []byte {
 	return buf.Bytes()
 }
 
-// botAvatarTestSolid is a small solid-colour picture, distinct bytes per
-// colour, so a cached decode is not confused with a new one.
 func botAvatarTestSolid(t *testing.T, c color.RGBA) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
@@ -37,8 +34,6 @@ func botAvatarTestSolid(t *testing.T, c color.RGBA) []byte {
 	return botAvatarTestPNG(t, img)
 }
 
-// botAvatarTestHalves is a red|blue picture: a centered crop must keep the
-// left pixels red and the right pixels blue.
 func botAvatarTestHalves(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 400, 300))
@@ -283,8 +278,7 @@ func TestBotAvatarRejectsOversizedHeader(t *testing.T) {
 	if got := binary.BigEndian.Uint32(data[8:12]); got != 13 {
 		t.Fatalf("first PNG chunk is %d bytes, want the 13-byte IHDR", got)
 	}
-	// Claim 20000×20000 (400M pixels) in the IHDR and repair its CRC, so the
-	// header parses and only the pixel guard can refuse it.
+
 	const side = 20000
 	binary.BigEndian.PutUint32(data[16:20], side)
 	binary.BigEndian.PutUint32(data[20:24], side)
@@ -299,9 +293,6 @@ func TestBotAvatarRejectsOversizedHeader(t *testing.T) {
 	}
 }
 
-// TestBotAvatarLoadsInTheBackgroundWhenAUIThreadExists covers the production
-// path: the frame that first sees an avatar starts the read and keeps the
-// default mark, and the decoded picture lands through the UI queue.
 func TestBotAvatarLoadsInTheBackgroundWhenAUIThreadExists(t *testing.T) {
 	settingsFile(t)
 	if err := writeBotAvatar("p1", "b9", botAvatarTestSolid(t, color.RGBA{G: 255, A: 255})); err != nil {

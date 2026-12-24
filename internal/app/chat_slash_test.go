@@ -65,7 +65,6 @@ func TestLocalSlashCommandsAcrossEngines(t *testing.T) {
 			chat := a.active()
 			chat.meta.Engine = string(eng)
 
-			// /context without snapshot gives clear engine-specific notice, never sends to model.
 			a.send("/context")
 			if len(chat.items) != 2 {
 				t.Fatalf("expected 2 items for /context, got %d: %+v", len(chat.items), chat.items)
@@ -77,7 +76,6 @@ func TestLocalSlashCommandsAcrossEngines(t *testing.T) {
 				t.Fatalf("unexpected /context reply: %+v", chat.items[1])
 			}
 
-			// /usage with accumulated usage outputs formatted summary.
 			chat.usageSummary = chatUsageSummary{
 				Turns:           2,
 				InputTokens:     1200,
@@ -91,7 +89,6 @@ func TestLocalSlashCommandsAcrossEngines(t *testing.T) {
 				t.Fatalf("unexpected /usage reply: %+v", last)
 			}
 
-			// /resume is intercepted with an explicit message.
 			a.send("/resume")
 			last = chat.items[len(chat.items)-1]
 			if !strings.Contains(last.Text, "终端 TUI") {

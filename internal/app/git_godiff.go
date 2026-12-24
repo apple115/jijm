@@ -18,9 +18,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// gitReviewComment is one inline review comment attached to a file and line
-// range in the diff viewer, formatted as Markdown when copied for an agent or
-// colleague.
 type gitReviewComment struct {
 	id        int
 	path      string
@@ -31,8 +28,6 @@ type gitReviewComment struct {
 	text      string
 }
 
-// gitCommentDraft is the in-progress inline comment composer shown beneath
-// the clicked or selected line in the diff viewer.
 type gitCommentDraft struct {
 	path      string
 	side      editor.DiffSide
@@ -42,8 +37,6 @@ type gitCommentDraft struct {
 	text      string
 }
 
-// gitChangeListItem is one row of the workbench change list: the whole
-// working tree's row first, then one per status entry.
 type gitChangeListItem struct {
 	all   bool
 	entry model.Entry
@@ -65,8 +58,6 @@ func gitChangeListItems(entries []model.Entry) []gitChangeListItem {
 	return out
 }
 
-// gitDiffTheme returns an editor theme tuned to jijm's Radix Sand light and
-// dark palette so diff cards sit naturally on the workbench paper.
 func gitDiffTheme(t *ui.Theme) *editor.Theme {
 	ct := filesEditorTheme(t)
 	if t.Dark {
@@ -83,8 +74,6 @@ func gitDiffTheme(t *ui.Theme) *editor.Theme {
 	return ct
 }
 
-// applyGitDiffPrefs syncs the viewer's layout, wrap, theme, gutter button,
-// and inline review annotations with the current workbench Git state.
 func (a *App) applyGitDiffPrefs(section *gitDiffSection) {
 	c := ui.Current()
 	if section == nil || section.state == nil {
@@ -445,8 +434,6 @@ func (a *App) workbenchGitShortcuts() {
 	})
 }
 
-// applyGitDiffFind searches every loaded viewer for the find bar's query,
-// as each view was searched again as it showed.
 func (a *App) applyGitDiffFind() {
 	q := strings.TrimSpace(a.git.diffFindQuery)
 	if !a.git.diffFindOpen || q == "" {
@@ -527,7 +514,7 @@ func (a *App) workbenchGitChangesPane() {
 	count := sel(a, func() int { return len(a.git.data.Status.Entries) })
 
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		// Optional file filter bar (toggled via ⌘P or search icon)
+
 		ui.Show(sel(a, func() bool { return a.git.fileFilterOpen || a.git.fileFilter != "" }), func() {
 			filter := a.bindString(&a.git.fileFilter)
 			ui.Row().Style(s.Width(s.Fill), s.Height(34), s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center), s.BorderColor(s.Palette.
@@ -554,7 +541,6 @@ func (a *App) workbenchGitChangesPane() {
 			})
 		})
 
-		// Compact bulk staging + filter toggle bar
 		ui.Show(sel(a, func() bool { return a.gitCanWrite() && len(a.git.data.Status.Entries) > 0 }), func() {
 			ui.Dynamic(func() {
 				b := busy.Get()
@@ -582,7 +568,7 @@ func (a *App) workbenchGitChangesPane() {
 				ui.Text(i18n.T("No matching files", "没有匹配的文件")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 					TextMuted), s.Padding(jui.Space12, jui.Space12))
 			}, func() {
-				// File list
+
 				list := ui.List(items, func(it gitChangeListItem) string { return it.key() }, func(it gitChangeListItem, r ui.ListRow) {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight), s.Dynamic(func() s.Attr {
 						i := r.Index()
@@ -606,7 +592,6 @@ func (a *App) workbenchGitChangesPane() {
 				list.Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 				list.Label("git change list")
 
-				// Inline commit box
 				ui.Show(sel(a, func() bool { return a.gitCanWrite() }), func() {
 					a.workbenchGitInlineCommitBox()
 				})
@@ -678,7 +663,7 @@ func (a *App) workbenchGitInlineCommitBox() {
 func (a *App) workbenchGitViewControls() {
 	c := ui.Current()
 	t := c.Theme()
-	// Segmented Split / Unified toggle
+
 	ui.Row().Style(s.Height(24), s.Padding(jui.SpaceTight), s.Radius(jui.RadiusSM), s.Background(s.Palette.SurfaceHover), s.Gap(jui.SpaceTight), s.Align(s.Center)).Children(func() {
 		seg := func(label, text string, active *ui.Memo[bool], fn func()) {
 			b := ui.ButtonBase().Style(s.Height(20), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
@@ -704,7 +689,6 @@ func (a *App) workbenchGitViewControls() {
 		seg("git diff split", i18n.T("Split", "分栏"), sel(a, func() bool { return a.git.diffSplit }), func() { a.git.diffSplit = true })
 	})
 
-	// Word wrap toggle
 	wrapActive := sel(a, func() bool { return !a.git.diffNoWrap })
 	wrapBtn := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 		s.When(wrapActive, s.Background(s.Palette.SurfacePressed)),
@@ -723,7 +707,6 @@ func (a *App) workbenchGitViewControls() {
 		a.publishUI()
 	})
 
-	// Find in diffs toggle
 	findActive := sel(a, func() bool { return a.git.diffFindOpen })
 	findBtn := ui.ButtonBase().Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 		s.When(findActive, s.Background(s.Palette.SurfacePressed)),
@@ -742,7 +725,6 @@ func (a *App) workbenchGitViewControls() {
 		a.publishUI()
 	})
 
-	// Viewed progress pill
 	viewedCount := sel(a, func() int { v, _ := a.gitViewedCounts(); return v })
 	totalCount := sel(a, func() int { _, t := a.gitViewedCounts(); return t })
 	ui.Show(sel(a, func() bool { _, total := a.gitViewedCounts(); return total > 1 }), func() {
@@ -750,7 +732,6 @@ func (a *App) workbenchGitViewControls() {
 			Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 	})
 
-	// Copy review comments as Markdown
 	commentCount := sel(a, func() int { return len(a.git.comments) })
 	ui.Show(sel(a, func() bool { return len(a.git.comments) > 0 }), func() {
 		copyBtn := ui.ButtonBase().Style(s.Height(24), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Gap(jui.Space4), s.Align(s.Center), s.Background(s.Palette.

@@ -67,13 +67,10 @@ func sshResourceConfigPath() string {
 	return ""
 }
 
-// SSHResourcesConfigPath implements remote.SSHResourcesBackend.
 func (a *App) SSHResourcesConfigPath() string {
 	return sshResourceConfigPath()
 }
 
-// OnSSHResourcesChanged implements remote.SSHResourcesBackend so chats on this
-// host attach the SSH MCP bridge after a remote client saves a resource.
 func (a *App) OnSSHResourcesChanged(projectID string) {
 	a.submit(func() {
 		if a.sshResources.project == projectID && !a.sshResources.remote {

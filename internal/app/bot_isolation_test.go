@@ -8,9 +8,6 @@ import (
 	"jijm/internal/memory"
 )
 
-// botIsolationFixture is one project with two bots and one person's chat. Each
-// bot has its own bot chat and one started work chat; the person's chat has no
-// BotID, so it belongs to no bot and must never appear on a board.
 type botIsolationFixture struct {
 	app         *App
 	primary     *chatState
@@ -57,16 +54,12 @@ func newBotIsolationFixture(t *testing.T) *botIsolationFixture {
 	f.person.meta.Updated = 4_000
 
 	a.chats = []*chatState{f.primary, f.second, f.primaryWork, f.secondWork, f.person}
-	// The first chat enters through the switch so the bot page's board card
-	// opens as it does for a person.
+
 	a.loadActiveMirror(f.second)
 	a.selectedProjectID = "p1"
 	return f
 }
 
-// TestBotBoardsAreIsolated pins the per-bot board: each bot sees only its own
-// started work chats, the person's chat belongs to no board, and the bot's own
-// conversation is not a row.
 func TestBotBoardsAreIsolated(t *testing.T) {
 	f := newBotIsolationFixture(t)
 	a := f.app
@@ -108,8 +101,6 @@ func boardRowIDs(board ProjectBoard) []string {
 	return out
 }
 
-// TestBotMemorySnapshotIsPerBot pins the prompt snapshot: a run only receives
-// its own bot's core and active goals.
 func TestBotMemorySnapshotIsPerBot(t *testing.T) {
 	f := newBotIsolationFixture(t)
 	root, err := BotMemoryRoot()

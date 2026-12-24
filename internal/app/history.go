@@ -14,9 +14,6 @@ import (
 	"jijm/internal/transcript"
 )
 
-// ID prefixes for replayed rows. They are stronger than the live ids so a
-// history row and a live event can never collide. A chat that already has a
-// history row owns its replay and is never replayed over.
 const (
 	historyRowPrefix       = "hist:"
 	historyUserPrefix      = "hist:user:"
@@ -24,32 +21,16 @@ const (
 	historyToolPrefix      = "hist:tool:"
 )
 
-// historyTailBytes reads only the newest part of a session, keeping a very
-// long transcript cheap in memory and time. The parser discards a partial
-// first line left by cutting the file mid-line.
 const historyTailBytes = 8 << 20
 
-// historyNotice is the one row a failed replay leaves behind. It is not
-// conversation content, so a retryable failure may try again later.
 const historyNotice = "已恢复会话，历史未加载"
 
-// notSyncedNotice is the row an open remote chat shows when its workspace
-// row reached this machine ahead of its chat document: the history exists
-// on the bound host, no copy has landed here yet (spec §3/§7.3). It is
-// thread-local like historyNotice and is replaced by a successful retry.
 const notSyncedNotice = "尚未同步到本机：连接绑定的 host 后将自动同步"
 
-// errChatNotSyncedLocally marks a document replay that found no local
-// document for a host-bound chat that already ran turns elsewhere.
 var errChatNotSyncedLocally = errors.New("chat document not synced to this machine")
 
-// errHistoryMissing marks a replay that cannot succeed by retrying: the
-// transcript is absent, tail is unavailable, or the session path is invalid.
-// Transport, timeout and truncation errors are deliberately not wrapped in
-// it, so applyChatHistory can clear historyTried for a later attempt.
 var errHistoryMissing = errors.New("transcript not found")
 
-// missingHistory labels err as permanent without losing its message.
 func missingHistory(err error) error {
 	return fmt.Errorf("%w: %v", errHistoryMissing, err)
 }
@@ -60,35 +41,23 @@ var (
 	localProjectDir  = transcript.ClaudeProjectDir
 )
 
-// historyItem is one replay request resolved on the UI thread before the
-// file read. The fields are plain data; the goroutine never touches App.
 type historyItem struct {
 	chatID     string
 	sessionID  string
 	projectID  string
-	projectDir string // local config directory, resolved on the UI thread
+	projectDir string
 	generation int
 	seq        int
-	// retry is set when the chat already showed the failure notice before
-	// this read. A successful retry replaces that notice; a notice that
-	// appeared after the request instead means the chat was resolved
-	// elsewhere and the late result is dropped.
+
 	retry   bool
 	applied bool
 }
 
-// beginChatHistory decides whether a chat should replay its transcript
-// now, and marks the attempt so two selections cannot read twice. It
-// returns nil when there is nothing to do: no session, already replayed
-// history, an already attempted chat, or a project whose document has not
-// arrived (the chat is remembered so its arrival retries). A notice-only
-// chat and one whose project was missing may replay even with live rows.
 func (a *App) beginChatHistory(c *chatState) *historyItem {
 	if c == nil || c.meta.SessionID == "" || !historyEligible(c) {
 		return nil
 	}
-	// The replay reads a Claude Code transcript; another engine's native
-	// session has its own history and the chat document already holds rows.
+
 	if chatEngineID(c.meta) != chatengine.Claude {
 		return nil
 	}
@@ -111,17 +80,13 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 	if c.meta.ProjectID != "" {
 		p, ok := a.projectByID(c.meta.ProjectID)
 		if !ok {
-			// The project list may still be loading. Remember that this chat
-			// still wants its replay so the arrival of the list retries it,
-			// even if the person has typed meanwhile. It is not marked as
-			// tried, so the retry is not blocked.
+
 			c.historyPending = true
 			return nil
 		}
 		project = &p
 	}
-	// The transcript is always local, in the directory Claude Code named
-	// after the very cwd the sidecar runs in.
+
 	cwd := chatSidecarCwd(a.cwd, project, a.localDeviceID())
 	if project != nil && cwd == project.Path {
 		if ws := chatWorkspaceCwdFor(*project, c.meta); ws != "" {
@@ -141,10 +106,6 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 	return req
 }
 
-// replayChatHistory starts the background read for one chat. An open local
-// document service is authoritative for conversation content; the Claude
-// transcript is only read when no local document is open (tests and the
-// pre-migration path).
 func (a *App) replayChatHistory(c *chatState) {
 	if a.localDocs != nil {
 		a.replayChatDocHistory(c)
@@ -160,17 +121,10 @@ func (a *App) replayChatHistory(c *chatState) {
 	}()
 }
 
-// loadHistoryItem reads one chat's transcript from this machine. The
-// orchestrator sidecar always runs here, so the transcript is local no
-// matter which machine owns the project.
 func loadHistoryItem(req *historyItem) ([]ChatItem, error) {
 	return loadChatHistory(req.projectDir, req.sessionID)
 }
 
-// loadChatHistory resolves and parses <projects>/<encoded>/<session>.jsonl.
-// It reads only the file's newest part, so a very long session costs bounded
-// memory and time. A file that yields a partial result keeps it: history is
-// better than nothing even when a late line failed.
 func loadChatHistory(projectDir, sessionID string) ([]ChatItem, error) {
 	path, err := transcript.FindSession(projectDir, sessionID)
 	if err != nil {
@@ -199,10 +153,6 @@ func loadChatHistory(projectDir, sessionID string) ([]ChatItem, error) {
 	return historyItems(items), nil
 }
 
-// readLocalTail returns at most limit bytes from the end of f. When the file
-// is longer, the cut may run through a line; that incomplete first line is
-// dropped so the result starts on a record boundary. A single line longer
-// than the window has no complete record and yields nothing.
 func readLocalTail(f *os.File, limit int64) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
@@ -222,7 +172,7 @@ func readLocalTail(f *os.File, limit int64) ([]byte, error) {
 	if start == 0 {
 		return buf, nil
 	}
-	// A cut exactly on a newline leaves the first line complete.
+
 	var prev [1]byte
 	n, err = f.ReadAt(prev[:], start-1)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -237,27 +187,12 @@ func readLocalTail(f *os.File, limit int64) ([]byte, error) {
 	return nil, nil
 }
 
-// applyChatHistory installs a finished replay. Nothing is written if the
-// chat left the tab list, was restarted, now resumes a different session or
-// project, or already has replayed rows or the failure notice.
-//
-// A replay whose read started before the person typed must not be lost: the
-// chat has no history rows yet, so the replayed rows are merged in front of
-// the live rows that appeared since the request (deduplicating a row the
-// transcript and the live chat both show). That is why c.seq is not a
-// guard here; the generation, session and project guards still are.
-//
-// A permanent failure (the transcript or tail is missing) leaves the chat
-// marked as tried and shows one notice. A transport, timeout or truncation
-// failure clears historyTried so a later selection or reconnect can retry;
-// its notice is ignored by historyReplayable, so it does not block that try.
 func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	if req == nil || req.applied {
 		return
 	}
 	if err != nil && !errors.Is(err, errHistoryMissing) {
-		// historyTried also marks the in-flight read. The read is finished
-		// here, so clearing it cannot start a second concurrent load.
+
 		delete(a.historyTried, req.chatID)
 	}
 	c := a.chatByID(req.chatID)
@@ -266,15 +201,12 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	}
 	if c.generation != req.generation || c.meta.SessionID != req.sessionID ||
 		c.meta.ProjectID != req.projectID {
-		// The read belongs to a state the chat has left. It is finished, so
-		// clearing the attempt mark lets the new state replay later.
+
 		delete(a.historyTried, req.chatID)
 		return
 	}
 	if hasHistoryRows(c) || (hasHistoryNotice(c) && !req.retry) {
-		// A replay already owns this chat; a second one would duplicate rows
-		// or stack notices. A notice present before the request is the one
-		// this retry replaces.
+
 		c.historyPending = false
 		return
 	}
@@ -282,7 +214,7 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 
 	if err != nil {
 		if errors.Is(err, errHistoryMissing) {
-			// A permanent failure has nothing left to retry.
+
 			c.historyPending = false
 		}
 		if errors.Is(err, errChatNotSyncedLocally) {
@@ -295,8 +227,7 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	}
 	c.historyPending = false
 	a.deriveHistoryTitle(c, items)
-	// A successful replay supersedes the failure notice from an earlier
-	// attempt; it must not survive after the rows it said were missing.
+
 	origin := a.chatFileOriginFor(c)
 	for i := range items {
 		items[i].FileOrigin = origin
@@ -304,14 +235,10 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	c.items = mergeHistoryRows(items, withoutHistoryNotice(c.items))
 	c.touchItems()
 	a.syncChats()
-	// A replay replaces a chat's rows; drop row states it no longer owns.
+
 	a.pruneChatRowState()
 }
 
-// mergeHistoryRows puts replayed rows in front of the live rows created
-// after the request. A replayed row that a live row already shows is
-// replaced by that live row in the replayed position: its id, images and
-// undelivered mark stay, and the transcript copy is not drawn twice.
 func mergeHistoryRows(replayed, live []ChatItem) []ChatItem {
 	used := make([]bool, len(live))
 	merged := make([]ChatItem, 0, len(replayed)+len(live))
@@ -331,10 +258,6 @@ func mergeHistoryRows(replayed, live []ChatItem) []ChatItem {
 	return merged
 }
 
-// matchingLiveRow finds the first unused live row that already shows want.
-// When want comes from a chat document, matching by DocID prevents a live
-// remote row (which may omit images or truncate text) from duplicating it at
-// the end of the conversation.
 func matchingLiveRow(live []ChatItem, used []bool, want ChatItem) int {
 	if want.DocID != "" {
 		for i, it := range live {
@@ -351,10 +274,6 @@ func matchingLiveRow(live []ChatItem, used []bool, want ChatItem) int {
 	return -1
 }
 
-// sameHistoryRow reports whether a live row already shows a replayed row.
-// Messages compare by kind and text; a tool row also compares what it
-// displays, because every tool row has an empty text and would otherwise
-// match any other call.
 func sameHistoryRow(a, b ChatItem) bool {
 	if a.Kind != b.Kind || a.Text != b.Text {
 		return false
@@ -368,9 +287,6 @@ func sameHistoryRow(a, b ChatItem) bool {
 	return true
 }
 
-// deriveHistoryTitle names a chat that is still "chat N" after its first
-// user message. A title the person chose, or one already derived from a live
-// message, is left alone.
 func (a *App) deriveHistoryTitle(c *chatState, replayed []ChatItem) {
 	if c == nil || c.meta.TitleLocked || !isDefaultChatTitle(c.meta.Title) {
 		return
@@ -389,10 +305,6 @@ func (a *App) deriveHistoryTitle(c *chatState, replayed []ChatItem) {
 	}
 }
 
-// historyEligible reports whether a chat may start a replay. A chat with no
-// conversation rows always may. A chat whose replay was skipped because its
-// project had not arrived may too, even if the person typed meanwhile: the
-// merge in applyChatHistory keeps those live rows after the replayed ones.
 func historyEligible(c *chatState) bool {
 	if historyReplayable(c) {
 		return true
@@ -400,17 +312,10 @@ func historyEligible(c *chatState) bool {
 	if hasHistoryRows(c) {
 		return false
 	}
-	// A pending replay (its project had not arrived) and a retry after a
-	// transient failure may both find live rows now; the merge keeps them.
+
 	return c.historyPending || hasHistoryNotice(c)
 }
 
-// historyReplayable reports whether a chat still has no conversation rows.
-// The notice left by a failed replay does not count, so a transient failure
-// can be retried when the chat is selected again or hc reconnects. Run cards
-// do not count either: syncChats adds them from the live run list, and a
-// replay replaces c.items before syncChats puts them back. Any other row
-// means the person or a live sidecar already owns the chat.
 func historyReplayable(c *chatState) bool {
 	if c == nil {
 		return false
@@ -426,9 +331,6 @@ func historyReplayable(c *chatState) bool {
 	return true
 }
 
-// hasHistoryRows reports whether a replay is already installed, whether it
-// came from a transcript (hist:) or from a chat document (doc:). Both prefixes
-// are unique to replay rows, so live rows and run cards never count.
 func hasHistoryRows(c *chatState) bool {
 	if c == nil {
 		return false
@@ -441,11 +343,6 @@ func hasHistoryRows(c *chatState) bool {
 	return false
 }
 
-// hasHistoryNotice reports whether a previous replay already failed for this
-// chat. One notice is all it leaves, and it stays until a successful replay
-// replaces the rows.
-// isHistoryNoticeText reports whether a notice row is one of the two
-// replay-failure rows a retry is allowed to replace.
 func isHistoryNoticeText(text string) bool {
 	return text == historyNotice || text == notSyncedNotice
 }
@@ -462,8 +359,6 @@ func hasHistoryNotice(c *chatState) bool {
 	return false
 }
 
-// withoutHistoryNotice drops the failure notice a successful replay makes
-// obsolete, keeping every other live row.
 func withoutHistoryNotice(items []ChatItem) []ChatItem {
 	kept := items[:0]
 	for _, it := range items {
@@ -475,8 +370,6 @@ func withoutHistoryNotice(items []ChatItem) []ChatItem {
 	return kept
 }
 
-// appendHistoryNotice adds the failure notice unless the same one is already
-// present, so retries do not stack identical rows.
 func (a *App) appendHistoryNotice(c *chatState) {
 	for _, it := range c.items {
 		if it.Kind == ChatNotice && it.Text == historyNotice {
@@ -486,8 +379,6 @@ func (a *App) appendHistoryNotice(c *chatState) {
 	a.appendNoticeFor(c, historyNotice, false)
 }
 
-// appendNotSyncedNotice leaves the not-yet-synced row (spec §3): the chat
-// ran on its bound host, but no document copy has reached this machine.
 func (a *App) appendNotSyncedNotice(c *chatState) {
 	for _, it := range c.items {
 		if it.Kind == ChatNotice && it.Text == notSyncedNotice {
@@ -497,18 +388,12 @@ func (a *App) appendNotSyncedNotice(c *chatState) {
 	a.appendNoticeFor(c, notSyncedNotice, false)
 }
 
-// historyItems maps the neutral transcript rows onto the chat. Text blocks
-// keep their role, tool calls become activity rows, and a tool result
-// completes the call named by its tool_use id. Results without an id fall
-// back to the oldest call still waiting for one.
 func historyItems(items []transcript.Item) []ChatItem {
 	out := make([]ChatItem, 0, len(items))
 	textSeq := make(map[string]int)
 	toolSeq := make(map[string]int)
 	openTools := transcript.NewToolPairer[int](true)
-	// lastUser is the bubble the current message's blocks may extend. It
-	// lets a message's images and text share one bubble instead of one
-	// bubble per content block.
+
 	lastUser := -1
 	lastUserUUID := ""
 
@@ -530,13 +415,12 @@ func historyItems(items []transcript.Item) []ChatItem {
 				ToolDetail:  toolCommand(it.ToolName, []byte(it.ToolInput)),
 				ToolInput:   input,
 				Files:       chatToolFiles(it.ToolName, []byte(it.ToolInput)),
-				ToolUnknown: true, // until a result says otherwise
+				ToolUnknown: true,
 				Time:        it.Time,
 			})
 			openTools.Open(it.ToolID, len(out)-1)
 		case it.Images > 0 && it.Role == "user":
-			// The transcript keeps only that a picture existed; draw the
-			// placeholder instead of loading its base64 into memory.
+
 			images := make([]ChatImage, it.Images)
 			for i := range images {
 				images[i] = ChatImage{Name: "image", Placeholder: true}
@@ -565,10 +449,9 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Time: it.Time,
 			})
 		case it.Text != "" && it.Role == "user":
-			// Text arriving after its message's images fills the image
-			// bubble rather than opening a second one.
+
 			if lastUser >= 0 && lastUserUUID == it.UUID && out[lastUser].Text == "" {
-				textSeq[it.UUID]++ // keep a later block's id distinct
+				textSeq[it.UUID]++
 				out[lastUser].Text = it.Text
 				continue
 			}

@@ -15,8 +15,6 @@ func TestChatTextLinksInlineCodeOnly(t *testing.T) {
 	}
 }
 
-// A bare URL in prose is a GFM autolink the body already opens; it must not
-// also grow a chip, so only inline code is mined.
 func TestChatTextLinksSkipBodyAutolinksAndOtherSchemes(t *testing.T) {
 	for _, text := range []string{
 		"see https://example.com/docs for the page",
@@ -83,7 +81,6 @@ func TestChatLinkChipCopyMenu(t *testing.T) {
 	}
 }
 
-// A bot chat draws no link chips, the same role rule the file rows keep.
 func TestChatLinkChipsSkipBotChat(t *testing.T) {
 	bot := newChatState("Bot", "p1")
 	bot.meta.Role = ChatRoleBot

@@ -24,9 +24,6 @@ func TestRemoteChatApplyDataPreservesHostTurnOrder(t *testing.T) {
 		state:  remoteChatOnline,
 	}
 
-	// Host replies to the first turn (with ReplyTo) while the second turn is
-	// already in c.items. applyChatData must respect the host's order rather
-	// than appending the new reply after the second user turn.
 	link.applyChatData(chatID, 1, []remote.ChatItem{
 		{ID: "1111111111111111", Kind: "user", Text: "first"},
 		{ID: "aaaaaaaaaaaaaaaa", ReplyTo: "1111111111111111", Kind: "tool", ToolName: "Edit", ToolDone: true},
@@ -65,9 +62,6 @@ func TestRemoteChatApplyDataKeepsOlderDocPrefixAndNewerLocalSuffix(t *testing.T)
 		state:  remoteChatOnline,
 	}
 
-	// Truncated tail starts at 1111... and inserts a new reply before a newly
-	// synced turn 2222..., while 0000... stays before the window and msg:local
-	// stays at the end.
 	link.applyChatData(chatID, 2, []remote.ChatItem{
 		{ID: "1111111111111111", Kind: "user", Text: "1m ago"},
 		{ID: "aaaaaaaaaaaaaaaa", ReplyTo: "1111111111111111", Kind: "assistant", Text: "reply 1m"},
@@ -144,9 +138,6 @@ func TestMergeHistoryAndDocRefreshPreserveOrderAndFieldsByDocID(t *testing.T) {
 		},
 	}
 
-	// Simulate remoteChatLink delivering live rows (with no image data or Time)
-	// before replayChatDocHistory finishes: mergeHistoryRows must match by DocID
-	// instead of duplicating the image message at the end.
 	live := []ChatItem{
 		{ID: remoteRowPrefix + "1111111111111111", DocID: "1111111111111111", Kind: ChatUser, Text: "with image", ExecState: "done"},
 		{ID: remoteRowPrefix + "aaaaaaaaaaaaaaaa", DocID: "aaaaaaaaaaaaaaaa", ReplyTo: "1111111111111111", Kind: ChatTool, ToolName: "Edit", ToolDone: true},
@@ -161,8 +152,6 @@ func TestMergeHistoryAndDocRefreshPreserveOrderAndFieldsByDocID(t *testing.T) {
 		t.Fatalf("merged[0] did not combine doc and live fields: %+v", merged[0])
 	}
 
-	// mergeDocRefreshRows must also preserve docRow fields when live[i] lags,
-	// and insert an unsynced live reply with ReplyTo under its owning user turn.
 	liveWithUnsyncedReply := append(append([]ChatItem(nil), live...), ChatItem{
 		ID:      remoteRowPrefix + "bbbbbbbbbbbbbbbb",
 		DocID:   "bbbbbbbbbbbbbbbb",

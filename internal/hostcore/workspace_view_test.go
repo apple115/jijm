@@ -2,12 +2,6 @@ package hostcore
 
 import "testing"
 
-// TestWorkspaceSnapshotReportsOwnTurnRunning checks the stop signal clients
-// read: while the host executes the chat's own turn, turn_running is true;
-// worker activity alone never sets it. Both projections the host can serve are
-// checked — ListState loads every chat, SummaryListState is the compact one the
-// headless host's snapshot uses, and a field missing from either reads as a
-// stopped turn on every client.
 func TestWorkspaceSnapshotReportsOwnTurnRunning(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "11111111")
@@ -26,7 +20,6 @@ func TestWorkspaceSnapshotReportsOwnTurnRunning(t *testing.T) {
 		}
 	})
 
-	// Start the sidecar with one finished turn, then hold the next one open.
 	loop.do(t, func() {
 		if err := r.Send(meta.ID, "warm up", "", nil, nil); err != nil {
 			t.Fatalf("Send: %v", err)

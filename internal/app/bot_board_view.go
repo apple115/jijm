@@ -13,32 +13,19 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// The project bot's native surfaces: the board pane on the left of its own
-// page, the conversation on the right, the Goals dialog, and the read-only
-// Memory page its header opens. The board reads only deterministic data —
-// BuildBoard and ChatStatusSubtitle — so it calls no model and cannot
-// disagree with the sidebar (docs/project-bot.md 4, 9.3).
 const (
-	// botBoardCardHeadHeight is the card's one row: the bot's picture, its
-	// name and the machine and project it works for.
 	botBoardCardHeadHeight float32 = 40
-	// botBoardGroupHeight is one group heading: the four groups stay visible
-	// even when they are empty.
+
 	botBoardGroupHeight float32 = 24
-	// botBoardRowHeight is one board row. Three columns share it: title,
-	// deterministic status, last activity.
+
 	botBoardRowHeight float32 = 30
-	// botBoardStatusWidth and botBoardActivityWidth keep the three columns
-	// aligned across groups; the title takes the rest and truncates with a
-	// tooltip.
+
 	botBoardStatusWidth   float32 = 72
 	botBoardActivityWidth float32 = 30
-	// botBoardCardFootHeight is the one summary line at the card's bottom.
+
 	botBoardCardFootHeight float32 = 26
 )
 
-// activeBotChat is the project bot's own chat when it is the one on screen.
-// The board belongs to that chat and to no other.
 func (a *App) activeBotChat() *chatState {
 	chat := a.active()
 	if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
@@ -47,8 +34,6 @@ func (a *App) activeBotChat() *chatState {
 	return chat
 }
 
-// botChatScopeID is the bot a chat belongs to. A legacy bot chat with no
-// BotID is the primary's, whose key is the project id.
 func botChatScopeID(chat *chatState) string {
 	if chat == nil {
 		return ""
@@ -61,8 +46,6 @@ func botChatScopeID(chat *chatState) string {
 	return botID
 }
 
-// botProjectBoard builds one bot's board from the same chat and run facts the
-// bot tools read. It is a pure projection of live state and calls no model.
 func (a *App) botProjectBoard(projectID, botID string) ProjectBoard {
 	chats := make([]BoardChat, 0, len(a.chats))
 	for _, chat := range a.chats {
@@ -74,14 +57,10 @@ func (a *App) botProjectBoard(projectID, botID string) ProjectBoard {
 	return BuildBotBoard(a.projects, projectID, botID, chats, botToolBoardRuns(a.runs))
 }
 
-// botBoardGroupProminent marks the group that must not be missed. 等你 is the
-// only group a person has to act on, so it is the one tinted and accented.
 func botBoardGroupProminent(key string) bool {
 	return key == BoardGroupWaiting
 }
 
-// botBoardStatusColor is the status column's ink, following the group rather
-// than re-deriving the state from the words.
 func botBoardStatusColor(t *ui.Theme, groupKey string) s.Color {
 	switch groupKey {
 	case BoardGroupAnomaly:
@@ -92,9 +71,6 @@ func botBoardStatusColor(t *ui.Theme, groupKey string) s.Color {
 	return t.TextMuted
 }
 
-// botBoardActivityLabel is the row's third column: relative last activity,
-// the same vocabulary as the sidebar's age. Unknown time stays empty rather
-// than inventing "now".
 func botBoardActivityLabel(ms int64, now time.Time) string {
 	if ms <= 0 {
 		return ""
@@ -102,7 +78,6 @@ func botBoardActivityLabel(ms int64, now time.Time) string {
 	return relativeTime(ms/1000, now)
 }
 
-// botBoardActivityTip is the column's absolute time for the pointer.
 func botBoardActivityTip(ms int64) string {
 	if ms <= 0 {
 		return ""
@@ -110,8 +85,6 @@ func botBoardActivityTip(ms int64) string {
 	return time.UnixMilli(ms).Local().Format("2006-01-02 15:04")
 }
 
-// botBoardRowTip is a row's tooltip: everything the three columns carry, plus
-// the jump the click makes. It is a description of data, not prose.
 func botBoardRowTip(row BoardRow, now time.Time) string {
 	tip := row.Title + "\n" + row.Status
 	if at := botBoardActivityTip(row.LastActivity); at != "" {
@@ -120,11 +93,8 @@ func botBoardRowTip(row BoardRow, now time.Time) string {
 	return tip + "\n点击打开会话"
 }
 
-// botHeaderProjectName is the name the bot page's header chip carries for a
-// project: its stored name, or the id when the loaded row has none.
 func botHeaderProjectName(project Project, projectID string) string {
-	// A standalone bot's storage home carries the bot's own name; naming it
-	// again under the bot would read as a second project.
+
 	if project.BotHome {
 		return ""
 	}
@@ -134,8 +104,6 @@ func botHeaderProjectName(project Project, projectID string) string {
 	return projectID
 }
 
-// botHeaderHostLabel is the bot page's host label: the composer's host label
-// with this machine named 本机, as the rest of the app names it.
 func (a *App) botHeaderHostLabel(chat *chatState) (label, tip string) {
 	label, tip = a.composerHostLabel(chat)
 	if label == "local" {
@@ -144,8 +112,6 @@ func (a *App) botHeaderHostLabel(chat *chatState) (label, tip string) {
 	return label, tip
 }
 
-// botHeaderRowState is the bot header's words and status, as one value the
-// header selects from the app's state.
 type botHeaderRowState struct {
 	memory        bool
 	projectName   string
@@ -158,10 +124,6 @@ type botHeaderRowState struct {
 	canDelete     bool
 }
 
-// botChatHeaderContent replaces the plain chat title on the bot page. The
-// bot names itself, the quiet chip says which machine and project it works
-// for, and the two pills open the pages that belong to it. On the Memory page
-// the same row becomes that page's header: back, its name, its project.
 func (a *App) botChatHeaderContent(chat *chatState) {
 	c := ui.Current()
 	projectID := strings.TrimSpace(chat.meta.ProjectID)
@@ -174,8 +136,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 		}
 		botID := botChatScopeID(chat)
 		bot, _ := botByKey(project, botID)
-		// The name and the quiet line under it are one block: who this bot is
-		// and which machine and project it works for.
+
 		host, hostTip := a.botHeaderHostLabel(chat)
 		subtitle := host
 		tip := hostTip
@@ -290,8 +251,6 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 	})
 }
 
-// botMemoryHeaderContent is the Memory page's header row: the way back to the
-// conversation, the page's name, its project and the same host chip.
 func (a *App) botMemoryHeaderContent(chat *chatState, projectName string) {
 	back := ui.ButtonBase().Style(s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space4), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Label("memory back").Tooltip("Back to conversation").Children(func() {
@@ -311,10 +270,6 @@ func (a *App) botMemoryHeaderContent(chat *chatState, projectName string) {
 	})
 }
 
-// botBoardDotColor is the row's trailing 6 DIP state mark, following the
-// group rather than re-deriving the state from the words. The zero Color
-// (not set) draws no mark: a finished row stays quiet, leaving its title
-// the full width — the same rule the sidebar rows follow.
 func botBoardDotColor(t *ui.Theme, groupKey string) s.Color {
 	switch groupKey {
 	case BoardGroupRunning:
@@ -327,10 +282,6 @@ func botBoardDotColor(t *ui.Theme, groupKey string) s.Color {
 	return s.Color{}
 }
 
-// botEntryName is the name the sidebar shows for one bot: the stored record's
-// name, falling back to that bot's own chat title, so a bot whose record
-// carries no name still names itself. The default name is the last resort, so
-// a Bots row is never blank. It never reads the project's first record.
 func botEntryName(bot Bot, chat *chatState) string {
 	if name := strings.TrimSpace(bot.Name); name != "" {
 		return name
@@ -343,9 +294,6 @@ func botEntryName(bot Bot, chat *chatState) string {
 	return BotDefaultName
 }
 
-// sidebarBotEntry is one bot of one loaded project in the top-level Bots
-// section. The chat may be nil before that bot's chat exists; the row still
-// names the bot and its click creates that chat.
 type sidebarBotEntry struct {
 	project  Project
 	bot      Bot
@@ -354,9 +302,6 @@ type sidebarBotEntry struct {
 	projects []string
 }
 
-// botChatForEntry finds the bot chat a Bots row points at. The primary keeps
-// its legacy chat with no BotID as a fallback; another bot's absent chat is
-// nil and the click creates it.
 func (a *App) botChatForEntry(projectID string, bot Bot) *chatState {
 	projectID = strings.TrimSpace(projectID)
 	key := bot.Key()
@@ -369,10 +314,6 @@ func (a *App) botChatForEntry(projectID string, bot Bot) *chatState {
 	return nil
 }
 
-// sidebarBotEntries is the Bots section's only source: every project in
-// project order, and every bot of each project in its read order (primary
-// first). A filter keeps a row when the bot's name, the project's name, its
-// host or its path matches.
 func (a *App) sidebarBotEntries() []sidebarBotEntry {
 	entries := make([]sidebarBotEntry, 0, len(a.projects))
 	localID := a.localDeviceID()
@@ -402,9 +343,6 @@ func (a *App) createBotInProject(projectID string) {
 	a.openNewBotDialog(projectID)
 }
 
-// standaloneBotEntries lists the bots whose home holds no work directory.
-// They have no project group in the history rail, so the rail draws their
-// rows in a pinned tray above the chat list.
 func (a *App) standaloneBotEntries() []sidebarBotEntry {
 	var entries []sidebarBotEntry
 	sidebarFilter := cleanName(a.sidebarFilter)
@@ -467,9 +405,6 @@ func (a *App) openBot(projectID, botID string) {
 	a.selectChat(meta.ID)
 }
 
-// sidebarBotEntriesForProject is the Bot card's source: the project's bots
-// regardless of the sidebar filter. The card is fixed project context, not a
-// search hit, so a chat-only query must not turn it into its empty state.
 func (a *App) sidebarBotEntriesForProject(projectID string) []sidebarBotEntry {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -490,9 +425,6 @@ func (a *App) sidebarBotEntriesForProject(projectID string) []sidebarBotEntry {
 	return entries
 }
 
-// sidebarBotCardState is the bot row's one status word and dot: jade while the
-// bot is idle, crimson while it works, amber when it waits on a person, and
-// faint when the project's host cannot be reached.
 func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (string, s.Color) {
 	if a.sidebarBotHostOffline(project) {
 		return "离线", jui.InkTertiaryColor(t)
@@ -514,8 +446,6 @@ func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState)
 	return "空闲", t.Success
 }
 
-// botStatusEnglish names the bot's state on the redesigned header. The
-// helper's own words stay available for the board and tooltips.
 func botStatusEnglish(status string) string {
 	switch status {
 	case "空闲":
@@ -532,10 +462,6 @@ func botStatusEnglish(status string) string {
 	return status
 }
 
-// sidebarBotHostOffline reports a project whose host cannot answer: an
-// unpaired binding, a paired host that is not connected, or a listed hc
-// machine that is not connected. A machine absent from the list makes no
-// claim, so its project keeps its chat state.
 func (a *App) sidebarBotHostOffline(project Project) bool {
 	localID := a.localDeviceID()
 	if projectHostUnpaired(project, localID, a.remoteHostStates()) {

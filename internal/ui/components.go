@@ -103,9 +103,6 @@ func IconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Elem
 	return b
 }
 
-// DialogScrim is the one dimming layer: the paper itself, one step darker,
-// rather than a grey veil over it. 12% ink keeps the conversation readable
-// behind the modal, which is the point of a native sheet.
 func DialogScrim(t *ui.Theme) s.Color {
 	if t.Dark {
 		return s.RGBA(0, 0, 0, 0.45)
@@ -117,8 +114,6 @@ func DialogRule() {
 	Hairline(s.Palette.Border, false)
 }
 
-// ManagementDialog shares the larger dialog's surface and native focus
-// handling, but fits its contents instead of reserving a two-pane workspace.
 func ManagementDialog(open *ui.Signal[bool], label string, body func(width, height float32, panel ui.Element)) {
 	c := ui.Current()
 	ui.DialogBase(open, func(back, panel ui.Element) {
@@ -144,9 +139,6 @@ func ManagementDialog(open *ui.Signal[bool], label string, body func(width, heig
 	})
 }
 
-// ButtonKind is the shared button vocabulary (shadcn-style variants on
-// the mygo base). Secondary is the form's resting face, Primary the one
-// ink action, Danger the destructive confirm, Ghost borderless chrome.
 type ButtonKind int
 
 const (
@@ -156,8 +148,6 @@ const (
 	ButtonGhost
 )
 
-// Button is a labelled form button at the large control height. Colour
-// roles come from the theme, so both appearances follow automatically.
 func Button(kind ButtonKind, text, label, tip string, disabled bool, fn func()) ui.Element {
 	t := ui.Current().Theme()
 	attrs := []s.Attr{
@@ -184,7 +174,7 @@ func Button(kind ButtonKind, text, label, tip string, disabled bool, fn func()) 
 		}
 	case ButtonGhost:
 		attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
-	default: // ButtonSecondary
+	default:
 		attrs = append(attrs,
 			s.Background(GroupSurface(t)),
 			s.Hover(s.Background(ControlSurface(t))),
@@ -205,8 +195,6 @@ func Button(kind ButtonKind, text, label, tip string, disabled bool, fn func()) 
 	return b
 }
 
-// FormFieldStyle is the one form-control face shared by text fields,
-// selects and comboboxes: borderless, raised one step, large height.
 func FormFieldStyle(textColor s.Color) []s.Attr {
 	t := ui.Current().Theme()
 	return []s.Attr{
@@ -222,8 +210,6 @@ func FormFieldStyle(textColor s.Color) []s.Attr {
 	}
 }
 
-// TextField is a form text input on FormFieldStyle. Mono switches the
-// typeface only; text colour stays the theme ink.
 func TextField(value *ui.Signal[string], placeholder string, mono bool) *ui.TextInputElement {
 	field := ui.TextInputBase(value).Placeholder(placeholder)
 	attrs := FormFieldStyle(ui.Current().Theme().Text)
@@ -234,9 +220,6 @@ func TextField(value *ui.Signal[string], placeholder string, mono bool) *ui.Text
 	return field
 }
 
-// ListRowStyle is the shared face of a scanned-list row (sidebar bots,
-// rail entries): dense height, small radius, icon-title gap. Selected
-// and hover fills are the caller's, via sidebarActiveRow-style overlays.
 func ListRowStyle(height float32) s.Attr {
 	return s.Of(
 		s.Height(height),
@@ -249,9 +232,6 @@ func ListRowStyle(height float32) s.Attr {
 	)
 }
 
-// SearchFieldOptions configures SearchField. Background is resolved by
-// the caller from its theme (palette and archive search sit on
-// different faces); everything else is structural.
 type SearchFieldOptions struct {
 	Placeholder string
 	Label       string
@@ -266,9 +246,6 @@ type SearchFieldOptions struct {
 	OnTextKey   func(in *ui.TextInputElement, k ui.TextKey) bool
 }
 
-// SearchField is the bordered search row: leading search glyph, a
-// borderless input, and an optional trailing slot (hint keycap, clear
-// action). The focus ring travels to the row's border.
 func SearchField(value *ui.Signal[string], o SearchFieldOptions) ui.Element {
 	if o.Height == 0 {
 		o.Height = ControlHeightLarge

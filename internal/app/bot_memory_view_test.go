@@ -10,10 +10,6 @@ import (
 	"jijm/internal/memory"
 )
 
-// botMemoryFixture seeds one project's curated memory: behavior, a fact, a
-// decision, an active goal, a pending candidate, a deleted entry and one
-// global behavior entry. The bot chat is the active chat, so the memory page
-// opens onto the real bot page.
 type botMemoryFixture struct {
 	app         *App
 	tester      *ui.Tester
@@ -116,10 +112,6 @@ func newBotMemoryFixture(t *testing.T) botMemoryFixture {
 	}
 }
 
-// TestBotMemoryLoadReadsEverySurface covers the one read the page does: the
-// project's entries, the global entries 核心 needs, the goals, the pending
-// candidates and the tombstones, with the default selection on 全部's first
-// row.
 func TestBotMemoryLoadReadsEverySurface(t *testing.T) {
 	f := newBotMemoryFixture(t)
 	a := f.app
@@ -152,9 +144,6 @@ func TestBotMemoryLoadReadsEverySurface(t *testing.T) {
 	}
 }
 
-// TestBotMemoryFiltersGroupTheRightRows pins each filter's mapping to memory
-// semantics: 全部 is the active current view plus goals, 核心 is behavior,
-// 事实 and 决策 split the data kinds, and the last three are their own lists.
 func TestBotMemoryFiltersGroupTheRightRows(t *testing.T) {
 	f := newBotMemoryFixture(t)
 	a := f.app
@@ -192,10 +181,6 @@ func TestBotMemoryFiltersGroupTheRightRows(t *testing.T) {
 	}
 }
 
-// TestBotMemoryPageShowsListAndSelectedDetail pins the page itself: the
-// filter chips, the grouped list with counts, the selected row's detail, and
-// the read-only footer. Switching filters reselects the first row of that
-// filter instead of leaving the detail on a row the list no longer shows.
 func TestBotMemoryPageShowsListAndSelectedDetail(t *testing.T) {
 	f := newBotMemoryFixture(t)
 	a := f.app

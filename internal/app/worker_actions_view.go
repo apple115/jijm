@@ -10,10 +10,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// workerSendRow is the card's inline composer. A message belongs to this one
-// worker, so it opens under the card's own controls instead of over the
-// conversation: Enter sends, Esc puts it away, and hc's refusal stays in the
-// row until the next attempt or a cancel.
 func (a *App) workerSendRow(errText string, busy bool) {
 	s := &a.worker.send
 	text := a.bindString(&s.text)
@@ -46,8 +42,7 @@ func (a *App) workerSendRow(errText string, busy bool) {
 			}).Label("worker message").AutoFocus().Style(
 				style.Grow(1),
 				style.MinWidth(0),
-				// One line until the message needs more: the theme's own 80 DIP
-				// floor is a paragraph box, not a line under a run card.
+
 				style.MinHeight(20),
 				style.Padding(jui.Space4, 0),
 				style.BorderWidth(0),
@@ -59,9 +54,7 @@ func (a *App) workerSendRow(errText string, busy bool) {
 				a.cancelWorkerSend()
 				a.publishUI()
 			})
-			// The filled circle is the composer's own send: it turns on with
-			// the first character, so the field never hints at a disabled
-			// button without saying why.
+
 			ui.Dynamic(func() {
 				empty := strings.TrimSpace(text.Peek()) == ""
 				disabled := busy || empty
@@ -91,8 +84,6 @@ func (a *App) workerSendRow(errText string, busy bool) {
 	})
 }
 
-// runActionLine is a card's last action outcome: an error stays red until
-// another action replaces it, and the full text is the tooltip.
 func (a *App) runActionLine(line workerLine) {
 	color, ic := style.Palette.TextMuted, jui.IconDot
 	if line.isErr {
@@ -104,10 +95,6 @@ func (a *App) runActionLine(line workerLine) {
 	})
 }
 
-// runConfirmRow is the inline confirmation for kill/rm in the shared
-// destructive treatment: the warning glyph says which action, the address
-// is the data, and a neutral cancel takes the initial focus before the
-// filled danger action.
 func (a *App) runConfirmRow(r Run) {
 	kind := a.worker.confirm.kind
 	ic, tip, action := jui.IconPower, "结束 worker 的当前进程", "结束"

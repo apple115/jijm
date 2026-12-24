@@ -16,25 +16,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// localHostDocStore is the desktop GUI's document store (spec
-// 2026-12-24 §7): a proxy to the document library the local host
-// process already owns — the GUI keeps no second document copy.
-// Reads ride docs.get (full chat documents for history) and the doc
-// list RPCs; writes ride the chat.doc_* RPCs.
-//
-// Concurrency premise: every RPC here is synchronous, so these methods
-// must only run on the existing asynchronous paths that already called
-// the document service off the UI thread (load/save goroutines in
-// loadChats/fetchChats, saveChats, persistChatItem from send/retry
-// actions, and the background refresh/replay reads). They must never be
-// called from a UI-thread draw path: a 10s timeout there would freeze
-// the window. A few no-error accessors (ChatHostBinding, HostName, ...)
-// have legacy UI-thread callers with synchronous signatures; those RPCs
-// go to the local host over its link and normally answer in
-// milliseconds, but they remain the known rough edge of this step (see
-// RESULT.md). New code must not add UI-thread callers.
-// localDocCaller is the slice of a chat link the proxy needs: one RPC
-// round trip, resolved per Call by lazyLocalHostDocCaller.
 type localDocCaller interface {
 	Call(ctx context.Context, method string, params, result any) error
 }
@@ -42,11 +23,7 @@ type localDocCaller interface {
 type localHostDocStore struct {
 	caller   localDocCaller
 	endpoint remote.LocalEndpoint
-	// cacheDir is the GUI cache directory (endpoint cache and the
-	// durable local write queue live there), NOT the host's document
-	// directory: Dir() reports this GUI's cache directory, and the
-	// GUI never reads the host document files directly (§7: the host
-	// process keeps its lock).
+
 	cacheDir string
 
 	mu             sync.Mutex
@@ -55,15 +32,6 @@ type localHostDocStore struct {
 	writeErrorHook func(error)
 	blobPruneLogf  func(string, ...any)
 
-	// Binding caches for the no-error accessors (ChatHostBinding,
-	// ProjectHostBinding, ProjectDeleted, HostName): legacy draw-path
-	// callers invoke them synchronously per frame, so an RPC per call
-	// would freeze the window on a slow link. Successful answers are
-	// cached per id and served without an RPC; the caches clear on
-	// DocSet / UpsertProject / RebindProjectHost (the writes that can
-	// change a binding) and on InvalidateBindingCaches, which the
-	// docs.changed path calls when a change arrives from elsewhere.
-	// A cold miss still costs one RPC.
 	chatBindings    map[string]localHostBinding
 	projectBindings map[string]string
 	projectDeleted  map[string]bool
@@ -72,9 +40,6 @@ type localHostDocStore struct {
 
 var _ localDocsAPI = (*localHostDocStore)(nil)
 
-// errLocalHostDocUnsupported marks interface methods the local host doc
-// RPC contract does not cover yet. They fail loudly instead of pretending
-// a write landed.
 var errLocalHostDocUnsupported = errors.New("localhostdoc: operation not supported by the local host doc channel")
 
 const localHostDocTimeout = 10 * time.Second
@@ -85,11 +50,6 @@ func newLocalHostDocStore(caller localDocCaller, endpoint remote.LocalEndpoint, 
 	return &localHostDocStore{caller: caller, endpoint: endpoint, cacheDir: cacheDir}
 }
 
-// lazyLocalHostDocCaller resolves the local host link on every Call: at
-// opener time the link usually does not exist yet, and afterwards it is
-// replaced on every reconnect. A missing link surfaces as
-// errRemoteChatOffline, exactly like a remoteChatLink.Call on a dead
-// link, so load/save callers keep their existing failure paths.
 type lazyLocalHostDocCaller struct {
 	app    *App
 	hostID string
@@ -134,13 +94,6 @@ func (s *localHostDocStore) notifyDocChanged(docID string) {
 	}
 }
 
-// loadLocalHostDocsOnOpen re-reads the chat/project lists when the local
-// host link comes online and this app's document store is the proxy. At
-// startup finishStart already called loadChats/loadProjects, but with
-// the link offline those reads failed (chatsLoaded/projectsLoaded stayed
-// false); without this trigger the lists would only fill at the next
-// 30s reconcile. It runs on the UI thread via postOpen's submit, and
-// loadChats/loadProjects themselves only spawn the background reads.
 func (a *App) loadLocalHostDocsOnOpen(hostID string) {
 	if a == nil {
 		return
@@ -156,14 +109,6 @@ func (a *App) loadLocalHostDocsOnOpen(hostID string) {
 	a.loadProjects()
 }
 
-// --- identity / lifecycle (no RPC: routing itself reads these) ---
-
-// effectiveEndpoint is the endpoint identity this proxy routes to. A
-// proxy opened before the endpoint file existed carries an empty
-// endpoint; the local-host watcher publishes the discovered endpoint
-// on the App (a.localHostEndpoint) without reopening the store, so
-// fall back to it until this proxy's own endpoint is set. The lazy
-// caller resolves its link the same way per Call.
 func (s *localHostDocStore) effectiveEndpoint() remote.LocalEndpoint {
 	if s.endpoint.HostID != "" || s.endpoint.WorkspaceID != "" {
 		return s.endpoint
@@ -174,12 +119,6 @@ func (s *localHostDocStore) effectiveEndpoint() remote.LocalEndpoint {
 	return s.endpoint
 }
 
-// DeviceID returns the local host's id. In the document model this
-// machine's device id and its host id are the same value (the host
-// owns the only local document library), so the endpoint HostID is
-// the device id. Before discovery (no endpoint known yet) it answers
-// empty; the local-host watcher only registers the discovered host
-// after setting the endpoint, so it never reads the empty value.
 func (s *localHostDocStore) DeviceID() string {
 	if id := s.effectiveEndpoint().HostID; id != "" {
 		return id
@@ -191,65 +130,39 @@ func (s *localHostDocStore) WorkspaceID() string { return s.effectiveEndpoint().
 
 func (s *localHostDocStore) Dir() string { return s.cacheDir }
 
-// Close is a no-op: the link belongs to the App (closing it would kill
-// the local host connection for every other panel), and the proxy
-// merely sits in front of the host's document library.
 func (s *localHostDocStore) Close() error { return nil }
 
-// MigrationDone is true: the host document library is already in
-// document form; there is no legacy migration marker on this side.
 func (s *localHostDocStore) MigrationDone() bool { return true }
 
-// SetReplicaHost is a no-op: replica routing is the local host process's
-// own concern; the GUI proxy always talks to that one host.
 func (s *localHostDocStore) SetReplicaHost(string) {}
 
-// SetActiveChatDoc is a no-op: chat document residency/eviction is the
-// host process's concern; the proxy holds no document cache.
 func (s *localHostDocStore) SetActiveChatDoc(string) {}
 
-// SweepOrphanBlobsAsync is a no-op: the host sweeps its own blob store.
 func (s *localHostDocStore) SweepOrphanBlobsAsync(time.Duration, func(error)) {}
 
-// --- hooks: stored; document-change invoked, the rest deliberately not ---
-
-// SetDocumentChangeHook stores the hook; successful mutating RPCs invoke
-// it with the localstore doc ids (the workspace doc and per-chat docs),
-// so the App's refresh path runs exactly as it did for a local service.
-// The host's own docs.changed broadcast refreshes again — idempotent.
 func (s *localHostDocStore) SetDocumentChangeHook(fn func(string)) {
 	s.mu.Lock()
 	s.docChangeHook = fn
 	s.mu.Unlock()
 }
 
-// SetBlobStoredHook stores the hook but the proxy never invokes it: blob
-// bytes land in the host's store, and the GUI row already carries its
-// bytes/placeholder from the live path. Stored so the setter is not lost.
 func (s *localHostDocStore) SetBlobStoredHook(fn func(string)) {
 	s.mu.Lock()
 	s.blobStoredHook = fn
 	s.mu.Unlock()
 }
 
-// SetWriteErrorHook stores the hook but the proxy never invokes it:
-// every RPC error is returned synchronously to its caller, which already
-// notifies; invoking this too would double-report one failure.
 func (s *localHostDocStore) SetWriteErrorHook(fn func(error)) {
 	s.mu.Lock()
 	s.writeErrorHook = fn
 	s.mu.Unlock()
 }
 
-// SetBlobPruneLogf stores the logger. The host owns blob pruning, so the
-// proxy has nothing to log through it.
 func (s *localHostDocStore) SetBlobPruneLogf(fn func(string, ...any)) {
 	s.mu.Lock()
 	s.blobPruneLogf = fn
 	s.mu.Unlock()
 }
-
-// --- core.DocStore: docs.get / docs.set ---
 
 func (s *localHostDocStore) DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error) {
 	var result struct {
@@ -270,10 +183,7 @@ func (s *localHostDocStore) DocSet(ctx context.Context, name string, value any, 
 	var result struct {
 		Version uint64 `json:"version"`
 	}
-	// Errors pass through untouched (including version conflicts):
-	// core.IsVersionConflict already recognises a protocol error whose
-	// code/message carries version/conflict, and SaveChats/SaveProjects
-	// merge-retry on exactly that predicate.
+
 	if err := s.callCtx(ctx, "docs.set", map[string]any{"name": name, "value": raw, "version": version}, &result); err != nil {
 		return 0, err
 	}
@@ -282,10 +192,6 @@ func (s *localHostDocStore) DocSet(ctx context.Context, name string, value any, 
 	return result.Version, nil
 }
 
-// marshalLocalHostDocValue mirrors projectionStore.DocSet's type switch:
-// the two list documents arrive as their typed values, everything else
-// that is already raw JSON passes through, and a mistyped list value is
-// an error rather than a silent marshal of the wrong shape.
 func marshalLocalHostDocValue(name string, value any) (json.RawMessage, error) {
 	switch v := value.(type) {
 	case core.ChatsDocValue:
@@ -313,8 +219,6 @@ func marshalLocalHostDocValue(name string, value any) (json.RawMessage, error) {
 		return json.Marshal(value)
 	}
 }
-
-// --- workspace reads (synchronous, no-error signatures: nil on failure) ---
 
 func (s *localHostDocStore) ChatList() []core.Chat {
 	var result struct {
@@ -371,10 +275,6 @@ type localHostBinding struct {
 	name   string
 }
 
-// InvalidateBindingCaches drops every cached binding answer. The
-// docs.changed handler calls it when a document change arrives from
-// another device, so the next draw-path accessor re-reads the binding
-// instead of serving the stale cache.
 func (s *localHostDocStore) InvalidateBindingCaches() {
 	if s == nil {
 		return
@@ -382,9 +282,6 @@ func (s *localHostDocStore) InvalidateBindingCaches() {
 	s.clearBindingCaches()
 }
 
-// clearBindingCaches drops every cached binding answer. Called after a
-// workspace write that can change bindings (DocSet, UpsertProject,
-// RebindProjectHost).
 func (s *localHostDocStore) clearBindingCaches() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -486,11 +383,8 @@ func (s *localHostDocStore) HostName(hostID string) string {
 	return result.Name
 }
 
-// --- workspace writes ---
-
 func (s *localHostDocStore) UpsertProject(project core.Project) error {
-	// ProjectWire carries host_id beside the persisted fields; sending a
-	// bare core.Project would drop the binding (its HostID is json:"-").
+
 	wire := core.ProjectWire{Project: project, HostID: project.HostID}
 	if err := s.call("chat.doc_upsert_project", map[string]any{"project": wire}, nil); err != nil {
 		return err
@@ -508,9 +402,6 @@ func (s *localHostDocStore) CreateChatRow(chat core.Chat) error {
 	return nil
 }
 
-// RemoveChat writes the workspace tombstone into the local host's
-// document library via chat.doc_delete; sync carries it to the bound
-// host like any other workspace op.
 func (s *localHostDocStore) RemoveChat(id string) error {
 	if err := s.call("chat.doc_delete", map[string]any{"chat_id": id}, nil); err != nil {
 		return err
@@ -538,8 +429,6 @@ func (s *localHostDocStore) RebindProjectHost(projectID, hostID string) ([]strin
 	s.notifyDocChanged(syncWorkspaceDoc)
 	return result.Moved, nil
 }
-
-// --- chat item writes ---
 
 func (s *localHostDocStore) AppendChatItem(chatID string, item core.ChatItem) (string, error) {
 	var result struct {
@@ -582,21 +471,10 @@ func (s *localHostDocStore) RetryChatItem(chatID, docID string) (int, error) {
 	return result.Attempt, nil
 }
 
-// SetChatItemExec has no doc RPC in the contract: exec state is written
-// by the bound host that executes the item, never by this GUI proxy.
 func (s *localHostDocStore) SetChatItemExec(string, string, string, int, string) error {
 	return errLocalHostDocUnsupported
 }
 
-// localHostDocAppendItem prepares one item for chat.doc_append. The
-// host decodes the item as a core.ChatItem (encoding/json field names),
-// so the item travels as-is; only GUI-memory fields are cleared:
-// ChatImage.Source is a ui.ImageSource this process must never marshal,
-// and the question draft is in-memory selection state the document
-// does not store. Blob bytes travel inline in Images/Attachments Data
-// (base64 via encoding/json) so the host stores them before the row
-// referencing them, exactly as localstore.AppendChatItem stores local
-// bytes first; a BlobID-only entry references bytes already stored.
 func localHostDocAppendItem(item core.ChatItem) core.ChatItem {
 	out := item
 	out.QuestionDraft = core.ChatQuestionDraft{}
@@ -610,17 +488,6 @@ func localHostDocAppendItem(item core.ChatItem) core.ChatItem {
 	return out
 }
 
-// --- history read: docs.get chat document ---
-
-// LoadChatItems reads the chat document ("chat-"+chatID) through
-// docs.get and converts it to rows. docs.get returns the whole
-// document in one response, so a long chat costs one full-document
-// transfer per load; callers window the rows for display but the
-// transfer is not paged (the LoadChatItems contract is full history).
-// An unknown or doc-deleted chat answers an empty slice and no error:
-// the workspace tombstone is the delete truth, and a missing document
-// must not scare the reader with a failure notice. Any other error
-// (offline link, decode failure) propagates.
 func (s *localHostDocStore) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 	if strings.TrimSpace(chatID) == "" {
 		return []core.ChatItem{}, nil
@@ -642,13 +509,6 @@ func (s *localHostDocStore) LoadChatItems(chatID string) ([]core.ChatItem, error
 	return chatDocItemsToCore(&chatDoc), nil
 }
 
-// chatDocItemsToCore converts one chat document to rows, replicating
-// localstore's conversion (its converter is unexported): items order
-// by (HLC, author, id), and a non-user reply is grouped directly under
-// the user row its reply_to names, so the thread reads turn by turn.
-// Row ids take the doc: prefix localstore mints, so history-row
-// recognition (hasHistoryRows, mergeDocRefreshRows) treats these rows
-// as document rows, exactly like a directly opened local store.
 func chatDocItemsToCore(chat *doc.ChatDoc) []core.ChatItem {
 	if chat == nil {
 		return nil
@@ -710,12 +570,6 @@ func chatDocItemsToCore(chat *doc.ChatDoc) []core.ChatItem {
 	return out
 }
 
-// chatDocItemToCore maps one document item onto a UI row, field for
-// field like localstore's converter: text through core.DocItemText (an
-// LWW override wins over the chunks), LWW fields through the exported
-// core.DocStringField/DocBoolField, blobs as placeholders carrying
-// their blob id, and a permission card still pending when its process
-// stopped becomes expired.
 func chatDocItemToCore(id string, item *doc.Item) core.ChatItem {
 	out := core.ChatItem{
 		ID:    core.DocRowPrefix + id,
@@ -834,9 +688,7 @@ func chatDocRawField(item *doc.Item, name string) json.RawMessage {
 	if !ok {
 		return nil
 	}
-	// A live write stores the decoded value; a migrated transcript
-	// stores the raw JSON text as a string. Both must come back as
-	// JSON bytes or a migrated tool row loses its detail.
+
 	if text, ok := field.Value.(string); ok {
 		if raw := json.RawMessage(strings.TrimSpace(text)); json.Valid(raw) {
 			return raw
@@ -937,11 +789,6 @@ func chatDocAnswersField(item *doc.Item, name string) map[string]string {
 	return answers
 }
 
-// --- terminal presets / repairs: no contract RPC, safe defaults ---
-
-// TerminalPresets has no doc RPC in the contract yet: answer empty
-// rather than guessing a shape. The GUI has no preset caller on this
-// path today (presets were projection/localstore state).
 func (s *localHostDocStore) TerminalPresets() []core.TerminalPreset { return nil }
 
 func (s *localHostDocStore) UpsertTerminalPreset(core.TerminalPreset) error {
@@ -952,19 +799,9 @@ func (s *localHostDocStore) DeleteTerminalPreset(string) error {
 	return errLocalHostDocUnsupported
 }
 
-// RepairChatProjectBindings / RepairChatSessionHosts operate on a
-// local workspace projection; the host document library has no such
-// repair surface through this channel. Match projectionStore: 0, nil.
 func (s *localHostDocStore) RepairChatProjectBindings() (int, error) { return 0, nil }
 func (s *localHostDocStore) RepairChatSessionHosts() (int, error)    { return 0, nil }
 
-// --- blobs: blob.get paging ---
-
-// BlobRange accumulates blob.get pages up to length, mirroring
-// blobstore.GetRange semantics: data from offset, next is the offset
-// after the last byte returned (the blob size when past the end), and
-// eof reports the blob ended at or before next. A zero length probes
-// one byte to learn eof/next without returning data.
 func (s *localHostDocStore) BlobRange(blobID string, offset, length int64) ([]byte, int64, bool, error) {
 	if offset < 0 || length < 0 {
 		return nil, 0, false, fmt.Errorf("localhostdoc: negative blob range offset=%d length=%d", offset, length)
@@ -993,9 +830,7 @@ func (s *localHostDocStore) BlobRange(blobID string, offset, length int64) ([]by
 		if length > 0 {
 			data = append(data, pageData...)
 		}
-		// Trust Next, except a non-EOF page that fails to advance: past
-		// the end the backend reports Next==size (< offset), which is
-		// exactly GetRange's past-end next, so EOF pages keep it.
+
 		if page.EOF || page.Next >= pageOffset {
 			next = page.Next
 		} else {

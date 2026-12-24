@@ -9,10 +9,6 @@ import (
 	"jijm/internal/model"
 )
 
-// A chat's hc workers answer the same question the engine's own activities
-// do: what is running for me without me. They are projected here, from the
-// terminal snapshot the host already keeps, and merged with the engine's half
-// only when a snapshot is assembled — the two writers never share state.
 func HostActivities(runs []core.Run, chatID string, _ time.Time) []model.ChatActivity {
 	if chatID == "" {
 		return nil
@@ -67,8 +63,6 @@ func hostActivityStatus(run core.Run) string {
 	}
 }
 
-// hostActivityDetail keeps what the worker line used to say: what kind of
-// agent it is, its address, and its own words when it has any.
 func hostActivityDetail(run core.Run) string {
 	parts := make([]string, 0, 3)
 	if run.Kind != "" {
@@ -83,10 +77,6 @@ func hostActivityDetail(run core.Run) string {
 	return strings.Join(parts, " · ")
 }
 
-// MergeActivities folds the host's rows into the engine's projection: running
-// work reads first, then scheduled loops and the plan, and finished work
-// sinks to the end. The engine side is already in that order, so only its
-// running head is split around the host's running rows.
 func MergeActivities(engineSide, hostSide []model.ChatActivity) []model.ChatActivity {
 	if len(hostSide) == 0 {
 		return engineSide

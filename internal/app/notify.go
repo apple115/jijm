@@ -58,11 +58,6 @@ func (a *App) deliverNotification(lifetime context.Context, opts mygo.Notificati
 	a.notificationOperationWithContext(notificationSend, opts, lifetime)
 }
 
-// notifyChatPrompt alerts a person that a chat is waiting for an answer. A
-// background chat gets the four-second toast, which names the chat so a
-// person with several conversations knows where to look. When jijm is not
-// the front app the same prompt becomes a system notification carrying the
-// chat's title. The card itself stays in its chat; these only point to it.
 func (a *App) notifyChatPrompt(c *chatState, text string) {
 	if c == nil || a.stopping || chatArchived(c) {
 		return
@@ -80,8 +75,6 @@ func (a *App) notifyChatPrompt(c *chatState, text string) {
 	a.notifyAttention(notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}, "", "需要你处理", label)
 }
 
-// windowInFront reports whether jijm is already the active app, in which
-// case a notification would only interrupt the person looking at it.
 func (a *App) windowInFront() bool {
 	if a.windowActive != nil {
 		return a.windowActive()
@@ -89,9 +82,6 @@ func (a *App) windowInFront() bool {
 	return a.win != nil && mygo.App.IsActive()
 }
 
-// watchNotifications notifies once per (address, turn, status) when a
-// worker reports a live blocker. Snapshots seed the table so a reconnect
-// never announces existing blockers again.
 func (a *App) watchNotifications(reset bool) {
 	seed := reset || !a.notifySeeded
 	if seed || a.notified == nil {
@@ -110,8 +100,7 @@ func (a *App) watchNotifications(reset bool) {
 			a.notified[key] = true
 			continue
 		}
-		// A turn counter or heartbeat alone is not a status transition;
-		// leave its key free for the real transition that may follow.
+
 		if known && old.ID == r.ID && old.Status == r.Status && old.StatusKind == r.StatusKind {
 			continue
 		}
@@ -122,7 +111,7 @@ func (a *App) watchNotifications(reset bool) {
 }
 
 func (a *App) applyMissedNotifications(m hc.Missed) {
-	a.notifySeeded = false // missed is a baseline, not new activity
+	a.notifySeeded = false
 	a.applySnapshot(hc.Snapshot{Seq: m.Seq, Terminals: m.Terminals})
 }
 
@@ -133,9 +122,6 @@ func notifyKey(r Run) string {
 	return ""
 }
 
-// notifyRun shares the same permission and delivery path as chat turns. A
-// run of an archived chat stays silent: its row is hidden, so an alert would
-// point at a conversation the person cannot see in the list.
 func (a *App) notifyRun(r Run) {
 	c := a.chatByID(r.ChatID)
 	if chatArchived(c) {
@@ -171,10 +157,6 @@ func (a *App) notifyRun(r Run) {
 	a.notifyAttention(notificationTarget{Run: r.ID, Chat: r.ChatID, Project: project}, r.Cwd, "需要你处理", body)
 }
 
-// RevealRun is the notification click: switch to the run's chat, open its
-// card and select it. On a cold start the click arrives before the window;
-// it is remembered and applied by AttachWindow. A run the snapshot has not
-// delivered yet is remembered until refresh sees it.
 func (a *App) RevealRun(id string) {
 	if id == "" {
 		return
@@ -186,8 +168,6 @@ func (a *App) RevealRun(id string) {
 	a.submit(func() { a.revealRun(id) })
 }
 
-// applyPendingReveal retries a remembered notification click. It is a
-// no-op when there is none or the run is still missing.
 func (a *App) applyPendingReveal() {
 	a.applyNotificationTarget()
 	if a.pendingReveal == "" {
@@ -202,7 +182,7 @@ func (a *App) revealRun(id string) {
 		a.pendingReveal = id
 		return
 	}
-	// The tab cannot move until the chat document names that chat.
+
 	if r.ChatID != "" && a.chatByID(r.ChatID) == nil && !a.chatsLoaded {
 		a.pendingReveal = id
 		return

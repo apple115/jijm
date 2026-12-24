@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// otherHostTestID is a second paired host, so chat rebinding can be told
-// apart from a chat that was already bound somewhere else.
 const otherHostTestID = "bbbbbbbbbbbbbbbb"
 
-// workspaceChatHostID is one chat row's persisted host binding.
 func workspaceChatHostID(t *testing.T, svc *localDocsService, id string) string {
 	t.Helper()
 	if ws := svc.WorkspaceDoc(); ws != nil {
@@ -20,7 +17,6 @@ func workspaceChatHostID(t *testing.T, svc *localDocsService, id string) string 
 	return ""
 }
 
-// workspaceChatOpCount counts the chat.upsert ops naming one chat.
 func workspaceChatOpCount(t *testing.T, dir, id string) int {
 	t.Helper()
 	n := 0
@@ -39,9 +35,6 @@ func workspaceChatOpCount(t *testing.T, dir, id string) int {
 	return n
 }
 
-// TestRebindChatHostWritesRow covers the chat action: the workspace row is
-// written first, the in-memory metadata follows, and a move back to this
-// machine names the device explicitly with an empty display host.
 func TestRebindChatHostWritesRow(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -74,8 +67,6 @@ func TestRebindChatHostWritesRow(t *testing.T) {
 		t.Fatalf("workspace chat host = %q, want the local device %q", got, svc.DeviceID())
 	}
 
-	// The same row moves back to the paired host, and the workspace
-	// projection carries the display name the sidebar renders.
 	a.rebindChatHost(c.meta.ID, remoteHostTestID)
 
 	if c.meta.HostID != remoteHostTestID || c.meta.Host != "VPS" {
@@ -98,16 +89,12 @@ func TestRebindChatHostWritesRow(t *testing.T) {
 	}
 }
 
-// TestRebindProjectHostMovesProjectAndItsOwnChats covers the project action:
-// the project row moves, chats bound to its old host follow, and a chat bound
-// to another host (or another project) is left alone.
 func TestRebindProjectHostMovesProjectAndItsOwnChats(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
 	writeTestHost(t, svc, remoteHostTestID, "VPS")
 	writeTestHost(t, svc, otherHostTestID, "Studio")
-	// The chats are written before the project so the one bound to another
-	// host keeps that binding: a new project chat takes the project's host.
+
 	writeLocalChats(t, svc, []Chat{
 		{ID: "abcdef41", Title: "own", ProjectID: "12345678"},
 		{ID: "abcdef42", Title: "elsewhere", ProjectID: "12345678", HostID: otherHostTestID},
@@ -168,8 +155,6 @@ func TestRebindProjectHostMovesProjectAndItsOwnChats(t *testing.T) {
 	}
 }
 
-// TestNewChatAfterProjectRebindInheritsNewHost covers the inheritance rule:
-// a chat created in the rebound project binds to the project's new host.
 func TestNewChatAfterProjectRebindInheritsNewHost(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -198,10 +183,6 @@ func TestNewChatAfterProjectRebindInheritsNewHost(t *testing.T) {
 	}
 }
 
-// TestRebindActiveRemoteChatSwitchesLink covers the live runtime: moving the
-// active chat off the host releases the remote watch but keeps the host
-// connection, and moving it back reuses that same link and watch without
-// redialing.
 func TestRebindActiveRemoteChatSwitchesLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	if err := f.clientSvc.CreateChatRow(Chat{

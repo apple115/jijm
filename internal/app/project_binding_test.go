@@ -10,11 +10,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// TestLoadProjectsReadsTheHostBinding is the regression guard for the
-// sidebar's Work row: the app reads the project list through
-// localDocsService.DocGet, and the workspace host binding must survive that
-// JSON round trip. A project bound to a paired host must reach the UI
-// projection with its HostID, so the row names the host instead of "local".
 func TestLoadProjectsReadsTheHostBinding(t *testing.T) {
 	store := &fakeDocStore{version: 7, value: json.RawMessage(`{"projects":[
 		{"id":"6af8fec1","name":"Work","path":"/home/u/Work","host_id":"` +
@@ -45,10 +40,6 @@ func TestLoadProjectsReadsTheHostBinding(t *testing.T) {
 	}
 }
 
-// TestSaveProjectsKeepsHostBindingOutOfTheWrite covers the other half of the
-// document contract: LoadProjects may carry host_id, but the write shape must
-// not. A project list written to the legacy hc document must never gain a
-// binding, even when the loaded rows carry one.
 func TestSaveProjectsKeepsHostBindingOutOfTheWrite(t *testing.T) {
 	store := &fakeDocStore{version: 1}
 	projects := []Project{{
@@ -69,10 +60,6 @@ func TestSaveProjectsKeepsHostBindingOutOfTheWrite(t *testing.T) {
 	}
 }
 
-// TestLocalDocsProjectBindingSurvivesTheDocStoreSeam exercises the real
-// production store: a project bound to a paired host is read with its
-// binding, an ordinary edit writes no host_id op, and the binding the
-// document holds is still reported afterwards.
 func TestLocalDocsProjectBindingSurvivesTheDocStoreSeam(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)

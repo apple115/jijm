@@ -51,7 +51,7 @@ func TestPreviewWheelAndDragChangeRenderedPicture(t *testing.T) {
 	}
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	before := framePNG(t, tt)
-	// At fit size dragging cannot move the picture or dismiss the dialog.
+
 	tt.Press(ui.Point{X: cx, Y: cy}, 0)
 	tt.MoveTo(ui.Point{X: cx + 80, Y: cy + 60})
 	tt.Release(ui.Point{X: cx + 80, Y: cy + 60})
@@ -70,7 +70,7 @@ func TestPreviewWheelAndDragChangeRenderedPicture(t *testing.T) {
 	if !a.imagePreview.open || a.imagePreview.x <= 0 || a.imagePreview.y <= 0 || bytes.Equal(zoomed, panned) {
 		t.Fatalf("drag did not pan image: %+v", a.imagePreview)
 	}
-	// Clicking and wheel scrolling must never activate the margin's close.
+
 	tt.ClickAt(ui.Point{X: cx, Y: cy})
 	tt.Scroll(ui.Point{X: cx, Y: cy}, 0, -30)
 	if !a.imagePreview.open {
@@ -82,8 +82,6 @@ func TestPreviewWheelAndDragChangeRenderedPicture(t *testing.T) {
 	}
 }
 
-// The canvas around a fitted picture is blank: clicking it closes the
-// preview, while clicking the picture itself never does.
 func TestPreviewBlankClickDismisses(t *testing.T) {
 	a, tt := navigationTester(t)
 	r, ok := tt.Find("navigation picture")
@@ -123,7 +121,7 @@ func TestPreviewZoomLimitsDragEdgesAndResize(t *testing.T) {
 	if a.imagePreview.zoom != imagePreviewMaxZoom {
 		t.Fatalf("max zoom = %v", a.imagePreview.zoom)
 	}
-	// Capture must follow the mouse outside the viewport and release there.
+
 	tt.Press(ui.Point{X: cx, Y: cy}, 0)
 	tt.MoveTo(ui.Point{X: 50000, Y: 50000})
 	tt.Release(ui.Point{X: 50000, Y: 50000})
@@ -153,7 +151,7 @@ func TestPreviewZoomLimitsDragEdgesAndResize(t *testing.T) {
 func TestPreviewZoomKeepsPixelUnderPointer(t *testing.T) {
 	a, tt := navigationTester(t)
 	r, _ := tt.Find("navigation picture")
-	// This offset remains inside both pan bounds after a 2x pinch.
+
 	x, y := r.X+r.W/2+80, r.Y+r.H/2+40
 	tt.Pinch(ui.Point{X: x, Y: y}, 2)
 	if math.Abs(float64(a.imagePreview.x+80)) > 1 || math.Abs(float64(a.imagePreview.y+40)) > 1 {

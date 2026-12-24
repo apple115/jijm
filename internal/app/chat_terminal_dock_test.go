@@ -46,28 +46,24 @@ func TestChatTerminalDockRendersTabsAndIsolatesPerChat(t *testing.T) {
 		t.Fatalf("missing Terminal 2 tab: %q", tt.Texts())
 	}
 
-	// Switch to Chat B: dock hides because Chat B's dock is closed.
 	a.selectChat(chats[1].meta.ID)
 	tt.Frame()
 	if _, ok := tt.Find("chat terminal dock"); ok {
 		t.Fatalf("Chat A's dock leaked into Chat B: %q", tt.Texts())
 	}
 
-	// Switch back to Chat A: dock reappears with its tabs.
 	a.selectChat(chats[0].meta.ID)
 	tt.Frame()
 	if _, ok := tt.Find("terminal tab Terminal 1"); !ok {
 		t.Fatalf("Chat A's dock did not reappear: %q", tt.Texts())
 	}
 
-	// Close one tab -> other tab remains active.
 	a.closeChatTerminal("t1")
 	tt.Frame()
 	if bA.active != "t2" || len(bA.items) != 1 || !bA.open {
 		t.Fatalf("after closing t1: open=%v active=%q items=%+v", bA.open, bA.active, bA.items)
 	}
 
-	// Close last tab -> dock automatically collapses.
 	a.closeChatTerminal("t2")
 	tt.Frame()
 	if bA.open || len(bA.items) != 0 {

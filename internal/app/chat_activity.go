@@ -14,8 +14,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// chatActivityGroup is where a chat appears in the Activity inbox. Every
-// chat belongs to at most one group, ordered by what the person has to do.
 type chatActivityGroup int
 
 const (
@@ -40,10 +38,6 @@ func sameWorkbenchActivityRows(x, y []workbenchActivityRow) bool {
 	return slices.Equal(x, y)
 }
 
-// workbenchActivityGroupFor mirrors the chat row's state precedence: a
-// pending prompt wins over running, running wins over unread, and an unread
-// idle chat is an update. The dot follows the existing row palette; updates
-// are a hollow ring instead of a solid unread blue.
 func (a *App) workbenchActivityGroupFor(chat *chatState) (chatActivityGroup, s.Color, bool) {
 	activity, _ := a.chatActivityFor(chat)
 	switch activity {
@@ -63,8 +57,6 @@ func (a *App) workbenchActivityGroupFor(chat *chatState) (chatActivityGroup, s.C
 	return activityQuiet, s.Color{}, false
 }
 
-// workbenchActivityNeedCount is the chip's count: only the chats waiting on
-// a decision or an answer, never routine updates or running work.
 func (a *App) workbenchActivityNeedCount() int {
 	n := 0
 	for _, chat := range a.chats {
@@ -176,8 +168,6 @@ func activityRowsIn(rows []workbenchActivityRow, group chatActivityGroup) []work
 	return out
 }
 
-// workbenchActivityView is the Activity inbox: Needs you, Updates, Running.
-// It replaces the project list while the header chip is active.
 func (a *App) workbenchActivityView() {
 	t := ui.Current().Theme()
 	rows := selFunc(a, func() []workbenchActivityRow { return a.workbenchActivityFeed(t) }, sameWorkbenchActivityRows)
@@ -239,10 +229,6 @@ func (a *App) workbenchActivitySeenButton() {
 	})
 }
 
-// setWorkbenchActivity opens or closes the Activity inbox. Closing it is
-// the moment deferred read marks land: while the inbox is on screen a
-// looked-at row keeps its state and its place; once the person leaves,
-// the rows they opened settle to read all at once, off-screen.
 func (a *App) setWorkbenchActivity(open bool) {
 	was := a.workbenchActivity
 	a.workbenchActivity = open
@@ -268,7 +254,7 @@ func (a *App) markWorkbenchActivitySeen() {
 			continue
 		}
 		if group, _, _ := a.workbenchActivityGroupFor(chat); group == activityUpdates {
-			// "Mark all seen" is the explicit finish: apply now, not deferred.
+
 			delete(a.activityPendingRead, chat.meta.ID)
 			a.clearChatUnreadNow(chat.meta.ID)
 		}
@@ -310,10 +296,7 @@ func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme, hl
 	if hl != nil {
 		hl.register(chatHighlightKey(row.chatID), b)
 	}
-	// Selecting the chat moves the sidebar highlight to this row (the
-	// sliding highlight is keyed to the active chat) but stays in the
-	// Activity inbox: clicking through Needs you should not bounce the
-	// person back to the ordinary chat list on every row.
+
 	b.OnClick(func() {
 		a.selectChat(row.chatID)
 		a.publishUI()

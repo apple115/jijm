@@ -20,48 +20,37 @@ type sidebarProjectGroup struct {
 	chats   []*chatState
 }
 
-// sidebarNavItem is one row the filter's arrow keys can open.
 type sidebarNavItem struct {
 	chatID    string
 	projectID string
 	botID     string
 }
 
-// sidebarViewState is the sidebar's transient state: which projects are
-// folded, whether Cmd+K still has to hand the filter the keyboard, and
-// where the filter's arrows have put the choice.
 type sidebarViewState struct {
 	collapsed   map[string]bool
 	filterFocus bool
-	// searchOpen keeps the filter row out of the sidebar until the person
-	// asks for it: the icon in the top band, or Cmd+K.
+
 	searchOpen bool
 	nav        []sidebarNavItem
 	navIdx     int
 	navOn      bool
-	// project is the project switcher's choice: one project's bots and
-	// chats at a time. Empty falls back to the active chat's project.
+
 	project string
-	// projectPicker is the switcher's ⋯ menu: every project, not only the
-	// three segments the switcher shows.
+
 	projectPicker bool
-	// expandedChats names projects whose whole chat list the "展开其余"
-	// row has opened.
+
 	expandedChats map[string]bool
-	// collapsedBots names projects whose BOTS section has been collapsed.
+
 	collapsedBots map[string]bool
-	// rebind names the row whose context menu asked for a new host; the
-	// picker is anchored to that row's button.
+
 	rebind hostRebindState
 }
 
-// host rebind targets: a chat row or a project row.
 const (
 	hostRebindChat    = "chat"
 	hostRebindProject = "project"
 )
 
-// hostRebindState is the sidebar row choosing a new host.
 type hostRebindState struct {
 	open bool
 	kind string
@@ -82,8 +71,6 @@ func (a *App) sidebarView() *sidebarViewState {
 	return &a.sidebarState
 }
 
-// Group only by the saved project ID. Missing project documents and removed
-// projects share the ungrouped section without changing a chat's metadata.
 type sidebarFrameMemo struct {
 	serial int
 	valid  bool
@@ -107,8 +94,7 @@ func (a *App) sidebarGroupsForFrame() []sidebarProjectGroup {
 }
 
 func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
-	// A BotHome row is a bot's storage, not a directory the person works in,
-	// so it never gets a project group: its bot lives in the Bots rows.
+
 	projects := core.WorkProjects(a.projects)
 	groups := make([]sidebarProjectGroup, len(projects))
 	indices := make(map[string]int, len(projects))
@@ -120,13 +106,11 @@ func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 	}
 	var ungrouped []*chatState
 	for _, chat := range a.chats {
-		// A project's bot chat lives in the top-level Bots section, never as a
-		// work row and never as a reason to show its project group.
+
 		if ChatRoleOf(chat.meta) == ChatRoleBot {
 			continue
 		}
-		// An archived chat is hidden from the ordinary list and its filter;
-		// the archive page is the one place that lists it.
+
 		if chatArchived(chat) {
 			continue
 		}
@@ -151,17 +135,12 @@ func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 	}
 	if len(ungrouped) > 0 || (len(projects) == 0 && cleanName(a.sidebarFilter) == "") {
 		sortChatsByRecency(ungrouped)
-		// General chats are the everyday ones, so their group leads the
-		// list ahead of every project group.
+
 		return append([]sidebarProjectGroup{{chats: ungrouped}}, out...)
 	}
 	return out
 }
 
-// sidebarChatMatches is the conversation's side of the sidebar filter:
-// its saved title, the title shown for an automatic one, and the last
-// prompt the person typed. extra carries the owning project's fields, so a
-// project match keeps its conversations together.
 func sidebarChatMatches(query string, chat *chatState, extra ...string) bool {
 	fields := make([]string, 0, len(extra)+2)
 	fields = append(fields, chat.meta.Title, sidebarChatTitle(chat.meta.Title))
@@ -172,8 +151,6 @@ func sidebarChatMatches(query string, chat *chatState, extra ...string) bool {
 	return filterMatch(query, fields...)
 }
 
-// chatLastUserPrompt is the most recent turn the person typed, which the
-// filter matches even while the conversation's title says something else.
 func chatLastUserPrompt(chat *chatState) string {
 	if chat == nil {
 		return ""
@@ -181,8 +158,6 @@ func chatLastUserPrompt(chat *chatState) string {
 	return chat.itemFacts().lastUserPrompt
 }
 
-// sortChatsByRecency puts the most recently changed conversation first,
-// without touching the saved chat list's own order.
 func sortChatsByRecency(chats []*chatState) {
 	sort.SliceStable(chats, func(i, j int) bool { return newerChat(chats[i], chats[j]) })
 }
@@ -221,9 +196,6 @@ func projectHostLabel(p Project, localID string, nameOf func(string) string) str
 	return hostID
 }
 
-// projectHostUnpaired reports whether a project is bound to a remote host
-// that is not in the local pairing list (hosts.json): the binding survived
-// a host reinstall, and new chats in this project would queue forever.
 func projectHostUnpaired(p Project, localID string, states []RemoteHostState) bool {
 	if strings.TrimSpace(p.Machine) != "" {
 		return false
@@ -240,16 +212,12 @@ func projectHostUnpaired(p Project, localID string, states []RemoteHostState) bo
 	return true
 }
 
-// A project whose bound host is gone from hosts.json says so beside the
-// host label; the tip explains the queueing and names the fix from the row
-// that can perform it.
 const (
 	projectHostUnpairedSuffix     = " · 未配对"
 	projectHostUnpairedSidebarTip = "绑定的 host 不在已配对列表中（可能已重装），新消息会一直排队；右键项目更换 host"
 	projectHostUnpairedModalTip   = "绑定的 host 不在已配对列表中（可能已重装），新消息会一直排队；用侧边栏右键更换 host"
 )
 
-// chatHostOption is one choice in the new-chat host picker.
 type chatHostOption struct {
 	HostID string
 	Name   string
@@ -283,8 +251,6 @@ func chatHostOptions(defaultID, localID string, states []RemoteHostState) []chat
 	return options
 }
 
-// chatHostOptionIsDefault marks the host the next projectless chat binds to
-// without a choice.
 func chatHostOptionIsDefault(option chatHostOption, defaultID, localID string) bool {
 	if defaultID == "" || defaultID == localID {
 		return option.Local
@@ -292,9 +258,6 @@ func chatHostOptionIsDefault(option chatHostOption, defaultID, localID string) b
 	return option.HostID == defaultID
 }
 
-// hostPickerConfig is the shared shape of the new-chat and rebind host
-// menus: the same rows, online/offline states and offline-is-selectable
-// rule, differing only in the heading and what a choice does.
 type hostPickerConfig struct {
 	key       string
 	panel     string
@@ -304,9 +267,6 @@ type hostPickerConfig struct {
 	onChoose  func(hostID string)
 }
 
-// hostPickerPanel lists every paired host with its online state. An offline
-// host stays selectable because the chat and its messages only wait, they
-// are not refused.
 func (a *App) hostPickerPanel(picker hostPickerConfig) {
 	localID := a.localExecutionHostID()
 	panel := ui.Column().Label(picker.panel).Style(s.Width(228), s.Padding(jui.Space8))
@@ -340,19 +300,14 @@ func (a *App) hostPickerPanel(picker hostPickerConfig) {
 	})
 }
 
-// openHostRebind anchors the host picker on one sidebar row.
 func (a *App) openHostRebind(kind, id string) {
 	a.sidebarState.rebind = hostRebindState{open: true, kind: kind, id: id}
 }
 
-// closeHostRebind dismisses the picker. The row keeps the last target; no
-// panel is built while it is closed.
 func (a *App) closeHostRebind() {
 	a.sidebarState.rebind.open = false
 }
 
-// hostRebindPopover builds the picker under the row that asked for it. The
-// check marks the row's current host, and an offline choice stays valid.
 func (a *App) hostRebindPopover(anchor ui.Element, kind, id string) {
 	target := &a.sidebarState.rebind
 	targetOpen := sel(a, func() bool { return target.open && target.kind == kind && target.id == id })
@@ -393,8 +348,6 @@ func (a *App) hostRebindPopover(anchor ui.Element, kind, id string) {
 	})
 }
 
-// sidebarChatBotLabel returns the owning bot's display name for a work chat
-// spawned by a bot, or empty for user-created chats and bot chats themselves.
 func (a *App) botHomeForChat(chat *chatState) (projectID, botID string, bot Bot, ok bool) {
 	if chat == nil {
 		return "", "", Bot{}, false
@@ -450,8 +403,6 @@ func (a *App) sidebarChatBotLabel(chat *chatState) string {
 	return BotDefaultName
 }
 
-// sidebarChatMenuItems is one chat's context menu: rename, host rebind,
-// archive and delete. The waiting row and the recent row share it.
 func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 	m.Style(jui.MenuStyle())
 	m.Item("重命名").Icon(jui.IconPencilMenu).OnClick(func() {
@@ -462,10 +413,7 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 		a.openHostRebind(hostRebindChat, chat.meta.ID)
 		a.publishUI()
 	})
-	// Archiving is a person's reversible hide. The project's bot chat has its
-	// own page and is never archived from here. A busy chat still offers the
-	// entry: its status is shown beside it, and archiving puts its hc workers
-	// away instead of refusing.
+
 	if ChatRoleOf(chat.meta) != ChatRoleBot {
 		item := m.Item("归档").Icon(jui.IconArchiveMenu)
 		if status := a.chatArchiveStatusLabel(chat); status != "" {
@@ -483,9 +431,6 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 	})
 }
 
-// sidebarChatAge is the row's compact age: now, 12m, 1h, 2d. It follows the
-// saved last-change stamp, then the creation stamp, then the last row's own
-// timestamp for transcripts restored before the metadata carried one.
 func sidebarChatAge(chat *chatState, now time.Time) string {
 	at := sidebarChatActivity(chat)
 	if at.IsZero() {
@@ -512,7 +457,6 @@ func sidebarChatActivity(chat *chatState) time.Time {
 	return time.Time{}
 }
 
-// openSidebarSearch shows the filter row and hands it the keyboard.
 func (a *App) openSidebarSearch() {
 	if a.chatDeskVisible() {
 		if a.sidebarCollapsed {
@@ -531,9 +475,6 @@ func (a *App) openSidebarSearch() {
 	state.filterFocus = true
 }
 
-// sidebarProjectID is the one project the sidebar shows. An explicit
-// switcher choice wins; otherwise the active chat's project, then the first
-// project in read order.
 func (a *App) sidebarProjectID() string {
 	state := a.sidebarView()
 	if id := strings.TrimSpace(state.project); id != "" {
@@ -556,8 +497,6 @@ func (a *App) sidebarProjectID() string {
 	return ""
 }
 
-// selectSidebarProject switches the whole sidebar to one project and opens
-// its most recent conversation, or its Bot when the project has none.
 func (a *App) selectSidebarProject(id string) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -592,9 +531,6 @@ func (a *App) selectSidebarProject(id string) {
 	}
 }
 
-// sidebarProjectPickerPanel is the switcher's menu: every project with its
-// chat count, and a blue dot when the project is running something or holds
-// something the person still has to read or handle.
 func (a *App) sidebarProjectPickerPanel() {
 	c := ui.Current()
 	t := c.Theme()
@@ -679,10 +615,6 @@ func sidebarSameProjectIDs(a, b []Project) bool {
 	return true
 }
 
-// projectActivity reports whether any chat in the project is running or
-// holds something the person still has to look at: an unread reply, a
-// blocked worker, a pending question or an approval. Archived chats stay
-// quiet.
 func (a *App) projectActivity(projectID string) bool {
 	if projectID == "" {
 		return false
@@ -707,10 +639,6 @@ func (a *App) projectActivity(projectID string) bool {
 	return false
 }
 
-// otherProjectActivity reports whether a project other than the selected
-// one is running something or waiting for the person. The collapsed rail's
-// band switcher uses it, so the one thing that changes the band control is
-// activity the person cannot already see in the selected project.
 func (a *App) otherProjectActivity() bool {
 	selected := strings.TrimSpace(a.selectedProjectID)
 	for _, project := range a.projects {

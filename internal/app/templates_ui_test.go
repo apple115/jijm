@@ -118,7 +118,7 @@ func TestMachineTemplateKey(t *testing.T) {
 	if got := machineTemplateKey(Machine{Name: "box"}); got != "box" {
 		t.Fatalf("remote key %q", got)
 	}
-	// A remote named "local" must not share this machine's cache.
+
 	if got := machineTemplateKey(Machine{Name: "local"}); got == localTemplateKey {
 		t.Fatalf("remote local key collides: %q", got)
 	}

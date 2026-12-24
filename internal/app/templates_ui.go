@@ -24,7 +24,6 @@ func templateCheckDigest(st *templateCheckState) string {
 	return out
 }
 
-// templatesView separates the machine's template choices from the selected result.
 func (a *App) templatesView() {
 	stateKey := sel(a, func() string {
 		return a.templateModalOn + "|" + templateCheckDigest(a.templates[a.templateModalOn]) +
@@ -46,8 +45,7 @@ func (a *App) templatesView() {
 							ui.Text(state.homeErr).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill)).Selectable()
 						})
 					case a.hc == nil:
-						// Without hc the precheck never runs, so the body would be
-						// blank with no clue why.
+
 						ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 							ui.Text("hc 未连接，无法读取模板").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
 								TextMuted)).Label("templates need hc")
@@ -108,7 +106,7 @@ func selectedTemplateStatus(state *templateCheckState) TemplateStatus {
 			return status
 		}
 	}
-	// Open on the first failure, then the first missing template, then installed.
+
 	selected := state.precheck.Statuses[0]
 	for _, status := range state.precheck.Statuses {
 		if kindState(status, state.homeErr) > kindState(selected, state.homeErr) {
@@ -119,8 +117,6 @@ func selectedTemplateStatus(state *templateCheckState) TemplateStatus {
 	return selected
 }
 
-// templateKindDescription is the one line that says what a template is
-// for, so its file name is not the whole story.
 func templateKindDescription(kind TemplateKind) string {
 	switch kind {
 	case TemplateClaude:

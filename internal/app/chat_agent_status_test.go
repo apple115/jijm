@@ -42,7 +42,6 @@ func TestChatAgentStatusLocalAndRemoteProjection(t *testing.T) {
 		t.Fatalf("preview = %q", preview)
 	}
 
-	// Remote chat projection: the host already merged its own workers.
 	rc := &chatState{}
 	rc.meta.ID = "chat-remote"
 	rc.meta.HostID = "host-1"
@@ -64,7 +63,6 @@ func TestChatAgentStatusLocalAndRemoteProjection(t *testing.T) {
 	}
 }
 
-// A one-shot wake that has already fired is over, whatever the last push said.
 func TestChatAgentStatusRemotePrunesExpiredWake(t *testing.T) {
 	a := New("")
 	base := time.Date(2026, 12, 9, 16, 0, 0, 0, time.UTC)
@@ -112,9 +110,6 @@ func TestActivityStopInstructionNamesTheEngineTool(t *testing.T) {
 	}
 }
 
-// A local chat row may carry no host id (or the device id). The host still
-// pushes its agent status over the local link; the chip must accept it so
-// background subagents stay visible after the parent turn ends.
 func TestAgentStatusChipShowsBackgroundSubagentsOnLocalHostChat(t *testing.T) {
 	settingsFile(t)
 	a := New("")

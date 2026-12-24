@@ -14,17 +14,12 @@ type parkWakeSent struct {
 	text   string
 }
 
-// parkWakeHarness wires a tracker to a fake send the way runtime.go
-// wires it to ChatRuntime.Send: snapshots seed and replace the state,
-// events apply after the seq guard, and the tracker sees the state from
-// before the event. The tracker calls send synchronously, so the fake
-// just records every attempt.
 type parkWakeHarness struct {
 	w        *parkWakeTracker
 	state    hc.State
 	sent     []parkWakeSent
 	attempts int
-	failed   map[string]bool // chat ids whose send fails with ErrUnknownChat
+	failed   map[string]bool
 }
 
 func newParkWakeHarness() *parkWakeHarness {
@@ -58,8 +53,6 @@ func parkWakeLabels(chatID string) map[string]string {
 	return map[string]string{"jijm.wait": "1", "jijm.chat": chatID}
 }
 
-// parkWakeWorkerLabels mark an agent worker: jijm.kind alone is enough
-// to wake the chat it belongs to, with no jijm.wait.
 func parkWakeWorkerLabels(chatID string) map[string]string {
 	return map[string]string{"jijm.kind": "claude", "jijm.chat": chatID}
 }
@@ -96,8 +89,6 @@ func requireWakeText(t *testing.T, text string, wants ...string) {
 	}
 }
 
-// A terminal needs either jijm.wait=1 or jijm.kind, and either way a
-// jijm.chat id to wake.
 func TestParkWakeIgnoresTerminalsWithoutAWakeLabel(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -118,8 +109,6 @@ func TestParkWakeIgnoresTerminalsWithoutAWakeLabel(t *testing.T) {
 	}
 }
 
-// A finished wait injects one self-contained event turn into the
-// labelled chat, and no repeat or old event delivers a second one.
 func TestParkWakeFinishedWakesTheLabelledChatOnce(t *testing.T) {
 	h := newParkWakeHarness()
 	name := "watch-a"
@@ -134,22 +123,17 @@ func TestParkWakeFinishedWakesTheLabelledChatOnce(t *testing.T) {
 		t.Fatalf("wake turn is not marked as an event: %q", s.text)
 	}
 
-	// A duplicate with a newer sequence is still the same
-	// (address, turn, state) and must not wake again.
 	h.event(hc.Event{Seq: 3, Type: "finished", Terminal: "t7"})
 	if len(h.sent) != 1 {
 		t.Fatalf("duplicate finished delivered %d wakes, want 1", len(h.sent))
 	}
 
-	// An old event is dropped by the sequence guard.
 	h.event(hc.Event{Seq: 2, Type: "finished", Terminal: "t7"})
 	if len(h.sent) != 1 {
 		t.Fatalf("old finished delivered %d wakes, want 1", len(h.sent))
 	}
 }
 
-// A lost wait is a wake too, and the event says which state the
-// address is in.
 func TestParkWakeLostWakesWithTheStateInTheText(t *testing.T) {
 	h := newParkWakeHarness()
 	h.snapshot(1, parkWakeTerminal("box/t9", "live", 4, parkWakeLabels("abcdef01")))
@@ -159,9 +143,6 @@ func TestParkWakeLostWakesWithTheStateInTheText(t *testing.T) {
 	requireWakeText(t, s.text, "box/t9", "lost", "hc read box/t9")
 }
 
-// A worker parked by label wakes its chat at a turn end; the same turn
-// again and a status event do not wake a second time. jijm.kind alone
-// (no jijm.wait) is enough for workers.
 func TestParkWakeTurnEndWakesTheLabelledChatOnce(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -195,8 +176,6 @@ func TestParkWakeTurnEndWakesTheLabelledChatOnce(t *testing.T) {
 	}
 }
 
-// A worker that finishes or is lost wakes its chat too, with no
-// jijm.wait label.
 func TestParkWakeWorkerFinishedAndLostWake(t *testing.T) {
 	for _, state := range []string{"finished", "lost"} {
 		t.Run(state, func(t *testing.T) {
@@ -210,8 +189,6 @@ func TestParkWakeWorkerFinishedAndLostWake(t *testing.T) {
 	}
 }
 
-// A terminal already at turn 2 when the host connects is baseline: a
-// replayed turn 2 is ignored, the next turn wakes.
 func TestParkWakeSnapshotSeedsTheCurrentTurn(t *testing.T) {
 	h := newParkWakeHarness()
 	h.snapshot(1, parkWakeTerminal("t8", "live", 2, parkWakeWorkerLabels("abcdef01")))
@@ -226,8 +203,6 @@ func TestParkWakeSnapshotSeedsTheCurrentTurn(t *testing.T) {
 	requireWakeText(t, s.text, "turn 3", "done", "hc read t8")
 }
 
-// A wait that was already over when the host connected is not replayed,
-// including when its finished event arrives again later.
 func TestParkWakeStartupSnapshotIsBaselineOnly(t *testing.T) {
 	h := newParkWakeHarness()
 	h.snapshot(1, parkWakeTerminal("t7", "finished", 3, parkWakeLabels("abcdef01")))
@@ -237,8 +212,6 @@ func TestParkWakeStartupSnapshotIsBaselineOnly(t *testing.T) {
 	requireNoParkWake(t, h)
 }
 
-// The labelled chat no longer exists, so its wait has nowhere to wake:
-// the send is attempted once and not retried on a repeated event.
 func TestParkWakeDropsAWakeForADeletedChat(t *testing.T) {
 	h := newParkWakeHarness()
 	h.failed["deadbeef"] = true
@@ -252,8 +225,6 @@ func TestParkWakeDropsAWakeForADeletedChat(t *testing.T) {
 	}
 }
 
-// A new terminal reusing a finished address gets its own wake: the
-// created event spends the old address's dedup keys.
 func TestParkWakeAddressReuseWakesAgain(t *testing.T) {
 	h := newParkWakeHarness()
 	h.snapshot(1, parkWakeTerminal("t7", "live", 3, parkWakeLabels("abcdef01")))

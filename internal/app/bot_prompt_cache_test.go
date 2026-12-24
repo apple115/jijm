@@ -9,10 +9,6 @@ import (
 	"jijm/internal/claude"
 )
 
-// TestBotPromptPutsThinkFirstBeforeEveryToolCall checks the rule that makes a
-// bot say one visible line before its first tool call (perf: first visible text
-// 12.4s -> 5.6s median). It goes first in the Instructions section so the Bot
-// record instructions cannot bury it.
 func TestBotPromptPutsThinkFirstBeforeEveryToolCall(t *testing.T) {
 	snap := botTestSnapshot(t)
 	snap.Bot.Instructions = "只派活，不搬砖。"
@@ -34,10 +30,6 @@ func TestBotPromptPutsThinkFirstBeforeEveryToolCall(t *testing.T) {
 	}
 }
 
-// TestBotSystemPromptCarriesNoClock checks that the scene carries no time at
-// all: it is the system prompt prefix, so a date here both missed the provider
-// cache and went stale in a long-lived sidecar. Every bot turn carries the
-// exact local time instead.
 func TestBotSystemPromptCarriesNoClock(t *testing.T) {
 	morning := botTestSnapshot(t)
 	morning.Now = time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)

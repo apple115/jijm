@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// Runs is the append-only run journal. The latest record for an id wins.
 type Runs struct {
 	mu      sync.Mutex
 	store   store
@@ -15,7 +14,6 @@ type Runs struct {
 	latest  map[string]RunRecord
 }
 
-// OpenRuns loads the file-backed run journal under root.
 func OpenRuns(root string) (*Runs, error) {
 	if err := ensureRoot(root); err != nil {
 		return nil, err
@@ -39,8 +37,6 @@ func openRuns(s store) (*Runs, error) {
 	return runStore, nil
 }
 
-// Append writes one run record. The journal is append-only; a run writes a
-// running record before the Runner starts and a terminal record afterwards.
 func (s *Runs) Append(rec RunRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -57,7 +53,6 @@ func (s *Runs) Append(rec RunRecord) error {
 	return nil
 }
 
-// Latest returns one record per run id, ordered by start time.
 func (s *Runs) Latest() []RunRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -76,7 +71,6 @@ func (s *Runs) Latest() []RunRecord {
 	return out
 }
 
-// Record returns the latest record for one run id.
 func (s *Runs) Record(id string) (RunRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,9 +78,6 @@ func (s *Runs) Record(id string) (RunRecord, bool) {
 	return rec, ok
 }
 
-// MarkRunningInterrupted appends an interrupted record for every run that was
-// still running when the previous process stopped. The inbox cursor already
-// keeps the corresponding events pending, so the next Tick retries them.
 func (s *Runs) MarkRunningInterrupted(now time.Time) ([]RunRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

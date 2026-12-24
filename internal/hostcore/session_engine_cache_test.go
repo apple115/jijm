@@ -100,18 +100,16 @@ func TestSetChatEngineCachesModelsAndResetsCommands(t *testing.T) {
 	})
 	rt.ctx = t.Context()
 
-	// Seed Claude models and commands as if Claude had already loaded.
 	c := rt.chat(chatID)
 	rt.onEvent(c, c.gen, engine.Event{Kind: engine.Commands, Commands: []engine.Command{{Name: "compact"}}})
 	rt.onEvent(c, c.gen, engine.Event{Kind: engine.Models, Models: []engine.Model{
 		{Value: "sonnet", DisplayName: "Sonnet 4.5"},
 	}})
-	// Pre-populate AGY cache as if another chat already discovered AGY models.
+
 	rt.engineModels[chatengine.Agy] = []engine.Model{
 		{Value: "gemini-pro", DisplayName: "Gemini Pro"},
 	}
 
-	// Switch Claude -> AGY: should reset cmdLoaded and immediately serve cached AGY models.
 	if err := rt.SetChatEngine(chatID, string(chatengine.Agy)); err != nil {
 		t.Fatalf("SetChatEngine(agy): %v", err)
 	}
@@ -129,7 +127,6 @@ func TestSetChatEngineCachesModelsAndResetsCommands(t *testing.T) {
 		t.Fatalf("ChatSettings(agy) models = %+v, want cached gemini-pro", settings.Models)
 	}
 
-	// Switch AGY -> Claude: should immediately serve cached Claude models.
 	if err := rt.SetChatEngine(chatID, string(chatengine.Claude)); err != nil {
 		t.Fatalf("SetChatEngine(claude): %v", err)
 	}
@@ -144,7 +141,6 @@ func TestSetChatEngineCachesModelsAndResetsCommands(t *testing.T) {
 		t.Fatalf("ChatSettings(claude) models = %+v, want cached sonnet", settings.Models)
 	}
 
-	// A brand new chat bound to AGY should also inherit cached AGY models immediately.
 	chat2 := "c200"
 	meta2 := core.Chat{ID: chat2, Title: "new agy", Engine: string(chatengine.Agy), Created: 1000, Updated: 1000}
 	if err := svc.CreateChatRow(meta2); err != nil {
@@ -205,8 +201,6 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 		t.Fatalf("initial ModelName = %q, want Gemini 4 Neon", settings.ModelName)
 	}
 
-	// Switching while idle must close the live session, clear the stale live
-	// model name, and resolve the new selection's display name immediately.
 	if err := rt.SetChatModel(chatID, "gemini-4-hydrogen"); err != nil {
 		t.Fatalf("SetChatModel(hydrogen): %v", err)
 	}
@@ -218,7 +212,6 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 		t.Fatalf("after idle switch = %+v, want model=gemini-4-hydrogen model_name=Gemini 4 Hydrogen pending=false", settings)
 	}
 
-	// Switching to default ("") must show "默认" instead of an empty string or stale model.
 	if err := rt.SetChatModel(chatID, ""); err != nil {
 		t.Fatalf("SetChatModel(default): %v", err)
 	}
@@ -230,8 +223,6 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 		t.Fatalf("after default switch = %+v, want model=\"\" model_name=默认", settings)
 	}
 
-	// Switching while a turn is running keeps the live model with ModelPending=true,
-	// then clears the stale live model once the turn finishes and closes the old session.
 	fake2 := newFakeRuntimeChat("sess-agy-2")
 	c.orch = fake2
 	c.ready = true
@@ -258,7 +249,6 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 		t.Fatalf("after turn_end = %+v, want model=gemini-4-hydrogen model_name=Gemini 4 Hydrogen pending=false", settings)
 	}
 
-	// Switching engines must also drop any leftover live model from the previous engine.
 	rt.onEvent(c, c.gen, engine.Event{Kind: engine.ModelCurrent, Model: "gemini-4-neon"})
 	if err := rt.SetChatEngine(chatID, string(chatengine.Claude)); err != nil {
 		t.Fatalf("SetChatEngine(claude): %v", err)

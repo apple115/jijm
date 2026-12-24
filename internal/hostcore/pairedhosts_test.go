@@ -194,10 +194,6 @@ func TestStartPairedHostsSyncsWorkspace(t *testing.T) {
 	t.Fatalf("client did not pull the project; state=%+v", mgr.States())
 }
 
-// TestRelayTransportCarriesPairingKey: a record with a relay candidate opens
-// its shared transport through the relay branch, which must fill the spec's
-// pairing key like every other dial (withPairingKey) instead of handing the
-// dial a config whose PSK is empty.
 func TestRelayTransportCarriesPairingKey(t *testing.T) {
 	rec := testHostRecord("0123456789abcdef", "Relay Mac")
 	rec.RelayURL = "wss://relay.example.test"

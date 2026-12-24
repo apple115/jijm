@@ -60,7 +60,7 @@ func readBoundedChatImageFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	// The file may grow after stat; cap the read itself before decoding.
+
 	data, err := io.ReadAll(io.LimitReader(file, maxImageBytes+1))
 	if err != nil {
 		return nil, err

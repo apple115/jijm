@@ -59,9 +59,7 @@ func (a *App) confirmNewBotDialog() {
 func (a *App) newBotDialogView() {
 	d := &a.newBotDialog
 	errText := sel(a, func() string { return a.newBotDialog.err })
-	// A phone is narrower than the form preset: clamp to the window (the
-	// dialog rebuilds on open, so the width is the one it opens at) instead
-	// of spilling the fields off both edges.
+
 	width := dialogWidthForm
 	if sz := ui.Current().Size().Peek(); sz.Width > 32 {
 		width = min(width, sz.Width-32)

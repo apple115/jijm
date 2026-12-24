@@ -10,12 +10,8 @@ import (
 	"jijm/internal/claude"
 )
 
-// permissionModeChoices is the two modes ClaudeModel offers: auto (default)
-// and bypassPermissions (for trusted environments). Any legacy stored value
-// falls back to auto.
 var permissionModeChoices = []string{"auto", "bypassPermissions"}
 
-// Permission card states. They are in-memory only and never persisted.
 const (
 	permissionAllowed  = "allowed"
 	permissionDenied   = "denied"
@@ -31,8 +27,6 @@ func validPermissionMode(value string) bool {
 	return false
 }
 
-// permissionModeForChat resolves the mode actually passed to claude CLI.
-// Empty or legacy stored values fall back to auto.
 func permissionModeForChat(c Chat) string {
 	return claude.NormalizePermissionMode(c.Mode)
 }
@@ -46,8 +40,6 @@ func permissionModeName(value string) string {
 	}
 }
 
-// permissionModeLabels is the permission palette's options, kept in
-// permissionModeChoices order.
 func permissionModeLabels() []string {
 	labels := make([]string, 0, len(permissionModeChoices))
 	for _, choice := range permissionModeChoices {
@@ -56,8 +48,6 @@ func permissionModeLabels() []string {
 	return labels
 }
 
-// permissionModeValue maps a selector label back to the stored choice.
-// Labels this build does not know are rejected.
 func permissionModeValue(label string) (string, bool) {
 	for _, choice := range permissionModeChoices {
 		if permissionModeName(choice) == label {
@@ -67,7 +57,6 @@ func permissionModeValue(label string) (string, bool) {
 	return "", false
 }
 
-// permissionModeDescription explains what a mode changes.
 func permissionModeDescription(value string) string {
 	switch value {
 	case "bypassPermissions":
@@ -77,7 +66,6 @@ func permissionModeDescription(value string) string {
 	}
 }
 
-// permissionModeStatus returns the selected mode's label and tooltip.
 func (a *App) permissionModeStatus(c *chatState) (string, string) {
 	mode := permissionModeForChat(c.meta)
 	label := permissionModeName(mode)
@@ -95,10 +83,6 @@ func (a *App) permissionModeStatus(c *chatState) (string, string) {
 	return label, tip
 }
 
-// setChatPermissionMode persists the person's choice, then lets the chat's
-// session apply it. A remote chat sends the choice over the live link; a local
-// live sidecar receives a runtime command; a starting one reads the latest
-// value when it becomes ready. None of these paths restarts the sidecar.
 func (a *App) setChatPermissionMode(c *chatState, value string) {
 	if c == nil || !validPermissionMode(value) {
 		return
@@ -110,12 +94,6 @@ func (a *App) setChatPermissionMode(c *chatState, value string) {
 	a.chatSessionFor(c).SetPermission(value)
 }
 
-// writeRemoteChatPermissionMode marks the choice pending and sends it to the
-// host that owns the chat when the live link can carry it now. The host
-// applies it to its sidecar through set_permission_mode. The mode is already
-// persisted in the chat document, so an offline link must not make the chip
-// look applied: the pending marker stays until the host acknowledges this
-// exact mode, and a later online link or reconcile retries it.
 func (a *App) writeRemoteChatPermissionMode(c *chatState, value string) {
 	if c == nil || !validPermissionMode(value) {
 		return
@@ -127,10 +105,6 @@ func (a *App) writeRemoteChatPermissionMode(c *chatState, value string) {
 	a.sendRemoteChatPermissionMode(c)
 }
 
-// sendRemoteChatPermissionMode attempts one pending delivery over the chat's
-// current live link. It is called by the chip write, when a link comes
-// online and by the reconcile pass. Only an acknowledgement naming the exact
-// mode clears pending, and a mode already acknowledged is never resent.
 func (a *App) sendRemoteChatPermissionMode(c *chatState) {
 	if c == nil || !c.modePending {
 		return
@@ -165,14 +139,12 @@ func (a *App) sendRemoteChatPermissionMode(c *chatState) {
 		chatID = settledID
 		a.submit(func() {
 			if seq != c.modeRemoteSeq {
-				// A newer send owns the in-flight marker.
+
 				return
 			}
 			c.modeRemoteInFlight = false
 			if c.meta.ID != chatID || c.generation != gen || c.modeTarget != mode {
-				// The chat, its sidecar or the person's choice was replaced
-				// while this request was on the wire. A newer pending choice
-				// still needs its own delivery.
+
 				if c.modePending {
 					a.sendRemoteChatPermissionMode(c)
 				}
@@ -185,9 +157,7 @@ func (a *App) sendRemoteChatPermissionMode(c *chatState) {
 				return
 			}
 			if settings.Mode != mode || settings.ModeError != "" {
-				// The host did not acknowledge this exact mode as applied.
-				// Keep pending so the online/reconcile retry runs, but do
-				// not spin on a matching response.
+
 				c.modeError = settings.ModeError
 				if c.modeError != "" {
 					a.notify("设置权限模式失败："+c.modeError, true)
@@ -202,9 +172,6 @@ func (a *App) sendRemoteChatPermissionMode(c *chatState) {
 	}()
 }
 
-// flushRemoteChatPermissionModes retries every pending remote choice whose
-// link is now watching that chat and online. A matching acknowledged mode is
-// settled without a request, so reconcile cannot resend it forever.
 func (a *App) flushRemoteChatPermissionModes() {
 	for _, c := range a.chats {
 		if c == nil || !c.modePending {
@@ -214,12 +181,6 @@ func (a *App) flushRemoteChatPermissionModes() {
 	}
 }
 
-// permissionInputDetail is what a card shows of a tool call: the command for
-// Bash, the path for file tools, pattern/path for search, url for WebFetch,
-// and otherwise compact JSON. Line breaks are kept so a multi-line command
-// stays readable; the card bounds the block it draws and its tooltip carries
-// the whole value, because a decision must be possible on the full input. It
-// is never logged.
 func permissionInputDetail(tool string, input json.RawMessage) string {
 	if len(input) == 0 {
 		return ""
@@ -286,15 +247,10 @@ func permissionInputDetail(tool string, input json.RawMessage) string {
 	return strings.TrimSpace(detail)
 }
 
-// permissionInputSummary collapses a permission input to one line for the
-// composer strip, where there is room for a pointer, not the block.
 func permissionInputSummary(detail string) string {
 	return truncate(strings.Join(strings.Fields(detail), " "), 120)
 }
 
-// firstPendingPrompt returns the oldest approval or question card in c that
-// still waits for a person. The header state, the composer strip and the
-// shortcuts read this one list, so they agree on which prompt is first.
 func firstPendingPrompt(c *chatState) (ChatItem, bool) {
 	if c == nil {
 		return ChatItem{}, false
@@ -303,9 +259,6 @@ func firstPendingPrompt(c *chatState) (ChatItem, bool) {
 	return f.pending, f.hasPending
 }
 
-// firstPendingPermission returns the oldest approval card (never a question
-// card) still waiting for a person. Questions have their own shortcut and
-// submit path.
 func firstPendingPermission(c *chatState) (ChatItem, bool) {
 	if c == nil {
 		return ChatItem{}, false
@@ -314,9 +267,6 @@ func firstPendingPermission(c *chatState) (ChatItem, bool) {
 	return f.pendingPermission, f.hasPendingPermission
 }
 
-// answerPendingPermission answers exactly one card, the oldest approval in
-// the active chat. A key repeat therefore walks the cards one press at a
-// time instead of settling every waiting request at once.
 func (a *App) answerPendingPermission(allow bool) {
 	c := a.active()
 	if c == nil || c.composer.questionComposing {
@@ -333,8 +283,6 @@ func permissionCardID(generation, requestID int) string {
 	return "permission:" + strconv.Itoa(generation) + ":" + strconv.Itoa(requestID)
 }
 
-// setPermissionCardState updates the card of the current sidecar generation in
-// place, so the message list can settle without appending another row.
 func (a *App) setPermissionCardState(c *chatState, requestID int, state, errText string) {
 	if c == nil || requestID <= 0 {
 		return
@@ -346,9 +294,6 @@ func (a *App) setPermissionCardStateByID(c *chatState, id, state, errText string
 	a.setPermissionCardStateInPlace(c, id, state, errText, true)
 }
 
-// setPermissionCardStateByIDLocal changes a card without writing the chat
-// document. A remote chat's document is the host's copy: the desktop mirrors
-// what the live event says and never overwrites the host's own fields.
 func (a *App) setPermissionCardStateByIDLocal(c *chatState, id, state, errText string) {
 	a.setPermissionCardStateInPlace(c, id, state, errText, false)
 }
@@ -375,7 +320,6 @@ func (a *App) setPermissionCardStateInPlace(c *chatState, id, state, errText str
 	}
 }
 
-// permissionCardState reads one card's state without changing it.
 func (a *App) permissionCardState(c *chatState, id string) (string, bool) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatPermission {
@@ -385,9 +329,6 @@ func (a *App) permissionCardState(c *chatState, id string) (string, bool) {
 	return "", false
 }
 
-// expirePermissionCardsFor retires every pending card of a chat. It runs when
-// a sidecar starts, exits, fails to start, or is replaced, because that
-// generation is the only one that could accept the answer.
 func (a *App) expirePermissionCardsFor(c *chatState) {
 	if c == nil {
 		return
@@ -409,10 +350,6 @@ func (a *App) expirePermissionCardsFor(c *chatState) {
 	}
 }
 
-// decidePermission answers one card over the host's live link. The card
-// changes state immediately; a failed write puts it back to pending and
-// leaves a notice, so the person can never believe a decision reached a
-// sidecar that never got it.
 func (a *App) decidePermission(c *chatState, item ChatItem, allow bool) {
 	if c == nil || item.Kind != ChatPermission || item.PermissionState != permissionPending {
 		return
@@ -421,10 +358,6 @@ func (a *App) decidePermission(c *chatState, item ChatItem, allow bool) {
 	a.decideRemotePermission(c, item, allow)
 }
 
-// decideRemotePermission sends one decision over the chat's live link. The
-// card settles immediately; a failed write puts it back to pending and
-// leaves a notice, so an unreachable host never hides a decision it never
-// received.
 func (a *App) decideRemotePermission(c *chatState, item ChatItem, allow bool) {
 	link := a.remoteChatLink()
 	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline {

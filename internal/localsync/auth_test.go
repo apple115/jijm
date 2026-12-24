@@ -17,16 +17,11 @@ func projectOp(t *testing.T, device string, seq uint64, ms int64, id string) doc
 	})
 }
 
-// helloInto binds a host engine to peer's document device, as the first batch
-// of a real session does.
 func helloInto(t *testing.T, host, peer *localsync.Engine) {
 	t.Helper()
 	handle(t, host, message(t, localsync.TypeHello, peer.Hello()))
 }
 
-// TestPushRejectsForgedOps is the core author-binding rule: once a connection
-// announces its document device, a push carrying another device's op is
-// refused whole and nothing reaches the store.
 func TestPushRejectsForgedOps(t *testing.T) {
 	store := newFakeStore()
 	host := newEngine(store, "host-device")
@@ -62,8 +57,6 @@ func TestPushRejectsForgedOps(t *testing.T) {
 	}
 }
 
-// TestPushRejectsMixedAuthors covers a batch that tries to smuggle a forged op
-// behind a valid one: the batch is refused before anything applies.
 func TestPushRejectsMixedAuthors(t *testing.T) {
 	store := newFakeStore()
 	host := newEngine(store, "host-device")
@@ -86,9 +79,6 @@ func TestPushRejectsMixedAuthors(t *testing.T) {
 	}
 }
 
-// TestPushBindsFirstAuthorForAnUnboundPeer covers a peer that pushes before it
-// says hello: the first all-single-author batch pins the device, and a later
-// different author is refused.
 func TestPushBindsFirstAuthorForAnUnboundPeer(t *testing.T) {
 	store := newFakeStore()
 	host := newEngine(store, "host-device")
@@ -109,8 +99,6 @@ func TestPushBindsFirstAuthorForAnUnboundPeer(t *testing.T) {
 	}
 }
 
-// TestTrustedPolicyAllowsRelayedOps keeps the same-user Unix socket (and an
-// explicitly trusted host-to-host link) able to relay another device's ops.
 func TestTrustedPolicyAllowsRelayedOps(t *testing.T) {
 	store := newFakeStore()
 	host := newEngine(store, "host-device")
@@ -127,9 +115,6 @@ func TestTrustedPolicyAllowsRelayedOps(t *testing.T) {
 	}
 }
 
-// TestSnapshotDeviceMismatchRejected covers snapshot author binding: a
-// snapshot naming a device other than the bound peer is refused before any
-// state is touched.
 func TestSnapshotDeviceMismatchRejected(t *testing.T) {
 	store := newFakeStore()
 	host := newEngine(store, "host-device")
@@ -155,8 +140,6 @@ func TestSnapshotDeviceMismatchRejected(t *testing.T) {
 	}
 }
 
-// TestSnapshotWithoutDeviceIDStaysCompatible keeps an older sender working:
-// the snapshot is imported, but it does not pin or conflict with an author.
 func TestSnapshotWithoutDeviceIDStaysCompatible(t *testing.T) {
 	store := newFakeStore()
 	host := newEngine(store, "host-device")
@@ -188,9 +171,6 @@ func TestSnapshotWithoutDeviceIDStaysCompatible(t *testing.T) {
 	}
 }
 
-// TestEpochMismatchRejected refuses a batch built under another epoch while an
-// epoch-less older peer stays accepted. Outgoing replies carry the current
-// epoch.
 func TestEpochMismatchRejected(t *testing.T) {
 	host := newEngine(newFakeStore(), "host-device")
 	host.SetPolicy(localsync.Policy{Epoch: "epoch-new"})
@@ -211,8 +191,6 @@ func TestEpochMismatchRejected(t *testing.T) {
 	}
 }
 
-// TestFutureClockSkewRejected refuses an op batched more than MaxClockSkew in
-// the future and accepts a legitimate skew under the bound.
 func TestFutureClockSkewRejected(t *testing.T) {
 	store := newFakeStore()
 	host := newEngine(store, "host-device")
@@ -240,9 +218,6 @@ func TestFutureClockSkewRejected(t *testing.T) {
 	}
 }
 
-// TestWatermarksAdvanceWithoutRegressing covers the cheap per-device
-// watermark: applied sequences and HLCs advance, duplicates do not regress
-// them, and the op log is untouched.
 func TestWatermarksAdvanceWithoutRegressing(t *testing.T) {
 	store := newFakeStore()
 	host := newEngine(store, "host-device")
@@ -256,7 +231,6 @@ func TestWatermarksAdvanceWithoutRegressing(t *testing.T) {
 		t.Fatalf("watermark = %+v, want seq 2 at %d", marks["dev-a"], second.HLC.MS)
 	}
 
-	// Replaying an older duplicate keeps the ack and watermark at 2.
 	replay := projectOp(t, "dev-a", 1, now.Add(-9*time.Hour).UnixMilli(), "p-1")
 	ack := pushOps(t, host, "workspace", []doc.Op{replay})
 	if ack.VV["dev-a"] != 2 {

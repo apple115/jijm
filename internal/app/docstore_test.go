@@ -12,8 +12,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// memDocStore is one hc document store with real CAS versions. Two test
-// instances sharing it stand for two jijm processes talking to the same hc.
 type memDocStore struct {
 	mu   sync.Mutex
 	docs map[string]memDoc
@@ -55,16 +53,12 @@ func (m *memDocStore) DocSet(_ context.Context, name string, value any, version 
 	return current.version, nil
 }
 
-// setRaw replaces a document without moving its version. It stands for a
-// write whose new version the client did not observe before reconnecting.
 func (m *memDocStore) setRaw(name string, raw string, version uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.docs[name] = memDoc{value: json.RawMessage(raw), version: version}
 }
 
-// gatedDocStore records document calls and can hold one direction open so
-// a test switches the hc client while a read or write is still in flight.
 type gatedDocStore struct {
 	DocStore
 	getGate     chan struct{}
@@ -109,8 +103,6 @@ func (g *gatedDocStore) firstSetVersion() (uint64, bool) {
 	return g.setVersions[0], true
 }
 
-// drainPosts runs every UI callback the test App posted until the channel
-// stays quiet, so a load can trigger its follow-up save.
 func drainPosts(t *testing.T, posted chan func()) {
 	t.Helper()
 	for {
@@ -135,7 +127,6 @@ func TestChatsConflictMergeKeepsBothInstancesAdditions(t *testing.T) {
 	ctx := context.Background()
 	store := newMemDocStore()
 
-	// Both instances read the same empty document before either writes.
 	_, aVersion, err := LoadChats(ctx, store)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +172,7 @@ func TestChatsConflictRemoteFieldsWinAndLocalAdditionSurvives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The first instance changes every persisted field of the shared chat.
+
 	remote := []Chat{{
 		ID: "aaaaaaaa", Title: "remote", SessionID: "s2", ProjectID: "p2", Created: 1,
 	}}
@@ -189,7 +180,6 @@ func TestChatsConflictRemoteFieldsWinAndLocalAdditionSurvives(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The second instance still holds the base and adds a chat of its own.
 	local := []Chat{
 		{ID: "aaaaaaaa", Title: "local", SessionID: "s1", ProjectID: "p1", Created: 1},
 		{ID: "bbbbbbbb", Title: "local add", SessionID: "s3", ProjectID: "p3", Created: 2},
@@ -213,8 +203,7 @@ func TestChatsConflictRemoteFieldsWinAndLocalAdditionSurvives(t *testing.T) {
 	if !sameChat(byID["aaaaaaaa"], remote[0]) {
 		t.Fatalf("remote fields must win: %+v", byID["aaaaaaaa"])
 	}
-	// The chat the second instance added keeps its session, project and
-	// title.
+
 	if !sameChat(byID["bbbbbbbb"], local[1]) {
 		t.Fatalf("local addition lost: %+v", byID["bbbbbbbb"])
 	}
@@ -235,12 +224,11 @@ func TestChatsDeleteDoesNotResurrect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The first instance deletes a.
+
 	if _, err := SaveChats(ctx, store, []Chat{base[1]}, olderVersion, older); err != nil {
 		t.Fatal(err)
 	}
 
-	// The second instance edits b and still lists a.
 	local := []Chat{
 		{ID: "aaaaaaaa", Title: "a"},
 		{ID: "bbbbbbbb", Title: "b local"},
@@ -261,8 +249,6 @@ func TestChatsDeleteDoesNotResurrect(t *testing.T) {
 		t.Fatalf("the local edit must survive: %+v", got)
 	}
 
-	// The other direction: a local deletion applies only while the remote
-	// left the entry alone.
 	store = newMemDocStore()
 	if _, err := SaveChats(ctx, store, base, 0, nil); err != nil {
 		t.Fatal(err)
@@ -278,8 +264,7 @@ func TestChatsDeleteDoesNotResurrect(t *testing.T) {
 	if _, err := SaveChats(ctx, store, changed, olderVersion, older); err != nil {
 		t.Fatal(err)
 	}
-	// The second instance still holds the base and deletes a. The remote
-	// changed it, so the remote entry wins and a stays.
+
 	result, err := SaveChats(ctx, store, []Chat{base[1]}, olderVersion, older)
 	if err != nil {
 		t.Fatal(err)
@@ -355,15 +340,12 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 	same := func(a, b item) bool { return a == b }
 	base := []item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}}
 
-	// Local deleted a and the remote left it alone: the deletion stands.
 	merged, conflicts := core.MergeDocList(base,
 		[]item{{ID: "b", Text: "b"}}, base, id, same)
 	if len(merged) != 1 || merged[0].ID != "b" || conflicts != 0 {
 		t.Fatalf("merged %+v conflicts %d", merged, conflicts)
 	}
 
-	// Remote deleted a while the local edited it: the remote wins and the
-	// entry is not resurrected.
 	merged, conflicts = core.MergeDocList(base,
 		[]item{{ID: "a", Text: "a local"}, {ID: "b", Text: "b"}},
 		[]item{{ID: "b", Text: "b"}}, id, same)
@@ -371,7 +353,6 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 		t.Fatalf("merged %+v conflicts %d", merged, conflicts)
 	}
 
-	// Local deleted a while the remote edited it: the remote entry returns.
 	merged, conflicts = core.MergeDocList(base,
 		[]item{{ID: "b", Text: "b"}},
 		[]item{{ID: "a", Text: "a remote"}, {ID: "b", Text: "b"}}, id, same)
@@ -380,7 +361,6 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 		t.Fatalf("merged %+v conflicts %d", merged, conflicts)
 	}
 
-	// Both sides add different entries: both stay, local order first.
 	merged, conflicts = core.MergeDocList(base,
 		[]item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}, {ID: "c", Text: "c"}},
 		[]item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}, {ID: "d", Text: "d"}}, id, same)
@@ -390,8 +370,6 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 	}
 }
 
-// appWithDocs builds an App whose document reads land on posted funcs,
-// which the test drains on the UI thread.
 func appWithDocs(store DocStore) (*App, chan func()) {
 	a := New("")
 	a.docsOverride = store
@@ -424,14 +402,12 @@ func TestReconcileSeesExternalChatChange(t *testing.T) {
 	}
 	a.applyLoadedChats(chats, version)
 
-	// Another instance writes a chat while jijm is idle.
 	external := append(append([]Chat(nil), chats...),
 		Chat{ID: "bbbbbbbb", Title: "external", Created: 2})
 	if _, err := SaveChats(ctx, store, external, version, chats); err != nil {
 		t.Fatal(err)
 	}
 
-	// The 30s reconcile reads the document and finds the version moved.
 	a.refreshChats()
 	waitPost(t, posted)
 
@@ -457,14 +433,12 @@ func TestReconnectReloadsChatsAtTheSameVersion(t *testing.T) {
 	}
 	a.applyLoadedChats(chats, version)
 
-	// The document changed while jijm was disconnected and the version the
-	// client remembers did not move.
 	store.setRaw(ChatsDoc,
 		`{"chats":[{"id":"bbbbbbbb","title":"after reconnect","created":2}]}`,
 		version)
 
 	a.applySnapshot(hc.Snapshot{Seq: 2, Reconnected: true})
-	// Projects and chats are both re-read after a reconnect.
+
 	waitPost(t, posted)
 	waitPost(t, posted)
 
@@ -487,8 +461,6 @@ func TestAppSaveChatsMergesRemoteAddition(t *testing.T) {
 	}
 	a.applyLoadedChats(chats, version)
 
-	// Another instance adds a chat and retitles the shared one after this
-	// instance loaded.
 	external := []Chat{
 		{ID: "aaaaaaaa", Title: "remote title"},
 		{ID: "bbbbbbbb", Title: "external", Created: 2},
@@ -497,8 +469,6 @@ func TestAppSaveChatsMergesRemoteAddition(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A local chat is added and the shared one retitled, then saved with
-	// the stale version.
 	a.chats[0].meta.Title = "local title"
 	a.chats = append(a.chats, &chatState{meta: Chat{ID: "cccccccc", Title: "local"}})
 	a.saveChats()

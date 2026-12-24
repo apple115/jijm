@@ -15,11 +15,8 @@ import (
 	"time"
 )
 
-// LocalEndpointVersion is the discovery-file schema the GUI understands.
 const LocalEndpointVersion = 1
 
-// LocalEndpoint is what a host publishes to a same-user GUI: where its socket
-// is and which document identity the GUI joins. It carries no secret.
 type LocalEndpoint struct {
 	Version     int    `json:"version"`
 	Socket      string `json:"socket"`
@@ -30,8 +27,6 @@ type LocalEndpoint struct {
 	StartedMS   int64  `json:"started_ms"`
 }
 
-// Validate rejects an endpoint the GUI could not use. A stale or partial file
-// is a read error, not a reason to guess.
 func (e LocalEndpoint) Validate() error {
 	switch {
 	case e.Version != LocalEndpointVersion:
@@ -50,7 +45,6 @@ func (e LocalEndpoint) Validate() error {
 	return nil
 }
 
-// WriteLocalEndpoint publishes the discovery file atomically, owner-only.
 func WriteLocalEndpoint(path string, ep LocalEndpoint) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -72,7 +66,6 @@ func WriteLocalEndpoint(path string, ep LocalEndpoint) error {
 	})
 }
 
-// ReadLocalEndpoint reads and validates the discovery file.
 func ReadLocalEndpoint(path string) (LocalEndpoint, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -92,8 +85,6 @@ func ReadLocalEndpoint(path string) (LocalEndpoint, error) {
 	return ep, nil
 }
 
-// RemoveLocalEndpoint deletes the discovery file; a file that is already gone
-// is not an error.
 func RemoveLocalEndpoint(path string) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -105,9 +96,6 @@ func RemoveLocalEndpoint(path string) error {
 	return nil
 }
 
-// plainFrameCodec carries length-prefixed frames without encryption. It is
-// only for a same-user Unix socket, where the kernel's peer credentials
-// authenticated both ends; the paired transports keep FrameCodec.
 type plainFrameCodec struct{}
 
 func (plainFrameCodec) Seal(direction int, plaintext []byte) []byte {
@@ -137,8 +125,6 @@ func (plainFrameCodec) Open(direction int, frame []byte) ([]byte, error) {
 	return frame[frameHeaderSize:], nil
 }
 
-// LocalTransport is the Transport of a same-user host Unix socket. Every
-// logical client opens its own socket connection.
 func NewLocalTransport(path string) Transport { return &localTransport{path: path} }
 
 type localTransport struct {
@@ -169,8 +155,6 @@ func (t *localTransport) Close() error {
 	return nil
 }
 
-// dialUnix opens one candidate Unix socket. The fingerprint is unused: a
-// local socket has no certificate to pin.
 func dialUnix(ctx context.Context, addr, _ string) (StreamConn, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", addr)
@@ -180,9 +164,6 @@ func dialUnix(ctx context.Context, addr, _ string) (StreamConn, error) {
 	return conn, nil
 }
 
-// handshakeLocalStream is the same-user hello/welcome exchange: no nonce, no
-// proof, no session keys. The host has already checked the peer uid, and the
-// frames that follow are plaintext.
 func handshakeLocalStream(stream StreamConn, cfg ClientConfig) (*Client, error) {
 	socket, ok := stream.(*net.UnixConn)
 	if !ok {

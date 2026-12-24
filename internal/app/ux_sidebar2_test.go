@@ -16,8 +16,6 @@ import (
 	"jijm/internal/transcript"
 )
 
-// sidebarUXFixture has two projects, one conversation in each, one run and
-// one connected machine, so every sidebar section draws.
 func sidebarUXFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState) {
 	t.Helper()
 	settingsFile(t)
@@ -39,15 +37,12 @@ func sidebarUXFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState) {
 		CreatedMS: uint64(time.Now().Add(-5 * time.Minute).UnixMilli()),
 	}}
 	a.machines = []Machine{{Name: "local", Local: true, State: "connected"}}
-	// The artboard's sidebar width: the three-segment switcher only exists
-	// above 236 DIP.
+
 	a.sidebarWidth = 280
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	return a, tt, alpha, beta
 }
 
-// switchSidebarProject hands the sidebar to one project through the
-// switcher, which is the only way another project's rows can be reached.
 func switchSidebarProject(t *testing.T, tt *ui.Tester, id string) {
 	t.Helper()
 	switchSidebarProjectAnyWidth(t, tt, id)
@@ -58,8 +53,6 @@ func sidebarPixel(tt *ui.Tester, r ui.Rect) color.RGBA {
 	return img.RGBAAt(int(r.X+3), int(r.Y+r.H/2))
 }
 
-// sidebarSameColor compares a rendered pixel with a theme color, whose
-// backing image is straight sRGB like ui.Color's fields.
 func sidebarSameColor(px color.RGBA, c s.Color) bool {
 	return px.R == c.R && px.G == c.G && px.B == c.B && px.A == c.A
 }

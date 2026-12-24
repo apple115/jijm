@@ -20,17 +20,12 @@ const (
 	commitHashMaxLength = 64
 )
 
-// ErrInvalidRef is returned before an invalid stash ref or commit reaches
-// git's argv.
 var ErrInvalidRef = errors.New("git: invalid ref")
 
-// Stash is defined in internal/model; aliased here.
 type Stash = model.GitStash
 
-// LogQuery is defined in internal/model; aliased here.
 type LogQuery = model.GitLogQuery
 
-// Stashes lists the stash entries newest first, bounded to a readable page.
 func (r *Repo) Stashes(ctx context.Context) ([]Stash, error) {
 	res, err := r.run(ctx, argv("stash", "list", "--format=%gd%x00%gs%x00%ct")...)
 	if err != nil {
@@ -60,9 +55,6 @@ func parseStashes(out string) []Stash {
 	return stashes
 }
 
-// LogSearch reads the whole history rather than the loaded page. A
-// hexadecimal query also probes an exact commit, so a SHA finds its commit
-// even when no message contains it.
 func (r *Repo) LogSearch(ctx context.Context, q LogQuery) (Log, error) {
 	limit := q.Limit
 	if limit <= 0 {
@@ -129,17 +121,14 @@ func dedupeCommits(commits []Commit) []Commit {
 	return out
 }
 
-// StashApply applies one stash entry and keeps it in the list.
 func (r *Repo) StashApply(ctx context.Context, ref string) error {
 	return r.stashOp(ctx, "apply", ref)
 }
 
-// StashPop applies one stash entry and drops it.
 func (r *Repo) StashPop(ctx context.Context, ref string) error {
 	return r.stashOp(ctx, "pop", ref)
 }
 
-// StashDrop drops one stash entry without touching the worktree.
 func (r *Repo) StashDrop(ctx context.Context, ref string) error {
 	return r.stashOp(ctx, "drop", ref)
 }
@@ -152,8 +141,6 @@ func (r *Repo) stashOp(ctx context.Context, op, ref string) error {
 	return err
 }
 
-// CherryPick applies one commit onto the current branch. A conflict is
-// git's refusal and leaves the worktree for CherryPickAbort or resolution.
 func (r *Repo) CherryPick(ctx context.Context, commit string) error {
 	if !validCommit(commit) {
 		return fmt.Errorf("%w: commit %q", ErrInvalidRef, commit)
@@ -162,14 +149,11 @@ func (r *Repo) CherryPick(ctx context.Context, commit string) error {
 	return err
 }
 
-// CherryPickAbort abandons a conflicted cherry-pick.
 func (r *Repo) CherryPickAbort(ctx context.Context) error {
 	_, err := r.run(ctx, argv("cherry-pick", "--abort")...)
 	return err
 }
 
-// CreateBranchAt creates name at commit and switches to it. An empty
-// commit keeps CreateBranch's HEAD behavior.
 func (r *Repo) CreateBranchAt(ctx context.Context, name, commit string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {

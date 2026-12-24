@@ -208,8 +208,7 @@ func TestWorkspaceMonitorInferredOnlyWhenSoleWriter(t *testing.T) {
 	if m := rt.ensureWorkspaceMonitor(dir); m == nil {
 		t.Skip("file watching unavailable on this platform")
 	}
-	// No filename literal in the command: it can only be inferred, and only
-	// while no other writer claim is live in this workspace.
+
 	rt.noteWorkspaceToolStart(c1, shellClaimEvent("c1", `python3 -c "open('x','w').write('go')"`))
 	if err := os.WriteFile(filepath.Join(dir, "generated.go"), []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -241,8 +240,7 @@ func TestWorkspaceMonitorInferredSkipsWithConcurrentWriter(t *testing.T) {
 	}
 	rt.noteWorkspaceToolStart(c1, shellClaimEvent("c1", `python3 -c "open('x','w').write('go')"`))
 	rt.noteWorkspaceToolStart(c2, shellClaimEvent("c2", "python3 - <<'EOF'\nopen('other.go','w').write('x')\nEOF"))
-	// generated.go is unclaimed; with c2 also writing, it must not be
-	// assigned to c1.
+
 	if err := os.WriteFile(filepath.Join(dir, "generated.go"), []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -259,10 +257,6 @@ func TestWorkspaceMonitorInferredSkipsWithConcurrentWriter(t *testing.T) {
 	}
 }
 
-// TestWorkspaceMonitorRealBashPythonEdits runs the exact kind of Bash calls
-// the real agent uses (cat heredoc, python3 pathlib write_text, gofmt, append)
-// through a shell and checks the journal follows each tool call with the right
-// before/after snapshot.
 func TestWorkspaceMonitorRealBashPythonEdits(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash unavailable")
@@ -448,8 +442,7 @@ func TestWorkspaceMonitorAttributesAfterChatReload(t *testing.T) {
 	if claim := rt.workspaceClaims[0]; claim.itemID == "tool:call_x" || claim.itemID == "" {
 		t.Fatalf("claim should use stable doc id, got %q", claim.itemID)
 	}
-	// A document refresh during the call replaces runtime item IDs with
-	// doc:<id>. Completion and change attribution must still find the row.
+
 	loaded, err := docs.LoadChatItems("c1")
 	if err != nil || len(loaded) != 1 {
 		t.Fatalf("reload items = %d err=%v", len(loaded), err)
@@ -479,9 +472,7 @@ func TestWorkspaceMonitorAttributesAfterChatReload(t *testing.T) {
 }
 
 func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
-	// The scripted bash variants below invoke rg and python3 for real;
-	// GitHub's macOS runners ship bash/python3 but not ripgrep, so a
-	// missing tool is an environment precondition, not a failure.
+
 	for _, tool := range []string{"bash", "rg", "python3"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s unavailable: %v", tool, err)
@@ -528,7 +519,6 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 		_ = index
 	}
 
-	// 1. Read-only shell inspection must not become a tool claim.
 	run(0, "t1", "sed -n 1,20p internal/app/read.go && rg -n edit internal/app/edit.go")
 	time.Sleep(300 * time.Millisecond)
 	drainPosted(posted)
@@ -536,8 +526,6 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 		t.Fatalf("read-only sed/rg claimed files: %+v", c.items[0].Files)
 	}
 
-	// 2. A python heredoc writes edit.go; sed/rg in the same Bash call only
-	// inspect other files and must not be claimed.
 	run(1, "t2", "python3 - <<'EOF'\np='internal/app/edit.go'\ns=open(p).read()\ns=s.replace('\"old\"','\"new\"')\nopen(p,'w').write(s)\nEOF\nsed -n 1,20p internal/app/fmt.go && rg -n gone internal/app/gone.go")
 	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[1].Files) > 0 }) {
 		t.Fatal("python open('w') edit was not recorded")
@@ -549,7 +537,6 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 		t.Fatalf("hybrid python refs = %+v", c.items[1].Files)
 	}
 
-	// 3. A new file created with cat heredoc is a creation from missing.
 	run(2, "t3", "cat > internal/app/zz_activity_shot_test.go <<'EOF'\npackage app\n\nfunc zzActivity() {}\nEOF")
 	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[2].Files) > 0 }) {
 		t.Fatal("new file via cat heredoc was not recorded")
@@ -561,7 +548,6 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 		t.Fatalf("new file ref = %+v", createRef)
 	}
 
-	// 4. gofmt -w reformats a file and is recorded as a diff.
 	if _, err := exec.LookPath("gofmt"); err == nil {
 		run(3, "t4", "gofmt -w internal/app/fmt.go")
 		if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[3].Files) > 0 }) {
@@ -574,7 +560,6 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 		}
 	}
 
-	// 5. sed -i edits in place.
 	run(4, "t5", "sed -i.bak 's/old/new/' internal/app/read.go && rm -f internal/app/read.go.bak")
 	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[4].Files) > 0 }) {
 		t.Fatal("sed -i edit was not recorded")
@@ -585,7 +570,6 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 		t.Fatalf("sed -i ref = %+v", sedRef)
 	}
 
-	// 6. rm deletes a tracked file and records the disappearance.
 	run(5, "t6", "rm -f internal/app/gone.go")
 	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[5].Files) > 0 }) {
 		t.Fatal("rm deletion was not recorded")
@@ -601,7 +585,7 @@ func TestWorkspaceCommandTokensScope(t *testing.T) {
 	cases := []struct {
 		name    string
 		command string
-		want    []string // nil means no path tokens
+		want    []string
 	}{
 		{"read only sed", "cd /repo && sed -n 1,220p internal/app/chat_unread.go", nil},
 		{"read only grep rg git diff", "rg -n foo internal/app/a.go && grep bar internal/app/b.go | head -5 && git diff -- internal/app/c.go", nil},
@@ -684,39 +668,34 @@ func TestWorkspaceMonitorLinePatch(t *testing.T) {
 }
 
 func TestWorkspaceShellAndDotfileFixes(t *testing.T) {
-	// Codex /bin/zsh -lc wrapper with multiline heredoc
+
 	codexCmd := "/bin/zsh -lc \"cat >> internal/mobilehost/bot_tools_test.go <<'EOF'\nfunc TestX() {}\nEOF\ngo test ./internal/mobilehost\""
 	sc := workspaceShellWriteScope(codexCmd, "/repo")
 	if len(sc.targets) != 1 || sc.targets[0] != "internal/mobilehost/bot_tools_test.go" {
 		t.Fatalf("codex zsh -lc targets = %v unk=%v", sc.targets, sc.unknown)
 	}
 
-	// PATH=... node <<'EOF' writing only to /tmp must not claim repo or unknown
 	tmpNode := "PATH=/opt/homebrew/bin:$PATH node <<'EOF'\nconst fs=require('fs');\nfor (const id of ['a']) {\n  fs.writeFileSync('/tmp/'+id+'.html', 'x');\n}\nEOF\n"
 	sc = workspaceShellWriteScope(tmpNode, "/repo")
 	if len(sc.targets) != 0 || sc.unknown {
 		t.Fatalf("tmp node scope = %+v, want empty known", sc)
 	}
 
-	// git apply --cached --check is dry-run
 	sc = workspaceShellWriteScope("git apply --cached --check /tmp/slice.patch", "/repo")
 	if len(sc.targets) != 0 || sc.unknown {
 		t.Fatalf("git apply --check scope = %+v, want empty known", sc)
 	}
 
-	// sed -i .bak skips backup suffix argument
 	sc = workspaceShellWriteScope("sed -i .bak 's/a/b/' internal/app/a.go", "/repo")
 	if len(sc.targets) != 1 || sc.targets[0] != "internal/app/a.go" {
 		t.Fatalf("sed -i .bak targets = %v", sc.targets)
 	}
 
-	// gofmt -w cmd/ internal/ keeps directory trailing slash
 	sc = workspaceShellWriteScope("gofmt -w cmd/ internal/", "/repo")
 	if len(sc.targets) != 2 || sc.targets[0] != "cmd/" || sc.targets[1] != "internal/" {
 		t.Fatalf("gofmt dirs targets = %v", sc.targets)
 	}
 
-	// Dotfiles allowed; .git and .ryugi still skipped; builder/ allowed
 	for _, allowed := range []string{".gitignore", ".github/workflows/ci.yml", ".env", "builder/gen.go"} {
 		if _, ok := workspaceMonitorRel("/repo", "/repo/"+allowed); !ok {
 			t.Fatalf("expected %q to be monitored", allowed)
@@ -728,7 +707,6 @@ func TestWorkspaceShellAndDotfileFixes(t *testing.T) {
 		}
 	}
 
-	// Sequential closed claim in same chat must not block inferred fallback
 	rt := NewChatRuntime(SessionConfig{Cwd: "/repo"})
 	now := time.Now()
 	prev := &workspaceToolClaim{root: "/repo", chatID: "c1", itemID: "t1", open: false, start: now.Add(-time.Second), end: now.Add(-100 * time.Millisecond)}
@@ -743,7 +721,6 @@ func TestWorkspaceShellAndDotfileFixes(t *testing.T) {
 		t.Fatal("other-chat recent claim should block inferred fallback")
 	}
 
-	// Codex fileChange produces exact claim paths
 	fc := json.RawMessage(`{"type":"fileChange","changes":[{"path":"/repo/a.go","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-a\n+b\n"}]}`)
 	claim := workspaceClaimForTool("Edit", fc, "/repo")
 	if claim == nil || !claim.exact[workspaceCanonicalPath("/repo/a.go")] {

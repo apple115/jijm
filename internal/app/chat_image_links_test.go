@@ -20,9 +20,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// A paragraph containing only a link has the same plain text label as its
-// inline link. Click its text at the leading edge, not the full paragraph's
-// center (Tester.Find returns the paragraph first).
 func clickImageLink(tt *ui.Tester) error {
 	r, ok := tt.Find("查看")
 	if !ok {
@@ -303,10 +300,6 @@ func TestImageLinkUnknownProjectDoesNotReadLocal(t *testing.T) {
 	}
 }
 
-// TestChatImageLinkPairedRemoteOfflineShowsInFilesPanel pins the paired-host
-// image link's offline refusal: no global notice and no preview overlay;
-// the Files panel opens in its error state with the host-offline reason,
-// and no request is planted for a reconnect to replay.
 func TestChatImageLinkPairedRemoteOfflineShowsInFilesPanel(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	hostID := "cccccccccccccccc"
@@ -348,7 +341,7 @@ func TestImageLinkRemoteNeverReadsLocalNamesake(t *testing.T) {
 	path := writeTestPNG(t, dir, "shot.png", 30, 20)
 	a, tt, posted := imageLinkTester(t, dir, "[查看]("+path+")")
 	a.projects[0].Machine = "box"
-	// Even a populated local cache cannot answer a remote request.
+
 	a.putChatImageCache(path, chatImageEntry{src: decodeTestSource(t), at: time.Now()})
 	fake := &fakeFilesRPC{execErr: errors.New("offline test machine")}
 	a.files.rpc = fake
@@ -382,7 +375,7 @@ func (b *chatFileImageTestBackend) ChatFile(_, refPath string) (remote.ChatFileR
 }
 
 func TestImageLinkPairedRemoteChatFileAndFallback(t *testing.T) {
-	// 1. Host implementing chat.file answers direct chat.file RPC (including outside-project/file:// paths).
+
 	t.Run("chat_file_rpc", func(t *testing.T) {
 		hostSvc := mustOpenLocalDocs(t, t.TempDir())
 		device, err := remote.NewDevice("Mac client")
@@ -473,7 +466,6 @@ func TestImageLinkPairedRemoteChatFileAndFallback(t *testing.T) {
 		}
 	})
 
-	// 2. Legacy host without ChatFileBackend returns unsupported, so image link falls back to files.read.
 	t.Run("unsupported_fallback_files_read", func(t *testing.T) {
 		f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 		f.backend.setFilesRead("shot.png", remote.FilesReadResult{
@@ -647,8 +639,6 @@ func TestAssistantMermaidDiagramUsesFullChatWidth(t *testing.T) {
 	}
 }
 
-// TestMarkdownPictureBlockOpensPreview pins a picture on its own line: the
-// app draws it, and a click opens the same preview a link to the file opens.
 func TestMarkdownPictureBlockOpensPreview(t *testing.T) {
 	dir := t.TempDir()
 	path := writeTestPNG(t, dir, "shot.png", 800, 600)

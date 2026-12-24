@@ -1,5 +1,3 @@
-// Package i18n provides lightweight localization for Simplified Chinese (zh-CN)
-// and English (en).
 package i18n
 
 import (
@@ -12,7 +10,6 @@ import (
 	"sync/atomic"
 )
 
-// Lang identifies a supported UI language.
 type Lang string
 
 const (
@@ -21,7 +18,7 @@ const (
 )
 
 var (
-	current atomic.Value // stores Lang
+	current atomic.Value
 	sysOnce sync.Once
 	sysLang Lang
 )
@@ -30,7 +27,6 @@ func init() {
 	current.Store(LangEN)
 }
 
-// Current returns the active UI language.
 func Current() Lang {
 	if v, ok := current.Load().(Lang); ok && (v == LangEN || v == LangZHCN) {
 		return v
@@ -38,13 +34,10 @@ func Current() Lang {
 	return LangEN
 }
 
-// Set sets the active UI language (normalized to LangEN or LangZHCN).
 func Set(lang Lang) {
 	current.Store(Normalize(string(lang)))
 }
 
-// Normalize maps any locale string to either LangZHCN or LangEN.
-// Only Simplified Chinese and English are supported.
 func Normalize(code string) Lang {
 	s := strings.ToLower(strings.TrimSpace(code))
 	if s == "" {
@@ -56,8 +49,6 @@ func Normalize(code string) Lang {
 	return LangEN
 }
 
-// Resolve returns Normalize(pref) when pref is non-empty, or DetectSystemLang()
-// when pref is empty ("system").
 func Resolve(pref string) Lang {
 	s := strings.TrimSpace(pref)
 	if s == "" || strings.EqualFold(s, "system") {
@@ -66,7 +57,6 @@ func Resolve(pref string) Lang {
 	return Normalize(s)
 }
 
-// DetectSystemLang inspects the OS locale and returns LangZHCN or LangEN.
 func DetectSystemLang() Lang {
 	sysOnce.Do(func() {
 		sysLang = detectSystemLangUncached()
@@ -93,7 +83,6 @@ func detectSystemLangUncached() Lang {
 	return LangEN
 }
 
-// T returns zh when the active language is Simplified Chinese, or en otherwise.
 func T(en, zh string) string {
 	if Current() == LangZHCN {
 		return zh
@@ -101,7 +90,6 @@ func T(en, zh string) string {
 	return en
 }
 
-// Tf formats the localized template with args.
 func Tf(enFmt, zhFmt string, args ...any) string {
 	return fmt.Sprintf(T(enFmt, zhFmt), args...)
 }

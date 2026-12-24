@@ -13,18 +13,10 @@ import (
 	"jijm/internal/blobstore"
 )
 
-// changeSnapshotMissing is the explicit snapshot reference for a path that
-// did not exist at that side of a change. An empty file has its own real
-// content hash instead, so "missing" and "empty" stay distinct.
 const changeSnapshotMissing = "missing"
 
-// Small files travel with the chat item so the journal UI never has to ask
-// for current disk state to render history. Larger files keep only their
-// snapshot reference and fall back to the patch path.
 const changeSnapshotTextLimit = 128 * 1024
 
-// changeSnapshots is the host's content-addressed store for before/after
-// file texts. Identical versions across turns and chats share one blob.
 type changeSnapshots struct {
 	mu    sync.Mutex
 	store *blobstore.Store

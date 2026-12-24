@@ -11,9 +11,6 @@ import (
 	"jijm/internal/core"
 )
 
-// chatDocChannelFakeBackend is an in-memory core.ChatDocBackend on top
-// of the shared fake Backend. It deliberately starts with nil slices so
-// the dispatch layer's non-nil list normalization is exercised.
 type chatDocChannelFakeBackend struct {
 	Backend
 	mu       sync.Mutex
@@ -26,10 +23,6 @@ type chatDocChannelFakeBackend struct {
 	docSeq   int
 }
 
-// newDocChannelServer starts a test host whose post (the UI-thread hop
-// callUI uses) discards its work: the document channel runs on the
-// connection goroutine and never calls callUI, so its requests must
-// still answer here.
 func newDocChannelServer(t *testing.T, backend Backend) (*Server, Device, []byte) {
 	t.Helper()
 	certPEM, keyPEM, err := GenerateCertificate()
@@ -260,7 +253,6 @@ func TestServerChatDocChannelDocsRoundtrip(t *testing.T) {
 	srv, device, certPEM := newDocChannelServer(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
-	// Empty lists normalize to [] rather than null.
 	list := decodeDocResult[struct {
 		Chats []core.Chat `json:"chats"`
 	}](t, client.request(t, "chat.doc_list", nil))
@@ -286,7 +278,6 @@ func TestServerChatDocChannelDocsRoundtrip(t *testing.T) {
 		t.Fatalf("docs.set version = %d, want %d", set.Version, get.Version+1)
 	}
 
-	// A stale version is refused.
 	resp := client.request(t, "docs.set", map[string]any{
 		"name": core.ChatsDoc, "value": value, "version": get.Version,
 	})
@@ -330,7 +321,6 @@ func TestServerChatDocChannelAppendMetaAndLists(t *testing.T) {
 		t.Fatalf("chat.doc_meta = %+v, want ok wire chat", meta)
 	}
 
-	// Unknown (or deleted) chats answer ok=false, not an error.
 	missing := decodeDocResult[struct {
 		Chat core.Chat `json:"chat"`
 		OK   bool      `json:"ok"`
@@ -390,7 +380,7 @@ func TestServerChatDocChannelAppendMetaAndLists(t *testing.T) {
 	if len(rebound.Moved) != 1 {
 		t.Fatalf("chat.doc_rebind_project moved = %v, want one chat", rebound.Moved)
 	}
-	// A project with no chats still answers a non-nil moved array.
+
 	empty := client.request(t, "chat.doc_rebind_project", map[string]any{
 		"project_id": "nope", "host_id": "host-b",
 	})
@@ -492,7 +482,6 @@ func TestServerChatDocChannelUnsupported(t *testing.T) {
 		}
 	}
 
-	// Parameter validation still wins over the capability check.
 	resp := client.request(t, "docs.get", map[string]any{"name": "jijm.unknown"})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
 		t.Fatalf("docs.get bad name = %+v, want bad_request", resp.Error)
@@ -521,17 +510,12 @@ func TestServerBroadcastDocsChangedReachesClient(t *testing.T) {
 		t.Fatalf("docs.changed doc_id = %q, want chat-a1b2c3d4", event.DocID)
 	}
 
-	// Ids outside the localstore vocabulary are not broadcast.
 	srv.BroadcastDocsChanged(core.ChatsDoc)
 	if _, err := client.readFrame(300 * time.Millisecond); err == nil {
 		t.Fatalf("docs.changed broadcast for %q reached the client", core.ChatsDoc)
 	}
 }
 
-// TestServerDocsGetChatDocument covers the docs.get chat-document gate
-// the desktop proxy's LoadChatItems rides:
-// a well-formed "chat-"+id name reaches the backend, docs.set on a
-// chat document stays refused, and malformed names are bad_request.
 func TestServerDocsGetChatDocument(t *testing.T) {
 	backend := newChatDocChannelFakeBackend()
 	srv, device, certPEM := newDocChannelServer(t, backend)

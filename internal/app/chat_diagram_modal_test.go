@@ -7,9 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// While the larger view shows one block, that block keeps its room in the
-// chat but leaves its page out: another live page under the dialog would
-// paint over it and read as the same diagram rendered twice.
 func TestChatDiagramViewHidesInlinePage(t *testing.T) {
 	text := mermaidFence("sequenceDiagram\n  A->>B: hi")
 	f := newDiagramFixture(t, nil, nil, 900)
@@ -62,7 +59,6 @@ func TestChatDiagramViewHidesInlinePage(t *testing.T) {
 	}
 }
 
-// A block whose larger view is open does not hide another block page.
 func TestChatDiagramViewKeepsOtherPages(t *testing.T) {
 	first := mermaidFence("flowchart TD\n  A-->B")
 	second := mermaidFence("flowchart TD\n  B-->C")

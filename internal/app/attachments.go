@@ -32,8 +32,6 @@ type attachmentLoad struct {
 	err       error
 }
 
-// pickAttachmentPaths is the native file dialog. It accepts every file type
-// because Jijm stores the original bytes and leaves reading to the AI.
 var pickAttachmentPaths = func(win *mygo.Window) ([]string, error) {
 	return mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:   win,

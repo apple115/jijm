@@ -12,8 +12,6 @@ import (
 	"jijm/internal/i18n"
 )
 
-// projectByID finds a loaded project. Restoring selected_project from
-// settings sets only the id; the project itself arrives with doc.get.
 func (a *App) projectByID(id string) (Project, bool) {
 	if id == "" {
 		return Project{}, false
@@ -26,14 +24,10 @@ func (a *App) projectByID(id string) (Project, bool) {
 	return Project{}, false
 }
 
-// selectedProject is the active project, if one is both chosen and loaded.
 func (a *App) selectedProject() (Project, bool) {
 	return a.projectByID(a.selectedProjectID)
 }
 
-// machineStatusWord is a machine's wire state in words. The sidebar and
-// every dialog read the same table, so one host never reads as connected
-// in one place and something else in another.
 func machineStatusWord(state string) string {
 	switch state {
 	case "connected":
@@ -52,14 +46,8 @@ func machineStatusWord(state string) string {
 	return i18n.T("Unknown", "未知")
 }
 
-// machineStateLabel is the name the sidebar's machine row uses. It stays a
-// separate declaration while view.go owns that row, so this file never
-// guesses which spelling the row will settle on.
 func machineStateLabel(state string) string { return machineStatusWord(state) }
 
-// machineStatus is the state shown beside a machine name. This machine is
-// always reachable through jijm itself, so it says 本机 rather than
-// borrowing hc's local connection state.
 func (a *App) machineStatus(machine string) (label, tip string) {
 	name := formMachine(machine)
 	if name == "local" {
@@ -73,17 +61,12 @@ func (a *App) machineStatus(machine string) (label, tip string) {
 	return i18n.T("Unknown", "未知"), name + "\n未在机器列表中找到"
 }
 
-// machineSummary is the one line both the project form and the path
-// picker show: the same machine name followed by the same state.
 func (a *App) machineSummary(machine string) string {
 	name := formMachine(machine)
 	label, _ := a.machineStatus(machine)
 	return name + " · " + label
 }
 
-// remoteProjectHostID is the paired host a project row is bound to. It is
-// empty for this device and for a legacy hc-machine row: a named machine
-// describes where the path lives, so it keeps the hc flow.
 func (a *App) remoteProjectHostID(machine, hostID string) string {
 	if strings.TrimSpace(hostID) == "" || hostID == a.localDeviceID() {
 		hostID = a.localExecutionHostID()
@@ -91,10 +74,6 @@ func (a *App) remoteProjectHostID(machine, hostID string) string {
 	return projectHostBinding(machine, hostID, a.localDeviceID())
 }
 
-// projectPathIsLocal reports whether a project's Path names a directory on
-// this machine. A paired host keeps Machine empty (or "local") and carries the
-// host id, so its path lives there; a legacy hc row names its machine instead
-// and its path lives on that machine. Neither path exists here.
 func projectPathIsLocal(machine, hostID, localDeviceID string) bool {
 	machine = strings.TrimSpace(machine)
 	if machine != "" && machine != "local" {
@@ -103,9 +82,6 @@ func projectPathIsLocal(machine, hostID, localDeviceID string) bool {
 	return projectHostBinding(machine, hostID, localDeviceID) == ""
 }
 
-// projectHostBinding is remoteProjectHostID with the device id passed in, so a
-// helper without an App (the legacy transcript migration) shares the rule:
-// "local" is the forms' name for this machine, not an hc machine.
 func projectHostBinding(machine, hostID, localDeviceID string) string {
 	machine = strings.TrimSpace(machine)
 	if machine != "" && machine != "local" {
@@ -118,8 +94,6 @@ func projectHostBinding(machine, hostID, localDeviceID string) string {
 	return hostID
 }
 
-// projectHostName names one paired host for the project surfaces. The raw id
-// is the last resort, as in hostDisplayName.
 func projectHostName(hostID string, nameOf func(string) string) string {
 	if nameOf != nil {
 		if name := strings.TrimSpace(nameOf(hostID)); name != "" {
@@ -129,9 +103,6 @@ func projectHostName(hostID string, nameOf func(string) string) string {
 	return hostID
 }
 
-// projectHostStatus is the host half of a project's target summary: the
-// paired host's state in the same words every project surface uses, or ok
-// false when the binding is local.
 func projectHostStatus(hostID, localID string, nameOf func(string) string, states []RemoteHostState) (word, tip string, ok bool) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" || hostID == localID {
@@ -154,8 +125,6 @@ func projectHostStatus(hostID, localID string, nameOf func(string) string, state
 	return i18n.T("Not paired", "未配对"), name + "\n" + projectHostUnpairedModalTip, true
 }
 
-// projectHostSummary is one line for a project bound to a paired host:
-// "name · 在线", "name · 离线" or "name · 未配对".
 func projectHostSummary(hostID, localID string, nameOf func(string) string, states []RemoteHostState) (label, tip string, ok bool) {
 	word, tip, ok := projectHostStatus(hostID, localID, nameOf, states)
 	if !ok {
@@ -164,9 +133,6 @@ func projectHostSummary(hostID, localID string, nameOf func(string) string, stat
 	return projectHostName(hostID, nameOf) + " · " + word, tip, true
 }
 
-// projectTargetSummary is the one line every project surface shows for a
-// project's execution target: the local/hc machine it always showed, or the
-// paired jijm host its workspace row binds.
 func (a *App) projectTargetSummary(machine, hostID string) (label, tip string) {
 	if id := a.remoteProjectHostID(machine, hostID); id != "" {
 		label, tip, _ := projectHostSummary(id, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
@@ -176,8 +142,6 @@ func (a *App) projectTargetSummary(machine, hostID string) (label, tip string) {
 	return formMachine(machine) + " · " + label, tip
 }
 
-// projectTargetStatus is the status word drawn beside a project form's
-// target: the hc machine's state, or the paired host's 在线/离线/未配对.
 func (a *App) projectTargetStatus(machine, hostID string) (label, tip string) {
 	if id := a.remoteProjectHostID(machine, hostID); id != "" {
 		word, tip, _ := projectHostStatus(id, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
@@ -186,8 +150,6 @@ func (a *App) projectTargetStatus(machine, hostID string) (label, tip string) {
 	return a.machineStatus(machine)
 }
 
-// projectTargetReady reports whether a project form can browse and check a
-// path on its target, with the reason a disabled control shows.
 func (a *App) projectTargetReady(machine, hostID string) (bool, string) {
 	if id := a.remoteProjectHostID(machine, hostID); id != "" {
 		reason := a.projectHostActionReason(id)
@@ -199,8 +161,6 @@ func (a *App) projectTargetReady(machine, hostID string) (bool, string) {
 	return true, ""
 }
 
-// projectNameFromPath is the name a directory suggests: its base name. An
-// unusable base (the root) suggests nothing.
 func projectNameFromPath(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -213,8 +173,6 @@ func projectNameFromPath(path string) string {
 	return cleanName(base)
 }
 
-// projectNameTaken reports a loaded project with the same name, ignoring
-// case and the project being renamed.
 func projectNameTaken(projects []Project, name, exceptID string) bool {
 	name = cleanName(name)
 	if name == "" {
@@ -231,9 +189,6 @@ func projectNameTaken(projects []Project, name, exceptID string) bool {
 	return false
 }
 
-// projectCreateNameError is the create form's live name validation. The
-// name is required; the form fills it from the directory when possible,
-// but an empty field is still refused.
 func (a *App) projectCreateNameError() string {
 	name := cleanName(a.projectForm.Name)
 	switch {
@@ -247,9 +202,6 @@ func (a *App) projectCreateNameError() string {
 	return a.projectPathEdit.createNameErr
 }
 
-// projectCreatePathError is the create form's live path validation. Path
-// existence is checked on the target machine only when create is chosen;
-// that answer is createErr.
 func (a *App) projectCreatePathError() string {
 	path := strings.TrimSpace(a.projectForm.Path)
 	switch {
@@ -261,9 +213,6 @@ func (a *App) projectCreatePathError() string {
 	return a.projectPathEdit.createErr
 }
 
-// projectCreateReason is why 新建项目 is disabled, in the order the form
-// fills. It is drawn beside the button, so the reason is never only a
-// tooltip.
 func (a *App) projectCreateReason() string {
 	switch {
 	case !a.projectsLoaded:
@@ -275,7 +224,7 @@ func (a *App) projectCreateReason() string {
 	}
 	f := &a.projectForm
 	if id := a.remoteProjectHostID(f.Machine, f.HostID); id != "" {
-		// A paired host needs only the document store and its own link.
+
 		if a.docStore() == nil {
 			return i18n.T("Document service not ready", "文档服务未就绪")
 		}
@@ -291,10 +240,6 @@ func (a *App) projectCreateReason() string {
 	return a.projectCreatePathError()
 }
 
-// prefillProjectCreateName suggests the directory's base name until the
-// person edits the field. It is skipped while the focused field is empty,
-// so clearing the name is an edit, not a value to overwrite on the next
-// frame.
 func (a *App) prefillProjectCreateName() {
 	st := &a.projectPathEdit
 	path := strings.TrimSpace(a.projectForm.Path)
@@ -309,7 +254,6 @@ func (a *App) prefillProjectCreateName() {
 	st.createPathSeen = path
 }
 
-// projectRenameError is the inline name check for renaming one project.
 func (a *App) projectRenameError() string {
 	st := &a.projectPathEdit
 	name := cleanName(st.renameName)
@@ -324,7 +268,6 @@ func (a *App) projectRenameError() string {
 	return ""
 }
 
-// projectRenameReason is why 保存 is disabled while renaming.
 func (a *App) projectRenameReason() string {
 	st := &a.projectPathEdit
 	switch {
@@ -335,7 +278,7 @@ func (a *App) projectRenameReason() string {
 	case a.projectSaving:
 		return i18n.T("Saving", "正在保存")
 	case a.docStore() == nil:
-		// A paired host's project only needs the document store to rename.
+
 		if p, ok := a.projectByID(st.renameID); ok &&
 			a.remoteProjectHostID(p.Machine, p.HostID) != "" {
 			return i18n.T("Document service not ready", "文档服务未就绪")
@@ -345,37 +288,22 @@ func (a *App) projectRenameReason() string {
 	return a.projectRenameError()
 }
 
-// docLoadMode says when a document read should replace the loaded state.
 type docLoadMode int
 
 const (
-	// loadOnce is the first load: an already loaded list is not read
-	// again by this path.
 	loadOnce docLoadMode = iota
-	// loadOnChange is the 30s reconcile: read always, install only when
-	// the document version moved.
+
 	loadOnChange
-	// loadAlways is a reconnect: install even when the version is
-	// unchanged.
+
 	loadAlways
 )
 
-// loadProjects reads jijm.projects in the background once a connection is
-// up. The result lands on the UI thread through submit; a failure leaves
-// the flag clear so the 30s reconcile retries.
 func (a *App) loadProjects() { a.fetchProjects(loadOnce) }
 
-// refreshProjects is the 30s reconcile path: reload only when another
-// writer moved the document version.
 func (a *App) refreshProjects() { a.fetchProjects(loadOnChange) }
 
-// reloadProjects re-reads after a reconnect even when the version is
-// unchanged.
 func (a *App) reloadProjects() { a.fetchProjects(loadAlways) }
 
-// fetchProjects reads jijm.projects in the background. mode decides
-// whether an already loaded list is read again and whether an unchanged
-// version is installed anyway.
 func (a *App) fetchProjects(mode docLoadMode) {
 	if a.projectsLoading {
 		a.projectsLoadAgain = true
@@ -394,21 +322,17 @@ func (a *App) fetchProjects(mode docLoadMode) {
 		projects, version, err := LoadProjects(ctx, client)
 		a.submit(func() {
 			if a.projectsEpoch != epoch {
-				// A reconnect superseded this read; the new read owns the
-				// loading flag and the document state.
+
 				return
 			}
 			a.projectsLoading = false
 			defer a.finishProjectsLoad()
 			if a.docStore() != client {
-				// The hc client changed while the read ran. This document
-				// and its version belong to the old server; installing
-				// them would make the next write carry old state.
+
 				return
 			}
 			if err != nil {
-				// One notice per failure streak; projectsLoaded stays false,
-				// so the 30s reconcile tries again.
+
 				if !a.projectsLoadErrShown {
 					a.projectsLoadErrShown = true
 					a.notify(i18n.T("Failed to read project list: ", "读取项目列表失败：")+err.Error(), true)
@@ -436,11 +360,6 @@ func (a *App) finishProjectsLoad() {
 	a.fetchProjects(loadOnChange)
 }
 
-// resetProjectDocuments forgets what was read from the previous document
-// server. A path change points hc at a different server with its own
-// jijm.projects; keeping projectsLoaded or the old version and merge base
-// would let a write carry old-server projects and a stale CAS token into
-// it. The epoch supersedes reads and writes still in flight.
 func (a *App) resetProjectDocuments() {
 	a.projectsLoaded = false
 	a.projectsVersion = 0
@@ -450,14 +369,10 @@ func (a *App) resetProjectDocuments() {
 	a.projectSaving = false
 	a.projectsLoadErrShown = false
 	a.projectsEpoch++
-	// A write or check still in flight belongs to the old server; its
-	// completion must not release the next round's busy flag.
+
 	a.projectSaveSeq++
 }
 
-// applyReloadedProjects merges a document read after a reconnect or a
-// version change with the local list, preserving unsaved local changes.
-// The remote copy is the baseline for the next write.
 func (a *App) applyReloadedProjects(remote []Project, version uint64) {
 	merged, conflicts := mergeProjects(a.projectsBaseline, a.projects, remote)
 	a.projectsBaseline = cloneProjects(remote)
@@ -470,13 +385,9 @@ func (a *App) applyReloadedProjects(remote []Project, version uint64) {
 	}
 }
 
-// saveProjectsList writes next with the loaded version and baseline. A
-// CAS conflict is merged by SaveProjects so entries the other instance
-// added survive; the merged list is installed on success.
 func (a *App) saveProjectsList(next []Project, onSaved func()) {
 	if a.projectSaving {
-		// One write at a time; the caller's own next write carries this
-		// list. A reconcile must never race a user save.
+
 		return
 	}
 	store := a.docStore()
@@ -497,22 +408,17 @@ func (a *App) saveProjectsList(next []Project, onSaved func()) {
 		result, err := SaveProjects(ctx, store, next, version, baseline)
 		a.submit(func() {
 			if a.projectSaveSeq != seq {
-				// A reconnect or a newer round owns the busy flag now; this
-				// result must not clear or overwrite it.
+
 				return
 			}
-			// This round is still current, so its completion releases the
-			// flag before the checks that discard the result: a superseded
-			// write must never leave every project action disabled.
+
 			a.projectSaving = false
 			if a.projectsEpoch != epoch {
-				// A reconnect superseded this write; its result carries the
-				// old server's version and must not become the new state.
+
 				return
 			}
 			if a.docStore() != store {
-				// The hc client changed under the write. Keep the local
-				// list; the new server's document is read after reconnect.
+
 				return
 			}
 			if err != nil {
@@ -531,9 +437,6 @@ func (a *App) saveProjectsList(next []Project, onSaved func()) {
 	}()
 }
 
-// applyProjects installs a fetched list. A saved selection whose project
-// disappeared is cleared and forgotten, so the sidebar does not keep
-// naming a project that is gone.
 func (a *App) applyProjects(projects []Project, version uint64) {
 	a.projects = projects
 	a.projectsVersion = version
@@ -549,8 +452,6 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 	a.syncProjectMemoryPanel()
 }
 
-// openSettingsProjects shows the project manager in Settings, loading the
-// document if the connection did not deliver it yet.
 func (a *App) openSettingsProjects() {
 	if !a.settingsOpen {
 		a.openSettings()
@@ -560,10 +461,6 @@ func (a *App) openSettingsProjects() {
 	a.loadProjects()
 }
 
-// prepareProjectSettings starts the page from the full list with no editor
-// open. A filter left in the sidebar looked like deleted projects, and an
-// editor left from the last visit belongs to a page the person is opening
-// fresh.
 func (a *App) prepareProjectSettings() {
 	a.closeProjectPathEdit()
 	a.closeProjectRename()
@@ -578,14 +475,10 @@ func (a *App) prepareProjectSettings() {
 	a.releaseProjectHostLinkIfUnused()
 }
 
-// projectSettingsOpen reports whether the project page owns the settings
-// content area.
 func (a *App) projectSettingsOpen() bool {
 	return a.settingsOpen && a.settingsForm.section == settingsSectionProjects
 }
 
-// leaveProjectSettings drops the inline editor and the host link when the
-// page is left for another section or Settings itself is closed.
 func (a *App) leaveProjectSettings() {
 	a.closeProjectPathEdit()
 	a.closeProjectRename()
@@ -593,9 +486,6 @@ func (a *App) leaveProjectSettings() {
 	a.releaseProjectHostLinkIfUnused()
 }
 
-// projectPathEditState is the project page's path editor. The path being
-// edited lives in projectForm.Path, which the project.path picker writes;
-// stash keeps the create form it replaced so closing restores it.
 type projectPathEditState struct {
 	open    bool
 	id      string
@@ -604,33 +494,19 @@ type projectPathEditState struct {
 	err     string
 	stash   projectForm
 
-	// createErr is the create form's inline path-check failure, and
-	// createNameErr is a name refusal that only the submit path can find.
-	// The create form and the path editor never show at once, so one page
-	// state can hold both.
 	createErr     string
 	createNameErr string
-	// createNameTouched is set once the person edits the name, so a path
-	// change never replaces typed text. createNameFocused remembers the
-	// last frame so clearing the field while focused is not read as an
-	// empty name waiting to be filled from the directory. createPathSeen
-	// is the path the name was last derived from.
+
 	createNameTouched bool
 	createNameFocused bool
 	createPathSeen    string
 
-	// renameOpen edits one project's name on the project page itself,
-	// with its own inline error rather than the shared rename dialog
-	// (workflow_ui.go), whose name check cannot know about duplicates.
 	renameOpen bool
 	renameID   string
 	renameName string
 	renameErr  string
 }
 
-// openProjectPathEdit starts editing one project's path on the project page. The project's
-// machine is fixed: a path only means something on the machine it was
-// checked on.
 func (a *App) openProjectPathEdit(p Project) {
 	if a.projectSaving {
 		return
@@ -655,7 +531,6 @@ func (a *App) openProjectPathEdit(p Project) {
 	}
 }
 
-// closeProjectPathEdit drops the editor and gives the create form back.
 func (a *App) closeProjectPathEdit() {
 	if !a.projectPathEdit.open {
 		return
@@ -665,8 +540,6 @@ func (a *App) closeProjectPathEdit() {
 	a.releaseProjectHostLinkIfUnused()
 }
 
-// openProjectRename edits a project's name on the project page. The
-// machine and path are untouched; only the name is checked here.
 func (a *App) openProjectRename(p Project) {
 	if a.projectSaving {
 		return
@@ -679,7 +552,6 @@ func (a *App) openProjectRename(p Project) {
 	st.renameErr = ""
 }
 
-// closeProjectRename drops the inline rename and leaves the list in place.
 func (a *App) closeProjectRename() {
 	st := &a.projectPathEdit
 	if !st.renameOpen {
@@ -691,7 +563,6 @@ func (a *App) closeProjectRename() {
 	st.renameErr = ""
 }
 
-// saveProjectRename writes the checked name through the project list.
 func (a *App) saveProjectRename() {
 	st := &a.projectPathEdit
 	if !st.renameOpen || a.projectSaving || a.projectsLoading {
@@ -732,9 +603,6 @@ func (a *App) saveProjectRename() {
 	})
 }
 
-// openProjectPathPicker browses the edited project's target, never this
-// machine for a remote project: a paired host is browsed over the jijm
-// link, an hc machine through machine.exec.
 func (a *App) openProjectPathPicker() {
 	d := &a.projectPathEdit
 	if id := a.remoteProjectHostID(d.machine, d.hostID); id != "" {
@@ -744,9 +612,6 @@ func (a *App) openProjectPathPicker() {
 	a.openPathPicker(pathPickerProjectPath, pathPickerOn(d.machine))
 }
 
-// openCreatePathPicker browses the create form's target. A paired host is
-// browsed over its own link; hc machines and this machine keep the machine
-// picker.
 func (a *App) openCreatePathPicker() {
 	f := &a.projectForm
 	if id := a.remoteProjectHostID(f.Machine, f.HostID); id != "" {
@@ -756,8 +621,6 @@ func (a *App) openCreatePathPicker() {
 	a.openPathPicker(pathPickerProjectPath, pathPickerOn(f.Machine))
 }
 
-// projectExec is the machine.exec caller the path check uses: hc in
-// production, and execOverride in a test.
 func (a *App) projectExec() execCaller {
 	if a.execOverride != nil {
 		return a.execOverride
@@ -768,9 +631,6 @@ func (a *App) projectExec() execCaller {
 	return a.hc
 }
 
-// saveProjectPath checks the edited path on the project's own machine and
-// only then saves the list. A failure keeps the editor open with the error
-// and never writes.
 func (a *App) saveProjectPath() {
 	d := &a.projectPathEdit
 	if !d.open || a.projectSaving || a.projectsLoading {
@@ -794,8 +654,7 @@ func (a *App) saveProjectPath() {
 		d.err = i18n.T("Project no longer exists", "项目已不存在")
 		return
 	}
-	// A paired host is checked over its own link; hc and this machine keep
-	// the machine.exec path. A host check never falls back to hc.
+
 	hostID := a.remoteProjectHostID(d.machine, d.hostID)
 	var client execCaller
 	var caller projectHostCaller
@@ -819,8 +678,7 @@ func (a *App) saveProjectPath() {
 
 	id := p.ID
 	on := pathPickerOn(d.machine)
-	// Counted before the save: workers whose cwd is the old path stop
-	// matching the project once the new path is installed.
+
 	workers := a.liveWorkersForProject(p)
 	a.projectSaving = true
 	seq := a.projectSaveSeq + 1
@@ -841,13 +699,12 @@ func (a *App) saveProjectPath() {
 		}
 		a.submit(func() {
 			if a.projectSaveSeq != seq {
-				// A reconnect or a newer round owns the busy flag now.
+
 				return
 			}
 			a.projectSaving = false
 			if a.projectsEpoch != epoch {
-				// A reconnect superseded this check; the new server's list
-				// must not receive the old server's project list.
+
 				return
 			}
 			if a.docStore() != store {
@@ -864,10 +721,6 @@ func (a *App) saveProjectPath() {
 	}()
 }
 
-// commitProjectPath installs a checked path and saves the list through
-// saveProjectsList, so the baseline and the CAS merge protect entries
-// another instance added. The project is looked up again: the list may have
-// moved while the check ran.
 func (a *App) commitProjectPath(id, path string, workers int) {
 	index := -1
 	for i := range a.projects {
@@ -893,13 +746,11 @@ func (a *App) commitProjectPath(id, path string, workers int) {
 	})
 }
 
-// selectProject delegates the session change to the project's own chat.
 func (a *App) selectProject(id string) {
 	if _, ok := a.projectByID(id); !ok {
 		return
 	}
-	// Git/Files belong to the project, so an explicit project choice keeps
-	// their column open on the new project's target.
+
 	panelOpen, panelTab := a.git.open, a.inspector.tab
 	if ch := a.active(); ch == nil || ch.meta.ProjectID != id {
 		a.selectProjectChat(id)
@@ -914,8 +765,6 @@ func (a *App) selectProject(id string) {
 	a.syncProjectMemoryPanel()
 }
 
-// projectsWithout copies projects without id. It is pure so the delete
-// path can be tested without a document store.
 func projectsWithout(projects []Project, id string) []Project {
 	out := make([]Project, 0, len(projects))
 	for _, p := range projects {
@@ -926,9 +775,6 @@ func projectsWithout(projects []Project, id string) []Project {
 	return out
 }
 
-// deleteProject removes one entry and saves the list. Deleting the active
-// project while a turn runs is refused, like a switch: the orchestrator
-// would otherwise keep working under a project that is gone.
 func (a *App) deleteProject(id string) {
 	if a.projectSaving {
 		return
@@ -952,14 +798,10 @@ func (a *App) deleteProject(id string) {
 	}
 
 	next := projectsWithout(a.projects, id)
-	// The person's terminals belong to the sidebar, not to a project: deleting
-	// one never ends a running terminal.
+
 	a.saveProjectsList(next, nil)
 }
 
-// createProject validates the directory on its target machine, then adds
-// the project to the document. The form stays open on a failure so the
-// person can correct the path.
 func (a *App) createProject() {
 	if a.projectSaving || a.projectsLoading {
 		return
@@ -974,8 +816,7 @@ func (a *App) createProject() {
 	var client execCaller
 	var caller projectHostCaller
 	if hostID != "" {
-		// A paired host needs the document store and its own link; hc is
-		// not part of this path.
+
 		if a.docStore() == nil {
 			a.notify(i18n.T("Document service not ready", "文档服务未就绪"), true)
 			return
@@ -1004,9 +845,7 @@ func (a *App) createProject() {
 	}
 	name := cleanName(f.Name)
 	if name == "" {
-		// A direct caller may leave the field empty; the directory's base
-		// name is the same suggestion the form pre-fills. The form itself
-		// never submits an empty name.
+
 		name = projectNameFromPath(path)
 	}
 	if name == "" {
@@ -1034,9 +873,6 @@ func (a *App) createProject() {
 		Created: time.Now().Unix(),
 	}
 
-	// The list is not copied here: the check runs off the UI thread while a
-	// reconcile may install projects another instance added. The write
-	// builds its list from a.projects when the check succeeds.
 	a.projectSaving = true
 	seq := a.projectSaveSeq + 1
 	a.projectSaveSeq = seq
@@ -1056,36 +892,32 @@ func (a *App) createProject() {
 		if err != nil {
 			a.submit(func() {
 				if a.projectSaveSeq != seq {
-					// A reconnect or a newer round owns the busy flag now.
+
 					return
 				}
 				a.projectSaving = false
 				if a.projectsEpoch != epoch {
 					return
 				}
-				// The path row carries the machine's answer; a toast would
-				// hide which field to fix.
+
 				a.projectPathEdit.createErr = i18n.T("Path validation failed: ", "路径验证失败：") + err.Error()
 			})
 			return
 		}
 		a.submit(func() {
 			if a.projectSaveSeq != seq {
-				// A reconnect or a newer round owns the busy flag now.
+
 				return
 			}
 			a.projectSaving = false
 			if a.projectsEpoch != epoch {
-				// A reconnect superseded this check; the new server's list
-				// must not receive the old server's project list.
+
 				return
 			}
 			if a.docStore() != store {
 				return
 			}
-			// Read the list now, with the baseline and version that belong
-			// to it: writing the snapshot taken before the check would
-			// silently drop an entry a reconcile installed meanwhile.
+
 			next := append(append([]Project{}, a.projects...), p)
 			a.saveProjectsList(next, func() {
 				a.projectForm = projectForm{Machine: "local"}
@@ -1098,8 +930,6 @@ func (a *App) createProject() {
 	}()
 }
 
-// projectMismatch reports a run that does not belong to the active
-// project. The run is only marked, never stopped or notified.
 func (a *App) projectMismatch(r Run) (Project, bool) {
 	p, ok := a.selectedProject()
 	if !ok || MatchRun(p, r) {
@@ -1108,9 +938,6 @@ func (a *App) projectMismatch(r Run) (Project, bool) {
 	return p, true
 }
 
-// machineOptions is the machine Select's list: this machine, the machines
-// hc knows, and any machine a project already names. current stays even
-// before machine.list answers, so the Select never hides its own value.
 func (a *App) machineOptions(current string) []string {
 	opts := []string{"local"}
 	seen := map[string]bool{"local": true}
@@ -1133,14 +960,10 @@ func (a *App) machineOptions(current string) []string {
 	return opts
 }
 
-// projectMachineOptions is the project form's machine Select list.
 func (a *App) projectMachineOptions() []string {
 	return a.machineOptions(a.projectForm.Machine)
 }
 
-// projectTargetOption is one choice in the project form's target chooser.
-// key carries the identity kind explicitly, so a paired host can never be
-// mistaken for an hc machine with the same name.
 type projectTargetOption struct {
 	key     string
 	label   string
@@ -1148,7 +971,6 @@ type projectTargetOption struct {
 	hostID  string
 }
 
-// projectFormTargetKey is the chooser's value for the current form.
 func (a *App) projectFormTargetKey() string {
 	if id := a.remoteProjectHostID(a.projectForm.Machine, a.projectForm.HostID); id != "" {
 		return "host:" + id
@@ -1159,10 +981,6 @@ func (a *App) projectFormTargetKey() string {
 	return "local"
 }
 
-// projectTargetOptions is the chooser's list: this machine, every paired
-// jijm host, then the legacy hc machines. A paired host whose record is
-// missing is not offered, and hosts keep their pairing identity rather than
-// becoming machine names.
 func (a *App) projectTargetOptions() []projectTargetOption {
 	local := projectTargetOption{key: "local", label: i18n.T("This Mac", "本机")}
 	if id := a.localExecutionHostID(); id != "" {
@@ -1198,7 +1016,6 @@ func (a *App) projectTargetOptions() []projectTargetOption {
 	return opts
 }
 
-// projectTargetOption finds one chooser value.
 func (a *App) projectTargetOption(key string) (projectTargetOption, bool) {
 	for _, opt := range a.projectTargetOptions() {
 		if opt.key == key {
@@ -1208,8 +1025,6 @@ func (a *App) projectTargetOption(key string) (projectTargetOption, bool) {
 	return projectTargetOption{}, false
 }
 
-// projectTargetLabel is what the chooser's trigger shows for key, including
-// a current value that is no longer offered.
 func (a *App) projectTargetLabel(key string) string {
 	if id, ok := strings.CutPrefix(key, "host:"); ok {
 		if name := strings.TrimSpace(a.hostDisplayName(id)); name != "" {
@@ -1223,9 +1038,6 @@ func (a *App) projectTargetLabel(key string) string {
 	return i18n.T("This Mac", "本机")
 }
 
-// applyProjectTarget writes one chooser choice into the form. A directory
-// only means something on the target it was chosen on, so a change clears
-// the path and the name the path suggested.
 func (a *App) applyProjectTarget(key string) {
 	opt, ok := a.projectTargetOption(key)
 	if !ok {
@@ -1249,13 +1061,10 @@ func (a *App) applyProjectTarget(key string) {
 	a.releaseProjectHostLinkIfUnused()
 }
 
-// workerMachineOptions is the new-worker host Select list.
 func (a *App) workerMachineOptions() []string {
 	return a.machineOptions(a.newWorker.On)
 }
 
-// formMachine is a project's stored machine as a Select shows it: this
-// machine is "local", never the empty hc host.
 func formMachine(machine string) string {
 	machine = strings.TrimSpace(machine)
 	if machine == "" {

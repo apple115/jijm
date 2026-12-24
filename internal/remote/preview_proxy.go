@@ -308,11 +308,9 @@ type previewProxyEntry struct {
 	transport *http.Transport
 	srv       *http.Server
 
-	// open and openHost turn this entry into a client-side mirror: upstream
-	// connections ride the paired host's tunnel instead of a local dial.
 	open     StreamOpener
 	openHost string
-	// errorLabel names the host in a bad-gateway page; empty means this bind IP.
+
 	errorLabel string
 
 	active   atomic.Int64
@@ -475,12 +473,6 @@ func startPreviewProxyEntry(bindIP net.IP, isTailscale bool, targetPort int, hea
 	return startPreviewEntry(bindIP, isTailscale, targetPort, targetPort, headerHost, upstreamOrigin, upstreamAddr, nil, "", "")
 }
 
-// startPreviewEntry listens on the host's own port when it is free, so a page
-// that references that port keeps working, and otherwise takes any port.
-//
-// open serves a mirror: every upstream connection becomes one encrypted stream
-// to the paired host instead of a TCP dial, and openHost names the loopback app
-// there. A nil open is the host side, which dials its own loopback.
 func startPreviewEntry(bindIP net.IP, isTailscale bool, listenPort, targetPort int, headerHost, upstreamOrigin, upstreamAddr string, open StreamOpener, openHost, errorLabel string) (*previewProxyEntry, error) {
 	network := "tcp4"
 	if bindIP.To4() == nil {

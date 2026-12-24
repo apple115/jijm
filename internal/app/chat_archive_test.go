@@ -13,8 +13,6 @@ import (
 
 var archiveTestTime = time.UnixMilli(1_763_400_000_000)
 
-// archiveFixture is one project with a finished person chat, a running chat
-// and the project's bot chat, all installed in a fresh document store.
 type archiveFixture struct {
 	app     *App
 	posted  chan func()
@@ -80,9 +78,6 @@ func groupChatIDs(groups []sidebarProjectGroup) map[string]bool {
 	return ids
 }
 
-// TestArchiveHidesChatAndRestoreReturnsIt is the reversible-hide rule: an
-// archived chat leaves the sidebar groups and the archive list owns it, and a
-// restore puts it back where it was.
 func TestArchiveHidesChatAndRestoreReturnsIt(t *testing.T) {
 	f := newArchiveFixture(t)
 	if !groupChatIDs(f.app.sidebarProjectGroups())[f.done.meta.ID] {
@@ -104,7 +99,6 @@ func TestArchiveHidesChatAndRestoreReturnsIt(t *testing.T) {
 		t.Fatalf("archive list %+v", chatIDsOf(archived))
 	}
 
-	// Archiving twice is idempotent: no second write.
 	changed, err = f.app.setChatArchived(f.done, true, archiveTestTime.Add(time.Minute))
 	if err != nil || changed {
 		t.Fatalf("second archive changed=%v err=%v", changed, err)
@@ -130,9 +124,6 @@ func chatIDsOf(chats []*chatState) []string {
 	return out
 }
 
-// TestArchiveRepeatIsIdempotentWhileBusy pins the repeat call: once archived,
-// a second archive answers "already archived" even if the chat has since
-// picked up work — the state it asks for is the one it already has.
 func TestArchiveRepeatIsIdempotentWhileBusy(t *testing.T) {
 	f := newArchiveFixture(t)
 	if _, err := f.app.setChatArchived(f.done, true, archiveTestTime); err != nil {
@@ -149,9 +140,6 @@ func TestArchiveRepeatIsIdempotentWhileBusy(t *testing.T) {
 	}
 }
 
-// TestArchivePolicyAllowsBusyChatsAndShowsTheirStatus pins the boundary: the
-// menu still says what a running, waiting or worker-busy chat is doing, but
-// archiving goes through. Only the bot's own conversation is refused.
 func TestArchivePolicyAllowsBusyChatsAndShowsTheirStatus(t *testing.T) {
 	f := newArchiveFixture(t)
 	if got := f.app.chatArchiveStatusLabel(f.running); got != "运行中" {
@@ -198,8 +186,6 @@ func TestArchivePolicyAllowsBusyChatsAndShowsTheirStatus(t *testing.T) {
 	}
 }
 
-// TestArchiveStateSurvivesReload re-reads the chats document in a second App:
-// the state must come back from persistence, not from memory.
 func TestArchiveRefusalUsesTheSharedPolicySentinel(t *testing.T) {
 	f := newArchiveFixture(t)
 	if _, err := f.app.applyChatArchive(f.bot, true, archiveTestTime); !errors.Is(err, ErrChatArchiveRefused) {
@@ -230,7 +216,6 @@ func TestArchiveStateSurvivesReload(t *testing.T) {
 		t.Fatalf("archived_at did not survive the document: %+v", chats)
 	}
 
-	// A restart installs that document in a new App.
 	reloaded, posted := appWithDocs(f.store)
 	reloaded.loadChats()
 	drainPosts(t, posted)
@@ -245,8 +230,6 @@ func TestArchiveStateSurvivesReload(t *testing.T) {
 	}
 }
 
-// TestArchivedChatStaysSilent covers the notification surfaces: a turn end,
-// a pending prompt and a worker state on an archived chat do not notify.
 func TestArchivedChatStaysSilent(t *testing.T) {
 	a, fake, posted := notificationHarness(t)
 	c := a.active()
@@ -339,11 +322,6 @@ func TestArchiveSurvivesRemoteChatAdoption(t *testing.T) {
 	}
 }
 
-// TestTurnStartKeepsChatArchived pins spec 2026-12-24 §5.1: a new message
-// arriving at an archived chat (here: a remote turn starting through
-// sendRemoteTurn, the path that used to auto-unarchive on turn start)
-// does not cancel the archive. The stamp survives in memory and in the
-// document; only an explicit un-archive restores the chat.
 func TestTurnStartKeepsChatArchived(t *testing.T) {
 	ctx := context.Background()
 	svc := mustOpenLocalDocs(t, t.TempDir())
@@ -355,8 +333,6 @@ func TestTurnStartKeepsChatArchived(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A turn on a host-bound chat: binding it first keeps sendRemoteTurn
-	// on its append path instead of its "still connecting" bail-out.
 	f.done.meta.HostID = "host-turn-test"
 	f.app.sendRemoteTurn(f.done, "回合开始的新消息", nil, nil)
 	drainPosts(t, f.posted)
@@ -381,9 +357,6 @@ func TestTurnStartKeepsChatArchived(t *testing.T) {
 	t.Fatalf("chat %s missing from the document: %+v", f.done.meta.ID, metas)
 }
 
-// TestArchiveRunningWorkerRemovesItsHCWorker pins the busy-archive path: the
-// status says worker 运行中, the archive still goes through, and only the
-// archived chat's hc worker is killed and removed from hc.
 func TestArchiveRunningWorkerRemovesItsHCWorker(t *testing.T) {
 	f := newArchiveFixture(t)
 	f.running.sending = false
@@ -424,11 +397,6 @@ func TestArchiveRunningWorkerRemovesItsHCWorker(t *testing.T) {
 	}
 }
 
-// Archiving the active chat from the middle of the sidebar lands on the
-// chat right below it in the displayed list — general group first, then
-// project groups — not on the newest chat at the top. Archiving the last
-// row lands on the one above it, and archiving a chat that is not active
-// leaves the active one alone.
 func TestArchiveActiveChatSelectsNeighbourBelowInSidebarOrder(t *testing.T) {
 	build := func() (*App, map[string]*chatState) {
 		a := New("")
@@ -440,7 +408,7 @@ func TestArchiveActiveChatSelectsNeighbourBelowInSidebarOrder(t *testing.T) {
 			"g1": mk("g1", "", 40),
 			"g2": mk("g2", "", 30),
 			"g3": mk("g3", "", 20),
-			// Newest overall, but displayed below the whole general group.
+
 			"p1new": mk("p1new", "p1", 50),
 		}
 		a.chats = []*chatState{chats["g1"], chats["g2"], chats["g3"], chats["p1new"]}

@@ -8,9 +8,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// TestFixtureBotSurface pins the canned bot data the iOS smoke test asserts:
-// four board groups with jump targets that exist as chats, goals with a plan
-// and progress, and memory entries across behavior, fact and decision.
 func TestFixtureBotSurface(t *testing.T) {
 	b := newFixtureBackend()
 	chats := map[string]bool{}
@@ -81,8 +78,6 @@ func TestFixtureBotSurface(t *testing.T) {
 	}
 }
 
-// TestFixtureBotChatsCarryRole keeps the additive fields on the fixture's bot
-// and work chats, which is what lets the phone group them.
 func TestFixtureBotChatsCarryRole(t *testing.T) {
 	b := newFixtureBackend()
 	bots := 0
@@ -104,9 +99,6 @@ func TestFixtureBotChatsCarryRole(t *testing.T) {
 	}
 }
 
-// TestFixtureRenameBot changes a bot chat's title and checks the snapshot the
-// server pushes carries it, then pins the rejections the desktop also makes:
-// a missing chat, a non-bot chat, and an empty or over-long name.
 func TestFixtureRenameBot(t *testing.T) {
 	b := newFixtureBackend()
 	const chatID = "bot-jijm"
@@ -149,7 +141,7 @@ func TestFixtureRenameBot(t *testing.T) {
 	if _, err := b.RenameBot(chatID, long); !errors.Is(err, remote.ErrBotInvalid) {
 		t.Fatalf("RenameBot(long) error = %v, want invalid_bot_rename", err)
 	}
-	// The rejections must not have changed the title the accepted rename set.
+
 	for _, chat := range b.Snapshot().Chats {
 		if chat.ID == chatID && chat.Title != "PM" {
 			t.Fatalf("rejected renames changed the title to %q", chat.Title)

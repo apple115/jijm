@@ -14,13 +14,10 @@ import (
 	"jijm/internal/model"
 )
 
-// Task is defined in internal/model; aliased here for existing callers.
 type Task = model.Task
 
-// Draft is defined in internal/model; aliased here for existing callers.
 type Draft = model.Draft
 
-// Store is owned by the host event loop, alongside its chat runtime.
 type Store struct {
 	path  string
 	tasks []Task
@@ -107,7 +104,6 @@ func (s *Store) Delete(projectID, id string) error {
 	return s.write(slices.Delete(slices.Clone(s.tasks), i, i+1))
 }
 
-// Due consumes each due time once, advancing stale cursors without dispatch.
 func (s *Store) Due(now time.Time, ownsProject func(string) bool) ([]Task, error) {
 	var tasks []Task
 	var due []Task

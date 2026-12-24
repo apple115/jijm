@@ -17,11 +17,6 @@ import (
 	"jijm/internal/model"
 )
 
-// normalizeAssistantImages is the chat encapsulation boundary for pictures:
-// an engine reply becomes a chat item here, so whatever form the engine
-// referred to a local picture in — Markdown, a bare path, a link, or a
-// loopback page it assembled — the stored text carries the picture inline
-// and every client renders the same message. The engine is never told.
 func (r *ChatRuntime) normalizeAssistantImages(c *runtimeSession, text string) string {
 	if c == nil {
 		return r.expandLoopbackPageImages(text)
@@ -72,10 +67,6 @@ const (
 	loopbackFetchWait = 2 * time.Second
 )
 
-// expandLoopbackPageImages replaces a loopback page link in a reply with the
-// pictures the page shows, downloaded into the chat image cache. It only
-// ever talks to this machine's own loopback HTTP, with tight bounds, and
-// leaves the text untouched whenever anything does not check out.
 func (r *ChatRuntime) expandLoopbackPageImages(text string) string {
 	matches := loopbackURLRE.FindAllStringIndex(text, -1)
 	if len(matches) == 0 {

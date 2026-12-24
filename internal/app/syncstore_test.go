@@ -16,9 +16,6 @@ import (
 	"jijm/internal/localsync"
 )
 
-// seedSyncWorkspaceID gives a second service the same workspace identity a
-// paired device would already hold. Without it the snapshot handshake below
-// would be rejected as a different workspace.
 func seedSyncWorkspaceID(t *testing.T, dir, workspaceID string) {
 	t.Helper()
 	store, err := doc.OpenStore(dir)
@@ -69,8 +66,6 @@ func mustSyncImportSnapshot(t *testing.T, svc *localDocsService, docID string, d
 	flushLocalDocs(t, svc)
 }
 
-// compactLocalDocForTest forces the compaction a threshold would trigger, so
-// the test does not have to write 4096 ops.
 func compactLocalDocForTest(t *testing.T, svc *localDocsService, docID string) {
 	t.Helper()
 	if err := svc.CompactNow(docID); err != nil {
@@ -88,8 +83,6 @@ func countDeviceOps(ops []doc.Op, device string) int {
 	return n
 }
 
-// normalizedSyncProjects drops the host-name projection: the same project is
-// a local project on its creator and a remote project on the peer.
 func normalizedSyncProjects(projects []Project) []Project {
 	out := append([]Project(nil), projects...)
 	for i := range out {
@@ -99,9 +92,6 @@ func normalizedSyncProjects(projects []Project) []Project {
 	return out
 }
 
-// normalizedSyncChats drops the host-name projection: the same chat is local
-// on its creator and remote on the peer. HostID stays in the comparison: it
-// is the binding both peers must agree on.
 func normalizedSyncChats(chats []Chat) []Chat {
 	out := append([]Chat(nil), chats...)
 	for i := range out {
@@ -144,16 +134,12 @@ func mustSyncJSON(t *testing.T, value any) json.RawMessage {
 	return data
 }
 
-// TestSyncStoreWorkspaceAndChatConverge covers the first-sync handshake and
-// both directions of incremental sync for the workspace and a chat document.
 func TestSyncStoreWorkspaceAndChatConverge(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	a := mustOpenLocalDocs(t, dirA)
 	seedSyncWorkspaceID(t, dirB, a.WorkspaceID())
 	b := mustOpenLocalDocs(t, dirB)
 
-	// B already wrote its own host row. Push that op before A snapshots, as
-	// the spec's first-sync handshake does, or B's vv would not be covered.
 	bOps, complete := mustSyncOpsSince(t, b, "workspace", doc.VV{})
 	if !complete {
 		t.Fatal("B's own workspace ops were reported incomplete")
@@ -185,7 +171,6 @@ func TestSyncStoreWorkspaceAndChatConverge(t *testing.T) {
 	assertSyncWorkspaceConverged(t, a, b)
 	assertSyncChatItemsEqual(t, a, b, chatID)
 
-	// A writes after the snapshot; B pulls the increment.
 	projects = append(projects, Project{
 		ID: "5e6f7a8b", Name: "site", Path: "/srv/site", Created: 1762764002,
 	})
@@ -211,7 +196,6 @@ func TestSyncStoreWorkspaceAndChatConverge(t *testing.T) {
 	assertSyncWorkspaceConverged(t, a, b)
 	assertSyncChatItemsEqual(t, a, b, chatID)
 
-	// B writes offline; A pulls B's ops and both sides converge.
 	bProjects := normalizedSyncProjects(b.ProjectList())
 	bProjects = append(bProjects, Project{
 		ID: "7c8d9e0f", Name: "offline", Path: "/offline", Created: 1762764003,
@@ -243,8 +227,6 @@ func TestSyncStoreWorkspaceAndChatConverge(t *testing.T) {
 	assertSyncChatItemsEqual(t, a, b, chatID)
 }
 
-// TestSyncStoreDuplicateAndOutOfOrderApply covers a peer that sends ops ahead
-// of a gap, repeats a buffered op, and finally fills the gap.
 func TestSyncStoreDuplicateAndOutOfOrderApply(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	a := mustOpenLocalDocs(t, dirA)
@@ -266,19 +248,16 @@ func TestSyncStoreDuplicateAndOutOfOrderApply(t *testing.T) {
 		t.Fatalf("workspace ops = %d, want 4 (host + three project writes)", len(ops))
 	}
 
-	// The last op arrives first and must stay buffered, not materialize.
 	mustSyncApply(t, b, "workspace", ops[3:])
 	if got := b.ProjectList(); len(got) != 0 {
 		t.Fatalf("a gap op materialized early: %+v", got)
 	}
 
-	// Repeating a buffered op must not append a second log line.
 	mustSyncApply(t, b, "workspace", ops[3:])
 	if got := countDeviceOps(readWorkspaceOpsFile(t, dirB), a.DeviceID()); got != 1 {
 		t.Fatalf("log holds %d ops from A after a repeated gap op, want 1", got)
 	}
 
-	// Fill the gap out of order: 2, 3, then 1.
 	mustSyncApply(t, b, "workspace", []doc.Op{ops[1]})
 	mustSyncApply(t, b, "workspace", []doc.Op{ops[2]})
 	mustSyncApply(t, b, "workspace", []doc.Op{ops[0]})
@@ -293,7 +272,6 @@ func TestSyncStoreDuplicateAndOutOfOrderApply(t *testing.T) {
 		t.Fatalf("log holds %d ops from A, want 4", got)
 	}
 
-	// Applying the whole batch again changes neither state nor the log.
 	mustSyncApply(t, b, "workspace", ops)
 	if got := b.ProjectList(); len(got) != 1 || got[0].Name != "three" {
 		t.Fatalf("projects after a duplicate batch = %+v", got)
@@ -302,8 +280,6 @@ func TestSyncStoreDuplicateAndOutOfOrderApply(t *testing.T) {
 		t.Fatalf("duplicate batch grew the log to %d ops from A, want 4", got)
 	}
 
-	// The same guarantees hold for a chat document. Both services need the
-	// live workspace row that authorizes the chat in sync scope.
 	const chatID = "9f8e7d6c"
 	writeLocalChats(t, a, []Chat{{
 		ID: chatID, Title: "dup", Created: 1762764001, Updated: 1762764001000,
@@ -345,9 +321,6 @@ func TestSyncStoreDuplicateAndOutOfOrderApply(t *testing.T) {
 	}
 }
 
-// TestSyncStoreRejectedOpIsNotLogged covers a poison op: it would buffer now
-// and fail when its gap fills, so SyncApply must reject it before the log
-// write and the document must still reload.
 func TestSyncStoreRejectedOpIsNotLogged(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	a := mustOpenLocalDocs(t, dirA)
@@ -387,16 +360,12 @@ func TestSyncStoreRejectedOpIsNotLogged(t *testing.T) {
 	}
 }
 
-// TestSyncStoreCompactionRequiresSnapshot covers a peer too old for the
-// compacted op log: OpsSince reports incomplete and the snapshot handshake
-// catches it up, for the workspace and a chat document.
 func TestSyncStoreCompactionRequiresSnapshot(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	a := mustOpenLocalDocs(t, dirA)
 	seedSyncWorkspaceID(t, dirB, a.WorkspaceID())
 	b := mustOpenLocalDocs(t, dirB)
 
-	// Let A cover B's own host op before it snapshots.
 	bOps, _ := mustSyncOpsSince(t, b, "workspace", doc.VV{})
 	mustSyncApply(t, a, "workspace", bOps)
 
@@ -415,7 +384,6 @@ func TestSyncStoreCompactionRequiresSnapshot(t *testing.T) {
 	mustSyncImportSnapshot(t, b, "workspace", snap)
 	assertSyncWorkspaceConverged(t, a, b)
 
-	// Ops written after the snapshot are still available and complete.
 	project.Name = "after"
 	writeLocalProjects(t, a, []Project{project})
 	increment, complete := mustSyncOpsSince(t, a, "workspace", snapVV)
@@ -425,8 +393,6 @@ func TestSyncStoreCompactionRequiresSnapshot(t *testing.T) {
 	mustSyncApply(t, b, "workspace", increment)
 	assertSyncWorkspaceConverged(t, a, b)
 
-	// The chat document has the same compaction contract. Both services need
-	// the live workspace row that authorizes the chat in sync scope.
 	const chatID = "9f8e7d6c"
 	writeLocalChats(t, a, []Chat{{
 		ID: chatID, Title: "compact", Created: 1762764001, Updated: 1762764001000,
@@ -461,10 +427,6 @@ func TestSyncStoreCompactionRequiresSnapshot(t *testing.T) {
 	assertSyncChatItemsEqual(t, a, b, chatID)
 }
 
-// TestSyncStoreSnapshotImportRejectsUncoveredVV covers the stale-snapshot
-// ruling: a snapshot that does not cover the receiver's vv must not touch the
-// document, and pushing the receiver's ops first makes the next snapshot
-// acceptable.
 func TestSyncStoreSnapshotImportRejectsUncoveredVV(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	a := mustOpenLocalDocs(t, dirA)
@@ -506,7 +468,6 @@ func TestSyncStoreSnapshotImportRejectsUncoveredVV(t *testing.T) {
 		t.Fatal("rejected import rewrote the on-disk snapshot")
 	}
 
-	// The spec's handshake: push B's ops, then pull a covering snapshot.
 	bOps, _ := mustSyncOpsSince(t, b, "workspace", doc.VV{})
 	mustSyncApply(t, a, "workspace", bOps)
 	snap, _ = mustSyncSnapshot(t, a, "workspace")
@@ -514,9 +475,6 @@ func TestSyncStoreSnapshotImportRejectsUncoveredVV(t *testing.T) {
 	assertSyncWorkspaceConverged(t, a, b)
 }
 
-// TestSyncImportWorkspaceResetsHostTouch covers the imported projection: a
-// peer snapshot may not carry this host's row, so the import clears the
-// coalescing marker and the next touch writes the row again.
 func TestSyncImportWorkspaceResetsHostTouch(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -539,8 +497,6 @@ func TestSyncImportWorkspaceResetsHostTouch(t *testing.T) {
 	}
 }
 
-// TestSyncStoreSnapshotImportValidatesEnvelope covers the schema, document id
-// and workspace id checks, plus unknown document names on every entry point.
 func TestSyncStoreSnapshotImportValidatesEnvelope(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	a := mustOpenLocalDocs(t, dirA)
@@ -562,7 +518,7 @@ func TestSyncStoreSnapshotImportValidatesEnvelope(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendChatItem on A: %v", err)
 	}
-	// Make A's workspace snapshot cover B's own host op.
+
 	bOps, _ := mustSyncOpsSince(t, b, "workspace", doc.VV{})
 	mustSyncApply(t, a, "workspace", bOps)
 
@@ -612,9 +568,6 @@ func TestSyncStoreSnapshotImportValidatesEnvelope(t *testing.T) {
 	}
 }
 
-// TestSelectSyncOpsRequiresContiguousRange covers a log hole above the peer's
-// next sequence: checking only peerVV+1 reports complete and silently drops an
-// applied op, so every sequence through the local vv must be present.
 func TestSelectSyncOpsRequiresContiguousRange(t *testing.T) {
 	logOps := []doc.Op{
 		{Device: "dev-a", Seq: 1},
@@ -632,7 +585,6 @@ func TestSelectSyncOpsRequiresContiguousRange(t *testing.T) {
 		t.Fatalf("selected ops = %d, want all 4 log ops", len(ops))
 	}
 
-	// peerVV+1 (seq 2) is present, but seq 3 is not: the peer would skip it.
 	ops, complete = selectSyncOps(logOps, localVV, doc.VV{"dev-a": 1})
 	if complete {
 		t.Fatal("a hole above peerVV+1 was reported complete")
@@ -641,7 +593,6 @@ func TestSelectSyncOpsRequiresContiguousRange(t *testing.T) {
 		t.Fatalf("selected ops = %d, want seq 2, 4 and 5", len(ops))
 	}
 
-	// Once the peer is past the hole the remaining range is contiguous.
 	ops, complete = selectSyncOps(logOps, localVV, doc.VV{"dev-a": 3})
 	if !complete {
 		t.Fatal("a contiguous tail was reported incomplete")
@@ -651,10 +602,6 @@ func TestSelectSyncOpsRequiresContiguousRange(t *testing.T) {
 	}
 }
 
-// TestSyncOpsSinceDetectsLogHole simulates an op that applied but whose append
-// failed: the document's vv is ahead of a log with a hole. OpsSince must report
-// incomplete so the caller sends a snapshot instead of silently skipping the
-// applied op.
 func TestSyncOpsSinceDetectsLogHole(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -668,8 +615,7 @@ func TestSyncOpsSinceDetectsLogHole(t *testing.T) {
 	if len(ops) != 3 {
 		t.Fatalf("workspace log holds %d ops, want 3", len(ops))
 	}
-	// Drop the middle op from the log, as a failed append after a successful
-	// apply would leave it.
+
 	hole := ops[1]
 	var buf bytes.Buffer
 	for _, op := range ops {
@@ -696,8 +642,6 @@ func TestSyncOpsSinceDetectsLogHole(t *testing.T) {
 			hole.Seq, len(selected))
 	}
 
-	// The engine must plan a snapshot, not a delta, for a peer that has only
-	// the first op.
 	store := localstore.NewSyncStore(svc, false)
 	engine := localsync.New(store, svc.WorkspaceID(), svc.DeviceID())
 	hello := localsync.Hello{
@@ -734,9 +678,6 @@ func TestSyncOpsSinceDetectsLogHole(t *testing.T) {
 	t.Fatal("plan does not name the workspace document")
 }
 
-// TestSyncStoreUnknownChatIsNotMaterialized covers the scope rule: a chat
-// document id without a live workspace row must never be loaded, snapshotted
-// or written by the sync seam.
 func TestSyncStoreUnknownChatIsNotMaterialized(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -773,9 +714,6 @@ func TestSyncStoreUnknownChatIsNotMaterialized(t *testing.T) {
 	}
 }
 
-// TestSyncStoreKnownChatNeedsLiveWorkspaceRow covers the positive side: a chat
-// with a live workspace row syncs, and a tombstoned row makes reads report the
-// typed deleted error.
 func TestSyncStoreKnownChatNeedsLiveWorkspaceRow(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -792,7 +730,7 @@ func TestSyncStoreKnownChatNeedsLiveWorkspaceRow(t *testing.T) {
 		t.Fatalf("SyncOpsSince of a known chat: %v", err)
 	}
 
-	writeLocalChats(t, svc, nil) // chat.delete
+	writeLocalChats(t, svc, nil)
 	if _, _, err := svc.SyncSnapshot("chat-" + chatID); !errors.Is(err, ErrSyncDeletedDocument) {
 		t.Fatalf("SyncSnapshot of a deleted chat = %v, want ErrSyncDeletedDocument", err)
 	}
@@ -804,8 +742,6 @@ func TestSyncStoreKnownChatNeedsLiveWorkspaceRow(t *testing.T) {
 		t.Fatalf("SyncImportSnapshot of a deleted chat = %v, want ErrSyncDeletedDocument", err)
 	}
 
-	// A peer that still plans the tombstoned chat must not kill the session:
-	// the engine acknowledges with an empty vector.
 	engine := localsync.New(localstore.NewSyncStore(svc, false), svc.WorkspaceID(), svc.DeviceID())
 	msg, err := localsync.NewMessage(localsync.TypePull, localsync.Pull{Doc: "chat-" + chatID})
 	if err != nil {
@@ -827,9 +763,6 @@ func TestSyncStoreKnownChatNeedsLiveWorkspaceRow(t *testing.T) {
 	}
 }
 
-// TestSyncHelloAnnouncingUnknownChatCreatesNothing covers a peer that
-// announces a chat this workspace has no row for: the plan must leave it out
-// (workspace first, healthy chats included) and nothing may be materialized.
 func TestSyncHelloAnnouncingUnknownChatCreatesNothing(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -894,9 +827,6 @@ func TestSyncHelloAnnouncingUnknownChatCreatesNothing(t *testing.T) {
 	}
 }
 
-// TestSyncUnreadableChatDoesNotBlockSession covers one damaged chat document:
-// the adapter must not announce it, and hello/plan must still serve the
-// workspace and the healthy chats.
 func TestSyncUnreadableChatDoesNotBlockSession(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -913,8 +843,7 @@ func TestSyncUnreadableChatDoesNotBlockSession(t *testing.T) {
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	// A malformed line in the middle of the op log makes the document
-	// unreadable at open.
+
 	if err := os.WriteFile(filepath.Join(dir, "chat-"+corruptChat+".ops.jsonl"),
 		[]byte("{not json}\n"), 0600); err != nil {
 		t.Fatalf("corrupt chat log: %v", err)
@@ -990,16 +919,12 @@ func TestSyncUnreadableChatDoesNotBlockSession(t *testing.T) {
 	}
 }
 
-// TestSyncDeletedChatPrunesDocument covers spec 8.3 on the receiving side: a
-// remote chat.delete removes the chat document, its backup and its op log, and
-// late item ops for the deleted chat are ignored rather than recreating it.
 func TestSyncDeletedChatPrunesDocument(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	a := mustOpenLocalDocs(t, dirA)
 	seedSyncWorkspaceID(t, dirB, a.WorkspaceID())
 	b := mustOpenLocalDocs(t, dirB)
 
-	// Let A's first workspace snapshot cover B's own host op.
 	bOps, _ := mustSyncOpsSince(t, b, "workspace", doc.VV{})
 	mustSyncApply(t, a, "workspace", bOps)
 
@@ -1013,8 +938,7 @@ func TestSyncDeletedChatPrunesDocument(t *testing.T) {
 	mustSyncImportSnapshot(t, b, "workspace", snap)
 	chatSnap, _ := mustSyncSnapshot(t, a, "chat-"+chatID)
 	mustSyncImportSnapshot(t, b, "chat-"+chatID, chatSnap)
-	// Importing a second time rewrites the snapshot through its .bak, so the
-	// delete must remove a real backup too.
+
 	mustSyncImportSnapshot(t, b, "chat-"+chatID, chatSnap)
 	assertSyncChatItemsEqual(t, a, b, chatID)
 
@@ -1029,7 +953,6 @@ func TestSyncDeletedChatPrunesDocument(t *testing.T) {
 		}
 	}
 
-	// A deletes the chat. The tombstone travels as a workspace op.
 	writeLocalChats(t, a, nil)
 	ops, complete := mustSyncOpsSince(t, a, "workspace", snapVV)
 	if !complete {
@@ -1049,7 +972,6 @@ func TestSyncDeletedChatPrunesDocument(t *testing.T) {
 		t.Fatalf("SyncSnapshot of a deleted chat = %v, want ErrSyncDeletedDocument", err)
 	}
 
-	// Late item ops for the deleted chat are ignored: no file, no items.
 	lateAdd, err := doc.NewOp("chat-"+chatID, "late-device", 1, doc.HLC{MS: 5},
 		"item.add", map[string]any{
 			"id": "2222222222222222", "kind": "user", "author": "late-device", "created_ms": int64(5),
@@ -1078,8 +1000,6 @@ func TestSyncDeletedChatPrunesDocument(t *testing.T) {
 		t.Fatalf("late ops appeared in LoadChatItems: %+v", items)
 	}
 
-	// The same pruning runs after a workspace snapshot import. Create a second
-	// chat, sync it, delete it, and catch B up with a snapshot instead of ops.
 	const chat2ID = "8e7d6c5b"
 	writeLocalChats(t, a, []Chat{{
 		ID: chat2ID, Title: "doomed too", Created: 1762764002, Updated: 1762764002000,
@@ -1093,7 +1013,7 @@ func TestSyncDeletedChatPrunesDocument(t *testing.T) {
 	chat2Snap, _ := mustSyncSnapshot(t, a, "chat-"+chat2ID)
 	mustSyncImportSnapshot(t, b, "chat-"+chat2ID, chat2Snap)
 
-	writeLocalChats(t, a, nil) // delete chat2
+	writeLocalChats(t, a, nil)
 	snap2, _ := mustSyncSnapshot(t, a, "workspace")
 	mustSyncImportSnapshot(t, b, "workspace", snap2)
 

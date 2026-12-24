@@ -51,8 +51,6 @@ func TestRound4FontsRestoreThroughLoadConfig(t *testing.T) {
 		}
 	}
 
-	// A file copied from another setup may name a real but proportional terminal
-	// font. Rendering must fall back without changing that saved preference.
 	seed.Fonts.Terminal = proportional
 	if err := saveSettings(seed); err != nil {
 		t.Fatal(err)

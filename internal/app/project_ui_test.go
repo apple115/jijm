@@ -20,8 +20,6 @@ func testProjects() []Project {
 	}
 }
 
-// gatedExec holds one machine.exec call until the test releases it, so a
-// slow directory check can overlap another change to the project list.
 type gatedExec struct {
 	started chan struct{}
 	release chan struct{}
@@ -38,9 +36,6 @@ func (g *gatedExec) Exec(ctx context.Context, _ hc.ExecSpec) (hc.ExecResult, err
 	}
 }
 
-// TestCreateProjectKeepsProjectsAddedWhileTheCheckRuns is the audit case:
-// the list used to be copied before the directory check, so a project a
-// reconcile installed while the check ran was silently overwritten.
 func TestCreateProjectKeepsProjectsAddedWhileTheCheckRuns(t *testing.T) {
 	store := &fakeDocStore{version: 2, value: json.RawMessage(`{"projects":[
 		{"id":"aaaaaaaa","name":"one","path":"/srv/one"}]}`)}
@@ -63,8 +58,6 @@ func TestCreateProjectKeepsProjectsAddedWhileTheCheckRuns(t *testing.T) {
 		t.Fatal("the path check never ran")
 	}
 
-	// Another instance adds a project; the reconcile installs it while the
-	// check is still running.
 	remote := append(cloneProjects(a.projects),
 		Project{ID: "bbbbbbbb", Name: "two", Path: "/srv/two"})
 	a.applyReloadedProjects(remote, 3)
@@ -172,7 +165,6 @@ func TestProjectMismatchUsesTheRunLabel(t *testing.T) {
 	a.projects = testProjects()
 	a.selectedProjectID = "abcdef01"
 
-	// The project label alone is enough, even on another machine.
 	if _, ok := a.projectMismatch(Run{Project: "abcdef01", Host: "gpu", Cwd: "/elsewhere"}); ok {
 		t.Fatal("a run carrying the project label must not be marked")
 	}
@@ -278,7 +270,7 @@ func TestProjectMachineChangeClearsThePath(t *testing.T) {
 	if err := tt.Click("machine"); err != nil {
 		t.Fatalf("open machine select: %v", err)
 	}
-	// local, then gpu-one, then choose the highlight.
+
 	tt.KeyPress(0, ui.KeyDown)
 	tt.KeyPress(0, ui.KeyDown)
 	tt.KeyPress(0, ui.KeyEnter)
@@ -301,7 +293,7 @@ func TestWorkerHostChangeClearsTheCwd(t *testing.T) {
 	if err := tt.Click("host"); err != nil {
 		t.Fatalf("open host select: %v", err)
 	}
-	// local, then gpu-one, then choose the highlight.
+
 	tt.KeyPress(0, ui.KeyDown)
 	tt.KeyPress(0, ui.KeyDown)
 	tt.KeyPress(0, ui.KeyEnter)
@@ -327,18 +319,12 @@ func TestProjectsViewShowsNamesHostsAndPaths(t *testing.T) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
 	}
-	// A project this device owns reads 本机's "local" label, but the row
-	// gives it its own accessibility handle so it stays scoped to the
-	// project instead of the composer's host label.
+
 	if _, ok := tt.Find("project host docs"); !ok {
 		t.Fatalf("the local project row lost its host label: %q", tt.Texts())
 	}
 }
 
-// TestProjectModalRowNamesRemoteHost is the project page's side of the
-// sidebar fix: a project bound to a paired host with no hc machine must
-// name that host in its row, never "local", while a project this device
-// owns still reads "local".
 func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 	settingsFile(t)
 	a := New("")
@@ -349,9 +335,7 @@ func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 	}
 	a.projectsLoaded = true
 	openProjectSettingsForTest(a)
-	// At the default width the sidebar row shows the same host name; a
-	// narrow sidebar keeps its copy out of the frame so these assertions
-	// see the modal rows alone.
+
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
@@ -378,10 +362,6 @@ func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 	}
 }
 
-// TestProjectModalRowFlagsUnpairedRemoteHost is the modal's side of the
-// dead-binding signal: a project bound to a host that is no longer in
-// hosts.json appends 未配对, while the same host name on a paired binding
-// stays plain.
 func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 	settingsFile(t)
 	svc := mustOpenLocalDocs(t, t.TempDir())
@@ -419,8 +399,7 @@ func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 		t.Fatalf("the paired box row does not name the host plainly: host=%+v row=%+v texts=%q",
 			live, liveRow, tt.Texts())
 	}
-	// The sidebar's Bot card carries its own labelled copy; the modal's row
-	// is the one plain text.
+
 	deadLines := 0
 	for _, text := range tt.Texts() {
 		if text == "workspace · 未配对" {
@@ -440,7 +419,7 @@ func TestProjectMismatchClassifiesEachRun(t *testing.T) {
 		workingTerminal("box/t7", "inside", "claude", "0123456789abcdef"),
 		workingTerminal("box/t8", "outside", "claude", "fedcba9876543210"),
 	}})
-	// The helper terminals share the same cwd; one is moved outside.
+
 	for i := range a.runs {
 		switch a.runs[i].Title() {
 		case "inside":
@@ -482,7 +461,7 @@ func TestProjectPathEditPickerUsesTheProjectMachine(t *testing.T) {
 			if a.pathPicker.on != tc.wantOn {
 				t.Fatalf("picker host = %q, want %q", a.pathPicker.on, tc.wantOn)
 			}
-			// The picker starts at, and writes back, the edited project path.
+
 			if got := a.pathPickerValue(pathPickerProjectPath); got != "/srv/app" {
 				t.Fatalf("picker value = %q", got)
 			}
@@ -682,7 +661,6 @@ func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 		t.Fatalf("no save glyph: %q", tt.Texts())
 	}
 
-	// The icon on the row reaches the same editor.
 	b := New("")
 	b.projects = testProjects()
 	openProjectSettingsForTest(b)
@@ -695,9 +673,6 @@ func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 	}
 }
 
-// TestProjectsReadFromTheOldServerIsDroppedAfterReconnect covers a read
-// racing an hc path change: the old document must not be installed as the
-// new server's project list.
 func TestProjectsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	ctx := context.Background()
 	oldStore := newMemDocStore()
@@ -709,7 +684,7 @@ func TestProjectsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	gated := &gatedDocStore{DocStore: oldStore, getGate: gate}
 	a, posted := appWithDocs(gated)
 
-	a.reloadProjects() // the read is held inside the old server's DocGet
+	a.reloadProjects()
 
 	newStore := newMemDocStore()
 	newStore.setRaw(ProjectsDoc,
@@ -718,7 +693,7 @@ func TestProjectsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	a.resetProjectDocuments()
 
 	close(gate)
-	waitPost(t, posted) // the old read's result arrives late
+	waitPost(t, posted)
 
 	if a.projectsLoaded || a.projectsVersion != 0 || a.projectsBaseline != nil {
 		t.Fatalf("the old server's document was installed: loaded %v version %d baseline %v",
@@ -737,9 +712,6 @@ func TestProjectsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	}
 }
 
-// TestProjectsWriteFromTheOldServerIsDroppedAfterReconnect covers a save
-// already in flight when the hc path changed: its result carries the old
-// server's version and must not become the new server's state.
 func TestProjectsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	ctx := context.Background()
 	oldStore := newMemDocStore()
@@ -761,7 +733,7 @@ func TestProjectsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	gated := &gatedDocStore{DocStore: oldStore, setGate: gate}
 	a.docsOverride = gated
 	a.projects[0].Name = "local edit"
-	a.saveProjectsList(a.projects, nil) // held inside the old server's DocSet
+	a.saveProjectsList(a.projects, nil)
 
 	newStore := newMemDocStore()
 	newStore.setRaw(ProjectsDoc,
@@ -770,7 +742,7 @@ func TestProjectsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	a.resetProjectDocuments()
 
 	close(gate)
-	waitPost(t, posted) // the old write's result arrives late
+	waitPost(t, posted)
 
 	if a.projectsLoaded || a.projectsVersion != 0 || a.projectsBaseline != nil {
 		t.Fatalf("the old server's result was adopted: loaded %v version %d baseline %v",
@@ -778,9 +750,6 @@ func TestProjectsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	}
 }
 
-// TestProjectsSaveAfterReconnectUsesTheNewBaseline covers the first write
-// after an hc path change: it must carry the new document's version, not
-// the old server's CAS token or merge base.
 func TestProjectsSaveAfterReconnectUsesTheNewBaseline(t *testing.T) {
 	ctx := context.Background()
 	oldStore := newMemDocStore()

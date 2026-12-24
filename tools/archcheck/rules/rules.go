@@ -1,5 +1,3 @@
-// Package rules defines the Clean Architecture layer boundaries, forbidden
-// imports, architectural axioms, and ratchet allowlists for jijm.
 package rules
 
 import (
@@ -13,7 +11,6 @@ import (
 
 const ModulePath = "jijm"
 
-// Layer identifies a Clean Architecture ring.
 type Layer string
 
 const (
@@ -24,12 +21,8 @@ const (
 	LayerDelivery Layer = "L3:delivery"
 )
 
-// PackageLayers maps every non-spike package in the jijm module to its
-// Clean Architecture layer. Any new package under jijm/internal/... or
-// jijm/cmd/... must be registered here so architecture boundaries cannot be
-// bypassed silently.
 var PackageLayers = map[string]Layer{
-	// L0: Domain / Core (pure models, rules, document schemas, storage formats)
+
 	"jijm/internal/review":     LayerDomain,
 	"jijm/internal/doc":        LayerDomain,
 	"jijm/internal/transcript": LayerDomain,
@@ -44,11 +37,9 @@ var PackageLayers = map[string]Layer{
 
 	"jijm/internal/fileutil": LayerDomain,
 
-	// L1: UseCase / business core (mygo-free; UI shell asks it for data)
 	"jijm/internal/core":          LayerUseCase,
 	"jijm/internal/core/bottools": LayerUseCase,
 
-	// L2: Infrastructure / Adapters (OS, subprocesses, transports, external CLIs)
 	"jijm/internal/diag":       LayerInfra,
 	"jijm/internal/hc":         LayerInfra,
 	"jijm/internal/chatengine": LayerInfra,
@@ -68,7 +59,6 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/bark":       LayerInfra,
 	"jijm/internal/engine":     LayerInfra,
 
-	// L3: Delivery / Wiring (entrypoints and GUI shell)
 	"jijm":                              LayerDelivery,
 	"jijm/internal/app":                 LayerDelivery,
 	"jijm/internal/i18n":                LayerDelivery,
@@ -82,31 +72,18 @@ var PackageLayers = map[string]Layer{
 	"jijm/cmd/jijm-remote-fixture":      LayerDelivery,
 }
 
-// ListenAllowedPackages lists the ONLY packages permitted to open network
-// listeners (docs/architecture.md §0: "无新网络入口").
 var ListenAllowedPackages = map[string]bool{
 	"jijm/internal/remote":         true,
 	"jijm/internal/sshlogs":        true,
 	"jijm/cmd/jijm-remote-fixture": true,
 }
 
-// LegacyAllowlist tracks known temporary violations that are scheduled for
-// Phase 2 removal. Key format: "<rule>|<pkgPath>|<baseFile>|<targetImport>".
-// When a registered violation is removed from code, the corresponding analyzer
-// reports a stale-entry diagnostic so the ratchet only tightens.
-// LegacyAllowlist is empty as of the flywire cleanup: every former entry
-// was fixed by moving the offending code out of mygo/ui files into non-UI
-// files in the same package. The ratchet remains: re-adding a forbidden
-// import in a UI file fails archcheck until fixed, not exempted.
 var LegacyAllowlist = map[string]string{}
 
-// AllowKey builds the canonical key for LegacyAllowlist.
 func AllowKey(rule, pkgPath, baseFile, target string) string {
 	return rule + "|" + pkgPath + "|" + baseFile + "|" + target
 }
 
-// IsExcludedPackage reports whether a package should be skipped by archcheck
-// (external packages, test variants, or experimental spike worktrees).
 func IsExcludedPackage(pkgPath string) bool {
 	if pkgPath != ModulePath && !strings.HasPrefix(pkgPath, ModulePath+"/") {
 		return true
@@ -124,12 +101,11 @@ func IsExcludedPackage(pkgPath string) bool {
 	return false
 }
 
-// LayerOf returns the Clean Architecture layer of a jijm package.
 func LayerOf(pkgPath string) Layer {
 	if layer, ok := PackageLayers[pkgPath]; ok {
 		return layer
 	}
-	// Support future L1 subpackages under internal/core or internal/usecase.
+
 	if pkgPath == ModulePath+"/internal/core" ||
 		strings.HasPrefix(pkgPath, ModulePath+"/internal/core/") ||
 		pkgPath == ModulePath+"/internal/usecase" ||
@@ -139,18 +115,15 @@ func LayerOf(pkgPath string) Layer {
 	return LayerUnknown
 }
 
-// IsTestFile reports whether f is a Go test file.
 func IsTestFile(pass *analysis.Pass, f *ast.File) bool {
 	name := pass.Fset.File(f.Pos()).Name()
 	return strings.HasSuffix(name, "_test.go")
 }
 
-// FileBase returns the base filename of f.
 func FileBase(pass *analysis.Pass, f *ast.File) string {
 	return filepath.Base(pass.Fset.File(f.Pos()).Name())
 }
 
-// ImportPath unquotes an *ast.ImportSpec path.
 func ImportPath(spec *ast.ImportSpec) string {
 	if spec == nil || spec.Path == nil {
 		return ""
@@ -162,12 +135,10 @@ func ImportPath(spec *ast.ImportSpec) string {
 	return p
 }
 
-// IsMyGoImport reports whether imp is github.com/egoist/mygo or a subpackage.
 func IsMyGoImport(imp string) bool {
 	return imp == "github.com/egoist/mygo" || strings.HasPrefix(imp, "github.com/egoist/mygo/")
 }
 
-// IsMyGoUIImport reports whether imp is a mygo UI/rendering subpackage.
 func IsMyGoUIImport(imp string) bool {
 	return imp == "github.com/egoist/mygo/ui" ||
 		strings.HasPrefix(imp, "github.com/egoist/mygo/ui/") ||

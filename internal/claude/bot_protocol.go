@@ -10,14 +10,10 @@ import (
 	"time"
 )
 
-// ContainsDSML and StripDSML are defined in internal/core; aliased here
-// for existing callers in this package.
 var ContainsDSML = core.ContainsDSML
 
 var StripDSML = core.StripDSML
 
-// The DSML regexes are defined in internal/core alongside StripDSML;
-// aliased here for this package's envelope parser.
 var (
 	reDSMLMarker     = core.ReDSMLMarker
 	reDSMLCallsBlock = core.ReDSMLCallsBlock
@@ -27,27 +23,19 @@ var (
 	reDSMLTrailing   = core.ReDSMLTrailing
 )
 
-// MaxBotToolRounds caps how many consecutive tool-call rounds one bot turn may
-// run before the model is forced to produce a final reply.
 const MaxBotToolRounds = 12
 
-// BotToolCall is one tool invocation requested by the bot inside its JSON
-// envelope: {"tool": "project_board", "args": {...}}.
 type BotToolCall struct {
 	Tool string          `json:"tool"`
 	Args json.RawMessage `json:"args,omitempty"`
 }
 
-// BotEnvelope is the structured JSON response emitted by an isolated bot
-// process (modeled after brain.ts: {"calls":[...],"reply":"..."}).
 type BotEnvelope struct {
 	Calls  []BotToolCall `json:"calls,omitempty"`
 	Reply  string        `json:"reply,omitempty"`
 	Images []string      `json:"images,omitempty"`
 }
 
-// BotToolCallResult is the host's answer to one BotToolCall, fed back to the
-// bot process as the next user message in the tool loop.
 type BotToolCallResult struct {
 	Tool    string          `json:"tool"`
 	OK      bool            `json:"ok"`
@@ -55,11 +43,6 @@ type BotToolCallResult struct {
 	Error   string          `json:"error,omitempty"`
 }
 
-// ParseBotEnvelope parses the model's JSON response {"calls":[...],"reply":"..."}.
-// It strips optional markdown code fences and falls back to extracting the
-// outermost JSON object when the model wraps JSON in brief prose. If no valid
-// envelope can be parsed, ok is false and Reply contains the trimmed raw text
-// so a plain-text answer still reaches the user cleanly.
 func ParseBotEnvelope(raw string) (BotEnvelope, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -159,13 +142,9 @@ func decodeSingleBotToolCall(candidate string) (BotToolCall, bool) {
 	return calls[0], true
 }
 
-// parseDSMLBotEnvelope recovers tool calls when a model (e.g. DeepSeek) emits
-// DSML markup instead of the strict JSON envelope, and always strips DSML
-// markup from Reply so it never leaks to the user.
 func parseDSMLBotEnvelope(raw string) (BotEnvelope, bool) {
 	var calls []BotToolCall
 
-	// 1. XML-style DSML: <｜DSML｜invoke name="..."><｜DSML｜parameter ...>...</｜DSML｜parameter></｜DSML｜invoke>
 	for _, m := range reDSMLInvoke.FindAllStringSubmatch(raw, -1) {
 		toolName := strings.TrimSpace(m[1])
 		if toolName == "" {
@@ -177,7 +156,6 @@ func parseDSMLBotEnvelope(raw string) (BotEnvelope, bool) {
 		})
 	}
 
-	// 2. Hybrid DSML wrapping JSON array/object: <｜DSML｜calls> [{"tool":...}] </｜DSML｜>
 	if len(calls) == 0 {
 		for _, m := range reDSMLCallsBlock.FindAllStringSubmatch(raw, -1) {
 			inner := strings.TrimSpace(m[1])
@@ -202,7 +180,7 @@ func parseDSMLBotEnvelope(raw string) (BotEnvelope, bool) {
 	if len(calls) > 0 {
 		return BotEnvelope{Calls: calls, Reply: reply}, true
 	}
-	// 3. JSON envelope sitting alongside stray DSML tags (e.g. `<{"calls":[...]}<｜DSML｜...>`).
+
 	if reply != "" {
 		if env, ok := decodeBotEnvelope(reply); ok {
 			return env, true
@@ -221,7 +199,7 @@ func parseDSMLInvokeArgs(body string) json.RawMessage {
 	if len(params) == 0 {
 		return json.RawMessage(`{}`)
 	}
-	// Single "args" parameter carrying a JSON object directly.
+
 	if len(params) == 1 && strings.TrimSpace(params[0][1]) == "args" {
 		val := strings.TrimSpace(params[0][3])
 		if strings.HasPrefix(val, "{") && json.Valid([]byte(val)) {
@@ -300,9 +278,6 @@ func decodeBotEnvelopeStrict(candidate string) (BotEnvelope, bool) {
 	}, true
 }
 
-// escapeControlCharsInJSONStrings escapes raw newline/carriage-return/tab bytes
-// that appear inside JSON string literals, recovering envelopes where a model
-// emitted literal line breaks inside a brief or reply string.
 func escapeControlCharsInJSONStrings(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -349,10 +324,6 @@ func escapeControlCharsInJSONStrings(s string) string {
 	return b.String()
 }
 
-// LooksLikeBrokenBotEnvelope reports whether raw looks like a malformed or
-// truncated bot JSON envelope (e.g. `<{"calls":[{"tool":"chat_new",...`),
-// so the turn loop can ask the model to retry instead of leaking raw JSON to
-// the chat UI.
 func LooksLikeBrokenBotEnvelope(raw string) bool {
 	trimmed := strings.TrimSpace(StripDSML(raw))
 	if unfenced := stripJSONFence(trimmed); unfenced != "" {
@@ -421,8 +392,6 @@ func extractOutermostJSONObject(s string) string {
 	return ""
 }
 
-// FormatBotToolResults formats one round's tool outputs as the next user
-// message fed back into the isolated bot CLI process.
 func FormatBotToolResults(results []BotToolCallResult, finalRound bool) string {
 	raw, err := json.Marshal(results)
 	if err != nil {
@@ -439,9 +408,6 @@ func FormatBotToolResults(results []BotToolCallResult, finalRound bool) string {
 	return b.String()
 }
 
-// SynthesizeAssistantEvent builds a standard Claude stream-json assistant
-// message event carrying plain markdown text, so the app layer renders bot
-// replies through the exact same pipeline as chat messages.
 func SynthesizeAssistantEvent(text, model string, images []string) json.RawMessage {
 	payload := struct {
 		Type       string   `json:"type"`

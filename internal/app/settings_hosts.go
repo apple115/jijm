@@ -14,24 +14,16 @@ import (
 	settingspage "jijm/internal/ui/pages/settings"
 )
 
-// settingsHostsForm is the 远端 host section's editing state. It lives on
-// the UI thread with the rest of settingsFormState; RemoteHostState itself
-// is read fresh from the manager every frame.
 type settingsHostsForm struct {
 	addOpen bool
-	// addURI is the pasted pairing link. addErr is why the last one was
-	// refused; the dialog stays open while it shows.
+
 	addURI string
 	addErr string
-	// removeHostID is the host whose removal is waiting for confirmation.
-	// An empty id means no confirmation is open.
+
 	removeHostID string
 	revealHostID string
 }
 
-// remoteHostStatus is the one state a host row shows. An error outranks a
-// live connection: LastError is cleared only by the next complete session,
-// so the row keeps saying what is wrong until it is fixed.
 type remoteHostStatus int
 
 const (
@@ -50,8 +42,6 @@ func remoteHostStatusFor(state RemoteHostState) remoteHostStatus {
 	return remoteHostOffline
 }
 
-// remoteHostKindLabel is the kind's display spelling; the stored value stays
-// the wire's lowercase enum.
 func remoteHostKindLabel(kind string) string {
 	switch kind {
 	case "macos":
@@ -73,19 +63,12 @@ func remoteHostVersionLabel(version string) string {
 	return "v" + version
 }
 
-// hostRoleOffWarning is the exact consequence of disabling the local host
-// (spec 11.2): bound chats keep their data and queue, and v1 has no
-// migration to another host.
 func hostRoleOffWarning() string {
 	return settingspage.HostRoleOffWarning()
 }
 
-// remoteHostErrorLineMax is how much of a failure the row's second line
-// shows. The whole message stays in its tooltip.
 const remoteHostErrorLineMax = 160
 
-// remoteHostErrorLine flattens a failure to one line and cuts it to the
-// row's budget without splitting a rune.
 func remoteHostErrorLine(msg string) string {
 	msg = strings.Join(strings.Fields(msg), " ")
 	runes := []rune(msg)
@@ -95,16 +78,10 @@ func remoteHostErrorLine(msg string) string {
 	return string(runes[:remoteHostErrorLineMax]) + "…"
 }
 
-// remoteHostSyncLine is the row's quiet second line: when the last complete
-// session finished, or that the host has never synced. Recent ages read as
-// data ("5 分钟前"); older ones keep the absolute time.
 func remoteHostSyncLine(lastSync, now time.Time) string {
 	return remoteHostSyncLineT(lastSync, now, func(en, _ string) string { return en })
 }
 
-// remoteHostSyncLineT is remoteHostSyncLine through a (english, chinese)
-// template pair, so the mobile row localizes the same thresholds the
-// desktop row shows.
 func remoteHostSyncLineT(lastSync, now time.Time, tr func(en, zh string) string) string {
 	if lastSync.IsZero() {
 		return tr("Never synced", "从未同步")
@@ -127,25 +104,17 @@ func remoteHostSyncLineT(lastSync, now time.Time, tr func(en, zh string) string)
 	}
 }
 
-// resetSettingsHostsForm closes everything the host section had open when
-// the settings modal opens; a previous visit's dialog must not reappear.
 func (a *App) resetSettingsHostsForm() {
 	a.settingsForm.hosts = settingsHostsForm{}
 	a.settingsForm.mobileOffConfirm = false
 }
 
-// remoteHostStates reads the manager without going through onStateLoop.
-// The frame already runs on the state loop, and RemoteHosts would queue
-// behind itself (or behind a headless caller that never drains) if called
-// here. The manager's states call is the same snapshot RemoteHosts returns.
 func (a *App) remoteHostStates() []RemoteHostState {
 	if a.remoteHosts == nil {
 		return nil
 	}
 	states := a.remoteHosts.states()
-	// Pairings minted before links carried a host name have no Name in the
-	// record; once sync has delivered the host's workspace row, backfill
-	// the record so every surface labels the host instead of its raw id.
+
 	if a.localDocs != nil && a.remoteHosts.PairedHostManager != nil {
 		for i := range states {
 			if strings.TrimSpace(states[i].Name) != "" {
@@ -181,8 +150,6 @@ func (a *App) remoteHostStates() []RemoteHostState {
 	return states
 }
 
-// remoteHostsSignature names everything a host row shows, so a change in the
-// manager wakes the section that draws the rows.
 func remoteHostsSignature(states []RemoteHostState, now time.Time) string {
 	var b strings.Builder
 	for _, state := range states {
@@ -210,8 +177,6 @@ func remoteHostsSignature(states []RemoteHostState, now time.Time) string {
 	return b.String()
 }
 
-// settingsRemoteHosts draws the 远端 host section: the empty state, one row
-// per paired host, and the entry to the add dialog.
 func (a *App) settingsRemoteHosts() {
 	signature := sel(a, func() string {
 		return a.settingsForm.hosts.removeHostID + "\x00" + remoteHostsSignature(a.remoteHostStates(), time.Now())
@@ -248,9 +213,6 @@ func (a *App) addRemoteHostButton() {
 		i18n.T("Paste the pairing link from the host", i18n.T("Paste a pairing link from a host", "粘贴 host 生成的配对链接")), false, a.openAddRemoteHost)
 }
 
-// settingsRemoteHostRow is one host: status, name, kind and the two
-// actions, then the last sync or the last failure. Removal asks in place
-// and only forgets this machine's pairing record.
 func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.Attr) {
 	f := &a.settingsForm
 	name := strings.TrimSpace(state.Name)
@@ -315,8 +277,6 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 	})
 }
 
-// openAddRemoteHost starts the add dialog with an empty field. A previous
-// refusal never carries into the next attempt.
 func (a *App) openAddRemoteHost() {
 	f := &a.settingsForm.hosts
 	f.addOpen = true
@@ -325,9 +285,6 @@ func (a *App) openAddRemoteHost() {
 	a.publishUI()
 }
 
-// submitAddRemoteHost pairs the pasted link. A refusal keeps the dialog
-// open with its reason next to the field; success closes it and the next
-// frame lists the new host from the manager.
 func (a *App) submitAddRemoteHost() {
 	f := &a.settingsForm.hosts
 	uri := strings.TrimSpace(f.addURI)
@@ -354,9 +311,6 @@ func (a *App) cancelRemoveRemoteHost() {
 	a.publishUI()
 }
 
-// confirmRemoveRemoteHost forgets the pairing. A failure (the record was
-// already gone) is surfaced like every other action and the row refreshes
-// from the registry.
 func (a *App) confirmRemoveRemoteHost() {
 	f := &a.settingsForm.hosts
 	hostID := f.removeHostID
@@ -370,9 +324,6 @@ func (a *App) confirmRemoveRemoteHost() {
 	a.publishUI()
 }
 
-// syncRemoteHostNow asks one host for an immediate session. The manager
-// reports an unknown or stopped host, and the row keeps showing the result
-// through RemoteHosts on later frames.
 func (a *App) syncRemoteHostNow(hostID string) {
 	if err := a.RemoteHostSyncNow(hostID); err != nil {
 		a.notify(err.Error(), true)
@@ -380,9 +331,6 @@ func (a *App) syncRemoteHostNow(hostID string) {
 	a.publishUI()
 }
 
-// changeHostRole is the 移动端 switch's change handler. The switch is the
-// local host role: turning it on starts the listener at once, while turning
-// it off must be confirmed because bound chats queue until it is back on.
 func (a *App) changeHostRole(on bool) {
 	f := &a.settingsForm
 	f.mobileErr = ""
@@ -404,8 +352,6 @@ func (a *App) cancelHostRoleOff() {
 	a.publishUI()
 }
 
-// confirmHostRoleOff disables the local host after the person accepted the
-// queueing consequence. The existing error handling still applies.
 func (a *App) confirmHostRoleOff() {
 	f := &a.settingsForm
 	f.mobileOffConfirm = false
@@ -417,8 +363,6 @@ func (a *App) confirmHostRoleOff() {
 	a.publishUI()
 }
 
-// addRemoteHostView is the small add dialog: one field for the pasted link.
-// A pairing URI is text, not a path, so a text field is the right input.
 func (a *App) addRemoteHostView() {
 	f := &a.settingsForm.hosts
 	addOpen := a.bindBool(&f.addOpen)

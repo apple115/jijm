@@ -9,9 +9,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// TestBotNameSurvivesCloseCompactAndReopen is the regression for the restart
-// that reset every bot name to "Bot": a renamed bot must read back by name
-// after a graceful close, after a compaction, and after both in sequence.
 func TestBotNameSurvivesCloseCompactAndReopen(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -38,12 +35,11 @@ func TestBotNameSurvivesCloseCompactAndReopen(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	// Graceful quit, then a plain reopen.
 	reopened := mustOpenLocalDocs(t, dir)
 	if got := botName(t, reopened, projectID); got != "jijm迭代" {
 		t.Fatalf("after close/reopen bot name = %q, want jijm迭代", got)
 	}
-	// Compaction writes the snapshot as the only copy of the applied ops.
+
 	compactLocalDocForTest(t, reopened, "workspace")
 	if err := reopened.Close(); err != nil {
 		t.Fatalf("Close after compaction: %v", err)
@@ -54,7 +50,6 @@ func TestBotNameSurvivesCloseCompactAndReopen(t *testing.T) {
 	}
 }
 
-// botName reads one project's primary bot name from the live projection.
 func botName(t *testing.T, svc *localDocsService, projectID string) string {
 	t.Helper()
 	bot, ok, err := svc.ProjectBot(projectID)
@@ -67,13 +62,6 @@ func botName(t *testing.T, svc *localDocsService, projectID string) string {
 	return bot.Name
 }
 
-// TestSyncImportKeepsBotsFromOlderPeer is the regression for the restart that
-// reset every bot name to "Bot". A peer replica that predates the bots field
-// (the iOS doc core, or a host on an older build) keeps each field stamp in
-// its snapshot but cannot carry the bot values, so its snapshot re-encodes
-// the row with `fields.bots` set and no `bots` array. Importing that snapshot
-// must not replace the local names with the peer's zeros: the stamps say the
-// local values are current.
 func TestSyncImportKeepsBotsFromOlderPeer(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	ctx := context.Background()
@@ -81,8 +69,6 @@ func TestSyncImportKeepsBotsFromOlderPeer(t *testing.T) {
 	seedSyncWorkspaceID(t, dirB, a.WorkspaceID())
 	b := mustOpenLocalDocs(t, dirB)
 
-	// B's own startup host row must reach A first, or A's snapshot would not
-	// cover B and the import would be refused as stale.
 	bOps, complete := mustSyncOpsSince(t, b, "workspace", doc.VV{})
 	if !complete {
 		t.Fatal("B's own workspace ops were reported incomplete")
@@ -104,22 +90,18 @@ func TestSyncImportKeepsBotsFromOlderPeer(t *testing.T) {
 		t.Fatalf("UpdateBot: %v", err)
 	}
 
-	// First sync: B adopts A's complete, current-format state.
 	snap, _ := mustSyncSnapshot(t, a, "workspace")
 	mustSyncImportSnapshot(t, b, "workspace", snap)
 	if got := botName(t, b, projectID); got != "jijm迭代" {
 		t.Fatalf("after the first sync B has bot name %q, want jijm迭代", got)
 	}
 
-	// The older peer re-encodes the same document without the values its
-	// schema cannot represent.
 	lossy := dropUnsupportedBots(t, snap)
 	mustSyncImportSnapshot(t, b, "workspace", lossy)
 	if got := botName(t, b, projectID); got != "jijm迭代" {
 		t.Fatalf("importing an older peer's snapshot reset the bot name to %q, want jijm迭代", got)
 	}
 
-	// The name must also survive the close that follows the import.
 	if err := b.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -128,10 +110,6 @@ func TestSyncImportKeepsBotsFromOlderPeer(t *testing.T) {
 	}
 }
 
-// TestEnsureProjectBotKeepsStoredName is the startup rule: a project that
-// already has a primary bot keeps it, with no project.upsert written, even
-// after a close and reopen. This is the path that fired when the board opened
-// on launch; it must never replace a stored record.
 func TestEnsureProjectBotKeepsStoredName(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -182,10 +160,6 @@ func countProjectUpserts(ops []doc.Op) int {
 	return n
 }
 
-// TestRenameKeepsLegacyBotWithEmptyProjectID covers the record shape an older
-// client wrote: the bots entry carries the bot id but an empty project_id. A
-// rename after a compacted-snapshot reload must match it by key, keep the new
-// name, and never write the default record.
 func TestRenameKeepsLegacyBotWithEmptyProjectID(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -230,9 +204,6 @@ func TestRenameKeepsLegacyBotWithEmptyProjectID(t *testing.T) {
 	}
 }
 
-// dropUnsupportedBots rewrites a workspace snapshot the way a replica whose
-// schema has no bots field does: the row's field stamps stay, the bot values
-// are gone.
 func dropUnsupportedBots(t *testing.T, snapshot json.RawMessage) json.RawMessage {
 	t.Helper()
 	var docValue map[string]any

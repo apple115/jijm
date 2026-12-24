@@ -2,7 +2,6 @@ package model
 
 import "encoding/json"
 
-// SlashCommand describes one command or skill advertised by Claude CLI init.
 type ClaudeSlashCommand struct {
 	Name         string   `json:"name"`
 	Description  string   `json:"description"`
@@ -11,7 +10,6 @@ type ClaudeSlashCommand struct {
 	Builtin      bool     `json:"builtin,omitempty"`
 }
 
-// ModelInfo describes one model choice available to the chat composer.
 type ClaudeModelInfo struct {
 	Value         string                `json:"value"`
 	DisplayName   string                `json:"display_name"`
@@ -20,9 +18,8 @@ type ClaudeModelInfo struct {
 	Reasoning     *ClaudeModelReasoning `json:"reasoning,omitempty"`
 }
 
-// ClaudeMessage is one frame emitted by ClaudeModel to package app.
 type ClaudeMessage struct {
-	Type        string               `json:"type"` // ready / commands / models / model / bot_request / event / engine_event / turn_end / error / closed
+	Type        string               `json:"type"`
 	PID         int                  `json:"pid,omitempty"`
 	SessionID   string               `json:"session_id,omitempty"`
 	Event       json.RawMessage      `json:"event,omitempty"`
@@ -47,7 +44,6 @@ type ClaudeMessage struct {
 	OK          bool                 `json:"ok,omitempty"`
 }
 
-// ClaudeImage is one image attached to a user turn.
 type ClaudeImage struct {
 	MediaType string `json:"media_type"`
 	Data      []byte `json:"data"`

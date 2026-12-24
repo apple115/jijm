@@ -215,8 +215,7 @@ func auditDiffPreview(t *testing.T) auditResult {
 	f.selectChat(f.remote)
 	beforeNotices := len(f.app.notices)
 	f.app.openChatFile(remoteOrigin, chatFileRef{Path: "README.md"}, &chatFileDiffRequest{workspace: true})
-	// The refusal is in place now: the Files panel's error state carries
-	// the offline reason and no global notice is raised.
+
 	refusedText := f.app.files.data.err
 	refused := refusedText != "" && f.app.files.req.diff == nil &&
 		len(f.app.notices) == beforeNotices

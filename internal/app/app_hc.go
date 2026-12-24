@@ -11,18 +11,12 @@ import (
 	"time"
 )
 
-// hcClient, hcConnStatus, hcState, hcMachineView and localHostEndpoint are
-// the concrete host/transport types behind aliases: app.go (a mygo/ui file)
-// names only the aliases, so it stays free of hc/remote imports. The real
-// types live here in a non-UI file.
 type hcClient = hc.Client
 type hcConnStatus = hc.ConnStatus
 type hcState = hc.State
 type hcMachineView = hc.MachineView
 type localHostEndpoint = remote.LocalEndpoint
 
-// appCwdHome reads the process working directory and home directory. It
-// lives in this non-UI file so app.go's constructor need not import os.
 func appCwdHome() (string, string) {
 	cwd, _ := os.Getwd()
 	homeDir, _ := os.UserHomeDir()
@@ -47,8 +41,7 @@ func (a *App) applyConfig(cfg settingsState, err error) {
 			}
 		}
 	}
-	// JIJM_HC is an explicit override, then the saved path. With neither,
-	// keep the autodetected path (hc.FindPath) that New received.
+
 	switch {
 	case strings.TrimSpace(os.Getenv("JIJM_HC")) != "":
 		a.hcPath = hc.FindPath()
@@ -63,9 +56,6 @@ func (a *App) applyConfig(cfg settingsState, err error) {
 	a.restoreSettings(cfg)
 }
 
-// startHCClient installs the hc handlers and starts one client. Handlers
-// check that they still belong to the current client, so a callback from
-// a client replaced by a new hc path cannot overwrite the new state.
 func (a *App) startHCClient(ctx context.Context) {
 	var client *hc.Client
 	if a.newHC != nil {
@@ -74,8 +64,7 @@ func (a *App) startHCClient(ctx context.Context) {
 		client = hc.New(hc.Options{Path: a.hcPath})
 	}
 	client.SetHandlers(hc.Handlers{
-		// These run on hc connection goroutines: plain data in, and the
-		// state is changed on the UI thread by Window.Update.
+
 		OnSnapshot: func(s hc.Snapshot) {
 			a.submit(func() {
 				if a.hc != client {
@@ -110,10 +99,7 @@ func (a *App) startHCClient(ctx context.Context) {
 					if !a.machinesLoaded {
 						a.loadMachines()
 					}
-					// With local docs open these read the private workspace
-					// document, not hc. The one-time hc-document read belongs
-					// to the legacy migration, so a connection must not start
-					// a second hc document path here.
+
 					a.loadProjects()
 					a.loadChats()
 					a.maybeMigrateLegacy()
@@ -125,8 +111,6 @@ func (a *App) startHCClient(ctx context.Context) {
 	client.Start(ctx)
 }
 
-// Stop closes the hc connections and every host link. Workers keep running
-// in hc.
 func (a *App) Stop() {
 	a.stopping = true
 	a.stopPower()
@@ -159,11 +143,10 @@ func (a *App) Stop() {
 	if a.hc != nil {
 		a.hc.Close()
 	}
-	// Every host link holds a connection; close them before the client
-	// sessions and the document service they read.
+
 	a.closePreviewTunnels()
 	a.stopRemoteChatLinks()
-	// Client sessions write documents, so they stop before the service closes.
+
 	a.stopRemoteHosts()
 	if a.localDocs != nil {
 		_ = a.localDocs.Close()
@@ -175,17 +158,10 @@ func (a *App) Stop() {
 	a.frames.close()
 }
 
-// reconcileTick is one periodic reconcile pass. The client that answered is
-// captured before the call and checked again on the UI thread: a reconnect
-// may have replaced it, and an event may have moved the projection past
-// this list while the call was in flight. Either result is stale and must
-// not replace the newer state.
 func (a *App) reconcileTick(ctx context.Context) {
 	client := a.hc
 	if client == nil {
-		// A headless host may have no hc connection at all. Its document
-		// still changes through sync, so the chat metadata reconcile must
-		// not depend on terminal.list answering.
+
 		a.submit(func() {
 			a.refreshChats()
 			a.flushRemoteChatPermissionModes()
@@ -196,9 +172,7 @@ func (a *App) reconcileTick(ctx context.Context) {
 	result, err := client.List(callCtx)
 	cancel()
 	if err != nil {
-		// The events stream keeps the UI current; the document list is
-		// independent. A mode written by another replica must still reach
-		// a live sidecar when hc is unavailable.
+
 		a.submit(func() {
 			if a.hc != client {
 				return
@@ -212,10 +186,7 @@ func (a *App) reconcileTick(ctx context.Context) {
 		if a.hc != client || result.Seq < a.state.Seq {
 			return
 		}
-		// A reconcile list is not a reconnect: it keeps the
-		// notification seeds and reloads a document only when its
-		// version moved, so another instance's writes show up
-		// without re-reading on every tick.
+
 		a.applySnapshot(hc.Snapshot{
 			Seq:       result.Seq,
 			Terminals: result.Terminals,
@@ -236,9 +207,7 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 	a.watchNotifications(s.Reconnected)
 	a.applyNotificationTarget()
 	if s.Reconnected {
-		// The connection was lost and came back. Anything the document
-		// gained while jijm was disconnected must be read even when its
-		// version happens to match the cached one.
+
 		a.loadMachines()
 		a.reloadProjects()
 		a.reloadChats()
@@ -254,9 +223,6 @@ func (a *App) applyEvent(ev hc.Event) {
 	a.watchNotifications(false)
 }
 
-// readLines asks for history only once a worker has stopped working: while
-// it works a full-screen program is not scrolled, so only the screen is
-// trustworthy (docs/architecture.md 5.3).
 func readLines(r Run) int {
 	if r.Status == "working" || r.Status == "blocked" {
 		return 0
@@ -264,14 +230,10 @@ func readLines(r Run) int {
 	return historyLines
 }
 
-// readTerminal is (*hc.Client).Read in production. Tests replace it to
-// drive the read state machine without a connection.
 var readTerminal = func(client *hc.Client, ctx context.Context, address string, lines int) (hc.ReadResult, error) {
 	return client.Read(ctx, address, lines)
 }
 
-// finishRead installs one read's projection and performs the single
-// follow-up that was requested while it was in flight.
 func (a *App) finishRead(address string, result hc.ReadResult, err error) {
 	delete(a.reading, address)
 	out := a.outputs[address]
@@ -299,10 +261,6 @@ func (a *App) finishRead(address string, result hc.ReadResult, err error) {
 	}
 }
 
-// composerSendReady is the single readiness predicate behind the send
-// button and the Enter key. The bound host executes the chat, so a draft
-// with text or pictures is all this machine needs to write the row and no
-// sidecar is involved (spec 9, 11.2).
 func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if chat == nil {
 		return false, i18n.T("No open chat", "没有打开的聊天")
@@ -338,10 +296,6 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	return true, ""
 }
 
-// launch tries the jijm template first, because only a template delivers
-// the task as the agent's first message (docs/architecture.md ADR 12).
-// Without a template it starts the agent directly, waits for it to be
-// ready, then sends the task (the fallback the architecture allows).
 func (a *App) launch(spec launchSpec) {
 	c := a.active()
 	if a.hc == nil || strings.TrimSpace(spec.task) == "" {
@@ -424,9 +378,6 @@ func (a *App) launch(spec launchSpec) {
 	}()
 }
 
-// waitReady waits until a directly started agent can take a message:
-// reported status must have left working, or a program that never reports
-// gets a few seconds to draw its first screen.
 func waitReady(ctx context.Context, client *hc.Client, address string) error {
 	started := time.Now()
 	for {
@@ -452,8 +403,6 @@ func isNotFound(err error) bool {
 	return errors.As(err, &rpc) && strings.Contains(rpc.Message, "not_found")
 }
 
-// runError names the missing template, which is the one setup a person
-// must do by hand (docs/architecture.md 4.5).
 func runError(kind string, err error) string {
 	var rpc *hc.RPCError
 	if errors.As(err, &rpc) && strings.Contains(rpc.Message, "not_found") {
@@ -466,7 +415,6 @@ func (a *App) connConnecting() bool {
 	return a.conn.RPC == hc.Connecting || a.conn.Events == hc.Connecting
 }
 
-// connHint is the connection's meaning for the plug's tooltip and toast.
 func (a *App) connHint() (label, hint string) {
 	if a.conn.Connected() {
 		return "hc", ""

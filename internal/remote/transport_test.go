@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// TestValidRelayLink pins the format the DO accepts. It is routing metadata,
-// not a secret: the only rules are URL- and log-safe characters and a bound.
 func TestValidRelayLink(t *testing.T) {
 	for _, ok := range []string{"a", "desktop01", "0123456789abcdef", strings.Repeat("a", 64)} {
 		if !ValidRelayLink(ok) {
@@ -25,10 +23,6 @@ func TestValidRelayLink(t *testing.T) {
 	}
 }
 
-// TestRelayTransportGroupsEveryClient pins the transport contract: every
-// OpenClient reaches the dialer with the relay candidate appended, a relay
-// dialer installed and the same link group, so the sockets a host opens share
-// one device slot. Close stops new clients.
 func TestRelayTransportGroupsEveryClient(t *testing.T) {
 	relay := RelayClientConfig{URL: "wss://relay.example", Room: relayTestRoom, Link: "desktop01"}
 	var seen []ClientConfig
@@ -67,7 +61,6 @@ func TestRelayTransportGroupsEveryClient(t *testing.T) {
 		}
 	}
 
-	// A config that already names the relay is not given a second candidate.
 	prebuilt := base
 	prebuilt.Addrs = []string{"192.0.2.10:47800", RelayCandidateAddr}
 	if _, err := transport.OpenClient(context.Background(), prebuilt); !errors.Is(err, errNoTestClient) {
@@ -85,13 +78,9 @@ func TestRelayTransportGroupsEveryClient(t *testing.T) {
 	}
 }
 
-// TestDirectTransportRejectsAnEmptyConfig pins the direct path's contract: it
-// adds no relay candidate and dials exactly the addresses it is given, so a
-// paired host on the LAN keeps using the record's own addresses.
 func TestDirectTransportRejectsAnEmptyConfig(t *testing.T) {
 	transport := NewDirectTransport()
-	// The direct transport dials for real, so this pins the config shape by
-	// observing what Dial rejects: an address-less config.
+
 	base := ClientConfig{CertFingerprint: strings.Repeat("ab", 32), DeviceID: "dev1",
 		PSK: make([]byte, PSKSize), Addrs: nil}
 	if _, err := transport.OpenClient(context.Background(), base); err == nil {
@@ -102,13 +91,8 @@ func TestDirectTransportRejectsAnEmptyConfig(t *testing.T) {
 	}
 }
 
-// errNoTestClient stands in for a dial that never yields a client.
 var errNoTestClient = errors.New("test: no client")
 
-// TestRelayConfigLinkIsStablePerRecord is the app-level expectation this
-// package supports: one record's relay config carries one link id, so two
-// connections of one host join one slot. The app derives it; here the relay
-// only has to keep it in the URL.
 func TestRelayConfigLinkIsStablePerRecord(t *testing.T) {
 	cfg := RelayClientConfig{URL: "wss://relay.example", Room: relayTestRoom, Link: "0123456789abcdef"}
 	url, err := relayClientDeviceURL(cfg)
@@ -118,8 +102,7 @@ func TestRelayConfigLinkIsStablePerRecord(t *testing.T) {
 	if !strings.Contains(url, "link=0123456789abcdef") {
 		t.Fatalf("device URL = %q, want the link group", url)
 	}
-	// An ungrouped config keeps today's URL, so an older relay and an older
-	// client see exactly the request they always saw.
+
 	plain, err := relayClientDeviceURL(RelayClientConfig{URL: cfg.URL, Room: cfg.Room})
 	if err != nil {
 		t.Fatalf("device URL: %v", err)
@@ -129,8 +112,6 @@ func TestRelayConfigLinkIsStablePerRecord(t *testing.T) {
 	}
 }
 
-// TestRelayTransportOpenClientHonoursContext keeps the dial bounded by the
-// caller's context: the chat link's own ladder must be able to give up.
 func TestRelayTransportOpenClientHonoursContext(t *testing.T) {
 	transport := NewRelayTransport(RelayClientConfig{
 		URL: "wss://relay.example", Room: relayTestRoom, Link: "desktop01",
@@ -154,10 +135,6 @@ func TestRelayTransportOpenClientHonoursContext(t *testing.T) {
 	}
 }
 
-// TestRelayTransportCarriesTwoGroupedClients is the end-to-end contract the
-// app relies on: one relay transport opens two logical connections under one
-// link group, both complete their own handshake, and each keeps working — an
-// event on one and a call on the other — while routing stays per socket.
 func TestRelayTransportCarriesTwoGroupedClients(t *testing.T) {
 	device, err := NewDevice("remote host")
 	if err != nil {
@@ -180,8 +157,7 @@ func TestRelayTransportCarriesTwoGroupedClients(t *testing.T) {
 	t.Cleanup(func() { _ = transport.Close() })
 
 	base := ClientConfig{
-		// The direct candidate is offline, so both connections arrive through
-		// the relay, which is where the sharing matters.
+
 		Addrs:            []string{"192.0.2.1:47800"},
 		CertFingerprint:  strings.Repeat("0", 64),
 		DeviceID:         device.ID,
@@ -196,7 +172,6 @@ func TestRelayTransportCarriesTwoGroupedClients(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// The sync connection keeps the client default budget.
 	syncCfg := base
 	syncCfg.RequestTimeout = defaultClientRequestTimeout
 	sync, err := transport.OpenClient(ctx, syncCfg)
@@ -205,7 +180,6 @@ func TestRelayTransportCarriesTwoGroupedClients(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sync.Close() })
 
-	// The live chat connection keeps its own 120s budget on the same transport.
 	chatCfg := base
 	chatCfg.RequestTimeout = 120 * time.Second
 	chat, err := transport.OpenClient(ctx, chatCfg)
@@ -214,12 +188,9 @@ func TestRelayTransportCarriesTwoGroupedClients(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = chat.Close() })
 
-	// Both connections completed the handshake against the same host, and the
-	// events are per connection: each Client sees its own hello.
 	waitForEvent(t, sync, "hello", 5*time.Second, func(json.RawMessage) {})
 	waitForEvent(t, chat, "hello", 5*time.Second, func(json.RawMessage) {})
 
-	// A call on the chat connection answers while the sync connection is idle.
 	var status ShellStatusResult
 	if err := chat.Call(ctx, "shell.status", nil, &status); err != nil {
 		t.Fatalf("shell.status on the grouped chat connection: %v", err)
@@ -227,12 +198,11 @@ func TestRelayTransportCarriesTwoGroupedClients(t *testing.T) {
 	if status.State != "connected" {
 		t.Fatalf("shell.status = %+v", status)
 	}
-	// The sync connection is still healthy after the other one made a call.
+
 	if err := sync.Call(ctx, "shell.status", nil, &status); err != nil {
 		t.Fatalf("shell.status on the grouped sync connection: %v", err)
 	}
 
-	// Closing one logical connection never disturbs the other.
 	if err := sync.Close(); err != nil {
 		t.Fatalf("close sync client: %v", err)
 	}

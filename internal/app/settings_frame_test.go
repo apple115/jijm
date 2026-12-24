@@ -212,8 +212,6 @@ func TestSettingsLanguageSwitchesBetweenZHCNAndEN(t *testing.T) {
 	}
 }
 
-// englishUI pins the labels a test asserts, whatever the machine's locale
-// resolves to.
 func englishUI(t *testing.T) {
 	t.Helper()
 	prev := i18n.Current()

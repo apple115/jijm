@@ -10,7 +10,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// closeRecorder reports when a chat's sidecar is closed.
 type closeRecorder struct {
 	turns  chan string
 	closed chan struct{}
@@ -35,8 +34,7 @@ func (c *closeRecorder) Events() <-chan claude.Message { return nil }
 
 func TestNewChatInheritsTheProjectAndBecomesActive(t *testing.T) {
 	a := New("")
-	// A chat needs a workspace to write its row and a host to run on: the
-	// shell never keeps one of its own.
+
 	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
 	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "local-host"}
 	a.projects = []Project{{ID: "p1", Name: "app", Path: "/tmp/app"}}
@@ -89,7 +87,7 @@ func TestRunCardsRouteToTheirChat(t *testing.T) {
 	a.runs = []Run{
 		{ID: "a", ChatID: first.meta.ID},
 		{ID: "b", ChatID: second.meta.ID},
-		{ID: "c"}, // unlabelled: sidebar only once the document loaded
+		{ID: "c"},
 	}
 
 	a.syncChats()
@@ -126,8 +124,6 @@ func TestApplyLoadedChatsDropsTheUntouchedStartupChat(t *testing.T) {
 	}
 }
 
-// failingSession reports turns and fails the one after failAt successful
-// ones.
 type failingSession struct {
 	mu     sync.Mutex
 	turns  []string
@@ -197,8 +193,7 @@ func TestLegacyProjectSeedsOnlyTheDefaultChat(t *testing.T) {
 
 func TestDeletedProjectIsClearedFromEveryChat(t *testing.T) {
 	settingsFile(t)
-	// Only the workspace tombstone unbinds a chat; a project missing from a
-	// possibly stale list must keep its chats.
+
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	writeLocalProjects(t, svc, []Project{
 		{ID: "p1", Name: "app", Path: "/tmp/app"},
@@ -233,9 +228,6 @@ func TestDeletedProjectIsClearedFromEveryChat(t *testing.T) {
 	}
 }
 
-// TestHCReconnectForgetsTheOldChatDocument covers a changed hc path: the
-// new hc has its own jijm.chats, so the old server's version and merge
-// base must never be the ones used for the first write there.
 func TestHCReconnectForgetsTheOldChatDocument(t *testing.T) {
 	t.Cleanup(waitSettings)
 	ctx := context.Background()
@@ -250,8 +242,7 @@ func TestHCReconnectForgetsTheOldChatDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.applyLoadedChats(oldChats, oldVersion)
-	// The settings patch queued by the load reads the chat pointer; let it
-	// finish before the second load mutates that chat.
+
 	waitSettings()
 	a.historyTried["aaaaaaaa"] = true
 	a.chatsLoading = true
@@ -270,8 +261,6 @@ func TestHCReconnectForgetsTheOldChatDocument(t *testing.T) {
 		t.Fatalf("old history attempts survived: %v", a.historyTried)
 	}
 
-	// The new server's document arrives with its own version. The save it
-	// triggers must carry that version, not the old server's CAS token.
 	newStore := newMemDocStore()
 	newStore.setRaw(ChatsDoc,
 		`{"chats":[{"id":"bbbbbbbb","title":"fresh","created":2}]}`, 7)
@@ -292,9 +281,6 @@ func TestHCReconnectForgetsTheOldChatDocument(t *testing.T) {
 	}
 }
 
-// TestChatsWriteFromTheOldServerIsDroppedAfterReconnect covers a save
-// that was already in flight when the hc path changed: its result carries
-// the old server's version and must not become the new server's state.
 func TestChatsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	t.Cleanup(waitSettings)
 	ctx := context.Background()
@@ -314,7 +300,7 @@ func TestChatsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	gated := &gatedDocStore{DocStore: oldStore, setGate: gate}
 	a.docsOverride = gated
 	a.chats[0].meta.Title = "local edit"
-	a.saveChats() // held inside the old server's DocSet
+	a.saveChats()
 
 	newStore := newMemDocStore()
 	newStore.setRaw(ChatsDoc,
@@ -323,7 +309,7 @@ func TestChatsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	a.resetChatDocuments()
 
 	close(gate)
-	waitPost(t, posted) // the old write's result arrives late
+	waitPost(t, posted)
 
 	if a.chatsLoaded || a.chatsVersion != 0 || a.chatsBaseline != nil {
 		t.Fatalf("the old server's result was adopted: loaded %v version %d baseline %v",
@@ -331,9 +317,6 @@ func TestChatsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	}
 }
 
-// TestChatsReadFromTheOldServerIsDroppedAfterReconnect covers a read
-// racing a path change: the old document must not be installed as the new
-// server's chat list.
 func TestChatsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	t.Cleanup(waitSettings)
 	ctx := context.Background()
@@ -346,7 +329,7 @@ func TestChatsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	gated := &gatedDocStore{DocStore: oldStore, getGate: gate}
 	a, posted := appWithDocs(gated)
 
-	a.reloadChats() // the read is held inside the old server's DocGet
+	a.reloadChats()
 
 	newStore := newMemDocStore()
 	newStore.setRaw(ChatsDoc,
@@ -355,7 +338,7 @@ func TestChatsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	a.resetChatDocuments()
 
 	close(gate)
-	waitPost(t, posted) // the old read's result arrives late
+	waitPost(t, posted)
 
 	if a.chatsLoaded || a.chatsVersion != 0 || a.chatsBaseline != nil {
 		t.Fatalf("the old server's document was installed: loaded %v version %d baseline %v",

@@ -26,26 +26,13 @@ import (
 	"jijm/internal/model"
 )
 
-// hostsVersion is the hosts.json schema version. A file with another
-// version is refused rather than guessed at.
 const hostsVersion = 1
 
-// hostsFile is the on-disk shape: a version and the paired hosts.
-// hosts.json sits beside mobile.json in the config directory and is 0600
-// because every record carries a pairing secret.
 type hostsFile struct {
 	Version int          `json:"version"`
 	Hosts   []HostRecord `json:"hosts"`
 }
 
-// HostRecord is one remote jijm host this desktop holds as a client.
-//
-// HostID is the host's stable document id; DeviceID is the identity the host
-// assigned this client at pairing time, and it is required to dial: the host
-// authenticates the PSK against that device record. PSK is raw base64url,
-// matching the pairing link and model.Device. RelayURL and Room name the
-// relay fallback: direct addresses are always tried first, and only then does
-// the client dial the relay's device socket.
 type HostRecord struct {
 	HostID          string   `json:"host_id"`
 	Name            string   `json:"name"`
@@ -59,9 +46,7 @@ type HostRecord struct {
 	DeviceID        string   `json:"device_id"`
 	PairedAtMS      int64    `json:"paired_at_ms"`
 	LastSeenMS      int64    `json:"last_seen_ms,omitempty"`
-	// Local marks this machine's own host, reached over a same-user Unix
-	// socket instead of a pairing. A local record has no certificate and no
-	// PSK; Socket is the path its host published.
+
 	Local  bool   `json:"local,omitempty"`
 	Socket string `json:"socket,omitempty"`
 }
@@ -72,8 +57,6 @@ func (r HostRecord) clone() HostRecord {
 	return out
 }
 
-// pairingPSK decodes the stored secret. A malformed value is an error, never
-// an empty key.
 func (r HostRecord) pairingPSK() ([]byte, error) {
 	if strings.TrimSpace(r.PSK) == "" {
 		return nil, errors.New("app: remote host has no psk")
@@ -85,9 +68,6 @@ func (r HostRecord) pairingPSK() ([]byte, error) {
 	return psk, nil
 }
 
-// validate checks everything the session needs before a record is persisted
-// or dialed. A host with neither a direct address nor relay details can never
-// be reached and is refused.
 func (r HostRecord) validate() error {
 	if !core.IsHexID(r.HostID, 16) {
 		return fmt.Errorf("app: remote host id %q is not 16 lowercase hex", r.HostID)
@@ -145,10 +125,6 @@ func (r HostRecord) validate() error {
 	return nil
 }
 
-// HostRecordFromURI turns a jijm://pair link into a persistable host.
-// Only links carrying the M5 workspace identity are accepted: an old link
-// names a transport but no workspace or host document, so joining it would
-// guess. The person must generate a new link on the host.
 func HostRecordFromURI(uri string, now time.Time) (HostRecord, error) {
 	p, err := model.ParsePairingURI(uri)
 	if err != nil {
@@ -176,9 +152,6 @@ func HostRecordFromURI(uri string, now time.Time) (HostRecord, error) {
 	return rec, nil
 }
 
-// remoteHostEndpoints turns a pairing's host list into dialable host:port
-// endpoints. The link carries bare host names and one port; a value that
-// already has a port is kept as-is.
 func remoteHostEndpoints(hosts []string, port int) []string {
 	out := make([]string, 0, len(hosts))
 	seen := make(map[string]bool, len(hosts))
@@ -202,9 +175,6 @@ func remoteHostEndpoints(hosts []string, port int) []string {
 	return out
 }
 
-// HostRegistry owns hosts.json. Every method is safe for concurrent
-// use: the manager's workers touch last-seen while the settings UI lists,
-// adds and removes hosts.
 type HostRegistry struct {
 	path  string
 	mu    sync.Mutex
@@ -216,9 +186,6 @@ func NewHostRegistry(path string) *HostRegistry {
 	return &HostRegistry{path: path, hosts: make(map[string]HostRecord)}
 }
 
-// load reads the file. A missing file is an empty registry; a corrupt file is
-// an error and leaves the in-memory registry empty without rewriting what the
-// person may still want to recover.
 func (r *HostRegistry) load() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -254,7 +221,6 @@ func (r *HostRegistry) load() error {
 	return nil
 }
 
-// list returns copies sorted by display name, then host id.
 func (r *HostRegistry) list() []HostRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -281,7 +247,6 @@ func (r *HostRegistry) listLocked(includeLocal bool) []HostRecord {
 	return out
 }
 
-// get returns one record.
 func (r *HostRegistry) get(hostID string) (HostRecord, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -292,9 +257,6 @@ func (r *HostRegistry) get(hostID string) (HostRecord, bool) {
 	return rec.clone(), ok
 }
 
-// upsert stores one host by id, replacing the previous record wholesale. A
-// re-pairing overwrites the PSK as well: a stale secret must never outlive
-// the link the person just used.
 func (r *HostRegistry) upsert(rec HostRecord) error {
 	if err := rec.validate(); err != nil {
 		return err
@@ -312,8 +274,7 @@ func (r *HostRegistry) upsert(rec HostRecord) error {
 	if r.hosts == nil {
 		r.hosts = make(map[string]HostRecord)
 	}
-	// A re-pairing from an older link carries no host name; it must not
-	// erase the name this record already learned.
+
 	if strings.TrimSpace(rec.Name) == "" {
 		if current, ok := r.hosts[rec.HostID]; ok && strings.TrimSpace(current.Name) != "" {
 			rec.Name = current.Name
@@ -323,9 +284,6 @@ func (r *HostRegistry) upsert(rec HostRecord) error {
 	return r.saveLocked()
 }
 
-// fillName backfills a display name for a record that has none (paired
-// before links carried one) once sync has taught us the host's name. It
-// reports whether the name was filled; an existing name is never replaced.
 func (r *HostRegistry) fillName(hostID, name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -346,8 +304,6 @@ func (r *HostRegistry) fillName(hostID, name string) bool {
 	return true
 }
 
-// remove forgets one host. An unknown id is an error so the UI can say the
-// row is already gone instead of pretending it removed something.
 func (r *HostRegistry) remove(hostID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -358,8 +314,6 @@ func (r *HostRegistry) remove(hostID string) error {
 	return r.saveLocked()
 }
 
-// touch records a successful contact. It only moves last-seen forward and is
-// best-effort: a read-only config directory must not break syncing.
 func (r *HostRegistry) touch(hostID string, atMS int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -389,7 +343,6 @@ func (r *HostRegistry) saveLocked() error {
 	return nil
 }
 
-// PairedHostState is one remote host as the settings UI shows it.
 type PairedHostState struct {
 	HostID      string
 	Name        string
@@ -397,24 +350,21 @@ type PairedHostState struct {
 	Version     string
 	Addrs       []string
 	WorkspaceID string
-	// Local marks this machine's own host record. Socket is its Unix path.
+
 	Local     bool
 	Socket    string
 	PairedAt  time.Time
 	Connected bool
-	// LastError is the most recent dial or session failure, cleared by the
-	// next successful session.
+
 	LastError string
-	// LastSync is when the last complete session finished.
+
 	LastSync time.Time
-	// LastSeen is when the host last accepted a connection.
+
 	LastSeen time.Time
-	// DocsExchanged is the document count of the last complete session.
+
 	DocsExchanged int
 }
 
-// PairedHostManagerConfig holds the dial seam and the timings. Tests shorten
-// the durations through it; production leaves them zero.
 type ManagerConfig = PairedHostManagerConfig
 
 type PairedHostManagerConfig struct {
@@ -424,16 +374,10 @@ type PairedHostManagerConfig struct {
 	ReconcileEvery   time.Duration
 	TriggerDelay     time.Duration
 	ReadOnlyRegistry bool
-	// transport opens one host's shared transport. Nil builds it from the
-	// record: a relay link group when the record has a relay (so the sync
-	// connection and the live chat connection hold one relay slot), otherwise
-	// the built-in QUIC transport (one QUIC connection carrying both streams
-	// when the host supports it).
+
 	Transport       func(context.Context, HostRecord) (core.Transport, error)
 	DirectTransport func() core.Transport
-	// dialTimeout bounds one candidate's QUIC connect and PSK handshake.
-	// Zero keeps core.ClientConfig's 5s defaults; tests shorten it so a
-	// closed port does not wait the full handshake idle timeout.
+
 	DialTimeout time.Duration
 	Now         func() time.Time
 	Notice      func(text string, isErr bool)
@@ -470,11 +414,6 @@ func (c PairedHostManagerConfig) withDefaults() PairedHostManagerConfig {
 	return c
 }
 
-// openTransport builds one host's shared transport. A record with a relay gets
-// a link group: every logical connection opens its own device socket under one
-// link id, which the relay counts as one device slot. A direct record gets the
-// built-in QUIC transport when the manager dials for real, and one connection
-// per client through the injected seam otherwise.
 func (c PairedHostManagerConfig) openTransport(ctx context.Context, record HostRecord) (core.Transport, error) {
 	if c.Transport != nil {
 		return c.Transport(ctx, record)
@@ -502,23 +441,12 @@ func (c PairedHostManagerConfig) openTransport(ctx context.Context, record HostR
 		}
 	}
 	if isProductionDial(c.Dial) {
-		// One QUIC connection carries both logical connections when the host
-		// agrees to it; an older host gets one connection each, exactly as
-		// before.
+
 		return c.DirectTransport(), nil
 	}
 	return dialTransport{open: c.Dial}, nil
 }
 
-// isProductionDial reports whether fn is the production dialPairedHost rather than a seam
-// a test or fixture installed. Only the built-in dialer hands out a QUIC
-// connection the shared transport can open a second stream on; an injected
-// dial names a transport this package cannot multiplex, so it keeps one
-// connection per client.
-//
-// The comparison is by code pointer because function values are not
-// comparable. A fixture that replaces managerConfig.dial after the manager was
-// built (the usual test pattern) is therefore still recognized as a seam.
 func isProductionDial(fn func(context.Context, core.ClientConfig) (core.PairedClient, error)) bool {
 	if fn == nil {
 		return true
@@ -526,9 +454,6 @@ func isProductionDial(fn func(context.Context, core.ClientConfig) (core.PairedCl
 	return reflect.ValueOf(fn).Pointer() == reflect.ValueOf(dialPairedHost).Pointer()
 }
 
-// dialTransport opens one connection per client through the manager's dial
-// seam. It is the direct-address transport: the seam stays injectable, so a
-// test or a fixture keeps deciding how a connection is made.
 type dialTransport struct {
 	open func(context.Context, core.ClientConfig) (core.PairedClient, error)
 }
@@ -539,7 +464,6 @@ func (t dialTransport) OpenClient(ctx context.Context, cfg core.ClientConfig) (c
 
 func (t dialTransport) Close() error { return nil }
 
-// nextRemoteHostBackoff doubles the delay and caps it at max.
 func nextRemoteHostBackoff(current, max time.Duration) time.Duration {
 	if current <= 0 {
 		current = time.Second
@@ -554,13 +478,8 @@ func nextRemoteHostBackoff(current, max time.Duration) time.Duration {
 	return next
 }
 
-// errRemoteWorkspaceMismatch marks a host whose workspace is not this
-// machine's. It is never retried with backoff spam: the person must re-pair.
 var errRemoteWorkspaceMismatch = errors.New("app: remote host belongs to another workspace")
 
-// PairedHostManager runs one client session worker per paired host. It owns
-// the registry and the live connection state; the App exposes it to the
-// settings UI.
 type PairedHostManager struct {
 	cfg      PairedHostManagerConfig
 	registry *HostRegistry
@@ -572,9 +491,6 @@ type PairedHostManager struct {
 	mu      sync.Mutex
 	workers map[string]*PairedHostWorker
 
-	// applying counts document writes this manager is importing right now.
-	// Their docChanged callbacks must not schedule another session: a sync
-	// applying its own remote ops is not new local work.
 	applying atomic.Int32
 
 	dirtyMu        sync.Mutex
@@ -598,9 +514,6 @@ func NewPairedHostManager(reg *HostRegistry, svc core.DocService, cfg PairedHost
 	}
 }
 
-// start loads the registry and starts one worker per persisted host. A
-// corrupt file reports one notice and leaves a usable, empty manager. With no
-// hosts it opens no socket and starts no goroutine beyond the caller's wait.
 func (m *PairedHostManager) start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -627,7 +540,6 @@ func (m *PairedHostManager) start(ctx context.Context) error {
 	return loadErr
 }
 
-// stop cancels every worker and waits for their sessions to end.
 func (m *PairedHostManager) stop() {
 	m.mu.Lock()
 	cancel := m.cancel
@@ -679,9 +591,6 @@ func (m *PairedHostManager) startWorker(rec HostRecord) {
 	go w.run(ctx)
 }
 
-// addHost parses a pairing link, persists the record and starts (or
-// replaces) its worker. Re-pairing the same host id replaces the old record
-// and secret before the new worker dials.
 func (m *PairedHostManager) addHost(uri string) (HostRecord, error) {
 	if m.cfg.ReadOnlyRegistry {
 		return HostRecord{}, errors.New("app: the peer registry is read-only")
@@ -713,7 +622,6 @@ func (m *PairedHostManager) AddLocalHost(rec HostRecord) error {
 	return nil
 }
 
-// removeHost stops the worker and forgets the record.
 func (m *PairedHostManager) removeHost(hostID string) error {
 	if m.cfg.ReadOnlyRegistry {
 		return errors.New("app: the peer registry is read-only")
@@ -725,7 +633,6 @@ func (m *PairedHostManager) removeHost(hostID string) error {
 	return m.registry.remove(hostID)
 }
 
-// stopWorker stops one worker and removes it from the live map.
 func (m *PairedHostManager) stopWorker(hostID string) {
 	m.mu.Lock()
 	w := m.workers[hostID]
@@ -738,10 +645,6 @@ func (m *PairedHostManager) stopWorker(hostID string) {
 	<-w.done
 }
 
-// transportFor returns one host's live shared transport, or nil when the host
-// has no worker or the worker has not built one yet. The live chat link opens
-// its logical connection on it, so both connections of one host share a relay
-// slot.
 func (m *PairedHostManager) transportFor(hostID string) core.Transport {
 	m.mu.Lock()
 	w := m.workers[hostID]
@@ -752,9 +655,6 @@ func (m *PairedHostManager) transportFor(hostID string) core.Transport {
 	return w.sharedTransport()
 }
 
-// hostTransport returns one host's shared transport, building it through that
-// host's worker when this is its first use. ok is false when the host has no
-// running worker, and the caller dials a connection of its own then.
 func (m *PairedHostManager) hostTransport(ctx context.Context, hostID string) (core.Transport, bool, error) {
 	m.mu.Lock()
 	w := m.workers[hostID]
@@ -782,7 +682,6 @@ func (m *PairedHostManager) openTunnel(ctx context.Context, hostID, host string,
 	return w.openTunnel(ctx, host, port)
 }
 
-// syncNow schedules an immediate session for one host.
 func (m *PairedHostManager) syncNow(hostID string) error {
 	m.mu.Lock()
 	w := m.workers[hostID]
@@ -797,7 +696,6 @@ func (m *PairedHostManager) syncNow(hostID string) error {
 	return nil
 }
 
-// states lists persisted hosts with their live state, sorted by name.
 func (m *PairedHostManager) states() []PairedHostState {
 	records := m.registry.list()
 	m.mu.Lock()
@@ -839,7 +737,6 @@ func (m *PairedHostManager) states() []PairedHostState {
 	return states
 }
 
-// stateFor returns one host's state without building the whole list.
 func (m *PairedHostManager) stateFor(hostID string) PairedHostState {
 	for _, state := range m.states() {
 		if state.HostID == hostID {
@@ -849,10 +746,6 @@ func (m *PairedHostManager) stateFor(hostID string) PairedHostState {
 	return PairedHostState{HostID: hostID}
 }
 
-// documentChanged routes local document writes into a leading-edge immediate
-// sync trigger followed by a trailing throttle window for bursts. Writes this
-// manager is itself importing are ignored: they are remote state arriving, not
-// local work to push.
 func (m *PairedHostManager) documentChanged(docID string) {
 	if m.applying.Load() > 0 {
 		return
@@ -955,7 +848,6 @@ func (m *PairedHostManager) notifyWorkers(docs []string, full bool) {
 func (m *PairedHostManager) beginApply() { m.applying.Add(1) }
 func (m *PairedHostManager) endApply()   { m.applying.Add(-1) }
 
-// PairedHostWorker owns one host's connection and session loop.
 type PairedHostWorker struct {
 	mgr    *PairedHostManager
 	record HostRecord
@@ -976,31 +868,19 @@ type PairedHostWorker struct {
 	docs            int
 	version         string
 	mismatchNoticed bool
-	// transport is the shared transport this host's logical connections ride.
-	// The worker builds it on first need and keeps it across session errors,
-	// so the live chat link's stream survives a failed sync session. It is
-	// closed when the worker's run exits, or when this transport's own
-	// OpenClient failed.
+
 	transport       core.Transport
 	tunnelTransport core.Transport
-	// stopped is set when the worker is shutting down (or has shut down), so
-	// acquireTransport never builds a transport no one will close.
+
 	stopped bool
 }
 
-// sharedTransport returns the live transport, or nil before it is first
-// published and after it was dropped.
 func (w *PairedHostWorker) sharedTransport() core.Transport {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.transport
 }
 
-// acquireTransport returns this host's one transport, building and publishing
-// it on first use. Publishing before the first handshake finishes is the
-// point: the live chat link can then open its stream on the same transport
-// during the launch race instead of dialing a connection that would never
-// merge with the worker's.
 func (w *PairedHostWorker) acquireTransport(ctx context.Context) (core.Transport, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1021,10 +901,6 @@ func (w *PairedHostWorker) acquireTransport(ctx context.Context) (core.Transport
 	return transport, nil
 }
 
-// dropTransport closes and unpublishes the current transport because its own
-// OpenClient failed. It is the only path that retires a transport early: a
-// failed session keeps it, since the connection is healthy and the chat link
-// still rides it.
 func (w *PairedHostWorker) dropTransport() {
 	w.mu.Lock()
 	transport := w.transport
@@ -1035,9 +911,6 @@ func (w *PairedHostWorker) dropTransport() {
 	}
 }
 
-// closeTransport is the run's final release: it closes whatever transport is
-// still published, exactly once, and marks the worker stopped so a late
-// acquire cannot build a replacement no run will close.
 func (w *PairedHostWorker) closeTransport() {
 	w.mu.Lock()
 	transport := w.transport
@@ -1146,7 +1019,6 @@ func (w *PairedHostWorker) stop() {
 	w.cancel()
 }
 
-// snapshot overlays the live state on a record-derived state.
 func (w *PairedHostWorker) snapshot(lastSeen time.Time) (bool, string, time.Time, time.Time, int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1201,8 +1073,6 @@ func (w *PairedHostWorker) hostVersion() string {
 	return w.version
 }
 
-// noticeMismatch says once per manager run that this host cannot sync. Later
-// retries stay quiet; the settings row keeps the last error.
 func (w *PairedHostWorker) noticeMismatch() {
 	w.mu.Lock()
 	if w.mismatchNoticed {
@@ -1225,13 +1095,6 @@ func (w *PairedHostWorker) displayName() string {
 	return w.record.HostID
 }
 
-// workspaceReady is the local half of the workspace rule. A host that serves a
-// different workspace is joined by an empty client: the first session is what
-// adopts the host's id (spec 7.2), and the session engine is built from
-// WorkspaceID at session start, so the next session speaks the adopted id. A
-// client that already holds a project or chat, or already joined a workspace,
-// refuses and never merges; an unusable id in the record is refused the same
-// way and nothing is dialed.
 func (w *PairedHostWorker) workspaceReady() error {
 	if w.mgr.svc == nil {
 		return ErrLocalDocumentsUnavailable
@@ -1253,11 +1116,7 @@ func (w *PairedHostWorker) workspaceReady() error {
 		return fmt.Errorf("%w: host %s workspace %s, local %s",
 			errRemoteWorkspaceMismatch, w.displayName(), hostWorkspace, local)
 	}
-	// The service re-checks the empty and joined rules under its own lock, so
-	// a write that landed between the two calls still refuses instead of
-	// merging. A persistent failure leaves the old id in place (AdoptWorkspace
-	// rolls back) and is retried with backoff rather than reported as a
-	// permanent mismatch.
+
 	if err := w.mgr.svc.AdoptWorkspace(hostWorkspace); err != nil {
 		if errors.Is(err, model.ErrWorkspaceNotEmpty) || errors.Is(err, model.ErrWorkspaceJoined) {
 			return fmt.Errorf("%w: host %s workspace %s, local %s",
@@ -1272,10 +1131,6 @@ func (w *PairedHostWorker) clientConfig() (core.ClientConfig, error) {
 	return remoteClientConfig(w.record, w.mgr.cfg.DialTimeout)
 }
 
-// dialSpec is one record as the primitives remote builds a dial config from.
-// The link is one stable group id per paired host: the sync connection and the
-// live chat connection join one relay slot even when they were opened by
-// different code paths.
 func dialSpec(record HostRecord, dialTimeout time.Duration) core.DialSpec {
 	return core.DialSpec{
 		Local:           record.Local,
@@ -1291,9 +1146,6 @@ func dialSpec(record HostRecord, dialTimeout time.Duration) core.DialSpec {
 	}
 }
 
-// withPairingKey fills in the record's pairing secret, which only a dial that
-// handshakes needs: a record whose secret is unusable is refused here instead
-// of dialed with none. A local record has no key.
 func withPairingKey(spec core.DialSpec, record HostRecord) (core.DialSpec, error) {
 	if spec.Local {
 		return spec, nil
@@ -1306,10 +1158,6 @@ func withPairingKey(spec core.DialSpec, record HostRecord) (core.DialSpec, error
 	return spec, nil
 }
 
-// remoteClientConfig is the handshake and budget half of a paired record's dial
-// config. The relay is not part of it — remoteRelayConfig carries it and the
-// transport (or remoteDialConfig, for a single-connection dial) decides when to
-// try it.
 func remoteClientConfig(record HostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	spec, err := withPairingKey(dialSpec(record, dialTimeout), record)
 	if err != nil {
@@ -1318,18 +1166,11 @@ func remoteClientConfig(record HostRecord, dialTimeout time.Duration) (core.Clie
 	return clientConfigFor(spec)
 }
 
-// remoteLinkID derives the relay link id of one paired host. It is stable
-// across restarts and does not carry the host id or any other record field to
-// the relay.
 func remoteLinkID(hostID string) string {
 	sum := sha256.Sum256([]byte("jijm-relay-link\x00" + strings.TrimSpace(hostID)))
 	return hex.EncodeToString(sum[:8])
 }
 
-// remoteDialConfig is the whole single-connection config for one record: the
-// direct addresses, then the relay as the last candidate, all under the
-// record's link group. It is what a caller that dials without a shared
-// transport uses.
 func remoteDialConfig(record HostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	spec, err := withPairingKey(dialSpec(record, dialTimeout), record)
 	if err != nil {
@@ -1338,18 +1179,9 @@ func remoteDialConfig(record HostRecord, dialTimeout time.Duration) (core.Client
 	return dialConfigFor(spec)
 }
 
-// run is the worker state machine: connect the host's one transport, then run
-// a session immediately and again every reconcile interval or on a
-// document-change trigger. A failed session reopens a sync Client on the same
-// transport; only the transport's own OpenClient failure retires it. A failed
-// dial starts the backoff ladder at 1s and doubles it to 30s.
 func (w *PairedHostWorker) run(ctx context.Context) {
 	defer close(w.done)
-	// One transport per run, shared with this host's live chat link. It is
-	// what makes two logical connections cost one relay slot (and, direct,
-	// one QUIC connection); each Client on it still runs its own handshake,
-	// budget and event channel. It outlives every session error and is closed
-	// exactly once here.
+
 	defer w.closeTransport()
 	cfg := w.mgr.cfg
 	backoff := cfg.InitialBackoff
@@ -1374,8 +1206,7 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 			backoff = nextRemoteHostBackoff(backoff, cfg.MaxBackoff)
 			continue
 		}
-		// The host's one transport, built on first need and published at once
-		// so the live chat link rides it even before this handshake finishes.
+
 		transport, err := w.acquireTransport(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -1390,9 +1221,7 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 		}
 		client, err := transport.OpenClient(ctx, clientCfg)
 		if err != nil {
-			// The transport itself could not open a connection: retire it and
-			// let the next attempt build a fresh one. A failed *session* never
-			// comes here; it keeps the healthy transport and reopens a Client.
+
 			w.dropTransport()
 			if ctx.Err() != nil {
 				return
@@ -1412,9 +1241,6 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 			_ = w.mgr.registry.touch(w.record.HostID, now.UnixMilli())
 		}
 
-		// Attachment work follows this connection, never the next host: the
-		// pump and the pass share one transfer object, so their chunks are
-		// serialized per host. The pump stops whenever this client is closed.
 		blobs := NewBlobTransfer(w.mgr.svc, w.record.HostID)
 		pumpCtx, stopPump := context.WithCancel(ctx)
 		pumpDone := make(chan struct{})
@@ -1456,9 +1282,7 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 				if mismatch {
 					w.noticeMismatch()
 				}
-				// Only this logical connection failed. The transport stays
-				// published and the next attempt opens another sync Client on
-				// it, so the chat link's stream on the same transport survives.
+
 				stopBlobPump()
 				_ = client.Close()
 				w.setConnected(false)
@@ -1475,8 +1299,7 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 				break
 			}
 			backoff = cfg.InitialBackoff
-			// One sequential attachment pass after a successful session. For a
-			// dirty-doc fast push, scope the pass to only those dirty docs.
+
 			if len(dirtyDocs) > 0 {
 				blobs.RunPassForDocs(ctx, client, dirtyDocs)
 			} else {
@@ -1499,8 +1322,6 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 	}
 }
 
-// waitFor sleeps for d, wakes early on a trigger, and reports false when the
-// worker is stopping.
 func (w *PairedHostWorker) waitFor(ctx context.Context, d time.Duration) bool {
 	ok, _ := w.waitForReconcile(ctx, d)
 	return ok
@@ -1519,8 +1340,6 @@ func (w *PairedHostWorker) waitForReconcile(ctx context.Context, d time.Duration
 	}
 }
 
-// runFullSession performs one hello/plan/pull/push exchange over an established
-// client and records the host's version vectors in knownHostVV.
 func (w *PairedHostWorker) runFullSession(ctx context.Context, client core.PairedClient, knownHostVV map[string]doc.VV) (int, error) {
 	if w.mgr.svc == nil {
 		return 0, ErrLocalDocumentsUnavailable
@@ -1531,8 +1350,7 @@ func (w *PairedHostWorker) runFullSession(ctx context.Context, client core.Paire
 	}
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	session := NewSyncSession(client, engine, store)
-	// The pairing link named the host's document device; a snapshot or hello
-	// naming another device is a different host and is refused.
+
 	session.BindPeerDevice(w.record.HostID)
 	session.SetKnownHostVV(knownHostVV)
 	docs, err := session.Run(ctx)
@@ -1542,8 +1360,6 @@ func (w *PairedHostWorker) runFullSession(ctx context.Context, client core.Paire
 	return docs, err
 }
 
-// runDirtySession pushes only the locally changed documents over an established
-// client using the connection's knownHostVV map.
 func (w *PairedHostWorker) runDirtySession(ctx context.Context, client core.PairedClient, docIDs []string, knownHostVV map[string]doc.VV) (int, error) {
 	if w.mgr.svc == nil {
 		return 0, ErrLocalDocumentsUnavailable
@@ -1559,7 +1375,6 @@ func (w *PairedHostWorker) runDirtySession(ctx context.Context, client core.Pair
 	return session.PushDirty(ctx, docIDs)
 }
 
-// isRemoteWorkspaceMismatch reports a workspace refusal from either side.
 func isRemoteWorkspaceMismatch(err error) bool {
 	if err == nil {
 		return false
@@ -1575,9 +1390,6 @@ func isRemoteWorkspaceMismatch(err error) bool {
 	return errors.As(err, &workspaceErr)
 }
 
-// HostsPath returns hosts.json's location: an explicit JIJM_HOSTS, else next
-// to mobile.json in the config directory. It matches the desktop's path so a
-// headless host and the app read the same pairing records.
 func HostsPath() string {
 	if p := strings.TrimSpace(os.Getenv("JIJM_HOSTS")); p != "" {
 		return p
@@ -1589,19 +1401,12 @@ func HostsPath() string {
 	return filepath.Join(filepath.Dir(settings), "hosts.json")
 }
 
-// StartPairedHosts opens the default hosts.json registry and starts one
-// client worker per persisted host. A missing registry is empty; a corrupt
-// one is reported once through notice and leaves the manager usable so a new
-// pairing can replace it. The returned manager owns background workers until
-// Stop is called.
 func StartPairedHosts(ctx context.Context, svc core.DocService, notice func(text string, isErr bool)) *PairedHostManager {
 	mgr := NewPairedHostManager(NewHostRegistry(HostsPath()), svc, ManagerConfig{Notice: notice})
 	_ = mgr.Start(ctx)
 	return mgr
 }
 
-// Start is the exported lifecycle entry. It loads hosts.json and starts one
-// worker per record. Calling Start twice is a no-op.
 func (m *PairedHostManager) Start(ctx context.Context) error { return m.start(ctx) }
 
 func (m *PairedHostManager) ReloadRegistry() error {
@@ -1634,45 +1439,28 @@ func (m *PairedHostManager) ReloadRegistry() error {
 	return nil
 }
 
-// Stop cancels every worker, waits for its session to end, and stops the
-// document-change debounce. It is safe to call more than once.
 func (m *PairedHostManager) Stop() { m.stop() }
 
-// DocumentChanged debounces one local document write into a sync trigger. A
-// write this manager is itself importing is ignored.
 func (m *PairedHostManager) DocumentChanged(docID string) { m.documentChanged(docID) }
 
-// AddHost parses one jijm://pair link, persists it, and starts or replaces
-// that host's worker.
 func (m *PairedHostManager) AddHost(uri string) (HostRecord, error) { return m.addHost(uri) }
 
-// RemoveHost stops one host's worker and forgets its record.
 func (m *PairedHostManager) RemoveHost(hostID string) error { return m.removeHost(hostID) }
 
-// SyncNow schedules an immediate session for one host.
 func (m *PairedHostManager) SyncNow(hostID string) error { return m.syncNow(hostID) }
 
-// FillHostName backfills a pairing record's display name from the synced
-// workspace (see HostRegistry.fillName). False when the record already has
-// a name, is the local host, or is unknown.
 func (m *PairedHostManager) FillHostName(hostID, name string) bool {
 	return m.registry.fillName(hostID, name)
 }
 
-// States lists every persisted host with its live state, sorted by name.
 func (m *PairedHostManager) States() []PairedHostState { return m.states() }
 
-// StateFor returns one host's state without building the whole list.
 func (m *PairedHostManager) StateFor(hostID string) PairedHostState { return m.stateFor(hostID) }
 
-// TransportFor returns one host's live shared transport, or nil before it is
-// built. A live chat link opens its logical connection on it.
 func (m *PairedHostManager) TransportFor(hostID string) core.Transport {
 	return m.transportFor(hostID)
 }
 
-// HostTransport returns one host's shared transport, building it through that
-// host's worker on first use. ok is false when the host has no running worker.
 func (m *PairedHostManager) HostTransport(ctx context.Context, hostID string) (core.Transport, bool, error) {
 	return m.hostTransport(ctx, hostID)
 }
@@ -1681,8 +1469,6 @@ func (m *PairedHostManager) OpenTunnel(ctx context.Context, hostID, host string,
 	return m.openTunnel(ctx, hostID, host, port)
 }
 
-// HostTunnelDirect reports whether hostID can be reached without the relay, so
-// a client can mirror the host's loopback apps on its own.
 func (m *PairedHostManager) HostTunnelDirect(hostID string) bool {
 	rec, ok := m.registry.get(hostID)
 	if !ok {
@@ -1691,24 +1477,18 @@ func (m *PairedHostManager) HostTunnelDirect(hostID string) bool {
 	return rec.Local || len(rec.Addrs) > 0
 }
 
-// ParseHostURI turns a pairing link into a persistable record without adding
-// it. It is exposed for callers that want to show a pairing before saving it.
 func ParseHostURI(uri string, now time.Time) (HostRecord, error) {
 	return HostRecordFromURI(uri, now)
 }
 
-// HostRecords returns every persisted record, sorted by name then id.
 func (m *PairedHostManager) HostRecords() []HostRecord { return m.registry.list() }
 
-// LoadError reports the last registry load failure. A manager with an error
-// is still usable and can add a new host.
 func (m *PairedHostManager) LoadError() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.loadErr
 }
 
-// Registry wrappers keep the on-disk format usable from outside the package.
 func (r *HostRegistry) Load() error                           { return r.load() }
 func (r *HostRegistry) List() []HostRecord                    { return r.list() }
 func (r *HostRegistry) Get(hostID string) (HostRecord, bool)  { return r.get(hostID) }
@@ -1716,10 +1496,6 @@ func (r *HostRegistry) Upsert(rec HostRecord) error           { return r.upsert(
 func (r *HostRegistry) Remove(hostID string) error            { return r.remove(hostID) }
 func (r *HostRegistry) Touch(hostID string, atMS int64) error { return r.touch(hostID, atMS) }
 
-// InstallDocumentHook routes local document writes to DocumentChanged,
-// optionally after another consumer's callback. A headless host that also
-// runs a chat executor passes its own callback as chain; the manager debounce
-// still runs after it.
 func (m *PairedHostManager) InstallDocumentHook(svc core.DocService, chain func(docID string)) {
 	if svc == nil {
 		return
@@ -1732,7 +1508,6 @@ func (m *PairedHostManager) InstallDocumentHook(svc core.DocService, chain func(
 	})
 }
 
-// Config returns the manager's effective dial and timing configuration.
 func (m *PairedHostManager) Config() PairedHostManagerConfig {
 	if m == nil {
 		return PairedHostManagerConfig{}.withDefaults()
@@ -1740,7 +1515,6 @@ func (m *PairedHostManager) Config() PairedHostManagerConfig {
 	return m.cfg
 }
 
-// Record returns one persisted host record.
 func (m *PairedHostManager) Record(hostID string) (HostRecord, bool) {
 	if m == nil {
 		return HostRecord{}, false
@@ -1748,7 +1522,6 @@ func (m *PairedHostManager) Record(hostID string) (HostRecord, bool) {
 	return m.registry.get(hostID)
 }
 
-// Records returns every persisted host record, sorted by name then id.
 func (m *PairedHostManager) Records() []HostRecord {
 	if m == nil {
 		return nil
@@ -1756,20 +1529,13 @@ func (m *PairedHostManager) Records() []HostRecord {
 	return m.registry.list()
 }
 
-// BeginApply and EndApply bracket document writes the manager is importing,
-// suppressing its own document-change trigger while the sync applies remote
-// state.
 func (m *PairedHostManager) BeginApply() { m.beginApply() }
 func (m *PairedHostManager) EndApply()   { m.endApply() }
 
-// ClientConfig is the handshake half of one record's dial config without the
-// relay candidate.
 func ClientConfig(record HostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	return remoteClientConfig(record, dialTimeout)
 }
 
-// RelayIPCConfig is one record's dial spec when it has a relay
-// candidate (both URL and room), if it has one.
 func RelayIPCConfig(record HostRecord, dialTimeout time.Duration) (core.DialSpec, bool) {
 	if record.Local || record.RelayURL == "" || record.Room == "" {
 		return core.DialSpec{}, false
@@ -1777,19 +1543,14 @@ func RelayIPCConfig(record HostRecord, dialTimeout time.Duration) (core.DialSpec
 	return dialSpec(record, dialTimeout), true
 }
 
-// DialConfig is the whole single-connection pairing config: direct addresses,
-// then the relay candidate.
 func DialConfig(record HostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	return remoteDialConfig(record, dialTimeout)
 }
 
-// NextBackoff doubles one dial-backoff delay and caps it at max.
 func NextBackoff(current, max time.Duration) time.Duration {
 	return nextRemoteHostBackoff(current, max)
 }
 
-// IsProductionDial reports whether fn is the production dial itself rather than an
-// injected test or fixture seam.
 func IsProductionDial(fn func(context.Context, core.ClientConfig) (core.PairedClient, error)) bool {
 	return isProductionDial(fn)
 }

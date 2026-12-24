@@ -8,8 +8,6 @@ import (
 	"jijm/internal/sshlogs"
 )
 
-// sshLogsAdapter is the production hostcore.SSHLogsPort. It lives in the
-// composition root so internal/hostcore stays free of the sshlogs package.
 type sshLogsAdapter struct{}
 
 func (sshLogsAdapter) StartBridge(ctx context.Context, filename, project, chat string, allowed func(context.Context) bool) (string, func(), error) {
@@ -29,8 +27,6 @@ func (sshLogsAdapter) ListActive(filename, project string) (bool, error) {
 	return false, nil
 }
 
-// remoteSSHLogsAdapter is the production remote.SSHLogsPort, delegating
-// to the internal/sshlogs package functions.
 type remoteSSHLogsAdapter struct{}
 
 func (remoteSSHLogsAdapter) List(filename, project string) (map[string]model.SSHResource, error) {

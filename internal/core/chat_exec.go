@@ -8,7 +8,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// ChatExecItem is the document view of one user item the executor may run.
 type ChatExecItem struct {
 	ItemID    string
 	HLC       doc.HLC
@@ -16,54 +15,36 @@ type ChatExecItem struct {
 	Text      string
 	CreatedMS int64
 	Blobs     []doc.BlobRef
-	// ExecState is "" when the item was never queued, otherwise the state of
-	// item.exec (queued or waiting_blob are runnable here; terminal states
-	// need an item.retry first).
+
 	ExecState string
-	// Attempt is the retry attempt carried by item.exec, zero for a fresh
-	// item.
+
 	Attempt int
 }
 
-// ChatExecKey identifies one item in one chat.
 type ChatExecKey struct {
 	ChatID string
 	ItemID string
 }
 
-// ChatExecTurn is one claimed item. The pointer is shared with the flush
-// goroutine, which only flips Accepted; everything else stays on the UI
-// thread.
 type ChatExecTurn struct {
 	ItemID   string
 	Attempt  int
 	Accepted atomic.Bool
 }
 
-// ChatExecRecord is the last state this process wrote for an item. It answers
-// a stale retry: when LWW applies an older attempt over a newer one, the host
-// writes the newer state back instead of running the old attempt again.
 type ChatExecRecord struct {
 	State   string
 	Attempt int
 	ErrText string
 }
 
-// ChatExecWait is one parked item: when it first sat in waiting_blob and
-// which attempt it was. It lives only in memory; a restart re-arms the
-// timeout from zero (ledger: the document carries no wait deadline).
 type ChatExecWait struct {
 	Since   time.Time
 	Attempt int
 }
 
-// ChatExecBlobWaitTimeout is the spec's no-source window: an item waiting for
-// attachment bytes longer than this becomes error/blob_missing so the phone
-// can offer retry.
 const ChatExecBlobWaitTimeout = 30 * time.Second
 
-// ChatExecStore is the document half the executor needs. The service
-// implements it; the executor owns ordering, ownership, waiting and settling.
 type ChatExecStore interface {
 	ChatExecCandidates(chatID string) ([]ChatExecItem, bool, error)
 	ClaimChatExec(chatID, itemID string, wantAttempt int) (ChatExecItem, int, bool, error)
@@ -73,10 +54,6 @@ type ChatExecStore interface {
 	HasBlob(blobID string) bool
 }
 
-// ChatExecEffects are the delivery hooks the app supplies. Begin hands a
-// claimed item to the sidecar path; StateWritten mirrors a persisted state;
-// BlobWanted asks the author for missing bytes; Schedule and Post are the
-// clock and UI seams; Pump resumes the queue after an expiry.
 type ChatExecEffects struct {
 	Chat         func(chatID string) bool
 	Begin        func(chatID string, item ChatExecItem, turn *ChatExecTurn)
@@ -91,25 +68,21 @@ type ChatExecEffects struct {
 	CanExpire    func() bool
 }
 
-// ChatExecState is the executor's UI-thread state.
 type ChatExecState struct {
 	store   ChatExecStore
 	effects ChatExecEffects
-	// Active maps a chat id to its claimed item turn.
+
 	Active map[string]*ChatExecTurn
-	// Highest is the highest attempt this process has taken for an item.
+
 	Highest map[ChatExecKey]int
-	// Last is the last state this process wrote for an item.
+
 	Last map[ChatExecKey]ChatExecRecord
-	// Waiting records items parked in waiting_blob so the blob.wanted event
-	// is emitted once and the no-source deadline runs from the first wait.
+
 	Waiting map[ChatExecKey]ChatExecWait
-	// Announced dedupes blob.wanted per waiting item and id.
+
 	Announced map[ChatExecKey]map[string]bool
 }
 
-// NewChatExecState returns an idle executor. Bind supplies the document store
-// and the delivery hooks once the workspace service exists.
 func NewChatExecState() ChatExecState {
 	return ChatExecState{
 		Active:    make(map[string]*ChatExecTurn),
@@ -120,7 +93,6 @@ func NewChatExecState() ChatExecState {
 	}
 }
 
-// Bind installs the store and effects, keeping any state already reached.
 func (x *ChatExecState) Bind(store ChatExecStore, effects ChatExecEffects) {
 	x.store = store
 	x.effects = effects
@@ -145,7 +117,6 @@ func (x *ChatExecState) ensure() {
 	}
 }
 
-// Pump starts the next runnable item of one idle chat in document order.
 func (x *ChatExecState) Pump(chatID string) {
 	x.ensure()
 	if x.store == nil {
@@ -222,9 +193,6 @@ func sortChatExecCandidates(items []ChatExecItem) {
 	})
 }
 
-// Restore writes the last state this process reached for an item when a stale
-// retry overwrote it. Nothing is written when the document already shows that
-// state.
 func (x *ChatExecState) Restore(chatID string, cand ChatExecItem) {
 	x.ensure()
 	key := ChatExecKey{ChatID: chatID, ItemID: cand.ItemID}
@@ -238,8 +206,6 @@ func (x *ChatExecState) Restore(chatID string, cand ChatExecItem) {
 	x.Write(chatID, cand.ItemID, record.State, record.Attempt, record.ErrText)
 }
 
-// Write persists one executor-owned state and records it for stale-retry
-// restoration.
 func (x *ChatExecState) Write(chatID, itemID, state string, attempt int, errText string) bool {
 	x.ensure()
 	if x.store == nil {
@@ -255,8 +221,6 @@ func (x *ChatExecState) Write(chatID, itemID, state string, attempt int, errText
 	return true
 }
 
-// Settle writes the terminal state of one claimed item and releases the
-// chat's active slot.
 func (x *ChatExecState) Settle(chatID string, turn *ChatExecTurn, state, errText string) bool {
 	x.ensure()
 	if turn == nil || x.Active[chatID] != turn {
@@ -274,7 +238,6 @@ func (x *ChatExecState) Settle(chatID string, turn *ChatExecTurn, state, errText
 	return true
 }
 
-// Release frees the chat's active slot without writing a state.
 func (x *ChatExecState) Release(chatID string, turn *ChatExecTurn) bool {
 	x.ensure()
 	if turn == nil || x.Active[chatID] != turn {
@@ -287,9 +250,6 @@ func (x *ChatExecState) Release(chatID string, turn *ChatExecTurn) bool {
 	return true
 }
 
-// MissingBlobs returns the distinct blob ids one item references that the
-// local store lacks, in document order. An invalid id names no stored blob
-// and counts as absent.
 func (x *ChatExecState) MissingBlobs(blobs []doc.BlobRef) []string {
 	if len(blobs) == 0 || x.store == nil {
 		return nil
@@ -308,9 +268,6 @@ func (x *ChatExecState) MissingBlobs(blobs []doc.BlobRef) []string {
 	return missing
 }
 
-// Park records a waiting item, announces the missing ids to the author's
-// device once, arms the no-source deadline on the first wait for this
-// attempt, and mirrors waiting_blob into the document.
 func (x *ChatExecState) Park(chatID string, cand ChatExecItem, attempt int, missing []string) {
 	x.ensure()
 	key := ChatExecKey{ChatID: chatID, ItemID: cand.ItemID}
@@ -359,9 +316,6 @@ func (x *ChatExecState) arm(key ChatExecKey, attempt int) {
 	})
 }
 
-// Expire turns one overdue wait into error/blob_missing. If the bytes arrived
-// but the rescan has not run yet, it pumps instead of failing; a wait for
-// another attempt or a row that left waiting_blob is left alone.
 func (x *ChatExecState) Expire(key ChatExecKey, attempt int) {
 	x.ensure()
 	if x.effects.CanExpire != nil && !x.effects.CanExpire() {
@@ -392,8 +346,6 @@ func (x *ChatExecState) Expire(key ChatExecKey, attempt int) {
 	x.Write(key.ChatID, key.ItemID, "error", attempt, "blob_missing")
 }
 
-// ClearWait forgets a parked item once its bytes are present or it leaves the
-// queue, so a later wait starts a fresh deadline and event.
 func (x *ChatExecState) ClearWait(key ChatExecKey) {
 	delete(x.Waiting, key)
 	delete(x.Announced, key)

@@ -22,7 +22,6 @@ func TestScreenCastClientReceivesFramesAndSendsInput(t *testing.T) {
 	go sc.readLoop()
 	defer sc.Close()
 
-	// Send one encrypted computer.frame from server -> client.
 	payload, err := packScreenCastFrame(ScreenCastFrameHeader{
 		Seq:       7,
 		Width:     1280,
@@ -48,7 +47,6 @@ func TestScreenCastClientReceivesFramesAndSendsInput(t *testing.T) {
 		t.Fatal("timed out waiting for screen cast frame")
 	}
 
-	// Send keyframe request from client -> server (net.Pipe is unbuffered).
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- sc.RequestKeyFrame()
@@ -68,7 +66,6 @@ func TestScreenCastClientReceivesFramesAndSendsInput(t *testing.T) {
 		t.Fatalf("unexpected input payload: %s", string(plain))
 	}
 
-	// Close cleanly.
 	_ = sc.Close()
 	select {
 	case <-sc.Done():

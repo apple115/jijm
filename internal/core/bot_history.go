@@ -12,58 +12,22 @@ import (
 	"jijm/internal/memory"
 )
 
-// The bot's history_search reads the project's chat documents directly. The
-// conversation is already persisted there, so the derived SQLite index that
-// used to carry a second copy (internal/history) is gone: only the projection
-// and the ranking moved. The tool's arguments and its result shape are
-// unchanged, and the scope is the chats this bot owns (its own chat and the
-// work chats it opened).
-//
-// The projection keeps what the index used to keep (docs/project-bot.md 5.1):
-// the text of a user or assistant row, a tool call's name and its input, and a
-// truncated tool result. Worker terminal output is not part of a chat
-// document, so it stays out, exactly as before.
-//
-// Three boundaries are deliberate, and they are documented as such in
-// docs/project-bot.md 5.1 rather than repaired here:
-//
-//   - a run's event batch is turn text sent straight to the sidecar
-//     (bot_chat.go's event turn), never a chat row, so it has nothing to read;
-//   - a transcript "system" line becomes a chat row only for
-//     local_command_output, so other meta lines are absent;
-//   - a tool result is searched after stripANSI, which is the text a person
-//     reads, not the escape-laden bytes the old index held.
-//
-// Each boundary only ever narrows what a search can find. No hit it returns is
-// unreadable: every row here is a row chat_read can open.
-
 const (
-	// BotHistoryDefaultLimit and BotHistoryMaxLimit bound one search result.
 	BotHistoryDefaultLimit = 20
 	BotHistoryMaxLimit     = 200
-	// BotHistoryMaxOutputBytes bounds how much of one tool result enters the
-	// projection. The full text stays in the document; a hit is meant to be
-	// drilled into with chat_read, not read from the snippet.
+
 	BotHistoryMaxOutputBytes = 2 << 10
-	// The snippet window, in runes: enough of one side to show what the match
-	// was about without shipping a whole message.
+
 	BotHistorySnippetBefore = 60
 	BotHistorySnippetAfter  = 120
-	// BotHistoryMaxQueryTokens bounds one tokenized query, so a pasted
-	// paragraph cannot make the scan quadratic.
+
 	BotHistoryMaxQueryTokens = 64
-	// BotHistoryToolsFieldMaxRunes bounds the tool input copied into the
-	// projection. A tool input is one JSON object; the cap keeps a pasted
-	// file from dwarfing the text around it.
+
 	BotHistoryToolsFieldMaxRunes = 2000
 )
 
-// ErrBotHistoryEmptyQuery reports terms that carry no searchable characters.
-// The tool turns it into the same policy error it always returned.
 var ErrBotHistoryEmptyQuery = errors.New("app: history terms have no searchable characters")
 
-// BotHistoryQuery is one history_search request after validation. Zero time
-// bounds and an empty ChatID mean "unbounded".
 type BotHistoryQuery struct {
 	Terms  string
 	From   time.Time
@@ -72,10 +36,6 @@ type BotHistoryQuery struct {
 	Limit  int
 }
 
-// BotHistoryRow is one searchable conversation row. Text, Tools and Output are
-// the three parts of the projection the index used to store; ItemID is the chat
-// document's item id, which is also what chat_read reports for the row, so a
-// citation points at something the bot can actually open.
 type BotHistoryRow struct {
 	ChatID string
 	ItemID string
@@ -87,8 +47,6 @@ type BotHistoryRow struct {
 	Output string
 }
 
-// projection is the searchable text of one row. One label per part keeps a
-// snippet legible when the match is in a tool call or its result.
 func (r BotHistoryRow) projection() string {
 	parts := make([]string, 0, 3)
 	if r.Text != "" {
@@ -103,8 +61,6 @@ func (r BotHistoryRow) projection() string {
 	return strings.Join(parts, "\n")
 }
 
-// BotHistoryHit is one search result: the row's identity and time, the role, a
-// snippet and the citation the tool renders.
 type BotHistoryHit struct {
 	ChatID  string
 	ItemID  string
@@ -115,18 +71,11 @@ type BotHistoryHit struct {
 	Snippet string
 }
 
-// BotHistoryQueryToken is one term of a query after tokenization. prefix marks
-// a Latin word, which also matches indexed words that start with it.
 type BotHistoryQueryToken struct {
 	text   string
 	prefix bool
 }
 
-// BotHistoryTokenize splits one query into tokens. It mirrors memory.Tokenize's
-// rules for the indexed side: a CJK run contributes its character pairs (or its
-// single character), a Latin run contributes one lowercased word, and every
-// token must match. The tokenizer itself is shared, so the two sides can never
-// disagree about what a Chinese word is.
 func BotHistoryTokenize(query string) []BotHistoryQueryToken {
 	var tokens []BotHistoryQueryToken
 	add := func(t BotHistoryQueryToken) bool {
@@ -172,16 +121,10 @@ terms:
 	return tokens
 }
 
-// isWordRune reports whether r can be part of a Latin-style word token.
 func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }
 
-// SearchBotHistory returns the rows matching q, best match first. A row matches
-// when every query token matches it: CJK pairs must appear, and a Latin term
-// may be a prefix of an indexed word. Ranking is a BM25-shaped score (higher is
-// better) with the newest row first on a tie, which is the order the index's
-// bm25-plus-recency query produced.
 func SearchBotHistory(rows []BotHistoryRow, q BotHistoryQuery) ([]BotHistoryHit, error) {
 	tokens := BotHistoryTokenize(q.Terms)
 	if len(tokens) == 0 {
@@ -195,15 +138,6 @@ func SearchBotHistory(rows []BotHistoryRow, q BotHistoryQuery) ([]BotHistoryHit,
 		limit = BotHistoryMaxLimit
 	}
 
-	// Only rows inside the time and chat bounds are candidates; everything else
-	// is filtered before tokenizing, so a narrow query scans a narrow set.
-	//
-	// The per-row check is a plain substring test first: every token the exact
-	// match could accept also appears literally in the projection (a Latin
-	// prefix is a substring of the words it prefixes), so a row that fails the
-	// substring test cannot match and is dropped without building a token set.
-	// That keeps a project-sized scan cheap: only the rows that can match pay
-	// for tokenizing.
 	type candidate struct {
 		row  BotHistoryRow
 		set  map[string]bool
@@ -234,8 +168,6 @@ func SearchBotHistory(rows []BotHistoryRow, q BotHistoryQuery) ([]BotHistoryHit,
 		return []BotHistoryHit{}, nil
 	}
 
-	// termFreq is one row's match count per query token; a zero anywhere drops
-	// the row. docFreq feeds the idf below.
 	total := len(candidates)
 	docFreq := make([]int, len(tokens))
 	var termFreq [][]int
@@ -305,11 +237,6 @@ func SearchBotHistory(rows []BotHistoryRow, q BotHistoryQuery) ([]BotHistoryHit,
 	return hits, nil
 }
 
-// botHistoryCouldMatch is the cheap reject before tokenizing: it reports
-// whether every query token appears literally in the projection (a Latin term
-// may appear inside a longer word). It never rejects a row the exact match
-// would accept, because a prefix is a substring and a CJK pair is its two
-// characters in order.
 func botHistoryCouldMatch(text string, tokens []BotHistoryQueryToken) bool {
 	lower := strings.ToLower(text)
 	for _, token := range tokens {
@@ -323,9 +250,6 @@ func botHistoryCouldMatch(text string, tokens []BotHistoryQueryToken) bool {
 	return true
 }
 
-// botHistoryTokenFreq counts how many indexed tokens one query token matches.
-// A Latin term is a prefix match against the indexed words; a CJK token is an
-// exact match against an indexed character or character pair.
 func botHistoryTokenFreq(set map[string]bool, token BotHistoryQueryToken) int {
 	if token.text == "" {
 		return 0
@@ -345,11 +269,6 @@ func botHistoryTokenFreq(set map[string]bool, token BotHistoryQueryToken) int {
 	return n
 }
 
-// BotHistorySnippet cuts a one-paragraph window around the first query term
-// found in body. Whitespace is collapsed so a multi-line tool output stays
-// readable, and ellipses mark a window that does not start or end at the body's
-// edge. When no term is found literally (a prefix or folded match), the head of
-// the body is returned instead. This is the window the index's snippets used.
 func BotHistorySnippet(body, query string) string {
 	text := strings.Join(strings.Fields(body), " ")
 	runes := []rune(text)
@@ -393,8 +312,6 @@ func BotHistorySnippet(body, query string) string {
 	return snippet
 }
 
-// botHistoryClipHead returns the head of runes with a trailing ellipsis when
-// there is more text.
 func botHistoryClipHead(runes []rune) string {
 	limit := BotHistorySnippetBefore + BotHistorySnippetAfter
 	if len(runes) <= limit {
@@ -403,7 +320,6 @@ func botHistoryClipHead(runes []rune) string {
 	return string(runes[:limit]) + "…"
 }
 
-// botHistoryIndexRunes reports the first position of needle in hay, or -1.
 func botHistoryIndexRunes(hay, needle []rune) int {
 	if len(needle) == 0 || len(needle) > len(hay) {
 		return -1
@@ -423,9 +339,6 @@ func botHistoryIndexRunes(hay, needle []rune) int {
 	return -1
 }
 
-// BotHistoryTruncateOutput bounds one tool result the way the index did: a byte
-// cut on a rune boundary plus an ellipsis, so a reader can tell the projection
-// holds only a prefix.
 func BotHistoryTruncateOutput(s string) string {
 	if len(s) <= BotHistoryMaxOutputBytes {
 		return s

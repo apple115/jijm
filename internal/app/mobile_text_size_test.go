@@ -25,7 +25,7 @@ func TestMobileFontSizesKeepBaseAtStandard(t *testing.T) {
 	if got := mobileCodeSize(11); got != 10 {
 		t.Fatalf("code size must follow code, not body: %v, want 10", got)
 	}
-	// The badge tier never drops below a readable floor.
+
 	setTextSizePreferences(textSizePreferences{Interface: -4, Code: -4})
 	if got := mobileInterfaceSize(10); got != 8 {
 		t.Fatalf("smallest tier=%v, want floor 8", got)
@@ -36,7 +36,6 @@ func TestMobileAdjustTextSizeStepsAndClamps(t *testing.T) {
 	settingsFile(t)
 	a := NewMobile()
 
-	// One tap moves exactly one step from the category default.
 	a.mobileAdjustTextSize(textBody, mobileTextSizeStep)
 	if got := textSizeWith(a.cfg.Sizes, textBody, 0); got != 13.5 {
 		t.Fatalf("body after +step=%v, want 13.5", got)
@@ -46,19 +45,17 @@ func TestMobileAdjustTextSizeStepsAndClamps(t *testing.T) {
 	if got := textSizeWith(a.cfg.Sizes, textBody, 0); got != 12.5 {
 		t.Fatalf("body after two -steps=%v, want 12.5", got)
 	}
-	// Other categories are untouched.
+
 	if got := textSizeWith(a.cfg.Sizes, textInterface, 0); got != 12 {
 		t.Fatalf("interface=%v, want untouched 12", got)
 	}
 
-	// A desktop-set arbitrary value snaps to the step grid on adjust.
 	a.cfg.Sizes.Code = 1.37
 	a.mobileAdjustTextSize(textCode, mobileTextSizeStep)
 	if got := textSizeWith(a.cfg.Sizes, textCode, 0); got != 14 {
 		t.Fatalf("code snapped=%v, want 14", got)
 	}
 
-	// Bounds match the desktop input: interface 9-16, body 9-24.
 	a.cfg.Sizes.Interface = 4
 	a.mobileAdjustTextSize(textInterface, mobileTextSizeStep)
 	if got := textSizeWith(a.cfg.Sizes, textInterface, 0); got != 16 {
@@ -98,7 +95,6 @@ func TestMobileSettingsTextSizeAppliesAndPersists(t *testing.T) {
 		}
 	}
 
-	// Interface defaults to 12; two + taps and one - tap land on 12.5.
 	for _, label := range []string{
 		"settings.textSize.interface.increase",
 		"settings.textSize.interface.increase",

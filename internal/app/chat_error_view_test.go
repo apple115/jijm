@@ -184,8 +184,7 @@ func TestErrorNoticeAlignsWithReadingColumn(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing assistant message: %q", tt.Texts())
 	}
-	// Error guide block starts flush with the transcript's left reading edge,
-	// not floating in the middle of the pane.
+
 	if diff := errBox.X - assist.X; diff < -2 || diff > 2 {
 		t.Fatalf("error notice X = %.1f, assistant X = %.1f (want left-aligned within 2 DIP)", errBox.X, assist.X)
 	}

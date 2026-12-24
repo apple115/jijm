@@ -9,12 +9,6 @@ import (
 
 const chatTitleModelTimeout = 25 * time.Second
 
-// queueAutoTitle generates a chat's sidebar title once, at the end of a
-// finished turn (the first turn, when the placeholder or truncated
-// first-message title is still standing). The call runs off the runtime
-// loop; its answer is applied only if this is still the same title, nobody
-// renamed the chat meanwhile, and no newer turn superseded it. Applying an
-// answer locks the title: from then on only a manual rename changes it.
 func (r *ChatRuntime) queueAutoTitle(c *runtimeSession) {
 	if r == nil || r.stopped || c == nil || r.cfg.SuggestTitle == nil {
 		return
@@ -58,11 +52,9 @@ func (r *ChatRuntime) queueAutoTitle(c *runtimeSession) {
 			if changed && !core.SameAutoTitle(title, cur.meta.Title) {
 				cur.meta.Title = title
 			}
-			// One generation settles the title, whether it replaced the
-			// interim first-message copy or confirmed the standing one.
+
 			cur.meta.TitleLocked = true
-			// The model call belongs to the turn that just ended, not to a new
-			// activity stamp: keep the row where the turn left it in recency order.
+
 			cur.meta.Updated = baseUpdated
 			if err := r.cfg.Docs.UpdateChatFields(cur.meta); err != nil {
 				return

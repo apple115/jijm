@@ -12,8 +12,6 @@ import (
 	"jijm/internal/model"
 )
 
-// newDocRuntime is a host loop that never starts an engine: the doc
-// channel only reads a chat row and writes it back.
 func newDocRuntime(t *testing.T, svc *localstore.Service) (*ChatRuntime, *sessionLoop) {
 	t.Helper()
 	loop := newSessionLoop()
@@ -29,8 +27,6 @@ func newDocRuntime(t *testing.T, svc *localstore.Service) (*ChatRuntime, *sessio
 	return r, loop
 }
 
-// chatDeleteOpsSince counts chat.delete tombstones for chatID in the
-// workspace sync log after vv.
 func chatDeleteOpsSince(t *testing.T, svc interface {
 	SyncOpsSince(string, doc.VV) ([]doc.Op, bool, error)
 }, vv doc.VV, chatID string) int {
@@ -72,8 +68,6 @@ func TestDeleteChatDocWritesTombstoneAndIsIdempotent(t *testing.T) {
 		}
 	}
 
-	// Idempotent: deleting again, and deleting an unknown chat, both
-	// succeed without writing another tombstone.
 	loop.do(t, func() {
 		if err := r.DeleteChatDoc(meta.ID); err != nil {
 			t.Fatalf("second DeleteChatDoc: %v", err)

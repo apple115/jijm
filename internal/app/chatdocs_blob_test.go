@@ -19,9 +19,6 @@ func testPNGBytes(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestUserImageBytesSurviveRestart covers the host's durable copy: the chat
-// document stores only a content address, so the bytes must be in the blob
-// store for chat.image to answer after a restart.
 func TestUserImageBytesSurviveRestart(t *testing.T) {
 	_, svc, c, dir := newChatDocsHarness(t)
 	data := testPNGBytes(t)

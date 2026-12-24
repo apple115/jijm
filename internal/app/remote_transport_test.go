@@ -12,8 +12,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// countingTransport records how many logical connections ride one transport,
-// so a test can tell "one transport, two Clients" from "two transports".
 type countingTransport struct {
 	inner remote.Transport
 
@@ -52,11 +50,6 @@ func (t testDialTransport) OpenClient(ctx context.Context, cfg core.ClientConfig
 
 func (testDialTransport) Close() error { return nil }
 
-// TestRemoteHostTransportSharedWithChatLink is the contract this transport
-// seam exists for: one paired host opens ONE transport and puts both logical
-// connections on it — the sync worker's and the live chat link's. Each keeps
-// its own request budget (10s sync, 120s panels), so the sharing never merges
-// the two timeout ladders.
 func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	device, err := remote.NewDevice("Mac client")
@@ -95,7 +88,6 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 		t.Fatalf("addHost: %v", err)
 	}
 
-	// The sync worker opens the host's one transport and its own connection.
 	waitFor(t, "the sync worker to connect", 10*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -123,7 +115,6 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 	})
 	loop.do(t, func() { a.syncRemoteChatLink() })
 
-	// The link rides the same transport: still one transport, now two clients.
 	waitFor(t, "the chat link to open on the host's transport", 10*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -139,8 +130,6 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 		return state == remoteChatOnline
 	})
 
-	// Both budgets are intact: the sync client keeps the 10s default and the
-	// link's carries 120s, even though they share a transport.
 	cfgs := transports[0].configs()
 	if len(cfgs) != 2 {
 		t.Fatalf("transport opened %d clients, want 2", len(cfgs))
@@ -149,18 +138,16 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 		t.Fatalf("request budgets = %v/%v, want the default then %v",
 			cfgs[0].RequestTimeout, cfgs[1].RequestTimeout, remoteChatRequestTimeout)
 	}
-	// Same device and pairing secret: one host, one pairing.
+
 	if string(cfgs[0].PSK) != string(cfgs[1].PSK) || cfgs[0].DeviceID != cfgs[1].DeviceID {
 		t.Fatal("the two logical connections do not share the pairing identity")
 	}
 
-	// A pushed chat event and a panel RPC both work on the shared transport.
 	var seen atomic.Int32
 	loop.do(t, func() {
 		if l := a.remoteChatLink(); l != nil {
 			l.onEvent(func(ev remote.Event) {
-				// The link acks its first projection, so the host may send
-				// the change incrementally.
+
 				if ev.Name == "chat" || ev.Name == "chat.delta" {
 					seen.Add(1)
 				}
@@ -199,7 +186,6 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 		t.Fatal("panel RPC on the shared transport never returned")
 	}
 
-	// No second transport was ever built for this host.
 	mu.Lock()
 	got := len(transports)
 	mu.Unlock()
@@ -211,12 +197,8 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 	}
 }
 
-// errNoLink reports a link that does not exist, which no real call can see.
 var errNoLink = errors.New("test: no link")
 
-// TestRemoteHostWorkerRetiresTransport pins the lifetime rule: a failed
-// connection retires the transport with it, and the next attempt builds a
-// fresh one, so a host never keeps accumulating transports or relay sockets.
 func TestRemoteHostWorkerRetiresTransport(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	rec := testRemoteHostRecord("0123456789abcdef", "host")
@@ -279,11 +261,6 @@ func TestRemoteHostWorkerRetiresTransport(t *testing.T) {
 	}
 }
 
-// TestRemoteDirectRecordSharesOneQUICConnection is the production wiring: a
-// direct record with no injected dial seam uses the built-in transport, so the
-// sync worker and the live chat link ride ONE QUIC connection as two streams.
-// An older host would instead get one connection each; that fallback is pinned
-// in internal/remote's transport tests.
 func TestRemoteDirectRecordSharesOneQUICConnection(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	device, err := remote.NewDevice("Mac client")
@@ -295,7 +272,6 @@ func TestRemoteDirectRecordSharesOneQUICConnection(t *testing.T) {
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
-	// No dial and no transport seam: this is what production builds.
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 	})
@@ -349,8 +325,6 @@ func TestRemoteDirectRecordSharesOneQUICConnection(t *testing.T) {
 		return state == remoteChatOnline
 	})
 
-	// One QUIC connection carries both logical connections, and the host sees
-	// them as two independent connections.
 	if got := srv.QUICConnections(); got != 1 {
 		t.Fatalf("QUIC connections = %d, want 1 shared connection", got)
 	}
@@ -358,20 +332,12 @@ func TestRemoteDirectRecordSharesOneQUICConnection(t *testing.T) {
 		t.Fatalf("connections = %d, want 2 streams", got)
 	}
 
-	// Closing the chat side leaves the sync connection in place: the two
-	// logical connections close independently on one transport.
 	loop.do(t, func() { a.stopRemoteChatLinks() })
 	waitFor(t, "the host to keep only the sync stream", 10*time.Second, func() bool {
 		return srv.Connected() == 1 && srv.QUICConnections() == 1
 	})
 }
 
-// TestRemoteSyncSessionErrorKeepsChatLink is the bug the transport lifetime
-// rule fixes: a failed sync session must not tear down the host's transport.
-// The worker closes only its own sync Client and reopens one on the same
-// transport, so the chat link's stream on that transport (one QUIC connection
-// in direct mode) stays online and callable, and the next session recovers
-// without redialing.
 func TestRemoteSyncSessionErrorKeepsChatLink(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	device, err := remote.NewDevice("Mac client")
@@ -383,8 +349,6 @@ func TestRemoteSyncSessionErrorKeepsChatLink(t *testing.T) {
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
-	// No transport seam: production wiring, so the worker and the link share
-	// one QUIC connection.
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 	})
@@ -434,8 +398,6 @@ func TestRemoteSyncSessionErrorKeepsChatLink(t *testing.T) {
 		t.Fatalf("QUIC connections = %d, want 1 shared connection", got)
 	}
 
-	// Fail the session while the connection stays healthy. The worker reports
-	// the error and disconnects its sync half only.
 	backend.setSyncError(errors.New("test: sync session failed"))
 	if err := mgr.syncNow(hostID); err != nil {
 		t.Fatalf("syncNow: %v", err)
@@ -445,8 +407,6 @@ func TestRemoteSyncSessionErrorKeepsChatLink(t *testing.T) {
 		return !state.Connected && state.LastError != ""
 	})
 
-	// The chat link still rides the same QUIC connection and its stream is
-	// alive: a panel call on it answers.
 	if state := chatLinkState(t, loop, a); state != remoteChatOnline {
 		t.Fatalf("chat link state = %q while only the sync session failed, want online", state)
 	}
@@ -476,7 +436,6 @@ func TestRemoteSyncSessionErrorKeepsChatLink(t *testing.T) {
 		t.Fatalf("QUIC connections = %d after a failed sync session, want 1", got)
 	}
 
-	// Clear the error: the next session recovers on the same connection.
 	backend.setSyncError(nil)
 	mark := time.Now()
 	if err := mgr.syncNow(hostID); err != nil {
@@ -494,7 +453,6 @@ func TestRemoteSyncSessionErrorKeepsChatLink(t *testing.T) {
 	}
 }
 
-// chatLinkState reads the active chat link's state on the UI loop.
 func chatLinkState(t *testing.T, loop *testUILoop, a *App) remoteChatState {
 	t.Helper()
 	var state remoteChatState
@@ -509,11 +467,6 @@ func chatLinkState(t *testing.T, loop *testUILoop, a *App) remoteChatState {
 	return state
 }
 
-// TestRemoteChatLinkSharesWorkerTransportDuringFirstDial is the launch race:
-// the chat link is created while the worker's first OpenClient is still parked
-// on the gate. It must open on the worker's already-published transport — one
-// transport, two OpenClient calls — instead of dialing a connection of its own
-// that would never merge with the worker's.
 func TestRemoteChatLinkSharesWorkerTransportDuringFirstDial(t *testing.T) {
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	device, err := remote.NewDevice("Mac client")
@@ -525,8 +478,6 @@ func TestRemoteChatLinkSharesWorkerTransportDuringFirstDial(t *testing.T) {
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 
-	// The gate parks every underlying dial until released, so both logical
-	// connections are observably on the same transport before either dials.
 	gate := make(chan struct{})
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(gate) }) }
@@ -535,8 +486,7 @@ func TestRemoteChatLinkSharesWorkerTransportDuringFirstDial(t *testing.T) {
 		select {
 		case <-gate:
 		case <-ctx.Done():
-			// A cancelled caller (worker stop, link close) must not park here
-			// forever: the real dialer honours its context too.
+
 			return nil, ctx.Err()
 		}
 		return remote.Dial(ctx, cfg)
@@ -579,7 +529,6 @@ func TestRemoteChatLinkSharesWorkerTransportDuringFirstDial(t *testing.T) {
 	}
 	hostID := hostSvc.DeviceID()
 
-	// The worker publishes the transport, then blocks in its first OpenClient.
 	waitFor(t, "the worker's first dial to block", 10*time.Second, func() bool {
 		count, opens := opened()
 		return count == 1 && opens == 1
@@ -588,7 +537,6 @@ func TestRemoteChatLinkSharesWorkerTransportDuringFirstDial(t *testing.T) {
 		t.Fatal("the worker connected before the gated dial was released")
 	}
 
-	// The link is created now, while the worker is still handshaking.
 	chatID := "abcdef21"
 	a := New("")
 	loop := newTestUILoop(a)
@@ -630,9 +578,6 @@ func TestRemoteChatLinkSharesWorkerTransportDuringFirstDial(t *testing.T) {
 	}
 }
 
-// TestIsProductionDial pins the rule that decides which transport a direct
-// record gets: only the built-in dialer hands out a QUIC connection the shared
-// transport can open a second stream on.
 func TestIsProductionDial(t *testing.T) {
 	if !isProductionDial(nil) {
 		t.Fatal("a nil dial must read as the built-in one")

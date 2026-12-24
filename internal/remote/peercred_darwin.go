@@ -8,7 +8,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// peerUID reads the uid the kernel recorded for a Unix socket's peer.
 func peerUID(conn *net.UnixConn) (uint32, error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {

@@ -16,9 +16,6 @@ var (
 	removeUnlockPassword = deleteUnlockPassword
 )
 
-// unlockMemory observes keystrokes typed on the macOS lock screen. Once an
-// Enter is followed by the session unlocking, that exact attempt is stored in
-// the Mac's Keychain and replayed at the start of later screen casts.
 type unlockMemory struct {
 	mu          sync.Mutex
 	typed       []rune

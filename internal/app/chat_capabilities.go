@@ -8,7 +8,6 @@ import (
 
 const composerCommandsTimeout = 8 * time.Second
 
-// A cache belongs to this chat and this Claude CLI environment, never the selected run.
 type commandScope struct {
 	project, machine, root, claude string
 }

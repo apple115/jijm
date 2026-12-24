@@ -106,7 +106,7 @@ func relationPythonDeclaration(tokens []relationToken) ([]relationImport, bool) 
 	if _, ok := relationPythonNames(names, false, parenthesized); !ok {
 		return nil, false
 	}
-	// from pkg import thing proves a declaration from pkg, not that thing is a module.
+
 	return []relationImport{makeImport(module)}, true
 }
 

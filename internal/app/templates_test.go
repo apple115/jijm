@@ -12,12 +12,8 @@ import (
 	"jijm/internal/hc"
 )
 
-// testHome stands in for an absolute home from os.UserHomeDir or a remote
-// machine's $HOME.
 const testHome = "/home/worker"
 
-// The absolute agent paths the fake machine.exec reports. They live outside
-// hc's minimal PATH, which is the point of resolving them.
 const (
 	testClaudeBin = "/home/worker/.local/bin/claude"
 	testCodexBin  = "/home/worker/.local/bin/codex"
@@ -35,10 +31,6 @@ type templateWrite struct {
 	content string
 }
 
-// fakeTemplateFiles is an in-memory TemplateFileClient. A path not in
-// files reads as hc's not_found, and readErrs/writeErrs replace that with
-// a transport failure. Exec answers machine.exec from execPaths by agent
-// name; an agent with no path exits 1 as command -v does.
 type fakeTemplateFiles struct {
 	files     map[string]string
 	readErrs  map[string]error
@@ -122,7 +114,6 @@ func TestPrecheckTemplates(t *testing.T) {
 		t.Fatalf("missing %v", missing)
 	}
 
-	// Every read went to box, unchanged, and precheck wrote nothing.
 	if len(files.writes) != 0 {
 		t.Fatalf("precheck wrote %+v", files.writes)
 	}
@@ -130,8 +121,7 @@ func TestPrecheckTemplates(t *testing.T) {
 		if read.on != "box" {
 			t.Fatalf("read on %q", read.on)
 		}
-		// file.read does not expand ~: every path must be absolute and
-		// under the supplied home.
+
 		if !filepath.IsAbs(read.path) {
 			t.Fatalf("read path %q is not absolute", read.path)
 		}
@@ -233,8 +223,7 @@ func TestInstallTemplatesWritesOnlyMissing(t *testing.T) {
 	if len(files.writes) != 2 {
 		t.Fatalf("writes %+v", files.writes)
 	}
-	// codex keeps --no-daemon, and only the resolved path replaces the
-	// bare command in the front matter.
+
 	wantCodex := TemplateContentForCommand(TemplateCodex, testCodexBin+" --no-daemon")
 	wantPi := TemplateContentForCommand(TemplatePi, testPiBin)
 	if files.writes[0] != (templateWrite{on: "box", path: codexPath, content: wantCodex}) {
@@ -246,14 +235,14 @@ func TestInstallTemplatesWritesOnlyMissing(t *testing.T) {
 	if !strings.Contains(files.writes[0].content, "command: "+testCodexBin+" --no-daemon\n") {
 		t.Fatalf("codex lost the absolute path or --no-daemon: %q", files.writes[0].content)
 	}
-	// An installed template is never overwritten.
+
 	if files.files[claudePath] != "user edited" {
 		t.Fatalf("claude overwritten: %q", files.files[claudePath])
 	}
 	if files.files[codexPath] != wantCodex {
 		t.Fatalf("codex content %q", files.files[codexPath])
 	}
-	// Only the missing templates were resolved, each on box.
+
 	if len(files.execs) != 2 {
 		t.Fatalf("execs %+v", files.execs)
 	}
@@ -274,8 +263,7 @@ func TestInstallTemplatesUnresolvedAgentWritesNothing(t *testing.T) {
 	if len(installed) != 0 || len(files.writes) != 0 {
 		t.Fatalf("unresolved agent wrote templates: installed=%v writes=%+v", installed, files.writes)
 	}
-	// The first missing kind is resolved, then the install stops before
-	// writing anything, so no bare command can reach a template.
+
 	if len(files.execs) != 1 || files.execs[0].On != "box" ||
 		!strings.Contains(files.execs[0].Line, "command -v claude") {
 		t.Fatalf("execs %+v", files.execs)

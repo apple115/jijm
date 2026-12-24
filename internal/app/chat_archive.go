@@ -13,27 +13,12 @@ import (
 	"jijm/internal/i18n"
 )
 
-// Archiving is a reversible hide, never a delete. The stamp lives in
-// jijm.chats (Chat.ArchivedAt); the chat, its session and every document row
-// stay where they were. An archived chat leaves the sidebar groups and the
-// ordinary lists, while the archive page and chatByID still find it.
-//
-// The stamp travels: archived_at is a workspace-document field, so
-// archiving on any device hides the chat on all of them once sync lands.
-
-// ErrChatArchiveRefused is the policy refusal for a chat that cannot be
-// archived at all: only the project bot's own conversation.
 var ErrChatArchiveRefused = errors.New("app: chat cannot be archived")
 
-// chatArchived reports the persisted state. A chat loaded from a document
-// written before the field existed decodes as zero and stays visible.
 func chatArchived(c *chatState) bool {
 	return c != nil && c.meta.ArchivedAt > 0
 }
 
-// archiveState projects what c is still doing: a live worker run, a running
-// host turn and a pending question are shown beside 归档 as its status. They
-// do not block archiving; the archive path tears the chat's hc workers down.
 func (a *App) archiveState(c *chatState) bottools.ArchiveState {
 	var state bottools.ArchiveState
 	if c == nil {
@@ -55,9 +40,6 @@ func (a *App) archiveState(c *chatState) bottools.ArchiveState {
 	return state
 }
 
-// chatArchiveStatusLabel is the short trailing text the archive menu shows
-// while a chat is still busy. The entry stays clickable; the label only says
-// what archiving will put away.
 func (a *App) chatArchiveStatusLabel(c *chatState) string {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
 		return ""
@@ -65,10 +47,6 @@ func (a *App) chatArchiveStatusLabel(c *chatState) string {
 	return chatArchiveReasonLabel(bottools.ArchiveActivity(a.archiveState(c)))
 }
 
-// applyChatArchive is the pure state transition: it checks the policy and
-// moves the stamp, but leaves persistence to the caller. Idempotent: a chat
-// already in that state changes nothing. Only the bot chat is refused;
-// restoring is always allowed.
 func (a *App) applyChatArchive(c *chatState, archived bool, now time.Time) (bool, error) {
 	if c == nil {
 		return false, fmt.Errorf("%w: chat is not loaded", ErrChatArchiveRefused)
@@ -88,12 +66,6 @@ func (a *App) applyChatArchive(c *chatState, archived bool, now time.Time) (bool
 	return true, nil
 }
 
-// setChatArchived applies the requested state and persists it. It is
-// idempotent: a chat already in that state changes nothing and writes
-// nothing. The archived_at field rides the workspace document (LWW,
-// spec §5.1): it lands in this machine's document library first and
-// sync carries it to every device, so a host snapshot can never revert
-// it and an offline archive never rolls back.
 func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool, error) {
 	if c == nil {
 		return false, fmt.Errorf("%w: chat is not loaded", ErrChatArchiveRefused)
@@ -110,15 +82,10 @@ func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool,
 		a.closeAllChatTerminals(c)
 		a.closeChatHCWorkers(c.meta.ID)
 	}
-	// No presentation RPC: the archived stamp is a workspace field
-	// op now (saveChats above). It syncs to the bound host like any
-	// other field; there is no host-side refusal to roll back to.
+
 	return true, nil
 }
 
-// chatArchiveReasonLabel turns an internal activity sentence into the short
-// Chinese trailing text the sidebar menu shows. An internal sentence must
-// never reach the person; an unknown reason stays quiet.
 func chatArchiveReasonLabel(reason string) string {
 	switch reason {
 	case "":
@@ -136,9 +103,6 @@ func chatArchiveReasonLabel(reason string) string {
 	}
 }
 
-// closeChatHCWorkers ends and removes the chat's hc workers in the
-// background. Archiving hides the conversation, so its workers must not keep
-// running unseen. Best effort: hc events reconcile the list afterwards.
 func (a *App) closeChatHCWorkers(chatID string) {
 	ops := a.workerRPC()
 	chatID = strings.TrimSpace(chatID)
@@ -152,13 +116,6 @@ func (a *App) closeChatHCWorkers(chatID string) {
 	}()
 }
 
-// archiveChatFromSidebar is the sidebar menu's archive: it applies the
-// policy, reports a refusal, and when the archived chat was the window's
-// conversation it moves to the chat right after it in the sidebar list
-// (the one below it), or the one right before it when it was the last.
-// Jumping to the top of the list instead would lose the person's place
-// every time they archive a conversation from the middle. With none left
-// it empties the window instead of showing a hidden chat.
 func (a *App) archiveChatFromSidebar(c *chatState) {
 	if c == nil {
 		return
@@ -167,8 +124,7 @@ func (a *App) archiveChatFromSidebar(c *chatState) {
 	var order []*chatState
 	if wasActive {
 		a.stashActiveMirror()
-		// The sidebar order the person sees, captured before the stamp
-		// hides the row, so the neighbour below it can be found after.
+
 		order = a.sidebarVisibleChatOrder()
 	}
 	changed, err := a.setChatArchived(c, true, time.Now())
@@ -201,10 +157,6 @@ func (a *App) archiveChatFromSidebar(c *chatState) {
 	a.clearActiveChat()
 }
 
-// clearActiveChat leaves the window with no conversation. Archiving the
-// last visible chat must not fall back to a hidden one, so the mirror is
-// emptied rather than repointed; the chat area draws its empty state and
-// the archived title and messages leave the frame.
 func (a *App) clearActiveChat() {
 	a.detachChatTerminal()
 	a.stashActiveMirror()
@@ -221,8 +173,6 @@ func (a *App) clearActiveChat() {
 	a.releaseChatImageCaches()
 }
 
-// archivedChats is the archive page's source, newest archived first. It
-// includes chats whose project document is gone: the row still opens.
 func (a *App) archivedChats() []*chatState {
 	out := make([]*chatState, 0, len(a.chats))
 	for _, c := range a.chats {
@@ -240,9 +190,6 @@ func (a *App) archivedChats() []*chatState {
 	return out
 }
 
-// sidebarVisibleChatOrder is the sidebar's flattened row order: the
-// general group first, then each project group, recency-sorted within a
-// group — the order the person reads the list in.
 func (a *App) sidebarVisibleChatOrder() []*chatState {
 	var order []*chatState
 	for _, group := range a.sidebarProjectGroups() {
@@ -251,12 +198,6 @@ func (a *App) sidebarVisibleChatOrder() []*chatState {
 	return order
 }
 
-// chatAfterArchived is where the window lands after the active chat is
-// archived: the next unarchived chat after it in order (the row below the
-// archived one), else the one before it. When the archived chat is not in
-// order — archived from a surface whose list is not the sidebar's — the
-// same neighbour rule applies to the recency order instead. Nil when no
-// unarchived chat remains.
 func (a *App) chatAfterArchived(archived *chatState, order []*chatState) *chatState {
 	usable := func(c *chatState) bool {
 		return c != nil && c.meta.ID != archived.meta.ID && !chatArchived(c) && !a.chatDeleting(c.meta.ID)
@@ -298,8 +239,6 @@ func (a *App) chatAfterArchived(archived *chatState, order []*chatState) *chatSt
 	return nil
 }
 
-// newestUnarchivedChat is the most recently active visible chat, or nil when
-// every chat is archived.
 func (a *App) newestUnarchivedChat() *chatState {
 	var newest *chatState
 	for _, c := range a.chats {
@@ -313,18 +252,6 @@ func (a *App) newestUnarchivedChat() *chatState {
 	return newest
 }
 
-// --- bot deletion ----------------------------------------------------------
-
-// archiveChatsForBot is the explicit bot-delete path. It archives one bot's
-// own bot chat and every work chat it created, and it deliberately bypasses
-// the ordinary policy: an archive normally refuses a bot chat and a running
-// chat, but deleting a bot must hide exactly those to keep the record and the
-// visible chats in step. Archiving stays reversible and no transcript is
-// removed.
-//
-// It returns the chats it changed, so the caller can put the stamps back when
-// the record write fails. A chat that was already archived is left alone and
-// not reported.
 func (a *App) archiveChatsForBot(projectID, botID string, now time.Time) []*chatState {
 	projectID = strings.TrimSpace(projectID)
 	botID = normalizeChatRef(botID)
@@ -353,7 +280,6 @@ func (a *App) archiveChatsForBot(projectID, botID string, now time.Time) []*chat
 	return changed
 }
 
-// restoreChatArchives undoes archiveChatsForBot in memory.
 func restoreChatArchives(chats []*chatState) {
 	for _, c := range chats {
 		if c == nil {
@@ -363,10 +289,6 @@ func restoreChatArchives(chats []*chatState) {
 	}
 }
 
-// persistChatsNow writes the loaded chat list and adopts the result before it
-// returns. Bot deletion needs a durable answer: it removes a record only after
-// the archive stamps are on disk, and restores them when the record write
-// fails, so a background save with an unobservable result is not enough here.
 func (a *App) persistChatsNow(ctx context.Context) error {
 	client := a.docStore()
 	if !a.chatsLoaded || client == nil {

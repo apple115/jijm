@@ -9,12 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// This file covers the desktop's manual retry (spec 7.6 item.retry, spec 9
-// Error/Interrupted -> Queued): the document writer a client shares with the
-// phone, and the person's-row affordance in a remote chat.
-
-// newRetryDocChat opens one document service with one person's row in a
-// terminal exec state.
 func newRetryDocChat(t *testing.T, state string, attempt int) (*localDocsService, string, string) {
 	t.Helper()
 	svc := mustOpenLocalDocs(t, t.TempDir())
@@ -30,9 +24,6 @@ func newRetryDocChat(t *testing.T, state string, attempt int) (*localDocsService
 	return svc, chatID, itemID
 }
 
-// TestRetryChatItemWritesDocumentOp pins the op a client writes: item.retry
-// with the next attempt, which the bound host consumes, and never a copy of
-// the message.
 func TestRetryChatItemWritesDocumentOp(t *testing.T) {
 	svc, chatID, itemID := newRetryDocChat(t, "error", 1)
 
@@ -77,8 +68,6 @@ func TestRetryChatItemWritesDocumentOp(t *testing.T) {
 		t.Fatalf("item.retry payload = %+v, want item %s attempt 2", payload, itemID)
 	}
 
-	// The row is already queued: a second click writes no op, so one failed
-	// message cannot produce two turns.
 	before := len(readChatOpsFile(t, svc.Dir(), chatID))
 	attempt, err = svc.RetryChatItem(chatID, itemID)
 	if err != nil || attempt != 0 {
@@ -92,9 +81,6 @@ func TestRetryChatItemWritesDocumentOp(t *testing.T) {
 	}
 }
 
-// TestRetryChatItemRefusesRowsTheHostOwns covers the state gate: only a
-// failed or interrupted row may be retried. A row in flight, finished, or
-// never recorded is left exactly as it is.
 func TestRetryChatItemRefusesRowsTheHostOwns(t *testing.T) {
 	for _, tc := range []struct {
 		state   string
@@ -127,20 +113,16 @@ func TestRetryChatItemRefusesRowsTheHostOwns(t *testing.T) {
 		})
 	}
 
-	// An interrupted row is retryable like a failed one.
 	svc, chatID, itemID := newRetryDocChat(t, "interrupted", 3)
 	if attempt, err := svc.RetryChatItem(chatID, itemID); err != nil || attempt != 4 {
 		t.Fatalf("retry of interrupted = %d err=%v, want attempt 4", attempt, err)
 	}
 
-	// A row that is not in this document cannot be retried.
 	if _, err := svc.RetryChatItem(chatID, "9999999999999999"); err == nil {
 		t.Fatal("retry of an unknown item succeeded")
 	}
 }
 
-// newRetryUIFixture builds the active chat for the row affordance tests. A
-// remote chat is bound to another host; a local one keeps this device.
 func newRetryUIFixture(t *testing.T, hostID, state string) (*App, *localDocsService, *chatState, string) {
 	t.Helper()
 	a, svc, c, _ := newChatDocsHarness(t)
@@ -160,14 +142,11 @@ func newRetryUIFixture(t *testing.T, hostID, state string) (*App, *localDocsServ
 		ID: docRowPrefix + itemID, DocID: itemID, Kind: ChatUser, Text: "帮我修登录",
 		ExecState: state, ExecAttempt: 1, ExecError: "sidecar exited",
 	}}
-	// a.chat is the slice the transcript draws.
+
 	a.chat = c.items
 	return a, svc, c, itemID
 }
 
-// TestRemoteChatRowOffersRetryForFailures covers the one action: a failed or
-// interrupted person's row in a remote chat offers 重试, a row in flight does
-// not, and a local chat keeps its unadorned rows.
 func TestRemoteChatRowOffersRetryForFailures(t *testing.T) {
 	for _, tc := range []struct {
 		hostID string
@@ -192,8 +171,6 @@ func TestRemoteChatRowOffersRetryForFailures(t *testing.T) {
 	}
 }
 
-// TestRemoteChatHidesNormalStateWords covers the quiet default: progress and
-// completion leave nothing under the message; only a failure earns a word.
 func TestRemoteChatHidesNormalStateWords(t *testing.T) {
 	for _, state := range []string{"queued", "waiting_blob", "running", "done"} {
 		t.Run(state, func(t *testing.T) {
@@ -211,8 +188,6 @@ func TestRemoteChatHidesNormalStateWords(t *testing.T) {
 	}
 }
 
-// TestRemoteChatFailedWordIsTheRetry covers the one control: the failure word
-// itself is the button, and no separate 重试 is drawn.
 func TestRemoteChatFailedWordIsTheRetry(t *testing.T) {
 	a, _, _, _ := newRetryUIFixture(t, remoteHostTestID, "error")
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
@@ -227,9 +202,6 @@ func TestRemoteChatFailedWordIsTheRetry(t *testing.T) {
 	}
 }
 
-// TestRemoteChatRetryOfflineHostSaysSo covers the offline host: the click
-// writes no retry and leaves a clear notice, like an approval the desktop
-// cannot deliver, instead of failing silently.
 func TestRemoteChatRetryOfflineHostSaysSo(t *testing.T) {
 	a, svc, c, itemID := newRetryUIFixture(t, remoteHostTestID, "error")
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
@@ -254,9 +226,6 @@ func TestRemoteChatRetryOfflineHostSaysSo(t *testing.T) {
 	}
 }
 
-// TestRemoteChatRetryWritesOpForAnOnlineHost covers the gate's other half: an
-// online host gets a real item.retry through the chat document. The op is the
-// same one the phone writes; no live chat.retry call exists.
 func TestRemoteChatRetryWritesOpForAnOnlineHost(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	const itemID = "8888888888888888"

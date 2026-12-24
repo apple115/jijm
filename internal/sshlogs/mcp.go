@@ -41,8 +41,6 @@ var logTools = []toolDefinition{
 	{"docker_logs", "Read recent logs (docker logs --tail N) from an approved Docker container on an SSH server. Supports since/until (duration like 10m/24h or RFC3339 timestamp), literal contains filter, and pagination via offset (skip newest N matching lines; check has_more/next_offset). ANSI color codes and blank lines are stripped automatically.", json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"},"container":{"type":"string"},"lines":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},"since":{"type":"string"},"until":{"type":"string"},"contains":{"type":"string"}},"required":["target","container"],"additionalProperties":false}`)},
 }
 
-// ServeMCP exposes a small stdio MCP adapter. The host makes all authorization
-// decisions and supplies the result text over the session-bound bridge.
 func ServeMCP(ctx context.Context, input io.Reader, output io.Writer, call func(context.Context, ToolCall) (string, error)) error {
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), 64<<10)
@@ -130,7 +128,6 @@ func BridgeCall(client *http.Client, url, token string) func(context.Context, To
 	}
 }
 
-// RunCommand serves the CLI-launched stdio subprocess without opening the GUI.
 func RunCommand(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
 	if len(args) != 1 {
 		return errors.New("missing SSH log host endpoint")

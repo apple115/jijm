@@ -64,12 +64,10 @@ func RequestControl() bool {
 	return requestAccessibilityAccess()
 }
 
-// NewController scopes pointer state and drag cleanup to one viewing session.
 func NewController(windowID uint32) Controller {
 	return newController(windowID, 0)
 }
 
-// NewDisplayController scopes pointer state and drag cleanup to one display.
 func NewDisplayController(displayID uint32) Controller {
 	return newController(0, displayID)
 }
@@ -89,9 +87,8 @@ func newController(windowID, displayID uint32) Controller {
 	}
 	controller := &screenController{api: api, capture: capture, display: display}
 	if api.source != nil {
-		// Real HID-state events are accepted by all apps, including apps that
-		// reject synthetic clicks created with a null event source.
-		controller.source = api.source(1) // kCGEventSourceStateHIDSystemState
+
+		controller.source = api.source(1)
 	}
 	if windowID != 0 {
 		controller.window = newWindowInput(windowID)
@@ -181,8 +178,7 @@ func (c *screenController) Send(input Input) error {
 		key, _ := input.ResolvedKey()
 		return c.key(key, nil)
 	case "text":
-		// Small Unicode batches preserve Chinese input while respecting
-		// CoreGraphics' 20 UTF-16 code unit limit per event.
+
 		units := utf16.Encode([]rune(input.Text))
 		for len(units) != 0 {
 			count := min(20, len(units))
@@ -233,9 +229,7 @@ func (c *screenController) Send(input Input) error {
 			down, up, button = 3, 4, 1
 		}
 		if input.Action == "click2" {
-			// Second press of a double click: the phone already sent the
-			// first press with clickState=1 so non-clickable gaps stay
-			// responsive, and this press carries clickState=2.
+
 			return c.click(down, up, button, point, 2)
 		}
 		clicks := int64(1)
@@ -267,9 +261,7 @@ func (c *screenController) Send(input Input) error {
 }
 
 func (c *screenController) click(down, up, button uint32, location screenPoint, clicks int64) error {
-	// Position the real cursor first and give WindowServer a beat to route the
-	// next press through the window under it. Posting press/release back to
-	// back at a stale cursor location is ignored by browser/web views.
+
 	if c.api.warp != nil {
 		_ = c.api.warp(location)
 	}
@@ -301,7 +293,7 @@ func (c *screenController) routedWindow(location screenPoint) *windowInput {
 	if c.targetWindow != nil && c.targetWindow.id == id {
 		return c.targetWindow
 	}
-	// Also try the window under a cached route before replacing it.
+
 	c.targetWindow = newWindowInput(id)
 	if c.targetWindow != nil {
 		focusWindow(c.targetWindow.pid, c.targetWindow.id)
@@ -389,7 +381,7 @@ func (c *screenController) post(event unsafe.Pointer, point *screenPoint) {
 	if c.window != nil {
 		c.window.post(c.api, event, point, c.bounds)
 	} else {
-		c.api.post(0, event) // kCGHIDEventTap
+		c.api.post(0, event)
 	}
 	c.capture.release(event)
 }

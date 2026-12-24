@@ -6,11 +6,6 @@ import (
 	"jijm/internal/model"
 )
 
-// The Files domain's wire handlers. They are thin: every read runs through
-// the host's own Files implementation, so a panel and the phone see one
-// answer, and only a fixture backend without a host keeps the legacy code.
-
-// hostFilesList serves files.list: one project-relative directory listing.
 func hostFilesList(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -32,7 +27,6 @@ func hostFilesList(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostFilesRead serves files.read: one project-relative file's content.
 func hostFilesRead(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -70,8 +64,6 @@ func hostFilesRead(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostFilesSave serves files.save: one project-relative file's text, written
-// only when the revision matches the bytes the panel read.
 func hostFilesSave(c *conn, h core.HostPort, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -99,8 +91,6 @@ func hostFilesSave(c *conn, h core.HostPort, req request) {
 	}()
 }
 
-// hostDirList serves dir.list: one directory of the host's own filesystem for
-// a client choosing where a project will live.
 func hostDirList(c *conn, h core.HostPort, req request) {
 	var params struct {
 		Path string `json:"path"`

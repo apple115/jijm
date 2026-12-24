@@ -23,14 +23,8 @@ type gitDiffSectionViewState struct {
 type gitPanelViewState struct {
 }
 
-// iconGitSync is the header's sync glyph: two arrows turning around each
-// other, distinct from the refresh action beside it.
 var iconGitSync = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M4.03 11.303A8 8 0 0 1 16.589 5.447" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M15.457 2.135L16.589 5.447L13.277 6.578" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.97 12.697A8 8 0 0 1 7.411 18.553" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.543 21.865L7.411 18.553L10.723 17.422" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`)
 
-// buildGitDiffSections turns each part of a working-tree patch into one
-// section per file, so a whole-tree read shows every file under its own
-// name. A binary file, a pure rename or mode change, or a directory git
-// cannot diff becomes a note instead of an empty viewer.
 func buildGitDiffSections(fd model.FileDiff) ([]gitDiffSection, error) {
 	var sections []gitDiffSection
 	if fd.Untracked {
@@ -42,8 +36,7 @@ func buildGitDiffSections(fd model.FileDiff) ([]gitDiffSection, error) {
 		sections = appendGitDiffSections(sections, "untracked", u.Path, u.Diff, fd.Folds)
 	}
 	if fd.Truncated {
-		// The transport kept only part of the whole-tree read. Say so once,
-		// after the parts that did arrive, instead of ending on a silent cut.
+
 		sections = append(sections, gitDiffSection{
 			label:     "truncated",
 			note:      i18n.T("Too many changes; showing only part of the content", "改动过多，部分内容未显示"),
@@ -53,18 +46,10 @@ func buildGitDiffSections(fd model.FileDiff) ([]gitDiffSection, error) {
 	return sections, nil
 }
 
-// buildGitCommitSections turns a commit's patch into one section per file,
-// each under the file's name. Every hunk keeps its own @@ header; binary
-// files and pure renames or mode changes become a note.
 func buildGitCommitSections(d model.Diff) ([]gitDiffSection, error) {
 	return appendGitDiffSections(nil, "", "", d, nil), nil
 }
 
-// appendGitDiffSections splits one diff text at its diff --git boundaries
-// and parses each file on its own. When the output was cut inside a hunk,
-// the hunks that did parse still show and the incomplete tail is dropped;
-// a file nothing could be parsed from keeps its raw text, so a truncated
-// patch never turns into nothing but an error.
 func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string, d model.Diff, folds map[string]string) []gitDiffSection {
 	if d.Text == "" {
 		if d.Note == "" {
@@ -80,14 +65,13 @@ func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string
 		if strings.TrimSpace(segment) == "" {
 			continue
 		}
-		// The cut, if any, falls in the last segment; a parse error marks
-		// the one segment it happened in.
+
 		cut := d.Truncated && i == len(segments)-1
 		patches, err := editor.ParsePatch(segment)
 		emitted := false
 		for _, p := range patches {
 			if err != nil && !patchHasDetail(p) {
-				// The cut caught this file before its first complete hunk.
+
 				continue
 			}
 			sections = append(sections, sectionForPatch(
@@ -95,8 +79,7 @@ func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string
 			emitted = true
 		}
 		if !emitted {
-			// Keep the file name the headers did give, so the raw section
-			// stays identifiable.
+
 			name := fallbackPath
 			for _, p := range patches {
 				if title := patchTitle(p); title != "" {
@@ -120,8 +103,6 @@ func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string
 	return sections
 }
 
-// foldMark resolves one section's mark from the paths its patch names. A
-// rename keeps the mark either side carries.
 func foldMark(folds map[string]string, paths ...string) string {
 	for _, path := range paths {
 		if path == "" {
@@ -134,8 +115,6 @@ func foldMark(folds map[string]string, paths ...string) string {
 	return ""
 }
 
-// splitDiffSegments cuts a unified diff at each diff --git line. Output
-// that has no such line stays one segment.
 func splitDiffSegments(text string) []string {
 	var segments []string
 	var current strings.Builder
@@ -152,8 +131,6 @@ func splitDiffSegments(text string) []string {
 	return segments
 }
 
-// sectionForPatch is one file's viewer, or a note when the file has no
-// lines to show.
 func sectionForPatch(label string, p editor.FilePatch, truncated bool, folds map[string]string) gitDiffSection {
 	path := p.NewName
 	if path == "" {
@@ -170,8 +147,7 @@ func sectionForPatch(label string, p editor.FilePatch, truncated bool, folds map
 		section.note = patchNoTextNote(p)
 	default:
 		section.state = newGitDiffState()
-		// The patch opens inline in the page's one scroll, so the viewer is
-		// as high as its file instead of scrolling inside another scroll.
+
 		section.state.FitContent = true
 		section.state.SetPatch(p)
 		language := limnEditorLanguage(path)
@@ -181,16 +157,11 @@ func sectionForPatch(label string, p editor.FilePatch, truncated bool, folds map
 	return section
 }
 
-// patchHasDetail reports whether a parsed file says anything at all. On a
-// parse error it distinguishes a file whose hunks parsed from one the cut
-// reached before its first hunk.
 func patchHasDetail(p editor.FilePatch) bool {
 	return len(p.Hunks) > 0 || p.Binary || p.OldMode != "" || p.NewMode != "" ||
 		(p.OldName != "" && p.NewName != "" && p.OldName != p.NewName)
 }
 
-// patchTitle is the section's name: the file's path, or old → new for a
-// rename or copy.
 func patchTitle(p editor.FilePatch) string {
 	switch {
 	case p.OldName == "" && p.NewName == "":
@@ -206,8 +177,6 @@ func patchTitle(p editor.FilePatch) string {
 	}
 }
 
-// patchNoTextNote says what changed in a file with no hunk, as a pure
-// rename or a mode change.
 func patchNoTextNote(p editor.FilePatch) string {
 	var parts []string
 	switch {
@@ -227,7 +196,6 @@ func patchNoTextNote(p editor.FilePatch) string {
 	return strings.Join(parts, "; ")
 }
 
-// partLabel joins the part of the patch, as "staged", with the file's name.
 func partLabel(label, name string) string {
 	switch {
 	case label == "":
@@ -239,22 +207,16 @@ func partLabel(label, name string) string {
 	}
 }
 
-// newGitDiffState is one unified, wrapping viewer: an inline patch reads as
-// one column at every inspector width, where a split view would leave each
-// side narrow and unreadable.
 func newGitDiffState() *editor.DiffState {
 	return &editor.DiffState{
 		Layout: editor.DiffUnified,
 		Wrap:   true,
 		Font:   editor.Font{Family: "monospace", Size: textSize(textCode, -0.5)},
-		// The artboard's 20 DIP diff rhythm at this size.
+
 		LineHeight: 1.74,
 	}
 }
 
-// gitMorePanel is the header's overflow list. The first group is the old
-// action row (now including commit, which had no other home), then history,
-// sync and worktree, then refresh and close.
 func (a *App) gitMorePanel() {
 	busy := a.git.write.busy || a.git.branchSwitching
 	staged := len(a.stagedGitEntries())
@@ -296,8 +258,6 @@ func (a *App) gitMorePanel() {
 	})
 }
 
-// gitMoreWorktrees lists the repository's worktrees in the overflow, with
-// the current one checked, and the one way to create another.
 func (a *App) gitMoreWorktrees(busy bool) {
 	if len(a.git.data.Worktrees) == 0 {
 		return
@@ -342,8 +302,7 @@ func (a *App) gitMoreWorktrees(busy bool) {
 				a.selectGitWorktree(w.Path)
 				a.publishUI()
 			})
-			// A linked, non-current worktree keeps its removal here, where the
-			// old header selector used to hide it behind a hover.
+
 			if !w.Main && !selected {
 				gitRowAction(jui.IconTrash, "remove worktree "+w.Path, i18n.T("Remove worktree", "移除 worktree"), busy, func() {
 					a.git.moreOpen = false
@@ -357,8 +316,6 @@ func (a *App) gitMoreWorktrees(busy bool) {
 		i18n.T("Create a worktree and switch to it", "新建一个 worktree 并切换过去"), busy, a.openGitWorktreeCreate)
 }
 
-// gitMoreRow is one quiet row in the Git overflow. Choosing one closes the
-// menu before the action runs so a dialog never opens under the popover.
 func (a *App) gitMoreRow(ic *ui.SVG, label, text, tip string, disabled bool, fn func()) {
 	b := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(jui.RowHeightList), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8),
 		s.When(!disabled, s.Hover(s.Background(s.Palette.SurfaceHover))),
@@ -378,10 +335,6 @@ func (a *App) gitMoreRow(ic *ui.SVG, label, text, tip string, disabled bool, fn 
 	})
 }
 
-// gitBranchSelector makes the branch name a drop-down of the local
-// branches, the current one checked and in the accent. Choosing one runs
-// git switch in the worktree the panel shows; while it runs the trigger is
-// disabled and one small spinner stands beside it.
 func (a *App) gitBranchSelector(currentBranch string) {
 	choice := ui.NewSignal(currentBranch)
 	branchBusy := a.git.branchSwitching || a.git.write.busy
@@ -451,9 +404,6 @@ func (a *App) gitBranchSelector(currentBranch string) {
 	}
 }
 
-// gitBranchDeleteAction is one branch row's hover-revealed trash glyph. A
-// branch checked out in any worktree cannot be deleted there, so its glyph
-// stays disabled and the tooltip says why.
 func (a *App) gitBranchDeleteAction(sel *ui.SelectParts[string], b model.Branch, item ui.Element, busy bool) {
 	checkedOut := a.gitBranchCheckedOut(b.Name)
 	tip := i18n.T("Delete branch", "删除分支")
@@ -471,11 +421,6 @@ func (a *App) gitBranchDeleteAction(sel *ui.SelectParts[string], b model.Branch,
 	})
 }
 
-// gitWorktreeSelector switches the panel to another worktree of the same
-// repository. It reads as a control, folder glyph, name and chevron in a
-// bordered trigger, and shows whenever the worktree list loaded: its popup
-// also hosts the new-worktree action, which a repository with one checkout
-// still needs. A failed list hides it without touching the other sections.
 func (a *App) gitWorktreeSelector() {
 	worktrees := a.git.data.Worktrees
 	if len(worktrees) == 0 {
@@ -495,8 +440,7 @@ func (a *App) gitWorktreeSelector() {
 		Label("worktree").Tooltip(i18n.T("Switch worktree", "切换 worktree"))
 	trigger.Children(func() {
 		ui.Icon(jui.IconFolder).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-		// The header shares its width with the branch and the actions;
-		// a long directory name ellipsizes instead of crowding them out.
+
 		ui.Text(worktreeName(current)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
 			Text), s.SingleLine(true), s.MaxWidth(100), s.MinWidth(0))
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -523,8 +467,7 @@ func (a *App) gitWorktreeSelector() {
 				}
 				ui.Text(worktreeName(w)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(nameColor), s.SingleLine(true), s.Grow(1))
 				if w.Branch != "" {
-					// The branch each worktree has checked out, dim, so the
-					// list says what a switch would land on.
+
 					ui.Text(w.Branch).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true), s.MaxWidth(120))
 				}
@@ -557,10 +500,6 @@ func (a *App) gitWorktreeSelector() {
 	})
 }
 
-// gitSyncControl is the header's one sync entry point: a compact trigger
-// whose popup holds 获取, 拉取 and 推送 with what each does. The trigger is
-// only the glyph and a chevron so the branch and worktree selectors keep
-// their room at the panel's default width; the popup carries the names.
 func (a *App) gitSyncControl() {
 	_, targetOK := a.gitTarget()
 	busy := a.git.write.busy || a.git.branchSwitching
@@ -616,9 +555,6 @@ func (a *App) gitSyncControl() {
 	})
 }
 
-// gitWorktreeRemoveAction is one worktree row's hover-revealed trash glyph.
-// The main and the current worktree never offer it: neither can be removed
-// while the panel lives in one of them.
 func (a *App) gitWorktreeRemoveAction(sel *ui.SelectParts[string], w model.Worktree, item ui.Element, busy bool) {
 	actions := ui.Row().Style(s.Align(s.Center), s.Gap(jui.SpaceTight), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(busy || a.mobileMode, s.Opacity(1)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})).Tooltip(i18n.T("Remove worktree", "移除 worktree"))
@@ -631,9 +567,6 @@ func (a *App) gitWorktreeRemoveAction(sel *ui.SelectParts[string], w model.Workt
 	})
 }
 
-// gitActionNotice is the dismissible, full-width row under the header that
-// keeps a failed branch switch's or write's git stderr verbatim. Dismissing
-// it leaves the branch, the sections and the write state as they were.
 func (a *App) gitActionNotice() {
 	ui.DynamicOn(sel(a, func() string {
 		if l := a.liveGit; l != nil && l.warning != "" {
@@ -673,9 +606,6 @@ func (a *App) gitActionNotice() {
 	})
 }
 
-// gitAllChangesRow is the whole working tree's row: a quiet, always soft
-// row above the files, with the count its data text. Its label keeps the
-// count for assistive technology while the row itself reads 全部改动.
 func (a *App) gitAllChangesRow() {
 	all := sel(a, func() bool { return a.git.allChanges })
 	label := sel(a, func() string { return gitAllChangesText(a.git.data.Status.Entries) })
@@ -696,12 +626,6 @@ func (a *App) gitAllChangesRow() {
 	})
 }
 
-// gitChangeRow is one status entry: its disclosure chevron, porcelain mark,
-// and the path in one line, the directory dim and the file name in primary
-// mono text. The whole row toggles the patch under it. The row's write
-// actions sit at its end and show on hover: unstage when the index changed,
-// stage when the working tree did, and discard for a tracked working-tree
-// change, which is never offered for an untracked file.
 func (a *App) gitChangeRow(e model.Entry) {
 	dir, name := gitEntryPathParts(e)
 	tip := e.Path
@@ -722,9 +646,7 @@ func (a *App) gitChangeRow(e model.Entry) {
 		}, func() {
 			gitChevron(false, s.Palette.TextMuted)
 		})
-		// The marker column is a quiet index: the filename carries the
-		// change, and the status letter stays the same muted ink for every
-		// kind so the list reads as one surface.
+
 		ui.Text(gitEntryMark(e)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.
 			TextMuted), s.Width(16), s.NoShrink(true))
 		spans := make([]ui.Span, 0, 2)
@@ -753,8 +675,7 @@ func (a *App) gitChangeRow(e model.Entry) {
 				Label("git viewed " + e.Path).Tooltip(i18n.T("Viewed", "已读"))
 		})
 		if !a.gitCanWrite() {
-			// An old host's row is a reading row: its actions would all run
-			// against a local path or a local repository.
+
 			return
 		}
 		actions := ui.Row().Style(s.Align(s.Center), s.Gap(jui.SpaceTight), s.NoShrink(true), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(func() bool { return busy.Get() || a.mobileMode }, s.Opacity(1)),
@@ -773,9 +694,7 @@ func (a *App) gitChangeRow(e model.Entry) {
 					func() { a.requestGitDiscard(e.Path) })
 			}
 			if e.Y != "D" && !a.chatIsRemote(a.active()) {
-				// A deleted file has nothing to open; every other local
-				// change opens its path in the Files panel. A paired host's
-				// entry names the host's path, which this machine cannot open.
+
 				gitRowAction(jui.IconFile, "open file "+e.Path, i18n.T("Open in Files panel", "在文件面板中打开"), false,
 					func() { a.openGitFileInFiles(e) })
 			}
@@ -787,8 +706,6 @@ func (a *App) gitChangeRow(e model.Entry) {
 	})
 }
 
-// gitRowAction is one quiet glyph at the end of a change row: a 20 DIP
-// target around an 11px icon, with the row's own hover wash.
 func gitRowAction(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	hovered := ui.NewSignal(false)
 	b := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(jui.RadiusXS),
@@ -808,10 +725,6 @@ func gitRowAction(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.El
 	return b
 }
 
-// gitChangeInlinePatch is one change's patch, opened under its row on a
-// quiet surface. label names the row in the page, its path or 全部改动;
-// title is the file the sections belong to, empty when every section names
-// its own file, as the whole-tree patch does.
 func (a *App) gitChangeInlinePatch(label, title string) {
 	c := ui.Current()
 	ui.Column().Style(s.Width(s.Fill), s.Background(func() s.Color { return gitSubsurface(c.Theme()) }), s.BorderColor(s.Palette.
@@ -821,8 +734,6 @@ func (a *App) gitChangeInlinePatch(label, title string) {
 	})
 }
 
-// gitDiffPrefs is what a loaded viewer's look and annotations depend on
-// besides the patch itself, selected for a rebuild when one changes.
 type gitDiffPrefs struct {
 	split, noWrap, findOpen bool
 	findQuery               string
@@ -873,23 +784,14 @@ func gitDiffSectionsEqual(a, b []gitDiffSection) bool {
 	return true
 }
 
-// gitPatchSections draws the sections of the selected patch inline: one
-// band naming each part and file, then the unified, wrapping viewer, or the
-// raw text or note a file with no parsable hunk leaves. A load in flight
-// shows one small spinner row; a failed one keeps git's stderr and a retry.
 func (a *App) gitPatchSections(title string) {
 	a.gitPatchSectionsWithOptions(title, false)
 }
 
-// gitPatchSectionsWithOptions draws the patch sections. minimal drops the
-// header band, fold controls and read toggles for the chat card's inline
-// patch, leaving only the hunks under the file row.
 func (a *App) gitPatchSectionsWithOptions(title string, minimal bool) {
 	a.gitPatchSectionsView(title, minimal, -1)
 }
 
-// gitPatchCommitSection draws only one section of a commit's patch, the
-// file expanded under its row in the chat tools history.
 func (a *App) gitPatchCommitSection(index int) {
 	a.gitPatchSectionsView("", true, index)
 }
@@ -937,8 +839,7 @@ func (a *App) gitPatchSectionsView(title string, minimal bool, onlySection int) 
 				continue
 			}
 			section := &secs[i]
-			// A marked section starts closed; anything without a body to hide
-			// stays a one-line note and needs no disclosure.
+
 			foldKind := ""
 			if !minimal {
 				foldKind = section.fold
@@ -1017,15 +918,12 @@ func (a *App) gitPatchSectionsView(title string, minimal bool, onlySection int) 
 			}
 			if section.state != nil {
 				a.applyGitDiffPrefs(section)
-				// FitContent makes the viewer as high as its file, so the page's
-				// one scroll carries the patch, not a viewer inside a viewer.
+
 				editor.DiffView(section.state).Style(s.Width(s.Fill))
 				continue
 			}
 			if section.raw != "" {
-				// Nothing in this file could be parsed, which is what a cut
-				// inside its first hunk leaves. Keep the text readable rather
-				// than dropping it.
+
 				ui.TextArea(a.bindString(&section.raw)).ReadOnly(true).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
 					Text), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(jui.Space4, jui.Space12))
 				continue
@@ -1036,10 +934,6 @@ func (a *App) gitPatchSectionsView(title string, minimal bool, onlySection int) 
 	})
 }
 
-// gitDiffFoldControl is a folded section's disclosure: the same leading
-// chevron the chat folds draw, opening and closing the patch below it. It is
-// a CollapsibleBase, so Enter and Space toggle it while focused and assistive
-// technology sees the expanded state.
 func (a *App) gitDiffFoldControl(section *gitDiffSection, open bool) {
 	key := gitDiffFoldLabel(section)
 	tip := i18n.T("Expand", "展开") + gitDiffFoldText(section.fold)
@@ -1063,10 +957,6 @@ func (a *App) gitDiffFoldControl(section *gitDiffSection, open bool) {
 	})
 }
 
-// gitDiffContextSelector is the inline patch's context height choice. It
-// sits on the patch's first band, so a file's, the whole tree's and a
-// commit's diff share one control. Three lines is git's default and stores
-// zero; a wider choice reloads the same selection.
 func (a *App) gitDiffContextSelector() {
 	choice := a.git.contextLines
 	if choice <= 0 {
@@ -1113,11 +1003,6 @@ func (a *App) gitDiffContextSelector() {
 	})
 }
 
-// gitSubsurface is the quiet band of an inline patch, a step up from the
-// panel face.
-// gitSubsurface is the card a patch or a commit's band sits on: one step of
-// paper above the inspector's page, so an opened commit reads as a sheet
-// laid on the page rather than a tinted band across it.
 func gitSubsurface(t *ui.Theme) s.Color {
 	return jui.RaisedSurface(t)
 }

@@ -7,7 +7,6 @@ import (
 	"syscall"
 )
 
-// filesStatOf reads the identity a revision records from one file's stat.
 func filesStatOf(info os.FileInfo) (filesStat, bool) {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {

@@ -54,7 +54,7 @@ func (f *iuiFixture) pumpUntil(t *testing.T, cond func() bool) {
 		select {
 		case fn := <-f.posted:
 			fn()
-			// Drain any immediately ready callbacks before next frame.
+
 		drain:
 			for {
 				select {
@@ -114,12 +114,10 @@ export default function App() {
 		return e != nil && e.snap.Tree != nil && hasText(f.tester, "Bench Card") && hasText(f.tester, "Increment")
 	})
 
-	// Render-phase fillDraft must be ignored.
 	if f.app.draft != "" {
 		t.Fatalf("render-phase fillDraft leaked into draft: %q", f.app.draft)
 	}
 
-	// Click Increment button and confirm useState updates rendered text.
 	if err := f.tester.Click("Increment"); err != nil {
 		t.Fatalf("failed to click Increment button: %v; texts=%v", err, f.tester.Texts())
 	}
@@ -128,7 +126,6 @@ export default function App() {
 		return e != nil && e.snap.Dirty && hasText(f.tester, "2")
 	})
 
-	// Click Use Result button and confirm jijm.fillDraft populates a.draft.
 	if err := f.tester.Click("Use Result"); err != nil {
 		t.Fatalf("failed to click Use Result button: %v", err)
 	}
@@ -157,14 +154,12 @@ export default function App() {
 	}
 	f.pumpUntil(t, func() bool { return hasText(f.tester, "val:2") })
 
-	// Update block with an extra trailing node; state must stay at val:2.
 	updated := strings.Replace(base, "</Card>", "<Text>Streamed</Text></Card>", 1)
 	f.text.Set(updated)
 	f.pumpUntil(t, func() bool {
 		return hasText(f.tester, "Streamed") && hasText(f.tester, "val:2")
 	})
 
-	// DropChat cleans up state maps.
 	f.app.dropChatUIBlocks(f.origin.ChatID)
 	if len(f.app.uiBlocks.entries) != 0 {
 		t.Fatalf("expected entries cleared, got %d", len(f.app.uiBlocks.entries))
@@ -182,7 +177,7 @@ func TestChatUIBlockClosedErrorFallback(t *testing.T) {
 		e := f.app.uiBlocks.entries[key]
 		return e != nil && e.snap.Err != ""
 	})
-	// Source fallback stays visible alongside error text.
+
 	if !hasText(f.tester, "<Broken") {
 		t.Fatalf("expected fallback code block text, got: %v", f.tester.Texts())
 	}

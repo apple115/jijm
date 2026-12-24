@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestBotSettingsPathsHonorSettingsOverride is the path rule: everything the
-// bot owns sits under the directory the app already uses for settings, so
-// JIJM_SETTINGS moves the whole layout and no other root is invented.
 func TestBotSettingsPathsHonorSettingsOverride(t *testing.T) {
 	dir := t.TempDir()
 	settings := filepath.Join(dir, "conf", "settings.json")
@@ -39,15 +36,11 @@ func TestBotSettingsPathsHonorSettingsOverride(t *testing.T) {
 		t.Fatalf("BotRuntimeRoot %q %v", got, err)
 	}
 
-	// The local document directory the app already opens derives from the
-	// same base, which is the point of not hardcoding a root.
 	if got := localDocsDir(); got != filepath.Join(root, "docs") {
 		t.Fatalf("local docs dir %q", got)
 	}
 }
 
-// TestBotSettingsPathsRejectsUnsafeProjectID keeps a project id from escaping
-// the settings directory: it is one path element, never a path.
 func TestBotSettingsPathsRejectsUnsafeProjectID(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	for _, projectID := range []string{"", "  ", ".", "..", "../etc", "a/b", `a\b`, string([]byte{0})} {

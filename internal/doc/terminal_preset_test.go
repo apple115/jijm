@@ -38,14 +38,12 @@ func TestWorkspaceTerminalPresetLifecycleAndOverlay(t *testing.T) {
 		t.Fatalf("unexpected host_commands: %+v", got.HostCommands)
 	}
 
-	// Simulate importing a snapshot from an older replica without terminal_presets.
 	peer := NewWorkspace("ws-1", 1000)
 	peer.OverlayLocalState(w)
 	if peer.TerminalPresets["p-agy"] == nil || peer.TerminalPresets["p-agy"].Command != "agy" {
 		t.Fatalf("overlay lost local preset: %+v", peer.TerminalPresets)
 	}
 
-	// Round-trip JSON decode restores ID and stamps.
 	raw, err := json.Marshal(peer.Snapshot())
 	if err != nil {
 		t.Fatalf("marshal snapshot: %v", err)
@@ -58,7 +56,6 @@ func TestWorkspaceTerminalPresetLifecycleAndOverlay(t *testing.T) {
 		t.Fatalf("decoded preset missing id: %+v", decoded.TerminalPresets["p-agy"])
 	}
 
-	// Delete marks tombstone and ignores later upserts.
 	delPayload, _ := json.Marshal(map[string]any{"id": "p-agy"})
 	if err := w.Apply(Op{
 		V:       Schema,

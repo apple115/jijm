@@ -12,13 +12,8 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// diagramViewMaxWidth bounds the layout width of the enlarged page. Past it
-// a page reported a size no diagram has; the page is broken, not wide.
 const diagramViewMaxWidth = 20000
 
-// diagramViewState is the enlarged rendering of one Mermaid block. It owns
-// its own page, so closing the enlarged view frees that page without
-// disturbing the inline diagram in the message.
 type diagramViewState struct {
 	open          bool
 	request       uint64
@@ -36,9 +31,6 @@ type diagramViewState struct {
 	off           []func()
 }
 
-// openDiagramView starts the enlarged view. The block keeps its room in the
-// message, but its inline page is left out while this view shows it: a live
-// page there would paint over the dialog and read as a second rendering.
 func (a *App) openDiagramView(code, lang string, key diagramKey) {
 	if strings.TrimSpace(code) == "" {
 		return
@@ -53,8 +45,6 @@ func (a *App) openDiagramView(code, lang string, key diagramKey) {
 	v.lang = lang
 }
 
-// closeDiagramView destroys the page and moves the request on, so late load
-// and render callbacks cannot reach a view that is gone.
 func (a *App) closeDiagramView() {
 	defer a.bumpDiagrams()
 	v := &a.diagramModal
@@ -70,9 +60,6 @@ func (a *App) closeDiagramView() {
 	*v = diagramViewState{request: v.request}
 }
 
-// diagramView shows the enlarged view. The dialog owns Escape and clicks
-// outside; closing it destroys the page on the next frame, after the last
-// frame that placed it.
 func (a *App) diagramView() {
 	c := ui.Current()
 	v := &a.diagramModal
@@ -136,9 +123,7 @@ func (a *App) diagramView() {
 			case !v.ready || v.pane == nil:
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { a.spinner("mermaid diagram loading", s.Palette.TextMuted) })
 			default:
-				// A complex diagram is wider than the dialog at its natural
-				// size. Scrolling both ways keeps every word at the size the
-				// diagram gave it, which fitting the width did not.
+
 				ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Label("Mermaid diagram scroll").Children(func() {
 					v.pane.Element().Style(s.Width(v.width), s.Height(v.height)).Label("Mermaid diagram page")
 				})
@@ -147,8 +132,6 @@ func (a *App) diagramView() {
 	})
 }
 
-// startDiagramView makes the enlarged view its page. It runs after the frame
-// that asked for it, as the inline pages do.
 func (a *App) startDiagramView(request uint64, dark bool, font string) {
 	defer a.bumpDiagrams()
 	v := &a.diagramModal
@@ -217,8 +200,7 @@ func (a *App) finishDiagramView(request uint64, res any, err error) {
 		a.destroyDiagramViewPane()
 		return
 	}
-	// The page lays out at the natural width of the diagram; the dialog
-	// scrolls what does not fit instead of scaling the text down.
+
 	v.width = float32(math.Min(math.Ceil(w), diagramViewMaxWidth))
 	v.height = float32(math.Min(math.Ceil(h), 10000))
 	v.ready = true
@@ -234,8 +216,6 @@ func (a *App) failDiagramView(request uint64, msg string) {
 	a.destroyDiagramViewPane()
 }
 
-// destroyDiagramViewPane unregisters the page callbacks and frees the page,
-// leaving the view open so it can show the error.
 func (a *App) destroyDiagramViewPane() {
 	v := &a.diagramModal
 	for _, off := range v.off {

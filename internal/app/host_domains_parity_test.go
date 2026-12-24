@@ -13,8 +13,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// parityFilesLink speaks the wire shapes files.list and files.read speak by
-// forwarding to one LocalHost and round-tripping every result through JSON.
 type parityFilesLink struct {
 	local *host.LocalHost
 	root  string
@@ -46,9 +44,6 @@ func (l *parityFilesLink) Call(ctx context.Context, method string, params, resul
 	return json.Unmarshal(raw, result)
 }
 
-// TestFilesPanelLocalAndRemoteStateMatch is the Files parity contract: one
-// fixture yields one panel state through both hosts. Only the transport
-// differs; the loader, the path mapping and the staleness rule are shared.
 func TestFilesPanelLocalAndRemoteStateMatch(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeFilesRPC{execRes: okExec("src/\nREADME.md\n")}
@@ -73,8 +68,6 @@ func TestFilesPanelLocalAndRemoteStateMatch(t *testing.T) {
 		t.Fatalf("list differs:\nlocal  = %+v\nremote = %+v", localData.entries, remoteData.entries)
 	}
 
-	// A text read: the wire now carries the revision as well, so a remote
-	// document saves back through the same compare-and-swap as a local one.
 	fake.execRes = okExec(`{"text":"# hello\n","size":8,"revision":"rev-1"}`)
 	localRead := fetchFilesFrom(ctx, local, filesRequest{target: target, file: "/work/README.md"})
 	remoteRead := fetchFilesFrom(ctx, remote, filesRequest{target: remoteTarget, file: "/work/README.md"})
@@ -86,7 +79,6 @@ func TestFilesPanelLocalAndRemoteStateMatch(t *testing.T) {
 		t.Fatalf("revisions local=%q remote=%q", localRead.revision, remoteRead.revision)
 	}
 
-	// A missing file says so identically.
 	fake.execRes = okExec(`{"error":"路径不存在"}`)
 	localMiss := fetchFilesFrom(ctx, local, filesRequest{target: target, file: "/work/gone.txt"})
 	remoteMiss := fetchFilesFrom(ctx, remote, filesRequest{target: remoteTarget, file: "/work/gone.txt"})
@@ -95,15 +87,11 @@ func TestFilesPanelLocalAndRemoteStateMatch(t *testing.T) {
 	}
 }
 
-// localHostForFiles is the LocalHost one machine.exec caller answers.
 func localHostForFiles(client filesRPC) *host.LocalHost {
 	return host.NewLocalHost("local", nil, nil, host.Caps{}).
 		WithFiles(hcFilesRunner{exec: client, timeout: filesTimeout})
 }
 
-// TestRemotePanelsNeverRunLocalCommands is the boundary: a remote Files or
-// GitHub panel reads its host and never touches this machine's machine.exec,
-// filesystem or gh.
 func TestRemotePanelsNeverRunLocalCommands(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
 	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
@@ -141,9 +129,6 @@ func TestRemotePanelsNeverRunLocalCommands(t *testing.T) {
 	})
 }
 
-// TestFilesPanelSaveIsGatedByHostCapability pins the write gate: a remote
-// Files target never saves into this machine's filesystem, and a local one
-// still does.
 func TestFilesPanelSaveIsGatedByHostCapability(t *testing.T) {
 	a := New("")
 	a.files.req.target = filesTarget{Key: "remote:c\x00p", Root: remoteFilesRoot}
@@ -168,8 +153,6 @@ func TestFilesPanelSaveIsGatedByHostCapability(t *testing.T) {
 	}
 }
 
-// parityGitHubRunner answers one snapshot's gh and git commands, so a local
-// and a remote read are fed identical GitHub state.
 type parityGitHubRunner struct{}
 
 func (parityGitHubRunner) Run(_ context.Context, _ string, argv []string) (githubpkg.Result, error) {
@@ -200,7 +183,6 @@ func (parityGitHubRunner) Run(_ context.Context, _ string, argv []string) (githu
 	return githubpkg.Result{Code: 1, Stderr: "unexpected " + line}, nil
 }
 
-// parityGitHubLink forwards github.snapshot to one LocalHost through JSON.
 type parityGitHubLink struct{ local *host.LocalHost }
 
 func (l *parityGitHubLink) Call(ctx context.Context, method string, params, result any) error {
@@ -221,9 +203,6 @@ func (l *parityGitHubLink) Call(ctx context.Context, method string, params, resu
 	return json.Unmarshal(raw, result)
 }
 
-// TestGitHubPanelLocalAndRemoteStateMatch is the GitHub parity contract: the
-// same fixture data produces the same panel state through both hosts, because
-// both go through the one snapshot loader and mapping.
 func TestGitHubPanelLocalAndRemoteStateMatch(t *testing.T) {
 	ctx := context.Background()
 	deps := host.GitHubDeps{
@@ -247,8 +226,7 @@ func TestGitHubPanelLocalAndRemoteStateMatch(t *testing.T) {
 	}
 	localData := githubDataFromHost(localRes, nil, "", githubRequestKey("/work/repoA", githubpkg.Remote{Owner: "o", Name: "repoA"}, "feat/parity"))
 	remoteData := githubDataFromHost(remoteRes, nil, "box", "remote-github:c\x00/work/repoA")
-	// The cache key, the host label and the read time are the target's, not
-	// the data's.
+
 	localKey, remoteKey := localData.key, remoteData.key
 	localData.key, remoteData.key = "", ""
 	localData.remoteHost, remoteData.remoteHost = "", ""

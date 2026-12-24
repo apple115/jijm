@@ -34,21 +34,16 @@ type SessionConfig struct {
 	BotTool       func(context.Context, string, string, json.RawMessage) (any, error)
 	ChatTurnEnded func(meta core.Chat, turnID, state, sourceBotID string)
 	TurnCompleted func(meta core.Chat, turnID, state, lastText string, idle bool)
-	// SuggestTitle generates a chat's one stable sidebar title at the end
-	// of its first turn. Nil disables automatic title generation.
+
 	SuggestTitle func(ctx context.Context, input core.ChatTitleInput) (title string, changed bool, err error)
 	ChatArchived func(chatID string)
-	// WatchPaths starts recursive filesystem watches for workspace
-	// monitors. Nil disables workspace watching.
+
 	WatchPaths func(roots []string, send func([]string, bool, error)) (func(), error)
-	// SSHLogs is the SSH log bridge port. Nil disables SSH log resources.
+
 	SSHLogs SSHLogsPort
-	// Engine opens chat engine sessions and reports their catalogs.
-	// Nil falls back to the startRuntimeSession seam (tests).
+
 	Engine EnginePort
-	// Runs is the host's terminal snapshot. It lets the host's own half of
-	// the activity chip (hc workers) travel with the engine's half to
-	// remote clients; a host without it serves engine activities only.
+
 	Runs func() []core.Run
 }
 
@@ -59,9 +54,7 @@ type runtimeSession struct {
 	items       []core.ChatItem
 	streamItems []core.ChatItem
 	rev         uint64
-	// observedRepo/observedWorktree is the checkout the agent most
-	// recently wrote in (see workspace_observed.go); observedRev bumps
-	// on every change and observedScanRev indexes the last tool scan.
+
 	observedRepo     string
 	observedWorktree string
 	observedRev      uint64
@@ -72,9 +65,7 @@ type runtimeSession struct {
 	lastExecError    string
 	execRunning      bool
 	docIDs           map[string]string
-	// toolDocIDs maps a live engine tool-call id to its persisted document
-	// item id. loadItems replaces runtime item IDs with "doc:<id>", so
-	// completion and change attribution must follow the stable DocID.
+
 	toolDocIDs      map[string]string
 	commands        []model.EngineCommand
 	models          []model.EngineModel
@@ -97,9 +88,7 @@ type runtimeSession struct {
 	sending         bool
 	settingsPending bool
 	modelPending    bool
-	// sessionReset marks a workspace change whose old engine session must not
-	// write its native id or turn bookkeeping back into the new workspace.
-	// restartIdle clears it once the old engine is closed.
+
 	sessionReset    bool
 	gen             int
 	loopInitGen     int
@@ -119,24 +108,14 @@ type runtimeSession struct {
 	lastActivity    time.Time
 }
 
-// hibernated reports a resting chat with no engine process resident: the
-// idle sweep reclaimed it, the engine exited, or this host never started one.
-// The row reads quieter for it, and the next turn starts the engine again.
 func (c *runtimeSession) hibernated() bool {
 	return c != nil && c.orch == nil && !c.starting && core.ChatRoleOf(c.meta) != core.ChatRoleBot
 }
 
-// turnRunning is the stop signal clients read: the host is executing this
-// chat's own turn right now. It is deliberately the same condition InterruptChat
-// accepts, and worker activity never sets it — busy is the one that folds in a
-// sidecar still starting, so neither projection may re-derive it.
 func (c *runtimeSession) turnRunning() bool {
 	return c != nil && c.orch != nil && (c.working || c.sending)
 }
 
-// busy reports the chat moving on its own: a turn in flight or a sidecar still
-// starting. Queued input is a different question — it is waiting for this to
-// clear — so it is added by the caller that asks about it.
 func (c *runtimeSession) busy() bool {
 	return c != nil && (c.working || c.sending || c.starting)
 }
@@ -231,9 +210,7 @@ type ChatRuntime struct {
 	workspaceClaims    []*workspaceToolClaim
 	snapshotOnce       sync.Once
 	snapshotStoreValue *changeSnapshots
-	// docChangeMu guards docChangeBroadcaster: SetDocChangeBroadcaster
-	// runs on the composition root's goroutine while DocumentsChanged
-	// runs on the host loop.
+
 	docChangeMu          sync.Mutex
 	docChangeBroadcaster func(docID string)
 }
@@ -247,8 +224,6 @@ var startRuntimeSession = func(ctx context.Context, start runtimeStart) (chatSes
 	return nil, model.ErrEngineUnsupported
 }
 
-// openRuntimeSession prefers the injected engine port and falls back to
-// the startRuntimeSession seam tests override.
 func (r *ChatRuntime) openRuntimeSession(ctx context.Context, start runtimeStart) (chatSession, error) {
 	if r != nil && r.cfg.Engine != nil {
 		return r.cfg.Engine.Open(ctx, start.id, start.opts)
@@ -371,10 +346,7 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 		return
 	}
 	docID = strings.TrimSpace(docID)
-	// Forward local document changes to the docs.changed broadcaster
-	// the composition root installed, in localstore's doc id vocabulary
-	// ("workspace" or "chat-<id>"). The empty and chats-document ids
-	// below are reload signals, not document ids a client can fetch.
+
 	if docID == "workspace" || strings.HasPrefix(docID, "chat-") {
 		r.broadcastDocChanged(docID)
 	}
@@ -442,9 +414,6 @@ func (r *ChatRuntime) DocumentsChanged(docID string) {
 	}
 }
 
-// syncChatMeta installs a document row into a live session. A workspace
-// move resets the native engine session so the next turn starts in the new
-// directory, while the chat document keeps every message.
 func (r *ChatRuntime) syncChatMeta(c *runtimeSession, meta core.Chat) {
 	if c == nil {
 		return
@@ -468,9 +437,6 @@ func (r *ChatRuntime) syncChatMeta(c *runtimeSession, meta core.Chat) {
 	}
 }
 
-// workspaceCwdChanged reports whether two chat rows resolve to different
-// engine directories. Filling the repository field with the project root
-// itself keeps the same cwd and must not reset a session.
 func (r *ChatRuntime) workspaceCwdChanged(old, next core.Chat) bool {
 	if r.cfg.Docs != nil && strings.TrimSpace(next.ProjectID) != "" {
 		for _, project := range r.cfg.Docs.ProjectList() {
@@ -487,9 +453,6 @@ func (r *ChatRuntime) workspaceCwdChanged(old, next core.Chat) bool {
 	return core.ChatWorkspacePath(old) != core.ChatWorkspacePath(next)
 }
 
-// resetEngineSessions forgets the non-Claude native session references for
-// one chat after a workspace move. Claude's id lives on the chat row and is
-// cleared with it above.
 func (r *ChatRuntime) resetEngineSessions(c *runtimeSession) {
 	if r == nil || c == nil || c.meta.ID == "" {
 		return
@@ -541,18 +504,10 @@ func (r *ChatRuntime) ensureSummary(c *runtimeSession) {
 	}
 }
 
-// SummaryListState returns every chat's compact summary for workspace snapshots
-// and bot boards without loading cold chats' full item lists from disk or FTS.
 func (r *ChatRuntime) SummaryListState() []ChatListState { return r.listState(false) }
 
-// ListState is the same projection with every chat's items loaded: the full
-// form of one chat list, used where a caller needs the rows themselves.
 func (r *ChatRuntime) ListState() []ChatListState { return r.listState(true) }
 
-// listState writes the one chat summary both forms share. full only decides
-// whether every chat's items are read from disk: every field is filled here,
-// once, so no field can exist in one projection and be missing from the other
-// — a client reading the snapshot only ever sees this one.
 func (r *ChatRuntime) listState(full bool) []ChatListState {
 	if r == nil || r.cfg.Docs == nil {
 		return nil
@@ -600,9 +555,7 @@ func (r *ChatRuntime) listState(full bool) []ChatListState {
 			state.Preview, state.AssistantTurns, state.LastExecError = c.preview, c.assistantTurns, c.lastExecError
 			state.ExecRunning = c.execRunning
 		}
-		// The durable exec marker is a running fact even where this host has
-		// no live session for the chat, so it joins Working rather than
-		// being replaced by the local session's idleness.
+
 		if state.ExecRunning {
 			state.Working = true
 		}
@@ -670,8 +623,7 @@ func (r *ChatRuntime) CaptureChat(chatID string) (model.ChatSnapshot, func([]mod
 	snapshot, resolve := CaptureChat(c.rev, items, origin)
 	snapshot.ObservedRepo, snapshot.ObservedWorktree, snapshot.ObservedRev = c.observedRepo, c.observedWorktree, c.observedRev
 	if len(c.pending) > 0 {
-		// Direct sends already have a transcript row but do not use the
-		// document executor. Project their queue state from the live queue.
+
 		waiting := make(map[string]bool, len(c.pending))
 		for _, input := range c.pending {
 			if input.userInput {
@@ -740,14 +692,6 @@ func (r *ChatRuntime) SubscribeChat(chatID string) error {
 	return nil
 }
 
-// discoverOnOpen settles what a chat's engine can run as soon as the chat is
-// opened, without starting it: Claude reads its settings file, and the other
-// engines read their catalog in a throwaway process that never creates a
-// session or a turn. That is what lets the composer name a model before the
-// first message. A catalog this host already read for the same engine answers
-// from memory instead of another process, one failed read keeps its error
-// until the picker's retry asks again, and a bot chat is never touched because
-// its model comes from the bot's own snapshot.
 func (r *ChatRuntime) discoverOnOpen(c *runtimeSession) {
 	if c == nil || c.modelsOK || c.modelsErr != "" || c.modelProbe != nil {
 		return
@@ -916,9 +860,7 @@ func (r *ChatRuntime) createChat(projectID, chatID, title, mode string, settings
 		Updated:   now.UnixMilli(),
 		Role:      core.ChatRoleUser,
 	}
-	// A chat created from a local draft carries the settings chosen before
-	// the host had a row for it; otherwise the row's defaults would replace
-	// them. Nil fields keep the defaults above.
+
 	if settings != nil {
 		if settings.Engine != nil {
 			switch value := strings.ToLower(strings.TrimSpace(*settings.Engine)); value {
@@ -998,8 +940,6 @@ func (r *ChatRuntime) ChatSettings(chatID string) (model.ChatSettings, error) {
 	return settings, nil
 }
 
-// RefreshChatModels publishes the result through chat.settings. Concurrent
-// opens share the probe, and a failed refresh leaves the last catalog usable.
 func (r *ChatRuntime) RefreshChatModels(chatID string) error {
 	c := r.chat(chatID)
 	if c == nil {
@@ -1902,9 +1842,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 			c.starting = false
 			if err != nil {
 				c.orch = nil
-				// A session the engine no longer has restarted the chat under a
-				// new id; the start error itself says nothing the person can act
-				// on, so it must not become a second, contradictory toast.
+
 				lost := strings.TrimSpace(resume) != "" && core.SessionMissing(err)
 				r.activeErr(c, err, resume)
 				c.modelsErr = err.Error()
@@ -2083,7 +2021,7 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 	c.sending = true
 	c.working = true
 	if pending.userInput {
-		c.rev++ // Publish the queue change even if the engine has no output yet.
+		c.rev++
 		c.agentStatus.onNewUserTurn()
 	}
 	if pending.phone && pending.exec == nil && pending.id != "" {
@@ -2135,12 +2073,10 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 	}
 }
 
-// Slash commands must reach the engine as their own prompt.
 func (p runtimePending) canBatch() bool {
 	return p.userInput && !strings.HasPrefix(p.text, "/")
 }
 
-// Keep the rows separate and associate the engine reply with the last one.
 func batchRuntimeInputs(inputs []runtimePending) runtimePending {
 	if len(inputs) == 1 {
 		return inputs[0]
@@ -2331,8 +2267,7 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	c.sending = false
 	c.working = false
 	c.gen++
-	// The old engine is gone; stale callbacks fail the gen check above, so the
-	// next engine may record its session in the chat's new workspace.
+
 	c.sessionReset = false
 	r.changed()
 	if len(c.pending) > 0 {
@@ -2615,8 +2550,6 @@ func (r *ChatRuntime) noteEngineTurn(c *runtimeSession) {
 	}
 }
 
-// runtimeSessionID is the native session the chat is continuing right now:
-// Claude's row field, or the other engines' stored reference.
 func (r *ChatRuntime) runtimeSessionID(c *runtimeSession) string {
 	if c == nil {
 		return ""
@@ -2660,9 +2593,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 	c.agentStatus.clear()
 	c.sessionReset = false
 	r.closeSSH(c)
-	// A settings/model change must not silently end the chat's scheduled
-	// loop: Claude Code restores cron jobs on resume, so keep the projection
-	// and warm the resumed session again.
+
 	if len(loops) > 0 && runtimeEngine(c.meta) == model.Claude &&
 		core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
 		c.agentStatus.SeedLoops(loops)
@@ -2750,10 +2681,7 @@ func (r *ChatRuntime) appendUser(c *runtimeSession, text string, images []core.C
 	if c == nil || r.cfg.Docs == nil {
 		return ""
 	}
-	// Deliberately unqueued: this direct-send path executes the turn
-	// itself (enqueue after append), so the document executor must
-	// never also claim the row. Deposits that arrive unexecuted
-	// (doc channel, cross-device sync) are stamped queued instead.
+
 	row := core.ChatItem{Kind: core.ChatUser, Text: text, Images: images, Attachments: attachments, Time: time.Now()}
 	if !c.meta.TitleLocked && core.IsDefaultChatTitle(c.meta.Title) {
 		title := core.TruncateRunes(text, core.ChatTitleRunes)
@@ -3347,10 +3275,6 @@ func clipHandoffRunes(text string, limit int) string {
 	return string(runes[:half]) + "…" + string(runes[len(runes)-half:])
 }
 
-// sessionGone drops the engine's native session after the engine reported it
-// no longer has it, so the next turn starts a new one instead of retrying a
-// dead id. Every engine keeps its id elsewhere (Claude in the chat row, the
-// others in the engine store), so the reset goes through one place.
 func (r *ChatRuntime) sessionGone(c *runtimeSession) {
 	if c == nil {
 		return
@@ -3581,8 +3505,6 @@ func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev model.TurnEvent) {
 	}
 }
 
-// applyTaskUpdate applies the engine's own lifecycle notice for a background
-// task. It is not a message, so nothing is appended to the transcript.
 func (r *ChatRuntime) applyTaskUpdate(c *runtimeSession, ev model.TurnEvent) {
 	if c == nil || r.cfg.Docs == nil {
 		return
@@ -3839,12 +3761,6 @@ func (r *ChatRuntime) setPhoneExec(c *runtimeSession, itemID, state string, atte
 	r.changed()
 }
 
-// runtimeEffectiveModel is the model the engine runs: its own report while a
-// session is live, the chat's selection next, and, for a catalog engine that
-// only has "default" selected, the row the catalog marks as its default. Empty
-// means nobody can say yet, which is not the same as the engine's default.
-// Claude's empty selection resolves to the configured model, because that is
-// the value Options sends.
 func (r *ChatRuntime) runtimeEffectiveModel(c *runtimeSession) string {
 	if c == nil {
 		return ""
@@ -3867,8 +3783,6 @@ func (r *ChatRuntime) runtimeEffectiveModel(c *runtimeSession) string {
 	return ""
 }
 
-// runtimeCatalogDefaultValue is the row the engine picks when no model is
-// named, or empty for an engine whose default is not in its catalog.
 func (r *ChatRuntime) runtimeCatalogDefaultValue(c *runtimeSession) string {
 	if c == nil || !r.runtimeCatalogEngine(c.meta) {
 		return ""
@@ -3880,9 +3794,6 @@ func (r *ChatRuntime) runtimeCatalogDefaultValue(c *runtimeSession) string {
 	return strings.TrimSpace(model.Value)
 }
 
-// runtimeCatalogDefault is the row an engine marks as what it picks when no
-// model is named. Only an explicit mark counts: a catalog that does not say
-// leaves the answer unknown rather than guessed.
 func runtimeCatalogDefault(models []model.EngineModel) (model.EngineModel, bool) {
 	for _, model := range models {
 		if model.Default {

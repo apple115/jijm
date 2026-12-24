@@ -298,8 +298,6 @@ func TestTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 		}
 	})
 
-	// The retired stream row never lands in the document library;
-	// the persisted older row stays.
 	items, err := guiSvc.LoadChatItems(chatID)
 	if err != nil {
 		t.Fatal(err)

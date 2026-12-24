@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// newStreamTestServer builds a server that is never bound: ServeStream is
-// the only entry point these tests use.
 func newStreamTestServer(t *testing.T, devices ...Device) *Server {
 	t.Helper()
 	srv := New(Config{
@@ -25,8 +23,6 @@ func newStreamTestServer(t *testing.T, devices ...Device) *Server {
 	return srv
 }
 
-// streamTestClient is one end of an in-memory stream that speaks the
-// handshake and frame protocol exactly like the QUIC client.
 type streamTestClient struct {
 	t      *testing.T
 	stream net.Conn
@@ -34,8 +30,6 @@ type streamTestClient struct {
 	nextID int64
 }
 
-// dialStream hands the server end of a net.Pipe to ServeStream and performs
-// the client handshake with an explicit nonce.
 func dialStream(t *testing.T, srv *Server, device Device, nonce string) (*streamTestClient, <-chan struct{}) {
 	t.Helper()
 	clientSide, serverSide := net.Pipe()
@@ -83,8 +77,6 @@ func (c *streamTestClient) writeFrame(plaintext []byte) error {
 	return err
 }
 
-// request sends one method call and returns its response, skipping events
-// the server pushes in between.
 func (c *streamTestClient) request(method string, params any) serverMessage {
 	c.t.Helper()
 	c.nextID++
@@ -209,8 +201,6 @@ func TestServeStreamRejectsRepeatedHello(t *testing.T) {
 	first, _ := dialStream(t, srv, device, nonce)
 	_ = first.stream.Close()
 
-	// The same nonce for the same device must be refused: no welcome arrives
-	// and the server hangs up.
 	clientSide, serverSide := net.Pipe()
 	go srv.ServeStream(serverSide, "203.0.113.7", func() { _ = serverSide.Close() })
 	t.Cleanup(func() { _ = clientSide.Close() })
@@ -230,11 +220,9 @@ func TestServeStreamRejectsRepeatedHello(t *testing.T) {
 		t.Fatalf("replayed hello was welcomed: %q", line)
 	}
 
-	// A fresh nonce for the same device is accepted.
 	fresh, _ := dialStream(t, srv, device, randomNonce())
 	_ = fresh.stream.Close()
 
-	// The cache is per device: another device may use the replayed nonce.
 	otherClient, _ := dialStream(t, srv, other, nonce)
 	_ = otherClient.stream.Close()
 }
@@ -267,7 +255,7 @@ func TestNonceCacheBoundsAndTTL(t *testing.T) {
 	if srv.acceptNonce(device.ID, oldest, now) {
 		t.Fatal("a nonce at the cache bound was not evicted")
 	}
-	// The most recent nonces stay replay-protected.
+
 	last := string(rune('a'+((nonceReplayLimit-1)%26))) + string(rune('a'+((nonceReplayLimit-1)/26)))
 	if srv.acceptNonce(device.ID, last, now) {
 		t.Fatal("the newest nonce was evicted")

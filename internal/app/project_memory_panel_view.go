@@ -27,9 +27,6 @@ func projectMemoryDigest(a *App) string {
 	return b.String()
 }
 
-// projectMemoryPanelView is the inspector's read-only Project memory tab.
-// Wide shows the file list beside the document; narrow drills from the
-// list into one document with a Back control.
 func (a *App) projectMemoryPanelView() {
 	stateKey := sel(a, func() string { return projectMemoryDigest(a) })
 	ui.Dynamic(func() {
@@ -64,9 +61,6 @@ func (a *App) projectMemoryPanelView() {
 	})
 }
 
-// projectMemoryHeader names the page and carries the file total beside the
-// refresh, the design's one 42 DIP row. The machine and directory the read
-// follows ride the title's tooltip instead of a second row.
 func (a *App) projectMemoryHeader(target projectMemoryTarget, hasProject bool) {
 	m := &a.projectMemory
 
@@ -131,7 +125,7 @@ func projectMemoryNotice(ic *ui.SVG, title, detail string) {
 
 func (a *App) projectMemoryWideView() {
 	width := a.inspectorWidth()
-	// The design keeps the file index a fixed 190 of the 516 DIP panel.
+
 	list := min(float32(190), width*.38)
 	ui.Row().Style(s.Gap(0), s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.ScrollView().Style(s.Width(list), s.AlignSelf(s.Stretch)).Children(func() { a.projectMemoryList() })
@@ -163,8 +157,6 @@ func projectMemoryEmptyLine(text string) {
 	ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, jui.Space8))
 }
 
-// projectMemoryList draws the pages of the index directory: name and size,
-// the index first. A row chooses the document.
 func (a *App) projectMemoryList() {
 	m := &a.projectMemory
 
@@ -198,9 +190,6 @@ func (a *App) projectMemoryList() {
 	})
 }
 
-// projectMemoryDocument is the read-only body: the file's name and size,
-// then its text as sent. No Markdown is rendered; line breaks and the
-// truncation note stay visible.
 func (a *App) projectMemoryDocument() {
 	m := &a.projectMemory
 
@@ -252,8 +241,6 @@ func (a *App) projectMemoryDocument() {
 		})
 }
 
-// projectMemoryCards draws the index as the design's paper cards: a name, a
-// sentence, and a hairline around each.
 func (a *App) projectMemoryCards(cards []projectMemoryCard) {
 	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Label("project memory cards").Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space12, 0)).Children(func() {

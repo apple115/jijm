@@ -73,7 +73,6 @@ func TestOutboxCoalescesAndQuietPolicyUpdatesBoard(t *testing.T) {
 		t.Fatalf("progress = %+v", queued[1])
 	}
 
-	// The queue is durable before dispatch.
 	reloaded, err := OpenOutbox(root, clock, RatePolicy{})
 	if err != nil {
 		t.Fatal(err)

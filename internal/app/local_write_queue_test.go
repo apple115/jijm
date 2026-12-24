@@ -13,10 +13,6 @@ import (
 
 var errLocalHostDownForQueueTest = errors.New("local host unreachable")
 
-// queueFakeDocs is a localDocsAPI that fails every write while down
-// (the local host process is unreachable) and delegates to a real
-// document service while up. Only the two writes persistChatItem and
-// the replay use are overridden; the embedded interface stays nil.
 type queueFakeDocs struct {
 	localDocsAPI
 	svc *localDocsService
@@ -104,10 +100,6 @@ func readQueueEntries(t *testing.T, q *localWriteQueue) []queuedLine {
 	return entries
 }
 
-// a. Failing store: persist returns the preassigned doc id as success
-// (no global notify), the queue file holds create then append in
-// order, and a fresh queue instance over the same dir (a restart)
-// still sees both entries.
 func TestPersistChatItemQueuesWhenLocalHostUnreachable(t *testing.T) {
 	a, fake, _, c, dir := newLocalWriteQueueHarness(t, false)
 
@@ -139,7 +131,6 @@ func TestPersistChatItemQueuesWhenLocalHostUnreachable(t *testing.T) {
 		t.Fatalf("queued_at_ms missing: %+v", entries)
 	}
 
-	// Restart: a brand-new queue instance over the same directory.
 	restarted := &localWriteQueue{dir: dir}
 	again := readQueueEntries(t, restarted)
 	if len(again) != 2 || again[0].entry.Op != localWriteOpCreateChatRow ||
@@ -148,8 +139,6 @@ func TestPersistChatItemQueuesWhenLocalHostUnreachable(t *testing.T) {
 	}
 }
 
-// b. Replay: once the store succeeds, the background loop applies the
-// entries exactly once in order and the queue file is gone.
 func TestLocalWriteQueueReplayAppliesInOrderOnceDownStoreRecovers(t *testing.T) {
 	a, fake, svc, c, dir := newLocalWriteQueueHarness(t, false)
 
@@ -198,15 +187,6 @@ func statErr(path string) error {
 	return err
 }
 
-// c. Crash between apply and dequeue: the entry is still in the file
-// after the store already applied it, so the replay applies it a
-// second time. Against the real host document service that is safe:
-// CreateChatRow is a no-op for an existing row and the document core
-// dedups item.add by id and item.text by (device, seq), so the row
-// still appears exactly once with its text intact. (The projection
-// fallback's AppendChatItem is not idempotent — it appends
-// unconditionally — but queued entries only arise on proxy RPC
-// failure, where the replay target is the host service.)
 func TestLocalWriteQueueReplayAfterCrashMidApplyStaysIdempotent(t *testing.T) {
 	a, fake, svc, c, _ := newLocalWriteQueueHarness(t, false)
 
@@ -219,10 +199,6 @@ func TestLocalWriteQueueReplayAfterCrashMidApplyStaysIdempotent(t *testing.T) {
 		t.Fatalf("queue entries = %d, want 2", len(entries))
 	}
 
-	// Simulate apply-then-crash-before-dequeue: apply both entries
-	// directly to the backing store, leaving the queue file intact.
-	// The fake stays down until after the count assertion so the
-	// background replay loop cannot dequeue underneath the test.
 	if err := svc.CreateChatRow(entries[0].entry.Chat); err != nil {
 		t.Fatalf("pre-apply CreateChatRow: %v", err)
 	}
@@ -249,8 +225,6 @@ func TestLocalWriteQueueReplayAfterCrashMidApplyStaysIdempotent(t *testing.T) {
 	}
 }
 
-// d. Happy path unchanged: a succeeding store takes the write
-// directly and no queue file is created.
 func TestPersistChatItemHappyPathCreatesNoQueueFile(t *testing.T) {
 	a, fake, svc, c, dir := newLocalWriteQueueHarness(t, true)
 

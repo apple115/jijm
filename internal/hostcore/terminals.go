@@ -34,13 +34,11 @@ const (
 type TerminalsConfig struct {
 	Context context.Context
 	Client  TerminalHC
-	// Attach opens a framed terminal stream. Nil disables attaching.
+
 	Attach func(context.Context, string, model.AttachOptions) (core.TerminalConn, error)
-	// NewFrameStream wraps an attach stream into framed VT chunks. Nil
-	// disables shell/run stream panels.
+
 	NewFrameStream func(conn core.TerminalConn, cols, rows int) core.TerminalStream
-	// LocalShellArgv resolves the local login shell argv. Nil falls back
-	// to $SHELL (or /bin/sh); production injects hc.LocalShellArgv.
+
 	LocalShellArgv func(string) []string
 	Post           func(func())
 	Run            func(string) (core.Run, bool)
@@ -52,9 +50,6 @@ type TerminalsConfig struct {
 	Notice         func(string, bool)
 }
 
-// TerminalHC is the terminal operations the host runtime needs from hc.
-// *hc.Client implements it; the compile-time assertion lives in
-// cmd/jijm-host, the composition root that wires the concrete client.
 type TerminalHC interface {
 	List(ctx context.Context) (model.ListResult, error)
 	Get(ctx context.Context, address string) (model.Terminal, error)
@@ -144,9 +139,6 @@ func NewTerminals(cfg TerminalsConfig) *Terminals {
 	return t
 }
 
-// localShellArgv resolves the local login shell argv, preferring the
-// injected resolver (production: hc.LocalShellArgv, which also consults
-// the OS account shell) and falling back to $SHELL.
 func (t *Terminals) localShellArgv() []string {
 	if t.cfg.LocalShellArgv != nil {
 		return t.cfg.LocalShellArgv(t.cfg.Shell)
@@ -474,8 +466,6 @@ func (t *Terminals) startShell(gen int, restart bool) {
 	t.shell.cwd = cwd
 	t.mu.Unlock()
 
-	// A configured shell (an absolute path from the settings) wins; otherwise
-	// hc picks $SHELL or the OS account shell. A remote host resolves its own.
 	argv := t.localShellArgv()
 	localShell := argv[0]
 	if on != "" {

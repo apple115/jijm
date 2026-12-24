@@ -19,10 +19,6 @@ const approvalCategory = "jijm.approval"
 var approvalDelegateReady atomic.Bool
 var registerAuthorizedApprovalCategory sync.Once
 
-// RegisterNotificationActions hooks AppKit's launch notification. At that
-// point MyGo has installed its delegate and macOS can still deliver the
-// response that launched the app. Default clicks and foreground presentation
-// keep MyGo's existing behavior through the superclass.
 func RegisterNotificationActions(handle func(id, action string)) {
 	withNotificationPool(func() {
 		center := notificationClass("NSNotificationCenter").Send(objc.RegisterName("defaultCenter"))
@@ -60,7 +56,7 @@ func installApprovalDelegate(handle func(string, string)) {
 				block := *(**[3]uintptr)(unsafe.Pointer(&completion))
 				purego.SyscallN(block[2], completion)
 			}
-			// The system may call on a background queue, including during launch.
+
 			go handle(id, action)
 		},
 	}})
@@ -68,8 +64,7 @@ func installApprovalDelegate(handle func(string, string)) {
 		log.Printf("macOS notification actions: %v", err)
 		return
 	}
-	// Keep the +1 retain for the lifetime of the process; the center's
-	// delegate property is weak.
+
 	center.Send(objc.RegisterName("setDelegate:"), objc.ID(class).Send(objc.RegisterName("new")))
 	registerApprovalCategory(center)
 	approvalDelegateReady.Store(true)
@@ -99,8 +94,7 @@ func ShowApprovalNotification(ctx context.Context, id, title, body, group string
 	done := make(chan error, 1)
 	withNotificationPool(func() {
 		center := nativeNotificationCenter()
-		// The caller has confirmed authorization. Re-register here in case
-		// launch-time registration ran before the app had system permission.
+
 		registerAuthorizedApprovalCategory.Do(func() { registerApprovalCategory(center) })
 		content := notificationClass("UNMutableNotificationContent").Send(objc.RegisterName("new"))
 		defer content.Send(objc.RegisterName("release"))

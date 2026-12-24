@@ -31,14 +31,10 @@ import (
 
 const (
 	maxHandshakeLine = 4 << 10
-	// maxConnections leaves room for stale authenticated connections: after an
-	// app switch or kill the old connection lingers for the full idle window
-	// (up to two minutes), and the connect race opens one connection per
-	// candidate host, so 16 slots can fill up across devices or rapid relaunches.
+
 	maxConnections = 32
 	sendQueueSize  = 256
-	// maxHandshakeAttempts must accommodate iOS racing all candidate hosts
-	// (LAN, Tailscale, IPv6, relay) on every reconnect within a minute.
+
 	maxHandshakeAttempts = 30
 	handshakeWindow      = time.Minute
 
@@ -46,9 +42,6 @@ const (
 	maxTunnelStreams    = 64
 	maxTunnelHandshakes = 120
 
-	// nonceReplayLimit and nonceReplayTTL bound the per-device c_nonce
-	// cache. A phone draws a fresh 32-byte nonce for every connect, so this
-	// only rejects a hello the relay replayed.
 	nonceReplayLimit = 64
 	nonceReplayTTL   = 10 * time.Minute
 
@@ -56,45 +49,23 @@ const (
 )
 
 var (
-	// uiCallTimeout bounds how long a UI-thread RPC waits before returning not_ready.
 	uiCallTimeout = 10 * time.Second
-	// handshakeTimeout bounds the whole pre-auth phase: accepting the
-	// protocol stream, reading hello and writing welcome.
+
 	handshakeTimeout = 5 * time.Second
-	// terminalPushInterval is how often a subscribed run's cached terminal
-	// text is compared and pushed. It is a variable so tests can shorten it.
+
 	terminalPushInterval = time.Second
 
-	// shellPushInterval bounds how often a watched personal shell is pushed.
-	// The screen changes at typing speed, so a few Hz is plenty and keeps a
-	// large scrollback from flooding the wire.
 	shellPushInterval = 500 * time.Millisecond
 
-	// shellFrameInterval is the least time between two shell.frame events of
-	// one attachment. The frames ride Publish's tick, so this is a floor on
-	// top of that tick: output written in between coalesces into one frame,
-	// which is what keeps a program that redraws every line from sending
-	// every line. A variable so tests can drive frames without waiting.
 	shellFrameInterval = 50 * time.Millisecond
 
-	// syncReplyQueueBytes bounds the undrained tail of paged sync replies on
-	// one connection. A variable so tests can shrink the budget.
 	syncReplyQueueBytes = 64 << 20
 )
 
-// syncReplyPageBytes is the encoded-message budget of one sync response. The
-// response envelope, the AEAD tag and the frame header still leave ample room
-// under MaxFrameSize, while a chunk message (~683 KiB) travels alone.
 const syncReplyPageBytes = 384 << 10
 
-// maxRunKeys bounds one terminal.keys request. The phone's shortcut bar
-// sends one key per tap, so a small cap keeps a malformed or hostile client
-// from flooding a worker's terminal through one request.
 const maxRunKeys = 8
 
-// runKeyAllowlist is the fixed set of named keys a phone may send. Names are
-// protocol tokens, never raw escape bytes, so the desktop alone decides what
-// each one types.
 var runKeyAllowlist = map[string]bool{
 	"enter":  true,
 	"esc":    true,
@@ -115,8 +86,6 @@ var runKeyAllowlist = map[string]bool{
 	"ctrl+z": true,
 }
 
-// validRunKeys reports whether keys is a non-empty, bounded list of names
-// the allowlist knows.
 func validRunKeys(keys []string) bool {
 	if len(keys) < 1 || len(keys) > maxRunKeys {
 		return false
@@ -129,8 +98,6 @@ func validRunKeys(keys []string) bool {
 	return true
 }
 
-// validShellSize accepts a terminal size a client asks for, or 0×0 for "the
-// size the host's shell already has". Both halves must be given or neither.
 func validShellSize(cols, rows int) bool {
 	if cols == 0 && rows == 0 {
 		return true
@@ -160,11 +127,6 @@ type SyncPolicyBackend = core.SyncPolicyBackend
 
 type ConcurrentSyncBackend = core.ConcurrentSyncBackend
 
-// WorkspaceIdentityProvider is implemented by a Backend that can report its
-// live document identity. PairingURI asks it on every call because a host can
-// adopt a peer's workspace after the listener cached Config.WorkspaceID at
-// startup (spec 7.2); a link built from the stale cache would name a
-// workspace the host no longer belongs to.
 type WorkspaceIdentityProvider interface {
 	WorkspaceIdentity() (workspaceID, hostID, hostKind string)
 }
@@ -177,20 +139,14 @@ type BotMemoryEditor interface {
 
 type BotRenamer = model.BotRenamer
 
-// BotCreator is implemented by a Backend that can create a standalone Bot. An
-// empty project id creates the bot without an assignment.
 type BotCreator interface {
 	CreateProjectBot(projectID, name, instructions, model string) (BotCreateResult, error)
 }
 
-// BotOwnerSetter is implemented by a Backend that can assign or clear one
-// project's owner bot. Both ids empty clears the assignment.
 type BotOwnerSetter interface {
 	SetBotOwner(projectID, homeID, botID string) (BotOwnerResult, error)
 }
 
-// BotDeleter is implemented by a Backend that can remove a standalone bot
-// home, unassign its projects and archive its chats.
 type BotDeleter interface {
 	DeleteBot(homeID, botID string) (BotDeleteResult, error)
 }
@@ -199,8 +155,6 @@ type NewChatSettings = model.NewChatSettings
 
 type NewChatParams = model.NewChatParams
 
-// ClientChatCreator is implemented by a Backend that can adopt a
-// client-generated chat id idempotently.
 type ClientChatCreator interface {
 	CreateChat(params NewChatParams) (string, error)
 }
@@ -239,8 +193,6 @@ type ShellBackend = core.ShellBackend
 
 type RunTerminalBackend = core.RunTerminalBackend
 
-// The fixed vocabularies the setters accept. They mirror the desktop app's
-// effortChoices and permissionModeChoices; the wire rejects anything else.
 var (
 	effortValues         = []string{"", "low", "medium", "high", "xhigh", "max"}
 	permissionModeValues = []string{"dontAsk", "default", "acceptEdits", "plan", "auto", "bypassPermissions"}
@@ -273,9 +225,6 @@ func validEngineValue(value string) bool {
 	}
 }
 
-// validChatItemID accepts a phone's document item id: a bounded, printable
-// token the chat document can store as a key. The phone mints 16 lowercase
-// hex characters today; the wider set keeps room for other client ids.
 func validChatItemID(id string) bool {
 	if id == "" || len(id) > 64 {
 		return false
@@ -341,10 +290,6 @@ func (s *Server) markClientMsgSeen(chatID, msgID string) {
 	s.sentClientMsgs[key] = now
 }
 
-// chatSendError returns the bad_request message for a chat.send that the
-// desktop cannot accept, or "" when the turn is valid. Blob references carry
-// no bytes here; legacy inline pictures still keep the decoded byte total
-// within the one-frame base64 budget.
 func chatSendError(text string, images []ChatImageUpload, attachments []ChatAttachmentUpload) string {
 	if len(images) > MaxChatImages {
 		return fmt.Sprintf("at most %d images per message", MaxChatImages)
@@ -390,12 +335,8 @@ func chatSendError(text string, images []ChatImageUpload, attachments []ChatAtta
 	return ""
 }
 
-// maxGitTextBytes caps one GitText so a status or diff response always fits
-// one encrypted frame. A diff result carries two sections, so even both at
-// the cap stay well under MaxFrameSize.
 const maxGitTextBytes = 300 << 10
 
-// clampGitText cuts text over the cap at a UTF-8 boundary and marks it.
 func clampGitText(t GitText) GitText {
 	if len(t.Text) <= maxGitTextBytes {
 		return t
@@ -409,8 +350,6 @@ func clampGitText(t GitText) GitText {
 	return t
 }
 
-// nonNilGitStatus makes the list fields arrays even for a backend that left
-// them nil, so the client never decodes null into a non-optional list.
 func nonNilGitStatus(result GitStatusResult) GitStatusResult {
 	if result.Entries == nil {
 		result.Entries = []GitEntry{}
@@ -422,18 +361,11 @@ func nonNilGitStatus(result GitStatusResult) GitStatusResult {
 	return result
 }
 
-// gitDiffResultFits reports whether one file diff encodes inside one frame.
 func gitDiffResultFits(result GitFileDiffResult) bool {
 	raw, err := json.Marshal(result)
 	return err == nil && len(raw) <= maxFilesResultBytes
 }
 
-// clampGitDiffResult applies the per-section text cap to one file diff and
-// then bounds the whole encoded result. A whole-tree read can carry many
-// untracked entries, each under the per-text cap, and the total would still
-// encode past one frame; Seal would drop the reply and the panel would wait
-// out the read timeout. Dropping the trailing entries keeps the answer
-// deliverable, and Truncated tells the panel to say so.
 func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 	result.Staged = clampGitText(result.Staged)
 	result.Work = clampGitText(result.Work)
@@ -460,9 +392,7 @@ func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 		}
 	}
 	result.UntrackedEntries = append([]GitUntrackedEntry{}, entries[:best]...)
-	// The two diff texts alone can still encode past the frame once JSON
-	// escapes them. Cut the longer one until the whole result fits; an empty
-	// result always does, so this terminates.
+
 	for !gitDiffResultFits(result) {
 		switch {
 		case len(result.Work.Text) > 0 && len(result.Work.Text) >= len(result.Staged.Text):
@@ -479,7 +409,6 @@ func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 	return result
 }
 
-// cutGitTextAt cuts text to at most size bytes on a UTF-8 boundary.
 func cutGitTextAt(text string, size int) string {
 	if size >= len(text) {
 		return text
@@ -493,15 +422,11 @@ func cutGitTextAt(text string, size int) string {
 	return text[:size]
 }
 
-// clampGitCommitResult applies the one-section text cap to a commit patch.
 func clampGitCommitResult(result GitCommitResult) GitCommitResult {
 	result.Patch = clampGitText(result.Patch)
 	return result
 }
 
-// gitCommitHashOK reports whether hash is a plain commit id rather than an
-// argv element: hex only, and long enough to name a commit. CommitDiff passes
-// it to git, so a leading "--" must never reach the command line.
 func gitCommitHashOK(hash string) bool {
 	if len(hash) < 4 || len(hash) > 64 {
 		return false
@@ -515,13 +440,8 @@ func gitCommitHashOK(hash string) bool {
 	return true
 }
 
-// maxFilesResultBytes leaves room for the response envelope, the AEAD tag
-// and the frame header inside one encrypted frame.
 const maxFilesResultBytes = MaxFrameSize - aeadTagSize - 1024
 
-// clampGitRepos keeps a discovery result inside one encrypted frame. The
-// backend bounds the walk, but long paths can still encode past the frame;
-// dropping the tail keeps the answer deliverable and marks it limited.
 func clampGitRepos(result GitReposResult) GitReposResult {
 	if result.Paths == nil {
 		result.Paths = []string{}
@@ -555,11 +475,6 @@ func clampGitRepos(result GitReposResult) GitReposResult {
 	return best
 }
 
-// clampFilesList keeps a listing inside one encrypted frame. The backend caps
-// the list at MaxFilesListEntries, but 2000 entries with very long names can
-// still encode past the frame, and Seal would silently drop the response.
-// Dropping the tail keeps the request answerable; entries stays an array so
-// the client never decodes null into a list.
 func clampFilesList(result FilesListResult) FilesListResult {
 	if result.Entries == nil {
 		result.Entries = []FileEntry{}
@@ -587,9 +502,6 @@ func clampFilesList(result FilesListResult) FilesListResult {
 	return best
 }
 
-// clampDirList keeps a directory listing inside one encrypted frame. The
-// backend caps the list at MaxFilesListEntries, but long names can still
-// encode past the frame; dropping the tail keeps the answer deliverable.
 func clampDirList(result DirListResult) DirListResult {
 	if result.Entries == nil {
 		result.Entries = []DirEntry{}
@@ -617,10 +529,6 @@ func clampDirList(result DirListResult) DirListResult {
 	return best
 }
 
-// clampFilesRead keeps a file read inside one encrypted frame. The backend
-// caps Text at MaxFilesReadBytes, but JSON escaping of control-heavy text can
-// expand it several times over the frame. Cutting the text and marking it
-// truncated keeps the response deliverable instead of letting Seal drop it.
 func clampFilesRead(result FilesReadResult) FilesReadResult {
 	for {
 		raw, err := json.Marshal(result)
@@ -688,7 +596,6 @@ func clampChatFileResult(result ChatFileResult) ChatFileResult {
 	}
 }
 
-// Server is the QUIC listener embedded in the desktop app.
 type Server struct {
 	casting atomic.Pointer[conn]
 	cfg     Config
@@ -699,14 +606,12 @@ type Server struct {
 	mu   sync.Mutex
 	ln   *quic.Listener
 	addr net.Addr
-	// localLn is the same-user Unix socket listener, independent of the QUIC
-	// listener so a host can serve its GUI while mobile access is disabled.
+
 	localLn     *localListener
 	localUID    atomic.Uint32
 	conns       map[*conn]struct{}
 	connChanges chan struct{}
-	// quicConns are the live QUIC connections. Streams close themselves, so
-	// Stop closes the transports through this set instead.
+
 	quicConns            map[*quic.Conn]struct{}
 	tunnels              map[*tunnelConn]struct{}
 	tunnelTimes          map[string][]time.Time
@@ -721,12 +626,6 @@ type Server struct {
 	sentClientMsgs       map[string]time.Time
 	closed               bool
 
-	// seen keeps the last chat projection pushed to each device per chat, and
-	// the version the device last acknowledged, so a phone that comes back to
-	// a chat can receive a delta instead of the whole thread only when it
-	// provably holds the state the delta is based on. touched orders the
-	// entries for eviction when a device has more than maxChatSeenChats known
-	// chats or more than maxChatSeenDevices devices connect.
 	seen      map[seenKey]deviceChatSeen
 	seenSeq   uint64
 	syncEpoch string
@@ -736,18 +635,10 @@ type Server struct {
 	lastRuns     listCache
 	lastProjects listCache
 
-	// sealFailures counts frames dropped when sealing returned nil, an
-	// oversize plaintext or an exhausted nonce. The projection's byte
-	// budgets keep normal traffic under the cap, so a nonzero value means
-	// a producer exceeded them.
 	sealFailures atomic.Uint64
 
-	// connSeq gives each serveConn a short id for diagnostic logs.
 	connSeq atomic.Uint64
 
-	// legacySingleStream makes the welcome look like the one an older host
-	// sent, which never offered a second stream. Tests use it to pin the
-	// client's fallback; production never sets it.
 	legacySingleStream bool
 }
 
@@ -756,30 +647,15 @@ type listCache struct {
 	frame []byte
 }
 
-// maxChatSeenDevices bounds the number of devices in the resume map. A phone
-// normally reconnects from the same device ID, so sixteen entries cover a
-// household many times over without letting stale devices pin memory forever.
 const maxChatSeenDevices = 16
 
-// maxChatSeenChats bounds how many chats one device keeps a projection for.
-// The phone shows a stale thread until the reply to chat.open arrives, so the
-// chats someone tabbed through recently are exactly the ones worth resuming.
 const maxChatSeenChats = 4
 
-// seenKey addresses one device's stored projection for one chat.
 type seenKey struct {
 	deviceID string
 	chatID   string
 }
 
-// deviceChatSeen is the last chat projection pushed to one device for one
-// chat. delta is true once the device has identified itself as delta-aware,
-// either by sending a non-empty sync_epoch or by acknowledging a projection;
-// devices that never do keep receiving full snapshots. version is the send
-// watermark, which says what the server pushed, not what the device holds.
-// acked is the last version the device confirmed applying through chat.ack,
-// and ackSeen separates a device that has never acked (an older client, whose
-// send watermark remains the resume rule) from one whose ack is simply behind.
 type deviceChatSeen struct {
 	version          uint64
 	acked            uint64
@@ -793,15 +669,11 @@ type deviceChatSeen struct {
 	observedRev      uint64
 }
 
-// WithSSHLogs gives the server its ssh resource store. Composition
-// roots inject the internal/sshlogs implementation; without one the
-// ssh.* methods answer as not configured.
 func (s *Server) WithSSHLogs(port SSHLogsPort) *Server {
 	s.sshLogs = port
 	return s
 }
 
-// New creates a server. Nothing is bound until Start.
 func New(cfg Config, backend Backend, post func(func())) *Server {
 	if cfg.ALPN == "" {
 		cfg.ALPN = ALPN
@@ -831,8 +703,6 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 	}
 }
 
-// logf writes one diagnostic line through the configured logger, or drops it
-// when none is configured. The logger owns serialization across goroutines.
 func (s *Server) logf(format string, args ...any) {
 	if s == nil || s.cfg.Logf == nil {
 		return
@@ -840,7 +710,6 @@ func (s *Server) logf(format string, args ...any) {
 	s.cfg.Logf(format, args...)
 }
 
-// newSyncEpoch returns a random 8-byte hex token identifying this process.
 func newSyncEpoch() string {
 	var buf [8]byte
 	if _, err := rand.Read(buf[:]); err != nil {
@@ -849,7 +718,6 @@ func newSyncEpoch() string {
 	return hex.EncodeToString(buf[:])
 }
 
-// Start binds the QUIC listener and begins accepting connections.
 func (s *Server) Start() error {
 	if s == nil {
 		return errors.New("remote: nil server")
@@ -911,7 +779,6 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Stop closes the listener and every active connection. It is idempotent.
 func (s *Server) Stop() {
 	if s == nil {
 		return
@@ -951,9 +818,7 @@ func (s *Server) Stop() {
 	for _, c := range conns {
 		c.close()
 	}
-	// A stream's close cancels that stream only, so the transports are closed
-	// explicitly: otherwise a silent peer's connection would linger until the
-	// idle timeout.
+
 	for _, qconn := range transports {
 		_ = qconn.CloseWithError(0, "")
 	}
@@ -963,7 +828,6 @@ func (s *Server) Stop() {
 	s.previewProxies.Close()
 }
 
-// Addr reports the bound address, or nil before Start.
 func (s *Server) Addr() net.Addr {
 	if s == nil {
 		return nil
@@ -973,7 +837,6 @@ func (s *Server) Addr() net.Addr {
 	return s.addr
 }
 
-// Connected reports how many authenticated-or-handshaking connections are open.
 func (s *Server) Connected() int {
 	if s == nil {
 		return 0
@@ -992,9 +855,6 @@ func (s *Server) signalConnectionChange() {
 	}
 }
 
-// SetDevices replaces the paired device list and closes the connections of
-// devices that are no longer paired. A removed phone must lose access at
-// once, not at its next handshake.
 func (s *Server) SetDevices(devices []Device) {
 	if s == nil {
 		return
@@ -1041,8 +901,6 @@ func (s *Server) SetDevices(devices []Device) {
 	}
 }
 
-// SealFailures reports frames dropped because sealing returned nil. It is a
-// last-line diagnostic: the app's byte budgets should keep it at zero.
 func (s *Server) SealFailures() uint64 {
 	if s == nil {
 		return 0
@@ -1050,9 +908,6 @@ func (s *Server) SealFailures() uint64 {
 	return s.sealFailures.Load()
 }
 
-// SetRelay updates the relay endpoint reported in pairing links and in the
-// hello event. Existing connections are untouched; only new handshakes and
-// new links see the change.
 func (s *Server) SetRelay(relayURL, room string) {
 	if s == nil {
 		return
@@ -1063,15 +918,12 @@ func (s *Server) SetRelay(relayURL, room string) {
 	s.mu.Unlock()
 }
 
-// relayEndpoint returns the current relay URL and room under the lock that
-// guards SetRelay.
 func (s *Server) relayEndpoint() (relayURL, room string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cfg.RelayURL, s.cfg.Room
 }
 
-// Devices returns a copy of the paired device list.
 func (s *Server) Devices() []Device {
 	if s == nil {
 		return nil
@@ -1086,7 +938,6 @@ func (s *Server) Devices() []Device {
 	return out
 }
 
-// PairingURI builds the jijm://pair URI for a known device.
 func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string, error) {
 	if s == nil {
 		return "", errors.New("remote: nil server")
@@ -1112,8 +963,7 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 	if !found {
 		return "", fmt.Errorf("remote: unknown device %q", deviceID)
 	}
-	// The cached identity can be stale: a host that adopted a peer's
-	// workspace after startup must still advertise the live id.
+
 	if provider, ok := s.backend.(WorkspaceIdentityProvider); ok {
 		if liveID, liveHost, liveKind := provider.WorkspaceIdentity(); liveID != "" {
 			workspaceID, hostID, hostKind = liveID, liveHost, liveKind
@@ -1140,15 +990,10 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 	})
 }
 
-// Publish pushes changed state to every connection. Call it on the UI thread
-// at most 10 times per second.
 func (s *Server) Publish() {
 	s.FlushPublish(s.CollectPublish())
 }
 
-// PublishBatch is one publish tick's backend reads. CollectPublish takes them
-// on the UI thread; FlushPublish encodes, seals and queues them, so the
-// expensive half can run on a background goroutine.
 type PublishBatch struct {
 	now      time.Time
 	snapshot Snapshot
@@ -1216,10 +1061,6 @@ func (s *Server) CollectPublish() core.PublishBatch {
 	backend := s.backend
 	s.mu.Unlock()
 
-	// A connection inserted before its handshake has no codec yet. Skipping
-	// it leaves its resync flag set, so the first tick after readiness still
-	// delivers the full lists; computing and caching them here would consume
-	// the only resend it will ever ask for.
 	ready := conns[:0]
 	for _, c := range conns {
 		if c.ready() {
@@ -1284,8 +1125,6 @@ func (s *Server) CollectPublish() core.PublishBatch {
 	return batch
 }
 
-// FlushPublish encodes and sends one collected batch. It is safe to call off
-// the UI thread and must be serialized with any other flush.
 func (s *Server) FlushPublish(pb core.PublishBatch) {
 	if s == nil || pb == nil {
 		return
@@ -1457,11 +1296,6 @@ func chatVersionUnchanged(backend PublishSource, chatID string, version uint64) 
 	return ok && vb.ChatVersion(chatID) == version
 }
 
-// PushBlobWanted tells the device that wrote a waiting item which attachment
-// ids the host still needs (spec 9). The device is matched by its pairing id
-// or by the document device id it announced in sync.hello; an empty deviceID
-// broadcasts to every connected client. The event is additive: a client that
-// does not know it ignores it.
 func (s *Server) PushBlobWanted(deviceID string, ids []string) {
 	if s == nil || len(ids) == 0 {
 		return
@@ -1481,28 +1315,18 @@ func (s *Server) PushBlobWanted(deviceID string, ids []string) {
 	}
 }
 
-// wantsBlobEvent reports whether this connection speaks for deviceID. A phone
-// announces its document device id in sync.hello; that id, not the pairing id,
-// is the author written onto its items.
 func (c *conn) wantsBlobEvent(deviceID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.deviceID == deviceID || c.docDeviceID == deviceID
 }
 
-// authenticatedDeviceID returns the pairing device id the handshake assigned,
-// or "" while the connection is unauthenticated. Every read goes through this
-// accessor so it races safely with SetDevices.
 func (c *conn) authenticatedDeviceID() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.deviceID
 }
 
-// authenticateConn assigns the handshake identity under the locks SetDevices
-// uses, so a sweep either sees the connection before assignment or the
-// handshake sees the revocation. It reports false (and closes the connection)
-// when the device was revoked while the handshake ran.
 func (s *Server) authenticateConn(c *conn, device Device, name string) bool {
 	s.mu.Lock()
 	paired := false
@@ -1525,7 +1349,6 @@ func (s *Server) authenticateConn(c *conn, device Device, name string) bool {
 	return paired
 }
 
-// Notice broadcasts a one-line notice to connected clients.
 func (s *Server) Notice(text string, isError bool) {
 	if s == nil {
 		return
@@ -1541,8 +1364,6 @@ func (s *Server) Notice(text string, isError bool) {
 	}
 }
 
-// maxEventBodyBytes leaves room in one frame for the event envelope, the
-// AEAD tag and the frame header before Seal's 1 MiB cap.
 const maxEventBodyBytes = MaxFrameSize - (64 << 10)
 
 func (s *Server) listFrame(cache *listCache, name string, data any) ([]byte, bool) {
@@ -1570,8 +1391,6 @@ func (s *Server) listFrame(cache *listCache, name string, data any) ([]byte, boo
 	return frame, true
 }
 
-// trimListData drops the oldest entries of an oversize list event until its
-// body fits budget. Lists keep their newest entries; order is preserved.
 func trimListData(data any, budget int) any {
 	switch ev := data.(type) {
 	case chatsEvent:
@@ -1627,21 +1446,9 @@ func (s *Server) acceptLoop(ln *quic.Listener) {
 	}
 }
 
-// serveQUICConn admits one QUIC connection and serves every stream it carries.
-// Each stream is its own connection: its own PSK handshake, frame codec, send
-// queue and admission slot, exactly as when every stream arrived on a
-// connection of its own. The first stream's connection is registered before
-// AcceptStream, so a peer that never opens one still occupies a slot until the
-// pre-auth deadline closes it.
-//
-// The QUIC connection outlives any single stream: a stream that ends cancels
-// only itself, and the connection closes when the transport ends.
 func (s *Server) serveQUICConn(qconn *quic.Conn) {
 	ip := connIPPString(qconn)
-	// Until the first stream arrives, this record is the connection's only
-	// claim on a slot, so closing it must close the transport. Once a stream
-	// owns the record, closing it cancels that stream only — otherwise revoking
-	// one device would also cut every other stream on the connection.
+
 	var firstStream atomic.Pointer[quic.Stream]
 	first := s.newConn(nil, ip, func() {
 		if stream := firstStream.Load(); stream != nil {
@@ -1729,17 +1536,11 @@ func (s *Server) serveExtraStream(c *conn) {
 	}
 }
 
-// cancelQUICStream ends one logical connection on a shared QUIC connection.
-// Both directions are cancelled so the peer's read loop stops now instead of
-// waiting for a final size, while the connection itself stays up.
 func cancelQUICStream(stream *quic.Stream) {
 	stream.CancelRead(streamCancelCode)
 	stream.CancelWrite(streamCancelCode)
 }
 
-// QUICConnections reports how many QUIC connections are live. It is the
-// diagnostic that distinguishes one shared connection (both streams of a paired
-// desktop) from one connection per logical connection, as an older host gives.
 func (s *Server) QUICConnections() int {
 	if s == nil {
 		return 0
@@ -1749,9 +1550,6 @@ func (s *Server) QUICConnections() int {
 	return len(s.quicConns)
 }
 
-// trackQUICConn remembers a live QUIC connection so Stop can tear it down.
-// Streams own their own close, so without this the transport of a connection
-// whose peer is silent would linger until the idle timeout.
 func (s *Server) trackQUICConn(qconn *quic.Conn) {
 	s.mu.Lock()
 	if s.quicConns == nil {
@@ -1817,16 +1615,11 @@ func (s *Server) allowHandshake(ip string, now time.Time) bool {
 	return true
 }
 
-// nonceRecord is one accepted c_nonce and when it was seen.
 type nonceRecord struct {
 	nonce string
 	at    time.Time
 }
 
-// acceptNonce records a device's c_nonce and reports whether it is fresh.
-// A replay of a nonce seen within nonceReplayTTL is refused; the cache keeps
-// only the newest nonceReplayLimit nonces per device. It is the actual
-// defence against a relay replaying a captured hello (spec §12.3).
 func (s *Server) acceptNonce(deviceID, nonce string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1852,8 +1645,6 @@ func (s *Server) acceptNonce(deviceID, nonce string, now time.Time) bool {
 	return true
 }
 
-// device resolves a hello's device id. When ok is false, reason names which
-// condition rejected it: an unknown id or an expired pending pairing.
 func (s *Server) device(id string) (Device, bool, string) {
 	now := time.Now()
 	s.mu.Lock()
@@ -1862,9 +1653,7 @@ func (s *Server) device(id string) (Device, bool, string) {
 		if d.ID != id {
 			continue
 		}
-		// A pairing QR that never completed a handshake is temporary. Once
-		// the phone has connected, LastSeen is non-zero and the device stays
-		// valid across restarts.
+
 		if d.LastSeen == 0 && d.PairedAt > 0 &&
 			now.Sub(time.UnixMilli(d.PairedAt)) > PendingPairingTTL {
 			return Device{}, false, "expired pending pairing"
@@ -1908,32 +1697,25 @@ type streamConn = core.StreamConn
 
 type StreamConn = core.StreamConn
 
-// conn is one authenticated connection over either transport.
 type conn struct {
 	srv        *Server
 	id         string
 	stream     streamConn
 	remoteAddr string
 	closeFn    func()
-	// Cast streams have their own writer and do not receive workspace pushes.
+
 	castOnly        atomic.Bool
 	castSourceQuery atomic.Bool
-	relayed         bool // arrived over the WSS relay
-	// local marks a same-user Unix socket connection. It skips the PSK
-	// handshake and uses a plain frame codec.
+	relayed         bool
+
 	local bool
-	// peerUID is the local socket's verified peer uid, zero for network
-	// connections.
+
 	peerUID uint32
 	codec   frameCoder
 
 	deviceID   string
 	deviceName string
 
-	// sendMu covers the codec and the seal+enqueue pair. Publish runs on the
-	// UI thread while handleRequest runs on the socket goroutine; without
-	// one lock around both, two Seal calls can take nonces in one order and
-	// reach the queue in the other.
 	sendMu sync.Mutex
 
 	queue         chan []byte
@@ -1944,15 +1726,13 @@ type conn struct {
 	chatSendMu sync.Mutex
 	mu         sync.Mutex
 	chatWatch  chatSubscription
-	// gitWatch is this connection's optional host-side repository watcher.
-	// A new git.watch replaces it; closing the connection stops it.
+
 	gitWatchMu     sync.Mutex
 	gitWatchSeq    uint64
 	gitWatchCancel context.CancelFunc
 	gitWatchStop   func()
 	settingsSig    string
-	// commandsSig is the encoded slash-command projection this connection
-	// last received for the watched chat, so Publish pushes only a change.
+
 	commandsSig      string
 	btwSig           string
 	agentStatusSig   string
@@ -1961,9 +1741,6 @@ type conn struct {
 	lastTerminalAt   time.Time
 	lastTerminalText string
 
-	// shellWatched mirrors the personal shell rather than a run terminal.
-	// lastShellSig covers the status fields and lastShellText the screen, so
-	// Publish can push only a real change.
 	shellWatched  bool
 	lastShellAt   time.Time
 	lastShellSig  string
@@ -1971,21 +1748,13 @@ type conn struct {
 
 	termAttached map[string]*terminalAttachment
 
-	// blobTransfers holds this connection's in-progress blob.put uploads,
-	// keyed by transfer_id. Only the connection's read loop touches the map;
-	// closing the connection discards unfinished transfers (spec 8.3: a
-	// reconnect restarts the blob rather than resuming half a chunk).
 	blobTransfers map[string]*blobTransfer
-	// syncPending is the undrained tail of a paged sync reply, oldest first.
-	// Guarded by mu; only the connection's read loop appends or drains it.
+
 	syncPending []queuedSyncMessage
-	// docDeviceID is the device id this client announced in sync.hello. It
-	// names the author of document rows the client writes and can differ
-	// from the pairing device id; blob.wanted targets it. Guarded by mu.
+
 	docDeviceID string
 }
 
-// blobTransfer is one blob.put upload being assembled from its chunks.
 type blobTransfer struct {
 	id       string
 	chunks   map[uint64][]byte
@@ -1994,25 +1763,12 @@ type blobTransfer struct {
 	hasFinal bool
 }
 
-// maxBlobTransfers bounds one connection's simultaneous uploads. A phone
-// sends one blob at a time, so a handful leaves room for retries while a
-// hostile client cannot multiply the 32 MiB assembly budget.
 const maxBlobTransfers = 4
 
-// maxBlobChunksPerTransfer bounds one upload's chunk-map entries. The byte
-// cap alone does not: a client can send millions of tiny chunks before the
-// assembled size approaches MaxBlobBytes. A full 32 MiB blob at the 512 KiB
-// chunk ceiling is 64 chunks; the slack covers smaller chunks and retries.
 const maxBlobChunksPerTransfer = MaxBlobBytes/MaxBlobPutChunkBytes + 16
 
-// maxBlobChunksPerConn bounds the entries across one connection's transfers,
-// so four uploads cannot multiply the per-transfer map overhead.
 const maxBlobChunksPerConn = maxBlobTransfers * maxBlobChunksPerTransfer
 
-// ServeStream runs the paired handshake and frame loop over an arbitrary byte
-// stream. The relay client calls it once per virtual stream; QUIC connections
-// reach the same path through serveQUICConn. closeFn tears the underlying
-// transport down when the connection ends; it may be nil.
 func (s *Server) ServeStream(stream streamConn, remoteAddr string, closeFn func()) {
 	if stream == nil {
 		return
@@ -2051,7 +1807,6 @@ func (s *Server) ServeStream(stream streamConn, remoteAddr string, closeFn func(
 	}
 }
 
-// newConn builds the per-connection state shared by both transports.
 func (s *Server) newConn(stream streamConn, remoteAddr string, closeFn func(), relayed bool) *conn {
 	return &conn{
 		srv:           s,
@@ -2068,8 +1823,6 @@ func (s *Server) newConn(stream streamConn, remoteAddr string, closeFn func(), r
 	}
 }
 
-// registerConn inserts a connection into the live set. It reports false when
-// the server is already closed, in which case the caller closes the stream.
 func (s *Server) registerConn(c *conn) bool {
 	s.logf("conn %s ip=%s: opened", c.id, c.remoteAddr)
 	s.mu.Lock()
@@ -2088,7 +1841,6 @@ func (s *Server) registerConn(c *conn) bool {
 	return true
 }
 
-// finishConn removes a connection and tears its transport down.
 func (s *Server) finishConn(c *conn) {
 	s.removeConn(c)
 	c.close()
@@ -2291,8 +2043,7 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		s.logf("conn %s ip=%s: unsupported hello type=%q version=%d", id, remoteAddr, hello.T, hello.V)
 		return
 	}
-	// A local hello has no PSK proof. Only the Unix acceptor, which checked
-	// the peer uid, may serve one.
+
 	if hello.Local {
 		s.logf("conn %s ip=%s: local hello on a paired transport", id, remoteAddr)
 		return
@@ -2302,11 +2053,7 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		s.serveTunnelStream(c, hello, deadline)
 		return
 	}
-	// The session handshake derives per-connection keys, so a peer that does
-	// not announce X25519 support is refused here, before any PSK proof is
-	// checked. Sending the refusal in a welcome line makes the reason visible
-	// to a v2 client instead of an unexplained close; older clients reject
-	// the missing nonce exactly as they reject any malformed welcome.
+
 	if hello.HV != HandshakeVersion {
 		s.logf("conn %s ip=%s: unsupported handshake version %d device=%q", id, remoteAddr, hello.HV, hello.DeviceID)
 		refusal, err := json.Marshal(welcomeMessage{
@@ -2339,8 +2086,7 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		s.logf("conn %s ip=%s: proof mismatch device=%q", id, remoteAddr, hello.DeviceID)
 		return
 	}
-	// The proof is verified before the cache is touched, so an
-	// unauthenticated peer can neither fill it nor poison a later hello.
+
 	if !s.acceptNonce(device.ID, hello.CNonce, time.Now()) {
 		s.logf("conn %s ip=%s: replayed hello nonce device=%q", id, remoteAddr, hello.DeviceID)
 		return
@@ -2373,10 +2119,7 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		HV:     HandshakeVersion,
 		SNonce: sNonce,
 		Eph:    serverEph,
-		// This host accepts a second stream on the connection it just admitted,
-		// so a client may put its next logical connection there instead of
-		// dialing another one. Older peers ignore the field; older hosts omit
-		// it and the client keeps one connection per logical connection.
+
 		Streams: !s.legacySingleStream,
 		Proof:   base64.RawURLEncoding.EncodeToString(WelcomeProof(device.PSK, HandshakeVersion, hello.DeviceID, hello.CNonce, sNonce, hello.Eph, serverEph)),
 	})
@@ -2413,8 +2156,6 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 	s.startServing(c, deviceName)
 }
 
-// startServing announces the host contract and runs the frame loop. Every
-// authenticated connection ends here, whatever its transport.
 func (s *Server) startServing(c *conn, deviceName string) {
 	go c.writeLoop()
 	version := s.cfg.Version
@@ -2460,7 +2201,6 @@ func (s *Server) startServing(c *conn, deviceName string) {
 	s.readFrames(c)
 }
 
-// readFrames runs one connection's request loop until the stream ends.
 func (s *Server) readFrames(c *conn) {
 	stream := c.stream
 	for {
@@ -2519,10 +2259,7 @@ func (c *conn) enqueue(frame []byte) {
 		return
 	default:
 	}
-	// The frame is already sealed, so it cannot be dropped: the receiver
-	// demands consecutive nonces and would reject every later frame. Close
-	// the connection instead; the client reconnects and resyncs from a new
-	// handshake.
+
 	c.close()
 }
 
@@ -2534,27 +2271,22 @@ func (c *conn) pushEvent(name string, data any) {
 	c.pushRaw(raw)
 }
 
-// pushRaw seals one plaintext JSON message and queues it for the writer.
 func (c *conn) pushRaw(raw []byte) {
 	c.send(raw)
 }
 
-// setCodec installs the session keys. It runs under sendMu so Publish can
-// never observe a half-initialized codec.
 func (c *conn) setCodec(c2s, s2c []byte) {
 	c.sendMu.Lock()
 	c.codec = NewFrameCodec(c2s, s2c)
 	c.sendMu.Unlock()
 }
 
-// setPlainCodec installs the unencrypted codec of a same-user local socket.
 func (c *conn) setPlainCodec() {
 	c.sendMu.Lock()
 	c.codec = plainFrameCodec{}
 	c.sendMu.Unlock()
 }
 
-// ready reports whether the handshake installed the codec.
 func (c *conn) ready() bool {
 	if c.castOnly.Load() {
 		return false
@@ -2564,8 +2296,6 @@ func (c *conn) ready() bool {
 	return c.codec != nil
 }
 
-// send seals a plaintext message and queues the frame in one critical
-// section. Nonce order therefore equals queue order for every sender.
 func (c *conn) send(raw []byte) {
 	if c.castOnly.Load() {
 		return
@@ -2626,9 +2356,6 @@ func (c *conn) chatState() chatSubscription {
 	return c.chatWatch
 }
 
-// pushSettings sends chat.settings when the projection differs from the one
-// this connection last received, and stores the new signature. force pushes
-// on a resync, where the client is expected to rebuild its whole view.
 func (c *conn) pushSettings(chatID string, settings ChatSettings, force bool) {
 	raw, err := json.Marshal(settings)
 	if err != nil {
@@ -2646,9 +2373,6 @@ func (c *conn) pushSettings(chatID string, settings ChatSettings, force bool) {
 	}
 }
 
-// pushChatCommands sends chat.commands when the projection differs from the
-// one this connection last received, and stores the new signature. force
-// pushes on a resync, where the client rebuilds its whole view.
 func (c *conn) pushChatCommands(chatID string, commands ChatCommandsResult, force bool) {
 	result := nonNilChatCommands(commands)
 	raw, err := json.Marshal(result)
@@ -2667,8 +2391,6 @@ func (c *conn) pushChatCommands(chatID string, commands ChatCommandsResult, forc
 	}
 }
 
-// pushChatBtw sends chat.btw when the ephemeral side-query projection differs
-// from what this connection last received.
 func (c *conn) pushChatBtw(chatID string, btw ChatBtwState, force bool) {
 	state := nonNilChatBtw(btw)
 	state.ChatID = chatID
@@ -2678,8 +2400,7 @@ func (c *conn) pushChatBtw(chatID string, btw ChatBtwState, force bool) {
 	}
 	sig := string(raw)
 	c.mu.Lock()
-	// Avoid pushing an empty closed state on initial open unless we previously
-	// sent an open state or the client requested a resync with active content.
+
 	if !state.Open && c.btwSig == "" && !force {
 		c.mu.Unlock()
 		return
@@ -2694,8 +2415,6 @@ func (c *conn) pushChatBtw(chatID string, btw ChatBtwState, force bool) {
 	}
 }
 
-// pushChatAgentStatus sends chat.agent_status when the chat's activities
-// differ from what this connection last received.
 func (c *conn) pushChatAgentStatus(chatID string, status ChatAgentStatus, force bool) {
 	state := nonNilChatAgentStatus(status)
 	state.ChatID = chatID
@@ -2720,20 +2439,11 @@ func (c *conn) pushChatAgentStatus(chatID string, status ChatAgentStatus, force 
 	}
 }
 
-// The poll bounds of one chat.commands call. Discovery runs on the host's
-// sidecar, which may have to start it first; these are variables so tests can
-// shorten the wait.
 var (
 	chatCommandsPollEvery = 50 * time.Millisecond
 	chatCommandsWait      = 6 * time.Second
 )
 
-// serveChatCommands answers one chat.commands on its own goroutine. A loaded
-// state is returned as it is, and a failure too unless the client asked for a
-// refresh; otherwise it asks the host to refresh and polls the read-only
-// snapshot until the sidecar answers or the wait runs out. A timeout is an
-// ordinary result with a readable Error, not a protocol error: the client can
-// show its cache and let the person retry.
 func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID, projectID, engine string, refresh bool) {
 	useProject := chatID == ""
 	projBackend, hasProjectBackend := backend.(ProjectCommandsBackend)
@@ -2814,11 +2524,6 @@ func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID, 
 	c.respond(id, nonNilChatCommands(result))
 }
 
-// pushChatOpen answers a chat.open. A client that echoes the matching server
-// epoch and a version equal to the stored projection gets a delta; everyone
-// else gets the full snapshot exactly as before. A client that has acked
-// projections before must also have acked the version it claims: the send
-// watermark is not proof that the projection reached it.
 func (s *Server) pushChatOpen(c *conn, chatID string, chat ChatSnapshot, haveVersion uint64, epoch string) {
 	deviceID := c.authenticatedDeviceID()
 	prev, seen := s.chatSeen(deviceID, chatID)
@@ -2839,9 +2544,6 @@ func (s *Server) pushChatOpen(c *conn, chatID string, chat ChatSnapshot, haveVer
 	s.rememberChat(deviceID, chatID, chat, capable)
 }
 
-// pushChatUpdate is Publish's chat branch. Devices that have identified as
-// delta-aware receive a delta from their stored projection; clients that
-// never sent a sync epoch keep receiving full snapshots.
 func (s *Server) pushChatUpdate(c *conn, chatID string, chat ChatSnapshot) {
 	deviceID := c.authenticatedDeviceID()
 	if prev, ok := s.chatSeen(deviceID, chatID); ok && prev.delta {
@@ -2856,14 +2558,10 @@ func (s *Server) pushChatUpdate(c *conn, chatID string, chat ChatSnapshot) {
 		ObservedRepo: chat.ObservedRepo, ObservedWorktree: chat.ObservedWorktree,
 		ObservedRev: chat.ObservedRev,
 	})
-	// The false capability is merged with the stored one, so a device that
-	// already proved it understands deltas stays eligible.
+
 	s.rememberChat(deviceID, chatID, chat, false)
 }
 
-// pushChatDelta sends an incremental update when it fits one frame, and
-// reports whether it did. An oversize delta falls back to the full event,
-// which is what the old protocol sent on every change.
 func (s *Server) pushChatDelta(c *conn, chatID string, prev deviceChatSeen, chat ChatSnapshot) bool {
 	delta := buildChatDelta(chatID, prev, chat)
 	raw, err := json.Marshal(delta)
@@ -2874,11 +2572,6 @@ func (s *Server) pushChatDelta(c *conn, chatID string, prev deviceChatSeen, chat
 	return true
 }
 
-// buildChatDelta compares the stored projection with the current snapshot.
-// Missing IDs are generally only removals when the snapshot is complete: with a
-// truncated tail they simply fell out of the window. Ephemeral stream reply
-// IDs (as:…) live only in the live tail and never in document history, so once
-// they drop out of any snapshot they must be removed.
 func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatDeltaEvent {
 	delta := chatDeltaEvent{
 		ChatID:           chatID,
@@ -2902,8 +2595,6 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 		}
 	}
 
-	// Fewer than half the current IDs were known: the client is looking at a
-	// different slice of history, so replace the thread rather than append.
 	reset := len(chat.Items) > 0 && overlap*2 < len(chat.Items)
 	if reset {
 		delta.Reset = true
@@ -2922,10 +2613,7 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 			}
 		}
 	} else {
-		// Even in a truncated window, an ephemeral stream row (as:…) lives only
-		// in the live tail and never in document history: once it stops
-		// appearing in the snapshot it has been retired into its document row
-		// (or discarded) and must be removed so the client does not show both.
+
 		for id := range prevByID {
 			if _, ok := current[id]; !ok && core.IsStreamReplyID(id) {
 				delta.Remove = append(delta.Remove, id)
@@ -2936,8 +2624,6 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 	return delta
 }
 
-// chatItemsEqual compares two projections. ChatItem holds slices and a map,
-// so it is no longer comparable as a whole; every field is checked here.
 func chatItemsEqual(a, b ChatItem) bool {
 	if a.ID != b.ID || a.ReplyTo != b.ReplyTo || a.Kind != b.Kind || a.Text != b.Text || a.RunID != b.RunID ||
 		a.ToolName != b.ToolName || a.ToolDetail != b.ToolDetail || a.ToolSummary != b.ToolSummary ||
@@ -2945,10 +2631,7 @@ func chatItemsEqual(a, b ChatItem) bool {
 		a.PermissionID != b.PermissionID || a.PermissionState != b.PermissionState ||
 		a.PermissionNote != b.PermissionNote || a.PermissionError != b.PermissionError ||
 		a.HasImages != b.HasImages || a.HasAttachments != b.HasAttachments ||
-		// The exec fields are host-owned state that moves without any other
-		// field changing (running -> interrupted, attempt bumps, a retry's
-		// error text). Without them a delta silently drops the row and the
-		// phone keeps showing a turn that already settled.
+
 		a.ExecState != b.ExecState || a.ExecAttempt != b.ExecAttempt ||
 		a.ExecError != b.ExecError {
 		return false
@@ -2975,7 +2658,6 @@ func chatItemsEqual(a, b ChatItem) bool {
 	return true
 }
 
-// chatQuestionsEqual compares two question lists, options included.
 func chatQuestionsEqual(a, b []ChatQuestion) bool {
 	if len(a) != len(b) {
 		return false
@@ -2994,7 +2676,6 @@ func chatQuestionsEqual(a, b []ChatQuestion) bool {
 	return true
 }
 
-// chatAnswersEqual compares two settled answer maps.
 func chatAnswersEqual(a, b map[string]string) bool {
 	if len(a) != len(b) {
 		return false
@@ -3007,7 +2688,6 @@ func chatAnswersEqual(a, b map[string]string) bool {
 	return true
 }
 
-// chatSeen returns the projection last pushed to a device for this chat.
 func (s *Server) chatSeen(deviceID, chatID string) (deviceChatSeen, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3018,10 +2698,6 @@ func (s *Server) chatSeen(deviceID, chatID string) (deviceChatSeen, bool) {
 	return seen, true
 }
 
-// rememberChat stores the projection just sent. The map is capped so a long
-// tail of abandoned devices or chats cannot grow it without bound. The ack
-// cursor survives a newer projection: it names what the device holds, and a
-// later ack can only move it forward.
 func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta bool) {
 	items := append([]ChatItem(nil), chat.Items...)
 	key := seenKey{deviceID: deviceID, chatID: chatID}
@@ -3029,7 +2705,7 @@ func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta 
 	defer s.mu.Unlock()
 	old, exists := s.seen[key]
 	if exists && old.version > chat.Version {
-		// A slower sender finished after a newer projection was stored.
+
 		return
 	}
 	if !exists {
@@ -3057,12 +2733,6 @@ func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta 
 	}
 }
 
-// ackChat records the version a device confirmed applying. A version behind
-// the send watermark means a pushed projection never reached the device: the
-// stored snapshot at the send watermark is pushed back as a full chat event,
-// so the next delta has a base the device actually holds. An ack for a chat
-// this connection no longer watches only moves the cursor; the next chat.open
-// sees the gap and answers with the full snapshot.
 func (s *Server) ackChat(c *conn, chatID string, version uint64) {
 	deviceID := c.authenticatedDeviceID()
 	key := seenKey{deviceID: deviceID, chatID: chatID}
@@ -3073,16 +2743,14 @@ func (s *Server) ackChat(c *conn, chatID string, version uint64) {
 		return
 	}
 	if version > prev.version {
-		// The device cannot hold more than was sent; a stale or hostile claim
-		// must not move the cursor past the projection the server can diff.
+
 		version = prev.version
 	}
 	if version > prev.acked || !prev.ackSeen {
 		prev.acked = version
 	}
 	prev.ackSeen = true
-	// A device that acknowledges a projection understands versioned
-	// projections, so later pushes may use the incremental form.
+
 	prev.delta = true
 	s.seenSeq++
 	prev.touched = s.seenSeq
@@ -3092,8 +2760,7 @@ func (s *Server) ackChat(c *conn, chatID string, version uint64) {
 	if version >= prev.version {
 		return
 	}
-	// The repair shares chatSendMu with Publish so a full snapshot can never
-	// be queued after a delta built on a newer projection.
+
 	c.chatSendMu.Lock()
 	defer c.chatSendMu.Unlock()
 	if c.chatState().id != chatID {
@@ -3181,16 +2848,11 @@ func (c *conn) clearRun() {
 	c.mu.Unlock()
 }
 
-// shellStatusSig identifies the non-text part of a shell projection, so a
-// Publish tick can tell a real state change from a repeated reading.
 func shellStatusSig(status ShellStatusResult) string {
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%t",
 		status.State, status.Status, status.Host, status.Cwd, status.Running)
 }
 
-// setShellWatch marks this connection as mirroring the personal shell. The
-// watch response just carried the current projection, so a resync push right
-// after it would only repeat bytes the client already has.
 func (c *conn) setShellWatch(shell ShellTextResult) {
 	c.mu.Lock()
 	c.shellWatched = true
@@ -3218,15 +2880,12 @@ func (c *conn) respondTerminalAttach(id int64, runID string, result ShellAttachR
 	c.termAttached[runID] = &terminalAttachment{runID: runID}
 }
 
-// clearTerminalAttach stops streaming one screen for this connection.
 func (c *conn) clearTerminalAttach(runID string) {
 	c.mu.Lock()
 	delete(c.termAttached, runID)
 	c.mu.Unlock()
 }
 
-// terminalAttachment reports whether this connection streams one screen as VT
-// frames.
 func (c *conn) terminalAttachment(runID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -3248,8 +2907,6 @@ func (c *conn) dueTerminalAttachments(now time.Time) []*terminalAttachment {
 	return due
 }
 
-// takeTerminalAttachments removes and returns every screen this connection
-// streams, so a torn-down connection frees each host-side screen exactly once.
 func (c *conn) takeTerminalAttachments() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -3262,9 +2919,6 @@ func (c *conn) takeTerminalAttachments() []string {
 	return keys
 }
 
-// releaseTerminalAttach frees the screens a connection owned. The detach is
-// posted rather than waited for: the connection is already gone, and the UI
-// thread may be stopping, where callUI would only stall the socket's teardown.
 func (s *Server) releaseTerminalAttach(c *conn, sessions TerminalSessionBackend) {
 	keys := c.takeTerminalAttachments()
 	if sessions == nil {
@@ -3279,18 +2933,6 @@ func (s *Server) releaseTerminalAttach(c *conn, sessions TerminalSessionBackend)
 	}
 }
 
-// publishTerminalFrames pushes what brings each attached client's terminal to
-// what the host shows now, at most once per shellFrameInterval per screen. One
-// connection may stream the personal shell ("") and any number of runs; each
-// keeps its own throttle.
-//
-// A frame larger than one wire frame travels as consecutive events whose Data
-// the client's terminal reads as one byte stream, exactly as before, and only
-// the first event names the size. A screen that ended (a run's terminal sets
-// Closed) reports that once, with its exit facts, on the last event or on an
-// event of its own when nothing was left to draw.
-// pushTerminalFrame sends one screen's frame as consecutive events, keeping the
-// size on the first one and the end facts on the last.
 func (c *conn) pushTerminalFrame(runID string, frame ShellFrame) {
 	event := terminalFrameEvent(runID)
 	closed := frame.Closed
@@ -3317,21 +2959,13 @@ func (c *conn) pushTerminalFrame(runID string, frame ShellFrame) {
 	if !first {
 		return
 	}
-	// The screen ended with nothing left to draw: the end travels as its own
-	// event, with the exit facts.
+
 	c.pushEvent(event, ShellFrame{
 		RunID: runID, Closed: true, ExitCode: frame.ExitCode,
 		Error: frame.Error, AtMS: frame.AtMS,
 	})
 }
 
-// publishShell pushes the personal shell projection when it changed since
-// this connection's last event, at most once per shellPushInterval. It never
-// touches the run terminal subscription. An attached connection already gets
-// the screen as frames, so only the status travels: the host does not read
-// the emulator's text for it at all.
-// callUI posts fn to the UI thread and waits for it. It reports false on
-// timeout; callers must not read captured results after a false return.
 func (s *Server) callUI(fn func()) bool {
 	done := make(chan struct{})
 	var timedOut atomic.Bool
@@ -3360,8 +2994,6 @@ func syncTrace(raw string) string {
 	return "-"
 }
 
-// callSyncUI measures both parts of a sync-related UI call. A timed-out
-// callback can still run later, so log completion inside the callback.
 func (c *conn) callSyncUI(req request, messages int, fn func() error) (bool, error) {
 	const slow = 250 * time.Millisecond
 	trace := syncTrace(req.Trace)
@@ -3391,8 +3023,6 @@ func (c *conn) callSyncUI(req request, messages int, fn func() error) (bool, err
 	return true, callErr
 }
 
-// blobChunkCount reports the chunk-map entries held across every in-progress
-// transfer on this connection.
 func (c *conn) blobChunkCount() int {
 	total := 0
 	for _, t := range c.blobTransfers {
@@ -3401,12 +3031,6 @@ func (c *conn) blobChunkCount() int {
 	return total
 }
 
-// addBlobChunk folds one blob.put chunk into this connection's transfer and
-// returns the assembled bytes when the chunk completes it. Assembly is keyed
-// by transfer_id, so chunks may arrive in any order and an identical
-// duplicate is a no-op; a contradicting duplicate or a final chunk that
-// leaves a gap is refused. The map is touched only by the connection's read
-// loop.
 func (c *conn) addBlobChunk(id, transferID string, seq uint64, final bool, data []byte) ([]byte, error) {
 	t := c.blobTransfers[transferID]
 	if t == nil {
@@ -3427,8 +3051,7 @@ func (c *conn) addBlobChunk(id, transferID string, seq uint64, final bool, data 
 			return nil, errors.New("duplicate chunk carries different bytes")
 		}
 	} else {
-		// Bound the map itself: the byte cap alone allows a hostile client to
-		// add millions of tiny entries before the assembled size grows.
+
 		if len(t.chunks) >= maxBlobChunksPerTransfer {
 			delete(c.blobTransfers, transferID)
 			return nil, fmt.Errorf("transfer exceeds %d chunks", maxBlobChunksPerTransfer)
@@ -3453,16 +3076,14 @@ func (c *conn) addBlobChunk(id, transferID string, seq uint64, final bool, data 
 	}
 	for got := range t.chunks {
 		if got > seq {
-			// The client says the blob ends here, but it already sent a later
-			// sequence. The transfer cannot be completed; start over.
+
 			delete(c.blobTransfers, transferID)
 			return nil, errors.New("final chunk is not the last sequence")
 		}
 	}
 	t.hasFinal, t.final = true, seq
 	if uint64(len(t.chunks)) != seq+1 {
-		// Keep the transfer: the client can send the missing chunks and
-		// repeat the same final chunk.
+
 		return nil, errors.New("final chunk arrived before its earlier chunks")
 	}
 	out := make([]byte, 0, t.size)
@@ -3477,15 +3098,11 @@ func (c *conn) addBlobChunk(id, transferID string, seq uint64, final bool, data 
 	return out, nil
 }
 
-// queuedSyncMessage is one message of a paged sync reply plus its encoded
-// size, kept so draining a later page does not re-marshal the whole tail.
 type queuedSyncMessage struct {
 	msg  localsync.Message
 	size int
 }
 
-// encodeSyncMessages measures every message once for paging and the queue
-// budget.
 func encodeSyncMessages(messages []localsync.Message) ([]queuedSyncMessage, error) {
 	encoded := make([]queuedSyncMessage, 0, len(messages))
 	for _, msg := range messages {
@@ -3498,8 +3115,6 @@ func encodeSyncMessages(messages []localsync.Message) ([]queuedSyncMessage, erro
 	return encoded, nil
 }
 
-// takeSyncPage takes the longest prefix of q whose encoded messages fit
-// budget. A single message larger than the budget travels alone in its page.
 func takeSyncPage(q []queuedSyncMessage, budget int) ([]localsync.Message, []queuedSyncMessage) {
 	page := make([]localsync.Message, 0, len(q))
 	total := 0
@@ -3516,8 +3131,6 @@ func takeSyncPage(q []queuedSyncMessage, budget int) ([]localsync.Message, []que
 	return page, q[n:]
 }
 
-// wrapSyncResult optionally zstd-compresses a sync reply page when the client
-// advertised accept_zstd and compression reduces the wire size.
 func wrapSyncResult(page []localsync.Message, more bool, acceptZstd bool) SyncResult {
 	if acceptZstd {
 		if compressed, ok, err := EncodeSyncMessagesZstd(page); err == nil && ok {
@@ -3531,11 +3144,6 @@ func wrapSyncResult(page []localsync.Message, more bool, acceptZstd bool) SyncRe
 	return SyncResult{Messages: page, More: more}
 }
 
-// queueSyncReply pages out a backend reply. The first page is returned now
-// and the tail is queued for the empty-batch drain; a tail beyond
-// syncReplyQueueBytes is refused so one connection cannot pin unbounded
-// memory. When acceptZstd is true and the whole reply compresses within one
-// frame budget, it is returned in a single compressed response without paging.
 func (c *conn) queueSyncReply(messages []localsync.Message, acceptZstd bool) (SyncResult, error) {
 	if acceptZstd && len(messages) > 0 {
 		if compressed, ok, err := EncodeSyncMessagesZstd(messages); err == nil && ok {
@@ -3568,7 +3176,6 @@ func (c *conn) queueSyncReply(messages []localsync.Message, acceptZstd bool) (Sy
 	return wrapSyncResult(page, len(rest) > 0, acceptZstd), nil
 }
 
-// drainSyncPage returns the next queued page of the current reply, if any.
 func (c *conn) drainSyncPage(acceptZstd bool) SyncResult {
 	c.mu.Lock()
 	page, rest := takeSyncPage(c.syncPending, syncReplyPageBytes)
@@ -3577,26 +3184,16 @@ func (c *conn) drainSyncPage(acceptZstd bool) SyncResult {
 	return wrapSyncResult(page, len(rest) > 0, acceptZstd)
 }
 
-// syncReplyPending reports whether an undrained tail is waiting.
 func (c *conn) syncReplyPending() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.syncPending) > 0
 }
 
-// docsChangedEvent is the docs.changed push: one local document
-// changed on this host. DocID is in localstore's document-change
-// vocabulary: "workspace" for the chats/projects documents, or
-// "chat-<id>" for one chat's document.
 type docsChangedEvent struct {
 	DocID string `json:"doc_id"`
 }
 
-// BroadcastDocsChanged pushes docs.changed to every authenticated
-// connection, in the same snapshot-and-pushEvent shape Notice uses:
-// a slow connection's queue policy (close and resync) is conn.enqueue's,
-// shared with every other push. Doc ids outside the localstore
-// vocabulary are dropped.
 func (s *Server) BroadcastDocsChanged(docID string) {
 	if s == nil {
 		return
@@ -3620,32 +3217,16 @@ func (s *Server) BroadcastDocsChanged(docID string) {
 	}
 }
 
-// validDocName reports whether name is one of the two documents the
-// local document channel serves.
 func validDocName(name string) bool {
 	return name == core.ChatsDoc || name == core.ProjectsDoc
 }
 
-// validChatDocName reports whether name is one chat document
-// ("chat-"+id) docs.get may read. The id validation mirrors
-// localstore.SyncChatID so a name the store would refuse never reaches
-// the backend. docs.set keeps the narrower validDocName: chat
-// documents are read whole and written through item ops, never CAS-set.
 func validChatDocName(name string) bool {
 	id, ok := strings.CutPrefix(name, "chat-")
 	return ok && id != "" && id != "." && id != ".." &&
 		!strings.ContainsAny(id, `/\`) && !strings.Contains(id, "..")
 }
 
-// handleChatDocChannel serves the local document channel (docs.*,
-// chat.doc_*, project.doc_*, host.doc_name) from core.ChatDocBackend.
-//
-// Every call runs directly on this connection goroutine, never through
-// callUI: the backend's DocService is goroutine-safe but may block on
-// disk IO, which would stall the UI thread behind it. Parameter
-// validation answers bad_request before the capability check, so a
-// malformed request to a host without the channel still reads
-// bad_request, matching chat.doc_delete.
 func (s *Server) handleChatDocChannel(c *conn, req request) {
 	backend := func() (ChatDocBackend, bool) {
 		b, ok := s.backend.(ChatDocBackend)
@@ -3837,10 +3418,7 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 			badRequest("project required")
 			return
 		}
-		// ProjectWire carries host_id beside the persisted fields;
-		// decoding a bare core.Project would drop the binding (its
-		// HostID is json:"-"). A bare project payload still decodes
-		// (embedded fields promote), with an empty binding.
+
 		var wire core.ProjectWire
 		if err := json.Unmarshal(params.Project, &wire); err != nil || wire.ID == "" {
 			badRequest("invalid project")
@@ -3940,8 +3518,7 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 		if projects == nil {
 			projects = []core.Project{}
 		}
-		// ProjectWire carries host_id beside the persisted fields;
-		// a bare core.Project would lose every binding on the wire.
+
 		c.respond(req.ID, struct {
 			Projects []core.ProjectWire `json:"projects"`
 		}{Projects: core.ProjectWireList(projects)})
@@ -4041,10 +3618,7 @@ func (c *conn) handleRequest(req request) {
 		c.respondError(req.ID, "not_ready", "desktop is not ready")
 		return
 	}
-	// A backend that serves the host interface registers LocalHost's methods
-	// here, once: adding a method to a domain and its table entry is the whole
-	// server change. Fixture backends keep the older optional interfaces
-	// below.
+
 	if c.handleHostMethod(req, s.backend) {
 		return
 	}
@@ -4267,9 +3841,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "unsupported", "chat.commands is unavailable")
 			return
 		}
-		// Discovery may start a sidecar on the host, so it runs off this
-		// connection's read loop: the same socket still carries the
-		// watched chat's deltas while the answer is being produced.
+
 		go c.serveChatCommands(req.ID, backend, params.ChatID, params.ProjectID, params.Engine, params.Refresh)
 
 	case "chat.btw.send":
@@ -4656,10 +4228,7 @@ func (c *conn) handleRequest(req request) {
 		c.respond(req.ID, map[string]any{})
 
 	case "terminal.attach", "shell.attach":
-		// One attachment family, two wire names: a shell.attach is the personal
-		// shell's screen, a terminal.attach is one run's. They keep separate
-		// method names so an older host answers the one it does not know with
-		// unsupported rather than misreading it.
+
 		runID, params, ok := c.terminalAttachParams(req)
 		if !ok {
 			return
@@ -4673,8 +4242,7 @@ func (c *conn) handleRequest(req request) {
 			return sessions.Attach(c.id, runID, params.Cols, params.Rows)
 		}
 		if terminalAttachRunsOffUI(runID) {
-			// The host opens an hc stream here, so the read loop keeps serving
-			// the connection while the attach is on its way.
+
 			go func() {
 				result, err := attach()
 				if err != nil {
@@ -4685,8 +4253,7 @@ func (c *conn) handleRequest(req request) {
 			}()
 			return
 		}
-		// The personal shell's attach only touches UI-thread state, so it runs
-		// there and answers before any frame is read.
+
 		var result ShellAttachResult
 		var callErr error
 		if !s.callUI(func() { result, callErr = attach() }) {
@@ -4789,9 +4356,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "unsupported", terminalUnsupported(runID))
 			return
 		}
-		// The screen is freed through the UI thread before the reply, so an
-		// attach that follows the detach starts from a fresh mirror instead of
-		// racing the one it replaces.
+
 		c.clearTerminalAttach(runID)
 		if !s.callUI(func() { sessions.Detach(c.id, runID) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
@@ -4896,18 +4461,14 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "bad_request", "chat_id, item_id and index required")
 			return
 		}
-		// A file read and a possible re-encode can take a moment. The
-		// goroutine keeps the read loop answering chat requests, exactly
-		// like the Git reads; sendMu still serializes the response.
+
 		go func() {
 			result, err := s.backend.ChatImage(params.ChatID, params.ItemID, params.Index)
 			if err != nil {
 				c.respondError(req.ID, errorCode(err), err.Error())
 				return
 			}
-			// The backend owns the legacy inline 720 KiB budget; this second
-			// guard keeps one misbehaving implementation from producing a
-			// frame Seal would silently drop.
+
 			if len(result.Data) > MaxChatImageBytes {
 				c.respondError(req.ID, errorCode(ErrUnsupported), "image exceeds the frame budget")
 				return
@@ -5058,8 +4619,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, errorCode(callErr), callErr.Error())
 			return
 		}
-		// Stateless offset paging: the backend clamps to MaxBlobGetBytes, and
-		// this second guard keeps a misbehaving page from exceeding one frame.
+
 		if len(page.Data) > MaxBlobGetBytes {
 			c.respondError(req.ID, errorCode(ErrUnsupported), "blob page exceeds the frame budget")
 			return
@@ -5067,11 +4627,7 @@ func (c *conn) handleRequest(req request) {
 		c.respond(req.ID, page)
 
 	case "sync":
-		// One batch of sync protocol frames. The device id comes from the
-		// authenticated connection, never from the body: a paired phone may
-		// only sync as itself. The batch runs on the UI thread like the other
-		// backend calls; the app keeps one engine per device and serializes
-		// Handle (Engine is not goroutine-safe).
+
 		var params struct {
 			Messages     []localsync.Message `json:"messages"`
 			MessagesZstd []byte              `json:"messages_zstd"`
@@ -5094,10 +4650,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "not_ready", "connection is not authenticated")
 			return
 		}
-		// An explicit empty array drains the next page of the previous reply
-		// without calling the backend; with nothing queued it is a no-op. A
-		// request with no messages field keeps the old empty-batch behavior
-		// (a backend call), so a legacy client is never silently skipped.
+
 		if len(params.MessagesZstd) == 0 && params.Messages != nil && len(params.Messages) == 0 {
 			result := c.drainSyncPage(params.AcceptZstd)
 			result.SyncEpoch = s.syncEpoch
@@ -5108,9 +4661,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, "bad_request", "drain the previous sync reply first")
 			return
 		}
-		// A same-user Unix socket and an explicitly trusted host-to-host link
-		// may relay other devices' ops; every other paired connection may only
-		// push ops authored by the document device it announces in sync.hello.
+
 		trusted := c.local || (s.cfg.TrustedDevice != nil && s.cfg.TrustedDevice(deviceID))
 		policy := localsync.Policy{
 			Epoch:       s.syncEpoch,
@@ -5152,8 +4703,7 @@ func (c *conn) handleRequest(req request) {
 			c.respondError(req.ID, errorCode(callErr), callErr.Error())
 			return
 		}
-		// Remember the document device id this client authors rows with, so
-		// blob.wanted can reach the author rather than every connection.
+
 		for _, msg := range params.Messages {
 			if msg.Type != localsync.TypeHello {
 				continue
@@ -5417,9 +4967,6 @@ func previewErrorCode(err error) string {
 	}
 }
 
-// botProjectParam decodes the project_id every bot request needs. An empty id
-// answers bad_request and reports false, so the three bot cases share one rule
-// and a missing field never reaches the backend.
 func (c *conn) botProjectParam(req request) (string, bool) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -5436,10 +4983,6 @@ func (c *conn) botProjectParam(req request) (string, bool) {
 	return projectID, true
 }
 
-// botRenameParam decodes bot.rename's chat_id and name. An empty chat id is
-// bad_request and reports false. An empty name is deliberately allowed through:
-// the backend knows whether the chat is the bot chat and gives the precise
-// reason (invalid_bot_rename), which one generic message here could not.
 func (c *conn) botCreateParam(req request) (projectID, name, instructions, model string, ok bool) {
 	var params struct {
 		ProjectID    string `json:"project_id"`
@@ -5455,8 +4998,6 @@ func (c *conn) botCreateParam(req request) (projectID, name, instructions, model
 	return projectID, params.Name, params.Instructions, params.Model, true
 }
 
-// botOwnerParam decodes bot.owner's ids. An empty project id is bad_request;
-// empty home and bot ids together are the clear operation.
 func (c *conn) botOwnerParam(req request) (projectID, homeID, botID string, ok bool) {
 	var params struct {
 		ProjectID string `json:"project_id"`
@@ -5524,8 +5065,6 @@ func randomToken(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// readHandshakeLine reads a newline-terminated line without reading past it,
-// so the same stream can then carry binary frames.
 func readHandshakeLine(r io.Reader, max int) ([]byte, error) {
 	line := make([]byte, 0, 256)
 	var b [1]byte
@@ -5546,8 +5085,6 @@ func readHandshakeLine(r io.Reader, max int) ([]byte, error) {
 	}
 }
 
-// readWireFrame reads one length-prefixed frame, enforcing the 1 MiB limit
-// before allocating the body.
 func readWireFrame(r io.Reader) ([]byte, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {

@@ -7,11 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The sidebar's icon language, direction A "墨线": one 24 unit grid, a 1.5
-// DIP ink stroke, and one lighter second layer at 55% opacity. Every glyph is
-// drawn in currentColor, so it follows Text or TextMuted and reads on both
-// appearances. The hover frame only moves the part that the object itself
-// would move; the runtime crossfades between the two parsed frames.
 const (
 	sidebarIconHoverDuration = 190 * time.Millisecond
 	sidebarWorkingPeriod     = 1600 * time.Millisecond
@@ -19,7 +14,7 @@ const (
 
 type sidebarIconPart struct {
 	art   string
-	hover string // an SVG transform for the hover frame, empty for static
+	hover string
 }
 
 type sidebarIconFrames struct {
@@ -91,9 +86,6 @@ func sbStillFrames(inner string) sidebarIconFrames {
 	return sidebarIconFrames{rest: icon(sbWrap(inner)), hover: icon(sbWrap(inner)), restSource: inner, hoverSource: inner}
 }
 
-// Geometry copied from the chosen artboard (pages/directions/board.js,
-// dir === "A"). The secondary layer is the board's SUB_A drawn as
-// currentColor at 0.55 opacity.
 const (
 	sbBubble = "M4.8 4.5h14.4a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6.6l-3.9 3.1a.7.7 0 0 1-1.1-.6v-2.5H4.8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"
 
@@ -114,7 +106,6 @@ const (
 )
 
 var (
-	// Section marks.
 	sbSectionRuns = sbFrames("",
 		sidebarIconPart{art: sbSubW("M3.2 12h17.6", 1.4)},
 		sidebarIconPart{art: sbSubCircle(16.4, 12, 2.1, 1.4)},
@@ -127,8 +118,7 @@ var (
 	sbSectionProjects = sbFrames(sbSubW(sbCardBack, 1.4),
 		sidebarIconPart{art: sbPath(sbCardFront), hover: "translate(1.4 -1.4)"},
 	)
-	// Bots is the project bot: antenna, rounded head, ears and eyes. The eyes
-	// settle one step on hover, the same restrained motion as the other marks.
+
 	sbSectionBots = sbFrames(sbPath("M12 8V4H8")+sbRect(4, 8, 16, 12, 2, 1.5),
 		sidebarIconPart{art: sbSubW("M2 14h2M20 14h2", 1.4)},
 		sidebarIconPart{
@@ -136,12 +126,11 @@ var (
 			hover: "translate(0 .9)",
 		},
 	)
-	// New is one sheet with a folded corner; hover lifts the sheet.
+
 	sbNew = sbFrames("",
 		sidebarIconPart{art: sbPath(sbSheet) + sbSubW(sbFold, 1.3), hover: "translate(0 -0.9)"},
 	)
 
-	// Run states.
 	sbWorking = sbFrames("",
 		sidebarIconPart{
 			art:   `<circle cx="12" cy="12" r="7.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="31 13.6" transform="rotate(-90 12 12)"/>`,
@@ -170,7 +159,6 @@ var (
 		sidebarIconPart{art: sbFillCircle(12, 12, 2.2), hover: "translate(-3.36 -3.36) scale(1.28)"},
 	)
 
-	// The local machine and the connection bar share one plug.
 	sbPlugIcon = sbFrames(sbPathW(sbPlug, 1.4),
 		sidebarIconPart{art: sbPathW("M9.6 8V4.8M14.4 8V4.8", 1.4), hover: "translate(0 -0.6)"},
 	)
@@ -179,8 +167,6 @@ var (
 		sbPathW("M3.4 3.4 20.6 20.6", 1.5),
 	)
 
-	// Search is the one glyph added outside the artboard's 13; it keeps the
-	// same keyline, stroke and two-layer ink. The inner reflection moves.
 	sbSearch = sbFrames(sbCircle(10.8, 10.8, 6, 1.5)+
 		sbPathW("M15.3 15.3 20.2 20.2", 1.5),
 		sidebarIconPart{art: sbSubW("M8.1 11a3 3 0 0 1 2.7-3", 1.2), hover: "translate(.5 -.5)"},
@@ -202,9 +188,6 @@ func sidebarRunStatusIcon(r Run) sidebarIconFrames {
 	}
 }
 
-// sidebarGlyphLayers draws a two-frame glyph in a fixed cell. The rest and
-// hover frames overlap exactly, so fading one in over the other never moves
-// the row.
 type sidebarGlyphLayers struct {
 	box, rest, hover ui.Element
 }

@@ -13,8 +13,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-// gitTreeLocate is the search target and a sequence number: the sequence
-// makes Enter locate the same commit again with a fresh scroll and highlight.
 type gitTreeLocate struct {
 	hash string
 	seq  int
@@ -22,14 +20,10 @@ type gitTreeLocate struct {
 
 var gitTreeTagIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M3.75 3.75H11L20.25 13 13 20.25 3.75 11Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 7.5A1.25 1.25 0 1 1 10 7.5A1.25 1.25 0 1 1 7.5 7.5Z" fill="currentColor"/></svg>`))
 
-// chatGitTreeShown reports that the chat tools card is showing the Tree tab.
-// The wide Git workspace has its own tabs, so Tree is only active here.
 func (a *App) chatGitTreeShown() bool {
 	return a.git.chatTree && a.git.open && !a.gitToolsShown() && a.activeBotChat() == nil && a.inspector.tab == inspectorGit
 }
 
-// switchChatGitTree selects the Tree tab without touching History's selected
-// commit or the Changes pane's selection.
 func (a *App) switchChatGitTree() {
 	if a.git.chatTree {
 		return
@@ -42,8 +36,6 @@ func (a *App) switchChatGitTree() {
 	}
 }
 
-// clearChatGitTreeSearch clears the transient query and located commit, and
-// pushes the cleared query back through the bound input signal.
 func (a *App) clearChatGitTreeSearch() {
 	a.git.treeSearch = ""
 	a.git.treeLocate = ""
@@ -51,8 +43,6 @@ func (a *App) clearChatGitTreeSearch() {
 	a.syncBindings()
 }
 
-// chatGitTreeSearch is the small Tree-only toolbar search: it locates and
-// highlights a commit without filtering the topology.
 func (a *App) chatGitTreeSearch() {
 	c := ui.Current()
 	t := c.Theme()
@@ -125,9 +115,6 @@ func (a *App) chatGitTreeSearch() {
 	})
 }
 
-// chatGitTreePane is the read-only branch topology: one 32 DIP title row per
-// commit, no time/hash/author in the row, no click-to-expand. Hover carries
-// the omitted details; search only scrolls to and highlights a row.
 func (a *App) chatGitTreePane() {
 	commits := selFunc(a, func() []model.Commit {
 		return slices.Clone(a.git.data.Log.Commits)

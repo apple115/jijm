@@ -1,19 +1,5 @@
 package remote
 
-// Delivery benchmark for screen-cast pacing/adaptation. Gated behind
-// JIJM_CAST_BENCH=1 because it runs in real time against throttled links:
-//
-//	JIJM_CAST_BENCH=1 go test ./internal/remote/ -run TestCastDeliveryBenchmark -v -count=1 -timeout 10m
-//
-// A fake backend encodes synthetic frames (average size from the session
-// bitrate, keyframes 10x every 2 s GOP) through the real serveScreenCast
-// path (optimized) or a replica of the pre-pacing sender (baseline). The
-// viewer side drains the pipe at the simulated link rate, records arrival
-// times/seqs, and feeds cast_stats/keyframe reports back like the iOS
-// client does. HEVC runs model the codec saving as a 0.7x frame-size
-// factor; the real HEVC encoder path is covered by the screencast package
-// session test, not by these byte counts.
-
 import (
 	"context"
 	"encoding/binary"
@@ -37,7 +23,7 @@ type castBenchBackend struct {
 	Backend
 	control chan *screencast.FrameControl
 	hevc    bool
-	bitrate atomic.Int64 // current encoder bitrate as consumed by the fake
+	bitrate atomic.Int64
 	frames  atomic.Int64
 }
 
@@ -60,10 +46,6 @@ func (b *castBenchBackend) mediaType() string {
 	return "video/h264"
 }
 
-// CaptureScreen mirrors the macOS capture loop's contract: consume
-// keyframe/bitrate requests before encoding, treat ErrFrameDropped as
-// "encode the next frame as a keyframe", and size frames from the current
-// bitrate like a rate-controlled encoder would.
 func (b *castBenchBackend) CaptureScreen(ctx context.Context, config screencast.Config,
 	send func(context.Context, screencast.Frame) error) error {
 	b.control <- config.Control
@@ -74,14 +56,13 @@ func (b *castBenchBackend) CaptureScreen(ctx context.Context, config screencast.
 	ticker := time.NewTicker(time.Duration(float64(time.Second) / float64(fps)))
 	defer ticker.Stop()
 	deadline := time.Now().Add(castBenchDuration)
-	// The real encoder forces a keyframe at least every 2 s of wall time
-	// (MaxKeyFrameIntervalDuration), however slowly frames drain.
+
 	lastKey := time.Now().Add(-2 * time.Second)
 	forceKey := true
 	index := 0
 	factor := 1.0
 	if b.hevc {
-		factor = 0.7 // modeled HEVC saving at equal quality
+		factor = 0.7
 	}
 	for {
 		select {
@@ -269,14 +250,13 @@ func runCastBenchScenario(t *testing.T, mode, scenario string, linkBps int, rela
 			}
 			conn.serveScreenCast(hello)
 		}()
-		// Let generation run, then hang up so both sides unwind.
+
 		time.Sleep(castBenchDuration + 1500*time.Millisecond)
 		_ = phone.Close()
 		<-readerDone
 		<-serverDone
 	} else {
-		// Baseline: replica of the pre-pacing sender (pack, stamp, write;
-		// no pacer, no drop, no adaptation). Viewer reports are drained.
+
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
 			for {
@@ -288,7 +268,7 @@ func runCastBenchScenario(t *testing.T, mode, scenario string, linkBps int, rela
 				if err != nil {
 					return
 				}
-				_ = data // cast_stats/keyframe: old host does not act on them
+				_ = data
 			}
 		}()
 		bitrate := 12_000_000
@@ -378,7 +358,7 @@ func benchReadLoop(phone net.Conn, peer *FrameCodec, viewer *benchViewer, start 
 			gaps := int(header.Seq - lastSeq - 1)
 			winGaps += gaps
 			viewer.seqDropped += gaps
-			// Viewer lost a reference: ask for a keyframe like the iOS client.
+
 			winKeyframes++
 			_, _ = phone.Write(peer.Seal(DirectionC2S, []byte(`{"action":"keyframe"}`)))
 		}
@@ -387,7 +367,7 @@ func benchReadLoop(phone net.Conn, peer *FrameCodec, viewer *benchViewer, start 
 		}
 		lastSeq = header.Seq
 		lastArrival = now
-		// Drain at the simulated link rate.
+
 		if viewer.linkBps > 0 {
 			delay := time.Duration(float64(len(payload)) * 8 / float64(viewer.linkBps) * float64(time.Second))
 			if delay > 0 {
@@ -468,7 +448,7 @@ func TestCastDeliveryBenchmark(t *testing.T) {
 			t.Log(r.line())
 		}
 	}
-	// HEVC (modeled 0.7x frame size) on the constrained scenario, optimized sender.
+
 	r := runCastBenchScenario(t, "optimized", "constrained_4mbps", 4_000_000, false, true)
 	t.Log(r.line())
 	if r.delivered == 0 {

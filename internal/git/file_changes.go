@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// FileChanges is a fresh workspace snapshot. Counts include staged and
-// unstaged edits separately; they are never attributed to a tool invocation.
 type FileChanges struct {
 	Diff           FileDiff
 	Added, Deleted int
@@ -26,7 +24,7 @@ func (r *Repo) FileChanges(ctx context.Context, path string) (FileChanges, error
 		return out, fmt.Errorf("git file lookup was truncated")
 	}
 	if tracked.Stdout == "" {
-		// A staged deletion has left the index but still owns a cached diff.
+
 		tracked, err = r.run(ctx, argv("diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--", literal)...)
 		if err != nil {
 			return out, err
@@ -104,7 +102,7 @@ func fileNumstat(text string, truncated bool) (added, deleted int, ok bool) {
 		if errA != nil || errD != nil || a < 0 || d < 0 {
 			return 0, 0, false
 		}
-		// --no-index -z encodes two names after an empty pathname, like a rename.
+
 		if fields[2] == "" {
 			if i+2 >= len(parts)-1 {
 				return 0, 0, false

@@ -11,8 +11,6 @@ import (
 
 const syncAuthWorkspaceID = "0123456789abcdef"
 
-// newSyncAuthTestServer starts a loopback host whose sync backend is a real
-// engine over store, with a deterministic epoch so the wire can be checked.
 func newSyncAuthTestServer(t *testing.T, store *memorySyncStore, epoch string) (*Server, *syncTestBackend, Device, []byte) {
 	t.Helper()
 	certPEM, keyPEM, err := GenerateCertificate()
@@ -40,8 +38,6 @@ func newSyncAuthTestServer(t *testing.T, store *memorySyncStore, epoch string) (
 	return srv, backend, device, certPEM
 }
 
-// openSyncAuthClient dials, consumes the hello event and opens a document sync
-// session as clientDevice.
 func openSyncAuthClient(t *testing.T, srv *Server, certPEM []byte, device Device, clientDevice string) (*testClient, *localsync.Engine) {
 	t.Helper()
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -62,9 +58,6 @@ func workspaceProject(t *testing.T, store *memorySyncStore, id string) *doc.Proj
 	return store.ws.Projects[id]
 }
 
-// TestServerSyncRejectsForgedOps covers author binding on the wire: a paired
-// connection that announced dev-a in sync.hello cannot push an op authored by
-// another device, and the host document is untouched.
 func TestServerSyncRejectsForgedOps(t *testing.T) {
 	hostStore := newMemorySyncStore(syncAuthWorkspaceID)
 	srv, _, device, certPEM := newSyncAuthTestServer(t, hostStore, "epoch-auth")
@@ -100,9 +93,6 @@ func TestServerSyncRejectsForgedOps(t *testing.T) {
 	}
 }
 
-// TestServerSyncTrustedDeviceMayRelayOps covers the explicit host-to-host
-// exception: a device the host config marks trusted may push another device's
-// ops, like the same-user Unix socket already may.
 func TestServerSyncTrustedDeviceMayRelayOps(t *testing.T) {
 	hostStore := newMemorySyncStore(syncAuthWorkspaceID)
 	certPEM, keyPEM, err := GenerateCertificate()
@@ -145,9 +135,6 @@ func TestServerSyncTrustedDeviceMayRelayOps(t *testing.T) {
 	}
 }
 
-// TestServerSyncRejectsSnapshotFromAnotherDevice covers snapshot author
-// binding: the envelope names dev-b on dev-a's connection and is refused
-// before coverage or import.
 func TestServerSyncRejectsSnapshotFromAnotherDevice(t *testing.T) {
 	hostStore := newMemorySyncStore(syncAuthWorkspaceID)
 	srv, _, device, certPEM := newSyncAuthTestServer(t, hostStore, "epoch-auth")
@@ -172,9 +159,6 @@ func TestServerSyncRejectsSnapshotFromAnotherDevice(t *testing.T) {
 	}
 }
 
-// TestServerSyncRejectsStaleEpoch covers the epoch on op batches: the host
-// stamps its epoch on replies, refuses a batch built under an older epoch
-// without applying it, and accepts the current one.
 func TestServerSyncRejectsStaleEpoch(t *testing.T) {
 	hostStore := newMemorySyncStore(syncAuthWorkspaceID)
 	srv, _, device, certPEM := newSyncAuthTestServer(t, hostStore, "epoch-auth")

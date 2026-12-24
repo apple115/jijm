@@ -18,16 +18,10 @@ func (a *App) mobileSettingsBody() {
 	notifSig := ui.NewSignal(a.cfg.notificationsEnabled())
 
 	ui.ScrollView().Label("mobile.settings").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// Centered on wide stages: a 640 column hugging the sidebar
-		// leaves a dead third of the iPad stage unused on the right.
+
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 			ui.Column().Label("mobile.settings.column").Style(s.Width(s.Fill), s.MaxWidth(640), s.Padding(jui.Space16, jui.Space4, jui.Space40, jui.Space4), s.Gap(jui.Space20)).Children(func() {
-				// Paired hosts. Rebuild the rows only when what they show
-				// changes (host state, expanded/confirm targets, language),
-				// not on every publishUI: housekeeping publishes every
-				// 350ms while a chat works, and recreating the row between
-				// a finger's press and its lift drops the tap on the ⋯
-				// menu. The desktop host section selects the same way.
+
 				hostsSig := sel(a, func() string {
 					return a.mobileUI.expandedHostID + "\x00" + a.mobileUI.confirmRemoveHostID + "\x00" +
 						string(i18n.Current()) + "\x00" + remoteHostsSignature(a.remoteHostStates(), time.Now())
@@ -60,8 +54,7 @@ func (a *App) mobileSettingsBody() {
 							syncLine := remoteHostSyncLineT(host.LastSync, time.Now(), func(en, zh string) string { return i18n.T(en, zh) })
 							expanded := a.mobileUI.expandedHostID == host.HostID
 							ui.Column().Style(s.Width(s.Fill), s.Padding(jui.SpaceTight, 0), s.Gap(jui.Space4)).Children(func() {
-								// Fixed corners: what it is and how it last synced on the left,
-								// status top-right, the actions menu under it.
+
 								ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Start)).Children(func() {
 									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 										ui.Text(name).Style(mobileFontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true)).Tooltip(host.HostID)
@@ -107,9 +100,7 @@ func (a *App) mobileSettingsBody() {
 									})
 								})
 								if expanded {
-									// Short facts as one aligned block, label above
-									// value; long facts (addresses, error) take a
-									// full row under their label instead.
+
 									ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space8, 0, 0, 0), s.Gap(jui.Space8)).Children(func() {
 										facts := make([]mobileFact, 0, 3)
 										if host.Kind != "" {
@@ -176,7 +167,7 @@ func (a *App) mobileSettingsBody() {
 							Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 								s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 								mobileFontSize(13))
-						// One main action: Pair is the form's ink button; Scan QR above stays secondary.
+
 						a.mobilePillButton(i18n.T("Pair", "配对"), "settings.pairSubmit", true, func() {
 							a.HandleIncomingPairingURL(a.mobileUI.pairInput)
 						})
@@ -186,7 +177,6 @@ func (a *App) mobileSettingsBody() {
 					})
 				})
 
-				// Preferences (merged Appearance, Language, Notifications).
 				mobileSectionGroup(i18n.T("Preferences", "偏好设置"), func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 						ui.Text(i18n.T("Appearance", "外观")).Style(mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
@@ -219,9 +209,6 @@ func (a *App) mobileSettingsBody() {
 					})
 				})
 
-				// Developer: the same switch as the desktop settings page. It
-				// reveals the floating motion tuning panel (MobileView mounts it),
-				// which writes the live motion tokens the helpers read.
 				mobileSectionGroup(i18n.T("Developer", "开发者"), func() {
 					dev := ui.NewSignal(a.cfg.DeveloperMode)
 					ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
@@ -239,7 +226,6 @@ func (a *App) mobileSettingsBody() {
 					})
 				})
 
-				// Quiet About footer (no box, no heading).
 				ui.Column().Style(s.Width(s.Fill), s.Padding(0, jui.Space12), s.Gap(jui.Space4)).Children(func() {
 					ui.Text("jijm mobile · Unified MyGo Client").Style(mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 					ui.Text(i18n.T("Shared Go core & UI across macOS, iPadOS, and iOS.", "macOS、iPadOS 与 iOS 共享 Go 核心与界面。")).Style(mobileFontSize(12), s.TextColor(s.Palette.TextMuted))

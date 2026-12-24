@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// TestLocalFilesSaveThroughTheHelper pins the helper path a desktop Files
-// save has always used: the same python3 operation, now reached through the
-// Files domain like every read.
 func TestLocalFilesSaveThroughTheHelper(t *testing.T) {
 	runner := &fixtureFiles{}
 	local := NewLocalHost("local", nil, nil, Caps{}).WithFiles(runner)
@@ -33,9 +30,6 @@ func TestLocalFilesSaveThroughTheHelper(t *testing.T) {
 	}
 }
 
-// TestLocalFilesSaveRoundTripOnDisk is the server's own write: read computes
-// the revision, save checks it and replaces the file, and a stale revision is
-// refused instead of overwriting newer content.
 func TestLocalFilesSaveRoundTripOnDisk(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "notes.md")
@@ -89,9 +83,6 @@ func TestLocalFilesSaveRoundTripOnDisk(t *testing.T) {
 	}
 }
 
-// TestLocalFilesSaveRefusesUnsafePaths pins the same confinement reads have:
-// escaping paths never reach the filesystem, and a symlink is not a save
-// target.
 func TestLocalFilesSaveRefusesUnsafePaths(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -114,8 +105,6 @@ func TestLocalFilesSaveRefusesUnsafePaths(t *testing.T) {
 	}
 }
 
-// TestRemoteFilesSaveSpeaksTheWire pins the remote half: one files.save call
-// carrying the project-relative path, the text and the revision.
 func TestRemoteFilesSaveSpeaksTheWire(t *testing.T) {
 	runner := &fixtureFiles{}
 	local := NewLocalHost("local", nil, nil, Caps{}).WithFiles(runner)

@@ -1,6 +1,3 @@
-// Package forbidimp enforces layer- and role-specific forbidden imports
-// (for example, keeping os/exec, net/http, unsafe, and purego/objc out of
-// domain packages and UI-coupled files).
 package forbidimp
 
 import (
@@ -52,7 +49,6 @@ func run(pass *analysis.Pass) (any, error) {
 			pass.Reportf(spec.Path.Pos(), "forbidimp: %s (import %q in %s)", reason, imp, pkgPath)
 		}
 
-		// Ratchet check: flag stale allowlist entries for this file.
 		prefix := "forbidimp|" + pkgPath + "|" + base + "|"
 		for key := range rules.LegacyAllowlist {
 			if !strings.HasPrefix(key, prefix) {
@@ -68,9 +64,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// uiStorageForbidden is the Stage 1 split gate: a file that draws with mygo/ui
-// may not reach storage, sync, transport, sidecar, or OS I/O directly. Those
-// reads move behind an L2 worker so the first frame never waits on disk.
 var uiStorageForbidden = map[string]string{
 	"jijm/internal/localstore": "UI file importing mygo/ui must not reach the local store; ask Core for data",
 	"jijm/internal/doc":        "UI file importing mygo/ui must not use the document layer; ask Core for data",
@@ -86,18 +79,13 @@ var uiStorageForbidden = map[string]string{
 	"io/fs":                    "UI file importing mygo/ui must not walk the filesystem; read it in the background and cache it",
 }
 
-// The permission guide panel deliberately ships inside the same jijm-host
-// executable so macOS TCC keeps the grant on the existing signed app
-// identity (the host bundle is nested in jijm.app). Only those guide helper
-// files may import mygo/permissionflow; the rest of the headless entrypoint
-// stays free of the GUI framework.
 var headlessMyGoAllowedFiles = map[string]bool{
 	"permissions_guide_darwin.go": true,
 	"permissions_guide_other.go":  true,
 }
 
 func forbiddenReason(pkgPath string, layer rules.Layer, base string, hasMyGoUI bool, imp string) string {
-	// L0 Domain & L1 UseCase: zero subprocess, network, FFI, or unsafe imports.
+
 	if layer == rules.LayerDomain || layer == rules.LayerUseCase {
 		switch {
 		case imp == "os/exec":
@@ -109,7 +97,6 @@ func forbiddenReason(pkgPath string, layer rules.Layer, base string, hasMyGoUI b
 		}
 	}
 
-	// Delivery GUI shell (internal/app): delegate OS exec, HTTP, and native FFI to L2 adapters.
 	if pkgPath == "jijm/internal/app" {
 		switch {
 		case imp == "os/exec":
@@ -121,7 +108,6 @@ func forbiddenReason(pkgPath string, layer rules.Layer, base string, hasMyGoUI b
 		}
 	}
 
-	// File-level guard for any UI file importing mygo/ui*.
 	if hasMyGoUI {
 		switch {
 		case imp == "os/exec":
@@ -137,8 +123,6 @@ func forbiddenReason(pkgPath string, layer rules.Layer, base string, hasMyGoUI b
 		}
 	}
 
-	// Headless host entrypoint must not depend on mygo, except the permission
-	// guide subcommand that must keep the same TCC identity as the host.
 	if pkgPath == "jijm/cmd/jijm-host" && rules.IsMyGoImport(imp) && !headlessMyGoAllowedFiles[base] {
 		return "headless entrypoint cmd/jijm-host must not import mygo"
 	}

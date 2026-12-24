@@ -7,10 +7,6 @@ import (
 	"jijm/internal/doc"
 )
 
-// TestRepairLostBotNames covers the one-time recovery: only a primary bot
-// that still carries the exact reset signature is renamed, the repair is an
-// ordinary project.upsert through the app's write path, and a second run (or
-// the next startup) changes nothing.
 func TestRepairLostBotNames(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -31,7 +27,7 @@ func TestRepairLostBotNames(t *testing.T) {
 		Bots: []Bot{{
 			ID: "cea6ac29", ProjectID: "cea6ac29", Name: "Bot",
 			MemoryScope: BotMemoryScopeProject, ProactiveLevel: BotProactiveQuiet,
-			// A different creation second: not the 18:16 reset batch.
+
 			Created: 1762764100,
 		}},
 	}
@@ -71,7 +67,6 @@ func TestRepairLostBotNames(t *testing.T) {
 		}
 	}
 
-	// Idempotent: a second call and the next startup write nothing.
 	before = countProjectUpserts(readWorkspaceOpsFile(t, dir))
 	if repaired, err := svc.RepairLostBotNames(); err != nil || repaired != 0 {
 		t.Fatalf("second repair: repaired=%d err=%v, want 0, nil", repaired, err)
@@ -90,12 +85,10 @@ func TestRepairLostBotNames(t *testing.T) {
 		t.Fatalf("after reopen bot name = %q, want jijm迭代", got)
 	}
 
-	// The repair is an ordinary op: a fresh replica converges to the names.
 	dirB := t.TempDir()
 	seedSyncWorkspaceID(t, dirB, reopened.WorkspaceID())
 	b := mustOpenLocalDocs(t, dirB)
-	// B's own startup host row must reach the source before its snapshot can
-	// cover B.
+
 	bOps, complete := mustSyncOpsSince(t, b, "workspace", doc.VV{})
 	if !complete {
 		t.Fatal("B's own workspace ops were reported incomplete")

@@ -17,9 +17,6 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// Applications lists launchable apps: installed bundles plus running regular
-// apps that may not live in the standard application folders. Apps without an
-// open window are included so the phone can ask macOS to reopen them.
 func Applications(ctx context.Context) ([]App, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -191,8 +188,6 @@ func launchAppBundle(bundleID string) error {
 	return nil
 }
 
-// openApp launches or reopens the app matching bundleID and moves its first
-// normal window onto this controller's virtual display.
 func (c *screenController) openApp(bundleID string) error {
 	if ScreenLocked() {
 		return errors.New("unlock the Mac before opening apps")
@@ -216,7 +211,7 @@ func (c *screenController) openApp(bundleID string) error {
 	for time.Now().Before(deadline) {
 		pid := runningAppPID(bundleID)
 		if pid > 0 {
-			// Already the selected app: just keep its existing window focused.
+
 			if c.moved != nil && c.moved.pid == pid {
 				if target := newWindowInput(c.moved.id); target != nil {
 					bounds := target.currentBounds()

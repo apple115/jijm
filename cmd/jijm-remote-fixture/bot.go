@@ -8,20 +8,8 @@ import (
 	"jijm/internal/remote"
 )
 
-// The fixture's bot surface: two project bots, a board whose four groups each
-// have rows, goals with a plan and progress, and memory entries across every
-// kind the phone filters on. It is all canned data, exactly like the rest of
-// the fixture, so the smoke test exercises the real encrypted frames without
-// depending on a settings directory.
-//
-// BotBoard, BotGoals and BotMemory are the fixture's remote.BotBackend
-// implementation; RenameBot is its remote.BotRenamer.
-
-// fixtureBotProjectIDs are the two projects that have a bot chat.
 var fixtureBotProjectIDs = []string{"jijm", "design-system"}
 
-// fixtureBotChats are the bot chats the chat list also shows. Role and BotID
-// are the additive fields an older client ignores.
 func fixtureBotChats(todayAt func(hour, minute int) int64) []remote.ChatSummary {
 	return []remote.ChatSummary{
 		{
@@ -39,8 +27,6 @@ func fixtureBotChats(todayAt func(hour, minute int) int64) []remote.ChatSummary 
 	}
 }
 
-// fixtureBoard builds one project's board. Every row names a chat the fixture
-// also serves, so a tap from the Bot tab opens a real conversation.
 func fixtureBoard(projectID string, now time.Time) remote.BotBoardResult {
 	ms := func(t time.Time) int64 { return t.UnixMilli() }
 	row := func(chatID, title, status string, at time.Time) remote.BotBoardRow {
@@ -138,8 +124,6 @@ func denseFixtureBoard(now time.Time) remote.BotBoardResult {
 	}}
 }
 
-// fixtureGoals is one project's canned goals, with a plan and progress so the
-// phone's Goals sheet has every part to draw.
 func fixtureGoals(projectID string, now time.Time) remote.BotGoalsResult {
 	ms := func(t time.Time) int64 { return t.UnixMilli() }
 	if projectID == "design-system" {
@@ -190,9 +174,6 @@ func fixtureGoals(projectID string, now time.Time) remote.BotGoalsResult {
 	}}
 }
 
-// fixtureMemory is one project's canned memory: a behavior entry, a fact, a
-// decision, a superseded entry, a global core entry, one pending candidate and
-// one tombstone, so every filter chip in the phone's Memory sheet has content.
 func fixtureMemory(projectID string, now time.Time) remote.BotMemoryResult {
 	ms := func(t time.Time) int64 { return t.UnixMilli() }
 	entries := []remote.BotMemoryEntry{
@@ -268,9 +249,6 @@ func fixtureMemory(projectID string, now time.Time) remote.BotMemoryResult {
 	}
 }
 
-// fixtureHasBotProject reports whether a project id belongs to the fixture's
-// bot surface. An unknown id answers unknown_project, exactly as the desktop
-// does for a project it does not know.
 func (b *fixtureBackend) fixtureHasBotProject(projectID string) bool {
 	for _, id := range fixtureBotProjectIDs {
 		if id == projectID {
@@ -280,7 +258,6 @@ func (b *fixtureBackend) fixtureHasBotProject(projectID string) bool {
 	return false
 }
 
-// BotBoard implements remote.BotBackend.
 func (b *fixtureBackend) BotBoard(projectID string, _ ...string) (remote.BotBoardResult, error) {
 	projectID = strings.TrimSpace(projectID)
 	if !b.fixtureHasBotProject(projectID) {
@@ -300,7 +277,6 @@ func (b *fixtureBackend) BotBoard(projectID string, _ ...string) (remote.BotBoar
 	return res, nil
 }
 
-// BotGoals implements remote.BotBackend.
 func (b *fixtureBackend) BotGoals(projectID string, _ ...string) (remote.BotGoalsResult, error) {
 	projectID = strings.TrimSpace(projectID)
 	if !b.fixtureHasBotProject(projectID) {
@@ -315,7 +291,6 @@ func (b *fixtureBackend) BotGoals(projectID string, _ ...string) (remote.BotGoal
 	return res, nil
 }
 
-// BotMemory implements remote.BotBackend.
 func (b *fixtureBackend) BotMemory(projectID string, _ ...string) (remote.BotMemoryResult, error) {
 	projectID = strings.TrimSpace(projectID)
 	if !b.fixtureHasBotProject(projectID) {
@@ -330,14 +305,8 @@ func (b *fixtureBackend) BotMemory(projectID string, _ ...string) (remote.BotMem
 	return res, nil
 }
 
-// fixtureBotNameMaxRunes is the bot name limit the desktop applies. The
-// fixture restates it because the app package is not linked into the fixture.
 const fixtureBotNameMaxRunes = 60
 
-// RenameBot implements remote.BotRenamer. It changes the bot chat's title in
-// the fixture's chat list and bumps the version, so the server pushes the new
-// title on its next chats snapshot — the same path chat.send takes. The name is
-// trimmed and refused rather than cut, matching the desktop.
 func (b *fixtureBackend) RenameBot(chatID, name string) (remote.BotRenameResult, error) {
 	chatID = strings.TrimSpace(chatID)
 	name = strings.TrimSpace(name)

@@ -45,7 +45,7 @@ func TestFileChangesRealNumstat(t *testing.T) {
 		}
 	}
 	gitCmd("init", "--quiet")
-	// Seed only the temporary index/tree, without creating a commit.
+
 	write("a [x] space.go", "old\nkeep\n")
 	write("a x space.go", "separate\n")
 	write("deleted.go", "gone\nsecond\n")
@@ -56,7 +56,7 @@ func TestFileChangesRealNumstat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A tree reference works as HEAD for these read-only diffs; no commit is needed.
+
 	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte(strings.TrimSpace(string(tree))+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

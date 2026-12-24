@@ -13,9 +13,6 @@ import (
 	"jijm/internal/localsync"
 )
 
-// newClientTestServer starts a real QUIC server on loopback with a fresh
-// certificate and returns a paired device plus the certificate fingerprint
-// the client must pin.
 func newClientTestServer(t *testing.T, backend Backend) (*Server, Device, string) {
 	t.Helper()
 	certPEM, keyPEM, err := GenerateCertificate()
@@ -47,8 +44,6 @@ func newClientTestServer(t *testing.T, backend Backend) (*Server, Device, string
 	return srv, device, fingerprint
 }
 
-// clientTestConfig builds a config for one loopback candidate with short
-// timeouts so a broken dial fails the test instead of the suite deadline.
 func clientTestConfig(srv *Server, device Device, fingerprint string) ClientConfig {
 	return ClientConfig{
 		Addrs:            []string{srv.Addr().String()},
@@ -154,8 +149,6 @@ func TestClientReceivesServerEvents(t *testing.T) {
 	srv, device, fingerprint := newClientTestServer(t, nil)
 	client := dialClientForTest(t, clientTestConfig(srv, device, fingerprint))
 
-	// Receiving hello proves the server installed the frame codec, so the
-	// notice below cannot be dropped by the pre-auth path.
 	var hello helloEvent
 	waitForEvent(t, client, "hello", 5*time.Second, func(data json.RawMessage) {
 		if err := json.Unmarshal(data, &hello); err != nil {
@@ -181,8 +174,6 @@ func TestClientReceivesServerEvents(t *testing.T) {
 	}
 }
 
-// waitForEvent reads Events until the named event arrives, failing the test
-// when the channel closes or the deadline passes.
 func waitForEvent(t *testing.T, client core.PairedClient, name string, timeout time.Duration, decode func(json.RawMessage)) {
 	t.Helper()
 	deadline := time.After(timeout)
@@ -203,8 +194,6 @@ func waitForEvent(t *testing.T, client core.PairedClient, name string, timeout t
 	}
 }
 
-// blockingSyncBackend holds a sync request inside the server until release is
-// closed, which gives the client a call that stays in flight.
 type blockingSyncBackend struct {
 	*fakeBackend
 	startOnce sync.Once
@@ -292,8 +281,6 @@ func TestClientCallTimesOutInsteadOfHanging(t *testing.T) {
 		t.Fatalf("Call took %v to time out, want about the 150ms request timeout", elapsed)
 	}
 
-	// Releasing the host lets it answer the abandoned request; the client
-	// must still pair the next response with the next request.
 	backend.unblock()
 	var pong struct {
 		ServerMS int64 `json:"server_ms"`

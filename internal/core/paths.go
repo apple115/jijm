@@ -11,9 +11,6 @@ import (
 
 var appDataDir atomic.Value
 
-// SetAppDataDir overrides the default platform configuration root (used on
-// mobile sandboxes where os.UserConfigDir does not point at the writable
-// Application Support directory).
 func SetAppDataDir(dir string) {
 	appDataDir.Store(strings.TrimSpace(dir))
 }
@@ -53,8 +50,6 @@ func LocalDocsDir() string {
 	return ""
 }
 
-// LocalSocketPath is the same-user Unix socket a host serves its GUI on.
-// JIJM_LOCAL_SOCKET overrides it for tests and side-by-side instances.
 func LocalSocketPath() string {
 	if path := strings.TrimSpace(os.Getenv("JIJM_LOCAL_SOCKET")); path != "" {
 		return path
@@ -65,8 +60,6 @@ func LocalSocketPath() string {
 	return ""
 }
 
-// LocalEndpointPath is the discovery file naming the local socket and the
-// document identity its GUI must adopt. JIJM_LOCAL_ENDPOINT overrides it.
 func LocalEndpointPath() string {
 	if path := strings.TrimSpace(os.Getenv("JIJM_LOCAL_ENDPOINT")); path != "" {
 		return path
