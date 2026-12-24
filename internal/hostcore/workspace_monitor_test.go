@@ -479,8 +479,13 @@ func TestWorkspaceMonitorAttributesAfterChatReload(t *testing.T) {
 }
 
 func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
-	if _, err := exec.LookPath("bash"); err != nil {
-		t.Skip("bash unavailable")
+	// The scripted bash variants below invoke rg and python3 for real;
+	// GitHub's macOS runners ship bash/python3 but not ripgrep, so a
+	// missing tool is an environment precondition, not a failure.
+	for _, tool := range []string{"bash", "rg", "python3"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s unavailable: %v", tool, err)
+		}
 	}
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "internal/app"), 0o755); err != nil {
