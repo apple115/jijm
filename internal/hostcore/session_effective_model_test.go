@@ -33,7 +33,7 @@ func TestChatSettingsNamesTheCatalogDefaultBeforeATurn(t *testing.T) {
 		t.Fatalf("UpdateChatFields: %v", err)
 	}
 
-	rt := NewChatRuntime(SessionConfig{
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{},
 		Docs:     svc,
 		Settings: filepath.Join(dir, "settings.json"),
 		Post:     func(fn func()) { fn() },
@@ -85,7 +85,7 @@ func TestCatalogDefaultOnlyCountsAnExplicitMark(t *testing.T) {
 	// Claude's empty selection is the configured model, because that is the
 	// value its Options send; a catalog chat with no mark stays empty.
 	claude := &runtimeSession{meta: core.Chat{ID: "c-claude"}}
-	rt := &ChatRuntime{cfg: SessionConfig{Model: "sonnet"}}
+	rt := &ChatRuntime{cfg: SessionConfig{Engine: testEngineAdapter{}, Model: "sonnet"}}
 	if got := rt.runtimeEffectiveModel(claude); got != "sonnet" {
 		t.Fatalf("Claude effective model = %q, want sonnet", got)
 	}
@@ -107,7 +107,7 @@ func TestSubscribeChatDoesNotRetryAFailedProbe(t *testing.T) {
 	if err := svc.UpdateChatFields(meta); err != nil {
 		t.Fatal(err)
 	}
-	rt := NewChatRuntime(SessionConfig{Docs: svc, Settings: filepath.Join(dir, "settings.json"), Post: func(fn func()) { fn() }})
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{}, Docs: svc, Settings: filepath.Join(dir, "settings.json"), Post: func(fn func()) { fn() }})
 	rt.ctx = t.Context()
 
 	c := rt.chat(meta.ID)
@@ -140,7 +140,7 @@ func TestOpeningAClaudeChatReadsItsCatalogWithoutAProcess(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "open-claude")
 	posted := make(chan func(), 4)
-	rt := NewChatRuntime(SessionConfig{Context: t.Context(), Docs: svc, Model: "opus", Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{}, Context: t.Context(), Docs: svc, Model: "opus", Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
 
 	if err := rt.SubscribeChat(meta.ID); err != nil {
 		t.Fatalf("SubscribeChat: %v", err)
@@ -189,7 +189,7 @@ func TestNewChatInheritsTheCatalogOneOpenAlreadyRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 8)
-	rt := NewChatRuntime(SessionConfig{Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{}, Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
 	if err := rt.SubscribeChat(meta.ID); err != nil {
 		t.Fatalf("SubscribeChat: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestSubscribeChatAsksTheCatalogBeforeAnyTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 4)
-	rt := NewChatRuntime(SessionConfig{Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{}, Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
 
 	if err := rt.SubscribeChat(meta.ID); err != nil {
 		t.Fatalf("SubscribeChat: %v", err)

@@ -57,7 +57,7 @@ func (e nativeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
 	default:
 		return nil, ErrUnsupported
 	}
-	session, err := chatengine.OpenNativeSessionEngine(ctx, engineID, native, opts.claudeOptions(), opts.Resume, opts.Handoff)
+	session, err := chatengine.OpenNativeSessionEngine(ctx, engineID, native, claudeOptions(opts), opts.Resume, opts.Handoff)
 	if err != nil {
 		return nil, err
 	}

@@ -18,6 +18,7 @@ import (
 	"jijm/internal/doc"
 	"jijm/internal/engine"
 	"jijm/internal/localstore"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 	"jijm/internal/sshlogs"
 )
@@ -222,6 +223,22 @@ func createProjectChat(t *testing.T, svc *localstore.Service, chatID, projectID,
 		t.Fatalf("CreateChatRow: %v", err)
 	}
 	return meta
+}
+
+// testEngineAdapter satisfies hostcore.EnginePort with the real engine
+// registry (production wiring lives in cmd/jijm-host).
+type testEngineAdapter struct{}
+
+func (testEngineAdapter) Open(ctx context.Context, id model.EngineID, opts core.EngineOptions) (core.Turn, error) {
+	return engine.Open(ctx, id, opts)
+}
+
+func (testEngineAdapter) CapabilitiesFor(id model.EngineID) model.EngineCapabilities {
+	return engine.CapabilitiesFor(id)
+}
+
+func (testEngineAdapter) DiscoverModels(ctx context.Context, id model.EngineID, cwd string) ([]model.EngineModel, error) {
+	return engine.DiscoverModels(ctx, id, cwd)
 }
 
 // testSSHLogsAdapter satisfies hostcore.SSHLogsPort with the real sshlogs

@@ -2,12 +2,10 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"sync"
 
+	"jijm/internal/core"
 	"jijm/internal/model"
 )
 
@@ -28,138 +26,56 @@ const (
 	Failed    = model.Failed
 )
 
-type Kind uint8
+// Kind, Image, Model, Command, Event, Options, Capabilities, Engine,
+// Turn and the refresher/responder interfaces are defined in
+// internal/core and internal/model; aliased here for existing callers.
+type Kind = model.TurnKind
 
 const (
-	Started Kind = iota + 1
-	// TurnStart signals an autonomous engine turn beginning on its own
-	// (e.g. a Claude Code /loop wakeup or CronCreate fire while idle).
-	TurnStart
-	TextDelta
-	TextFinal
-	ToolStart
-	ToolEnd
-	// TaskUpdate is one lifecycle change of a background task the engine
-	// reports on its own: a background command, a monitor stream or a
-	// background subagent (Claude Code's task-notification). ToolID carries
-	// the tool call that started it, TaskID the engine's task id, Status the
-	// new state, Text the engine's one-line summary.
-	TaskUpdate
-	PermissionRequest
-	PermissionExpired
-	Notice
-	Ended
-	Error
-	Usage
-	Models
-	ModelCurrent
-	Commands
-	BotRequest
+	Started           = model.Started
+	TurnStart         = model.TurnStart
+	TextDelta         = model.TurnTextDelta
+	TextFinal         = model.TurnTextFinal
+	ToolStart         = model.TurnToolStart
+	ToolEnd           = model.TurnToolEnd
+	TaskUpdate        = model.TaskUpdate
+	PermissionRequest = model.TurnPermissionRequest
+	PermissionExpired = model.TurnPermissionExpired
+	Notice            = model.Notice
+	Ended             = model.Ended
+	Error             = model.Error
+	Usage             = model.Usage
+	Models            = model.Models
+	ModelCurrent      = model.TurnModelCurrent
+	Commands          = model.Commands
+	BotRequest        = model.BotRequest
 )
 
-type Image struct {
-	MediaType string
-	Data      []byte
-}
+type Image = model.Image
 
-type Model struct {
-	Value         string
-	DisplayName   string
-	Description   string
-	ResolvedModel string
-	Efforts       []string
-	Default       bool
-}
+type Model = model.EngineModel
 
-type Command struct {
-	Name         string
-	Description  string
-	ArgumentHint string
-	Aliases      []string
-	Builtin      bool
-}
+type Command = model.EngineCommand
 
-type Event struct {
-	Kind          Kind
-	SessionID     string
-	EngineSession bool
-	TurnID        string
-	ReplyID       string
-	Text          string
-	Subagent      bool
-	ToolID        string
-	TaskID        string
-	ToolName      string
-	Data          json.RawMessage
-	Structured    json.RawMessage
-	Status        Status
-	IsError       bool
-	Subtype       string
-	Errors        []string
-	Error         string
-	Scope         string
-	RequestID     int
-	Note          string
-	Models        []Model
-	Model         string
-	Commands      []Command
-	Op            string
-	Args          json.RawMessage
-	Usage         json.RawMessage
-}
+type Event = model.TurnEvent
 
-type Options struct {
-	ChatID               string
-	Cwd                  string
-	Resume               string
-	Model                string
-	Effort               string
-	PermissionMode       string
-	SystemPrompt         string
-	Handoff              string
-	BotChat              bool
-	BotContextProvider   func() string
-	ClaudePath           string
-	SSHLogsMCPConfig     string
-	ForkSession          bool
-	NoSessionPersistence bool
-	Stderr               io.Writer
-}
+type Options = core.EngineOptions
 
-type Capabilities struct {
-	Images       bool
-	ModelCatalog bool
-	Permissions  bool
-}
+type Capabilities = model.EngineCapabilities
 
-type Engine interface {
-	ID() ID
-	Capabilities() Capabilities
-	Open(ctx context.Context, opts Options) (Turn, error)
-}
+type Engine = core.Engine
 
-type Turn interface {
-	Send(ctx context.Context, text string, images ...Image) error
-	Interrupt(ctx context.Context) error
-	Decide(requestID int, allow bool) error
-	Answer(requestID int, answers map[string]string) error
-	Events() <-chan Event
-	Close() error
-}
+type Turn = core.Turn
 
-type ModelRefresher interface {
-	RefreshModels()
-}
+type ModelRefresher = core.ModelRefresher
 
-type CommandRefresher interface {
-	RefreshCommands() error
-}
+type CommandRefresher = core.CommandRefresher
 
-type BotResponder interface {
-	BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error
-}
+type BotResponder = core.BotResponder
 
-var ErrUnsupported = errors.New("chat engine does not support this operation")
+var ErrUnsupported = model.ErrEngineUnsupported
+
+var EffortChoices = core.EngineEffortChoices
 
 var (
 	registryMu sync.RWMutex
@@ -193,18 +109,6 @@ func CapabilitiesFor(id ID) Capabilities {
 		return Capabilities{}
 	}
 	return adapter.Capabilities()
-}
-
-func EffortChoices(models []Model, model string) []string {
-	for _, entry := range models {
-		if entry.Efforts == nil {
-			continue
-		}
-		if (model != "" && entry.Value == model) || (model == "" && entry.Default) {
-			return append([]string{""}, entry.Efforts...)
-		}
-	}
-	return nil
 }
 
 func NewNative(id ID, path string) Engine {

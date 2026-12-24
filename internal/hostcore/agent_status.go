@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"jijm/internal/engine"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -44,7 +44,7 @@ type runtimeAgentStatus = AgentStatusTracker
 func (s *AgentStatusTracker) Clear() bool                           { return s.clear() }
 func (s *AgentStatusTracker) OnNewUserTurn() bool                   { return s.onNewUserTurn() }
 func (s *AgentStatusTracker) HasActiveKeepAlive(now time.Time) bool { return s.hasActiveKeepAlive(now) }
-func (s *AgentStatusTracker) OnEvent(engineID string, ev engine.Event, now time.Time) bool {
+func (s *AgentStatusTracker) OnEvent(engineID string, ev model.TurnEvent, now time.Time) bool {
 	return s.onEvent(engineID, ev, now)
 }
 func (s *AgentStatusTracker) Snapshot(chatID string, now time.Time) remote.ChatAgentStatus {
@@ -192,13 +192,13 @@ func (s *runtimeAgentStatus) snapshot(chatID string, now time.Time) remote.ChatA
 // onEvent is the tracker's only entry point: tool starts, tool ends and the
 // engine's own task lifecycle notices all arrive here, so a new kind never
 // needs a new call site.
-func (s *runtimeAgentStatus) onEvent(engineID string, ev engine.Event, now time.Time) bool {
+func (s *runtimeAgentStatus) onEvent(engineID string, ev model.TurnEvent, now time.Time) bool {
 	switch ev.Kind {
-	case engine.ToolStart:
+	case model.TurnToolStart:
 		return s.onToolStart(engineID, ev, now)
-	case engine.ToolEnd:
+	case model.TurnToolEnd:
 		return s.onToolEnd(engineID, ev, now)
-	case engine.TaskUpdate:
+	case model.TaskUpdate:
 		if s.onTaskUpdate(ev) {
 			s.bumpVersion()
 			return true
@@ -208,7 +208,7 @@ func (s *runtimeAgentStatus) onEvent(engineID string, ev engine.Event, now time.
 	return false
 }
 
-func (s *runtimeAgentStatus) onToolStart(engineID string, ev engine.Event, now time.Time) bool {
+func (s *runtimeAgentStatus) onToolStart(engineID string, ev model.TurnEvent, now time.Time) bool {
 	name := strings.TrimSpace(ev.ToolName)
 	if name == "" {
 		return false
@@ -262,7 +262,7 @@ func (s *runtimeAgentStatus) onToolStart(engineID string, ev engine.Event, now t
 	return changed
 }
 
-func (s *runtimeAgentStatus) onToolEnd(engineID string, ev engine.Event, now time.Time) bool {
+func (s *runtimeAgentStatus) onToolEnd(engineID string, ev model.TurnEvent, now time.Time) bool {
 	if ev.ToolID == "" || s.pending == nil {
 		return false
 	}
@@ -272,7 +272,7 @@ func (s *runtimeAgentStatus) onToolEnd(engineID string, ev engine.Event, now tim
 	}
 	delete(s.pending, ev.ToolID)
 
-	failed := ev.Status == engine.Failed
+	failed := ev.Status == model.Failed
 	changed := false
 	switch pend.name {
 	case "CronCreate":
@@ -366,8 +366,8 @@ func (s *runtimeAgentStatus) onToolEnd(engineID string, ev engine.Event, now tim
 // startBackgroundTask reads the engine's own words out of a tool result to
 // learn that a command kept running after the call returned. A Bash call that
 // finished inside the turn says nothing of the sort and starts no activity.
-func (s *runtimeAgentStatus) startBackgroundTask(toolID string, pend pendingAgentTool, ev engine.Event, now time.Time) bool {
-	if ev.Status == engine.Failed {
+func (s *runtimeAgentStatus) startBackgroundTask(toolID string, pend pendingAgentTool, ev model.TurnEvent, now time.Time) bool {
+	if ev.Status == model.Failed {
 		return false
 	}
 	started, ok := parseBackgroundStart(pend.name, ev.Structured, ev.Data)
@@ -402,7 +402,7 @@ func (s *runtimeAgentStatus) startBackgroundTask(toolID string, pend pendingAgen
 
 // onTaskUpdate applies a lifecycle notice to the activity the tool call
 // started, and to nothing else: an id it has never seen is not rendered.
-func (s *runtimeAgentStatus) onTaskUpdate(ev engine.Event) bool {
+func (s *runtimeAgentStatus) onTaskUpdate(ev model.TurnEvent) bool {
 	id := s.taskIDForTool(ev.ToolID)
 	if id == "" {
 		id = strings.TrimSpace(ev.TaskID)
@@ -412,9 +412,9 @@ func (s *runtimeAgentStatus) onTaskUpdate(ev engine.Event) bool {
 	}
 	status := remote.ChatActivityDone
 	switch ev.Status {
-	case engine.Failed:
+	case model.Failed:
 		status = remote.ChatActivityFailed
-	case engine.Canceled:
+	case model.Canceled:
 		status = remote.ChatActivityCancelled
 	}
 	changed := s.setTaskStatus(id, status)

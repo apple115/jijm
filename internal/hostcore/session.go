@@ -15,9 +15,9 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/doc"
-	"jijm/internal/engine"
 	"jijm/internal/fileutil"
 	"jijm/internal/localstore"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -45,13 +45,16 @@ type SessionConfig struct {
 	WatchPaths func(roots []string, send func([]string, bool, error)) (func(), error)
 	// SSHLogs is the SSH log bridge port. Nil disables SSH log resources.
 	SSHLogs SSHLogsPort
+	// Engine opens chat engine sessions and reports their catalogs.
+	// Nil falls back to the startRuntimeSession seam (tests).
+	Engine EnginePort
 	// Runs is the host's terminal snapshot. It lets the host's own half of
 	// the activity chip (hc workers) travel with the engine's half to
 	// remote clients; a host without it serves engine activities only.
 	Runs func() []core.Run
 }
 
-type chatSession = engine.Turn
+type chatSession = core.Turn
 
 type runtimeSession struct {
 	meta        core.Chat
@@ -75,12 +78,12 @@ type runtimeSession struct {
 	// item id. loadItems replaces runtime item IDs with "doc:<id>", so
 	// completion and change attribution must follow the stable DocID.
 	toolDocIDs      map[string]string
-	commands        []engine.Command
-	models          []engine.Model
+	commands        []model.EngineCommand
+	models          []model.EngineModel
 	loaded          bool
 	cmdLoaded       bool
 	modelsOK        bool
-	modelProbe      *engine.ID
+	modelProbe      *model.EngineID
 	cmdRev          uint64
 	cmdErr          string
 	cmdStart        time.Time
@@ -104,7 +107,7 @@ type runtimeSession struct {
 	loopInitGen     int
 	autoTurnSeq     uint64
 	orch            chatSession
-	turnEngine      engine.ID
+	turnEngine      model.EngineID
 	turn            *runtimeTurn
 	pending         []runtimePending
 	btw             runtimeBtw
@@ -193,11 +196,11 @@ type runtimeBtwTurn struct {
 
 type commandScopeKey struct {
 	projectID string
-	engineID  engine.ID
+	engineID  model.EngineID
 }
 
 type scopeCommandState struct {
-	commands []engine.Command
+	commands []model.EngineCommand
 	loaded   bool
 	busy     bool
 	err      string
@@ -212,7 +215,7 @@ type ChatRuntime struct {
 	exec               core.ChatExecState
 	chats              map[string]*runtimeSession
 	unread             map[string]bool
-	engineModels       map[engine.ID][]engine.Model
+	engineModels       map[model.EngineID][]model.EngineModel
 	scopeCommands      map[commandScopeKey]*scopeCommandState
 	started            bool
 	stopped            bool
@@ -233,12 +236,21 @@ type ChatRuntime struct {
 }
 
 type runtimeStart struct {
-	id   engine.ID
-	opts engine.Options
+	id   model.EngineID
+	opts core.EngineOptions
 }
 
 var startRuntimeSession = func(ctx context.Context, start runtimeStart) (chatSession, error) {
-	return engine.Open(ctx, start.id, start.opts)
+	return nil, model.ErrEngineUnsupported
+}
+
+// openRuntimeSession prefers the injected engine port and falls back to
+// the startRuntimeSession seam tests override.
+func (r *ChatRuntime) openRuntimeSession(ctx context.Context, start runtimeStart) (chatSession, error) {
+	if r != nil && r.cfg.Engine != nil {
+		return r.cfg.Engine.Open(ctx, start.id, start.opts)
+	}
+	return startRuntimeSession(ctx, start)
 }
 
 var (
@@ -933,14 +945,14 @@ func (r *ChatRuntime) ChatSettings(chatID string) (remote.ChatSettings, error) {
 	}
 	engineID := runtimeEngine(c.meta)
 	mode := core.NormalizePermissionMode(c.meta.Mode)
-	efforts := runtimeEffortChoices(c)
+	efforts := r.runtimeEffortChoices(c)
 	settings := remote.ChatSettings{
 		Engine:         string(engineID),
 		EngineName:     engineID.Name(),
 		Model:          c.meta.Model,
 		ModelName:      r.runtimeModelName(c),
 		EffectiveModel: r.runtimeEffectiveModel(c),
-		DefaultModel:   runtimeCatalogDefaultValue(c),
+		DefaultModel:   r.runtimeCatalogDefaultValue(c),
 		ModelsLoaded:   c.modelsOK,
 		Models:         []remote.ChatSettingsChoice{{Name: "默认"}},
 		Effort:         c.meta.Effort,
@@ -996,7 +1008,13 @@ func (r *ChatRuntime) RefreshChatModels(chatID string) error {
 	go func() {
 		ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
 		defer cancel()
-		models, err := engine.DiscoverModels(ctx, id, cwd)
+		var models []model.EngineModel
+		var err error
+		if r.cfg.Engine == nil {
+			err = model.ErrEngineUnsupported
+		} else {
+			models, err = r.cfg.Engine.DiscoverModels(ctx, id, cwd)
+		}
 		r.post(func() {
 			if c.modelProbe != &id {
 				return
@@ -1016,14 +1034,14 @@ func (r *ChatRuntime) RefreshChatModels(chatID string) error {
 	return nil
 }
 
-func (r *ChatRuntime) setModels(c *runtimeSession, models []engine.Model) {
-	c.models = append([]engine.Model(nil), models...)
+func (r *ChatRuntime) setModels(c *runtimeSession, models []model.EngineModel) {
+	c.models = append([]model.EngineModel(nil), models...)
 	c.modelsOK = true
 	c.modelsErr = ""
 	id := runtimeEngine(c.meta)
 	if len(models) > 0 {
 		if r.engineModels == nil {
-			r.engineModels = make(map[engine.ID][]engine.Model)
+			r.engineModels = make(map[model.EngineID][]model.EngineModel)
 		}
 		r.engineModels[id] = c.models
 	} else {
@@ -1038,8 +1056,8 @@ func (r *ChatRuntime) SetChatModel(chatID, value string) error {
 		return remote.ErrUnknownChat
 	}
 	value = strings.TrimSpace(value)
-	if runtimeCatalogEngine(c.meta) {
-		if choices := engine.EffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
+	if r.runtimeCatalogEngine(c.meta) {
+		if choices := core.EngineEffortChoices(c.models, value); choices != nil && !slices.Contains(choices, c.meta.Effort) {
 			c.meta.Effort = ""
 		}
 	}
@@ -1057,7 +1075,7 @@ func (r *ChatRuntime) SetChatEffort(chatID, value string) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	if !slices.Contains(runtimeEffortChoices(c), value) {
+	if !slices.Contains(r.runtimeEffortChoices(c), value) {
 		return remote.ErrUnsupported
 	}
 	c.meta.Effort = strings.TrimSpace(value)
@@ -1066,15 +1084,15 @@ func (r *ChatRuntime) SetChatEffort(chatID, value string) error {
 	return nil
 }
 
-func runtimeEffortChoices(c *runtimeSession) []string {
-	if !runtimeCatalogEngine(c.meta) {
+func (r *ChatRuntime) runtimeEffortChoices(c *runtimeSession) []string {
+	if !r.runtimeCatalogEngine(c.meta) {
 		return core.EffortChoices
 	}
 	model := c.meta.Model
 	if model == "" {
 		model = c.modelName
 	}
-	if choices := engine.EffortChoices(c.models, model); choices != nil {
+	if choices := core.EngineEffortChoices(c.models, model); choices != nil {
 		return choices
 	}
 	return []string{""}
@@ -1099,14 +1117,14 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	id := engine.ID(strings.ToLower(strings.TrimSpace(value)))
+	id := model.EngineID(strings.ToLower(strings.TrimSpace(value)))
 	switch id {
-	case "", engine.Claude, engine.Agy, engine.Codex, engine.Pi:
+	case "", model.Claude, model.Agy, model.Codex, model.Pi:
 	default:
 		return remote.ErrUnsupported
 	}
 	if id == "" {
-		id = engine.Claude
+		id = model.Claude
 	}
 	if core.ChatRoleOf(c.meta) != core.ChatRoleUser {
 		return remote.ErrUnsupported
@@ -1118,10 +1136,10 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	store := loadRuntimeEngineStore(r.settingsPath())
 	record := store.record(chatID)
 	ref := record.Engines[string(current)]
-	if current == engine.Claude {
+	if current == model.Claude {
 		ref.ID = c.meta.SessionID
 	}
-	if ref.Turns > 0 || current == engine.Claude {
+	if ref.Turns > 0 || current == model.Claude {
 		ref.Through = lastAssistantRowID(c.items)
 	}
 	ref.Model = c.meta.Model
@@ -1130,11 +1148,11 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	if err := saveRuntimeEngineStore(r.settingsPath(), store); err != nil {
 		return err
 	}
-	if current == engine.Claude && id != engine.Claude {
+	if current == model.Claude && id != model.Claude {
 		c.agentStatus.ClearLoops()
 		r.clearPersistedLoops(chatID)
 	}
-	if id == engine.Claude {
+	if id == model.Claude {
 		c.meta.Engine = ""
 	} else {
 		c.meta.Engine = string(id)
@@ -1168,7 +1186,7 @@ func (r *ChatRuntime) seedEngineModels(c *runtimeSession) {
 	if len(cached) == 0 {
 		return
 	}
-	c.models = append([]engine.Model(nil), cached...)
+	c.models = append([]model.EngineModel(nil), cached...)
 	c.modelsOK = true
 	c.modelsErr = ""
 }
@@ -1284,7 +1302,7 @@ func (r *ChatRuntime) RestartChat(chatID string) error {
 	return nil
 }
 
-func remoteChatCommandsResult(cmds []engine.Command, loaded bool, errText string, rev uint64) remote.ChatCommandsResult {
+func remoteChatCommandsResult(cmds []model.EngineCommand, loaded bool, errText string, rev uint64) remote.ChatCommandsResult {
 	commands := withRuntimeBtwCommand(cmds)
 	result := remote.ChatCommandsResult{
 		Commands: make([]remote.ChatCommand, 0, len(commands)),
@@ -1301,19 +1319,19 @@ func remoteChatCommandsResult(cmds []engine.Command, loaded bool, errText string
 	return result
 }
 
-func (r *ChatRuntime) commandScope(projectID string, engineID engine.ID) commandScopeKey {
+func (r *ChatRuntime) commandScope(projectID string, engineID model.EngineID) commandScopeKey {
 	return commandScopeKey{projectID: strings.TrimSpace(projectID), engineID: engineID}
 }
 
 func (r *ChatRuntime) parseCommandScope(projectID, engineName string) commandScopeKey {
-	engineID := engine.Claude
-	switch engine.ID(strings.ToLower(strings.TrimSpace(engineName))) {
-	case engine.Agy:
-		engineID = engine.Agy
-	case engine.Codex:
-		engineID = engine.Codex
-	case engine.Pi:
-		engineID = engine.Pi
+	engineID := model.Claude
+	switch model.EngineID(strings.ToLower(strings.TrimSpace(engineName))) {
+	case model.Agy:
+		engineID = model.Agy
+	case model.Codex:
+		engineID = model.Codex
+	case model.Pi:
+		engineID = model.Pi
 	}
 	return r.commandScope(projectID, engineID)
 }
@@ -1330,20 +1348,20 @@ func (r *ChatRuntime) ensureScopeCommands(scope commandScopeKey) *scopeCommandSt
 	return st
 }
 
-func (r *ChatRuntime) recordScopeCommands(projectID string, engineID engine.ID, cmds []engine.Command) {
+func (r *ChatRuntime) recordScopeCommands(projectID string, engineID model.EngineID, cmds []model.EngineCommand) {
 	if r == nil {
 		return
 	}
 	scope := r.commandScope(projectID, engineID)
 	st := r.ensureScopeCommands(scope)
-	st.commands = append([]engine.Command(nil), cmds...)
+	st.commands = append([]model.EngineCommand(nil), cmds...)
 	st.loaded = true
 	st.busy = false
 	st.err = ""
 	st.rev++
 }
 
-func (r *ChatRuntime) recordScopeCommandError(projectID string, engineID engine.ID, errText string) {
+func (r *ChatRuntime) recordScopeCommandError(projectID string, engineID model.EngineID, errText string) {
 	if r == nil {
 		return
 	}
@@ -1362,13 +1380,13 @@ func (r *ChatRuntime) recordScopeCommandError(projectID string, engineID engine.
 	}
 }
 
-func (r *ChatRuntime) finishScopeCommandProbe(scope commandScopeKey, st *scopeCommandState, cmds []engine.Command, errText string) {
+func (r *ChatRuntime) finishScopeCommandProbe(scope commandScopeKey, st *scopeCommandState, cmds []model.EngineCommand, errText string) {
 	if r == nil || r.stopped || r.scopeCommands[scope] != st {
 		return
 	}
 	st.busy = false
 	if errText == "" {
-		st.commands = append([]engine.Command(nil), cmds...)
+		st.commands = append([]model.EngineCommand(nil), cmds...)
 		st.loaded = true
 		st.err = ""
 	} else if !st.loaded {
@@ -1388,7 +1406,7 @@ func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsRe
 	}
 	if !c.cmdLoaded && !c.cmdBusy && c.cmdErr == "" {
 		if sc := r.scopeCommands[r.commandScope(c.meta.ProjectID, runtimeEngine(c.meta))]; sc != nil && sc.loaded && sc.err == "" {
-			c.commands = append([]engine.Command(nil), sc.commands...)
+			c.commands = append([]model.EngineCommand(nil), sc.commands...)
 			c.cmdLoaded = true
 			c.cmdRev++
 		}
@@ -1416,17 +1434,17 @@ func (r *ChatRuntime) RefreshChatCommands(chatID string) error {
 	c.cmdStart = time.Now()
 	if c.orch == nil {
 		r.flush(c)
-	} else if refresher, ok := c.orch.(engine.CommandRefresher); ok {
+	} else if refresher, ok := c.orch.(core.CommandRefresher); ok {
 		if c.ready {
 			r.refreshSessionCommands(c, refresher)
 		}
-	} else if refresher, ok := c.orch.(engine.ModelRefresher); ok && runtimeCatalogEngine(c.meta) {
+	} else if refresher, ok := c.orch.(core.ModelRefresher); ok && r.runtimeCatalogEngine(c.meta) {
 		go refresher.RefreshModels()
 	}
 	return nil
 }
 
-func (r *ChatRuntime) refreshSessionCommands(c *runtimeSession, refresher engine.CommandRefresher) {
+func (r *ChatRuntime) refreshSessionCommands(c *runtimeSession, refresher core.CommandRefresher) {
 	if c == nil || refresher == nil || c.cmdRefreshing {
 		return
 	}
@@ -1482,8 +1500,8 @@ func (r *ChatRuntime) RefreshProjectCommands(projectID, engineName string) error
 	if st.busy && time.Since(st.started) < 8*time.Second {
 		return nil
 	}
-	if scope.engineID != engine.Claude {
-		var cmds []engine.Command
+	if scope.engineID != model.Claude {
+		var cmds []model.EngineCommand
 		for _, c := range r.chats {
 			if strings.TrimSpace(c.meta.ProjectID) == scope.projectID && runtimeEngine(c.meta) == scope.engineID && c.cmdLoaded {
 				cmds = c.commands
@@ -1515,9 +1533,9 @@ func (r *ChatRuntime) RefreshProjectCommands(projectID, engineName string) error
 func (r *ChatRuntime) probeProjectCommands(scope commandScopeKey, st *scopeCommandState, cwd string) {
 	probeCtx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
 	defer cancel()
-	sess, err := startRuntimeSession(probeCtx, runtimeStart{
-		id: engine.Claude,
-		opts: engine.Options{
+	sess, err := r.openRuntimeSession(probeCtx, runtimeStart{
+		id: model.Claude,
+		opts: core.EngineOptions{
 			Cwd:                  cwd,
 			PermissionMode:       "auto",
 			NoSessionPersistence: true,
@@ -1532,7 +1550,7 @@ func (r *ChatRuntime) probeProjectCommands(scope commandScopeKey, st *scopeComma
 		return
 	}
 	defer func() { _ = sess.Close() }()
-	if refresher, ok := sess.(engine.CommandRefresher); ok {
+	if refresher, ok := sess.(core.CommandRefresher); ok {
 		if err := refresher.RefreshCommands(); err != nil {
 			r.post(func() {
 				r.finishScopeCommandProbe(scope, st, nil, err.Error())
@@ -1559,13 +1577,13 @@ func (r *ChatRuntime) probeProjectCommands(scope commandScopeKey, st *scopeComma
 				return
 			}
 			switch ev.Kind {
-			case engine.Commands:
-				cmds := append([]engine.Command(nil), ev.Commands...)
+			case model.Commands:
+				cmds := append([]model.EngineCommand(nil), ev.Commands...)
 				r.post(func() {
 					r.finishScopeCommandProbe(scope, st, cmds, "")
 				})
 				return
-			case engine.Error:
+			case model.Error:
 				if ev.Scope == "commands" || ev.Scope == "" {
 					errText := strings.TrimSpace(ev.Error)
 					if errText == "" {
@@ -1822,7 +1840,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	}
 	engineID := runtimeEngine(c.meta)
 	if core.ChatRoleOf(c.meta) == core.ChatRoleBot {
-		engineID = engine.Claude
+		engineID = model.Claude
 	}
 	options := r.options(c, engineID)
 	resume := options.Resume
@@ -1842,7 +1860,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 		if err == nil {
 			sshConfig, sshClose = r.sshBridge(sshProject, sshChat, gen)
 			options.SSHLogsMCPConfig = sshConfig
-			session, err = startRuntimeSession(r.ctx, runtimeStart{id: engineID, opts: options})
+			session, err = r.openRuntimeSession(r.ctx, runtimeStart{id: engineID, opts: options})
 		}
 		if err != nil && session != nil {
 			_ = session.Close()
@@ -1877,7 +1895,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 				// A session the engine no longer has restarted the chat under a
 				// new id; the start error itself says nothing the person can act
 				// on, so it must not become a second, contradictory toast.
-				lost := strings.TrimSpace(resume) != "" && engine.SessionMissing(err)
+				lost := strings.TrimSpace(resume) != "" && core.SessionMissing(err)
 				r.activeErr(c, err, resume)
 				c.modelsErr = err.Error()
 				if c.cmdBusy && !c.cmdLoaded {
@@ -1902,7 +1920,7 @@ func (r *ChatRuntime) start(c *runtimeSession) {
 	}()
 }
 
-func (r *ChatRuntime) options(c *runtimeSession, engineID engine.ID) engine.Options {
+func (r *ChatRuntime) options(c *runtimeSession, engineID model.EngineID) core.EngineOptions {
 	prompt, cwd := r.prompt(c.meta)
 	model := strings.TrimSpace(c.meta.Model)
 	effort := strings.TrimSpace(c.meta.Effort)
@@ -1915,11 +1933,11 @@ func (r *ChatRuntime) options(c *runtimeSession, engineID engine.ID) engine.Opti
 			effort = strings.TrimSpace(snap.Bot.Effort)
 		}
 	}
-	if model == "" && engineID == engine.Claude {
+	if model == "" && string(engineID) == "claude" {
 		model = strings.TrimSpace(r.cfg.Model)
 	}
 	resume, handoff := "", ""
-	if engineID == engine.Claude {
+	if string(engineID) == "claude" {
 		if core.ChatRoleOf(c.meta) != core.ChatRoleBot {
 			resume = strings.TrimSpace(c.meta.SessionID)
 		}
@@ -1945,7 +1963,7 @@ func (r *ChatRuntime) options(c *runtimeSession, engineID engine.ID) engine.Opti
 			return fresh
 		}
 	}
-	return engine.Options{
+	return core.EngineOptions{
 		Cwd:                cwd,
 		Resume:             resume,
 		Handoff:            handoff,
@@ -2065,9 +2083,9 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 	if pending.bot != nil {
 		pending.bot.sent = true
 	}
-	images := make([]engine.Image, 0, len(pending.images))
+	images := make([]model.Image, 0, len(pending.images))
 	for _, image := range pending.images {
-		images = append(images, engine.Image{MediaType: image.MediaType, Data: image.Data})
+		images = append(images, model.Image{MediaType: image.MediaType, Data: image.Data})
 	}
 	if cwd, ok := r.localTurnCwd(c.meta); ok {
 		r.ensureWorkspaceMonitor(cwd)
@@ -2157,13 +2175,13 @@ func (r *ChatRuntime) readEvents(c *runtimeSession, session chatSession, gen int
 	}()
 }
 
-func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
+func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev model.TurnEvent) {
 	if r == nil || r.stopped || c == nil || c.gen != gen {
 		return
 	}
 	c.lastActivity = time.Now()
 	switch ev.Kind {
-	case engine.Started:
+	case model.Started:
 		c.ready = true
 		c.starting = false
 		if ev.SessionID != "" {
@@ -2173,11 +2191,11 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 				r.noteClaudeSession(c, ev.SessionID)
 			}
 		}
-		needLoopInit := runtimeEngine(c.meta) == engine.Claude &&
+		needLoopInit := runtimeEngine(c.meta) == model.Claude &&
 			len(c.pending) == 0 && !c.busy() && c.loopInitGen != c.gen &&
 			len(c.agentStatus.Loops(time.Now())) > 0
 		if (c.cmdBusy && !c.cmdLoaded) || needLoopInit {
-			if refresher, ok := c.orch.(engine.CommandRefresher); ok {
+			if refresher, ok := c.orch.(core.CommandRefresher); ok {
 				if needLoopInit {
 					c.loopInitGen = c.gen
 				}
@@ -2185,10 +2203,10 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 			}
 		}
 		r.flush(c)
-	case engine.TurnStart:
+	case model.TurnStart:
 		r.beginAutonomousTurn(c)
-	case engine.Commands:
-		c.commands = append([]engine.Command(nil), ev.Commands...)
+	case model.Commands:
+		c.commands = append([]model.EngineCommand(nil), ev.Commands...)
 		c.cmdLoaded = true
 		c.cmdBusy = false
 		c.cmdRefreshing = false
@@ -2196,33 +2214,33 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 		c.cmdRev++
 		r.recordScopeCommands(c.meta.ProjectID, runtimeEngine(c.meta), ev.Commands)
 		r.changed()
-	case engine.Models:
-		if runtimeCatalogEngine(c.meta) {
+	case model.Models:
+		if r.runtimeCatalogEngine(c.meta) {
 			c.cmdBusy = false
 		}
 		r.setModels(c, ev.Models)
-	case engine.ModelCurrent:
+	case model.TurnModelCurrent:
 		c.modelName = ev.Model
 		r.changed()
-	case engine.PermissionRequest:
+	case model.TurnPermissionRequest:
 		r.addPermission(c, ev)
-	case engine.PermissionExpired:
+	case model.TurnPermissionExpired:
 		r.expirePermission(c, ev.RequestID)
-	case engine.BotRequest:
+	case model.BotRequest:
 		r.handleBotRequest(c, gen, ev)
-	case engine.TextDelta:
+	case model.TurnTextDelta:
 		r.applyTextDelta(c, ev)
-	case engine.TextFinal:
+	case model.TurnTextFinal:
 		r.applyText(c, ev)
-	case engine.ToolStart:
+	case model.TurnToolStart:
 		r.applyToolStart(c, ev)
-	case engine.ToolEnd:
+	case model.TurnToolEnd:
 		r.applyToolEnd(c, ev)
-	case engine.TaskUpdate:
+	case model.TaskUpdate:
 		r.applyTaskUpdate(c, ev)
-	case engine.Ended:
+	case model.Ended:
 		r.finishTurn(c, ev)
-	case engine.Error:
+	case model.Error:
 		if strings.TrimSpace(ev.Error) != "" {
 			switch ev.Scope {
 			case "commands":
@@ -2233,7 +2251,7 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 				r.recordScopeCommandError(c.meta.ProjectID, runtimeEngine(c.meta), c.cmdErr)
 			case "models":
 				c.modelsErr = strings.TrimSpace(ev.Error)
-				if runtimeCatalogEngine(c.meta) {
+				if r.runtimeCatalogEngine(c.meta) {
 					c.cmdBusy = false
 				}
 			default:
@@ -2241,11 +2259,11 @@ func (r *ChatRuntime) onEvent(c *runtimeSession, gen int, ev engine.Event) {
 			}
 			r.changed()
 		}
-	case engine.Notice:
+	case model.Notice:
 		if strings.TrimSpace(ev.Text) != "" {
 			r.notice(strings.TrimSpace(ev.Text), ev.IsError)
 		}
-	case engine.Usage:
+	case model.Usage:
 	}
 }
 
@@ -2262,7 +2280,7 @@ func (r *ChatRuntime) onClosed(c *runtimeSession, gen int) {
 	c.settingsPending = false
 	r.closeSSH(c)
 	c.agentStatus.clear()
-	if runtimeEngine(c.meta) == engine.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
+	if runtimeEngine(c.meta) == model.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
 		if durable := filterExpiredLoops(durableLoopActivities(r.loopStore[c.meta.ID]), time.Now()); len(durable) > 0 {
 			c.agentStatus.SeedLoops(cloneLoopActivities(durable))
 		}
@@ -2321,7 +2339,7 @@ func (r *ChatRuntime) beginAutonomousTurn(c *runtimeSession) {
 	r.changed()
 }
 
-func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) finishTurn(c *runtimeSession, ev model.TurnEvent) {
 	if c == nil {
 		return
 	}
@@ -2340,7 +2358,7 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
 		c.replyAttention = turn.replyAttention
 	}
 	if state == "error" && turn.exec != nil && turn.exec.Attempt <= 1 &&
-		r.runtimeSessionID(c) != "" && engine.SessionMissingText(errText) {
+		r.runtimeSessionID(c) != "" && core.SessionMissingText(errText) {
 		r.recoverExec(c, turn.exec)
 		return
 	}
@@ -2378,13 +2396,13 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, ev engine.Event) {
 	r.pump(c.meta.ID)
 }
 
-func (r *ChatRuntime) finishAutonomousTurn(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) finishAutonomousTurn(c *runtimeSession, ev model.TurnEvent) {
 	state, errText := "done", ""
 	if ev.IsError {
 		state = "error"
 		errText = runtimeErrorText(runtimeEngine(c.meta), ev.Subtype, "", ev.Errors)
 	}
-	if state == "error" && r.runtimeSessionID(c) != "" && engine.SessionMissingText(errText) {
+	if state == "error" && r.runtimeSessionID(c) != "" && core.SessionMissingText(errText) {
 		r.sessionGone(c)
 		if c.orch != nil {
 			_ = c.orch.Close()
@@ -2458,7 +2476,7 @@ func (r *ChatRuntime) activeErr(c *runtimeSession, err error, resume string) {
 	}
 	if active != nil {
 		r.dropPendingExec(c, active)
-		if active.Attempt <= 1 && strings.TrimSpace(resume) != "" && engine.SessionMissing(err) {
+		if active.Attempt <= 1 && strings.TrimSpace(resume) != "" && core.SessionMissing(err) {
 			r.recoverExec(c, active)
 			return
 		}
@@ -2483,7 +2501,7 @@ func (r *ChatRuntime) activeErr(c *runtimeSession, err error, resume string) {
 	c.turn = nil
 	c.sending = false
 	c.working = false
-	if strings.TrimSpace(resume) != "" && engine.SessionMissing(err) {
+	if strings.TrimSpace(resume) != "" && core.SessionMissing(err) {
 		r.sessionGone(c)
 	}
 }
@@ -2566,7 +2584,7 @@ func (r *ChatRuntime) noteEngineTurn(c *runtimeSession) {
 	if id == "" {
 		id = runtimeEngine(c.meta)
 	}
-	if id == engine.Claude {
+	if id == model.Claude {
 		return
 	}
 	through := lastAssistantRowID(c.items)
@@ -2594,7 +2612,7 @@ func (r *ChatRuntime) runtimeSessionID(c *runtimeSession) string {
 		return ""
 	}
 	id := runtimeEngine(c.meta)
-	if id == engine.Claude {
+	if id == model.Claude {
 		return strings.TrimSpace(c.meta.SessionID)
 	}
 	return strings.TrimSpace(loadRuntimeEngineStore(r.settingsPath()).record(c.meta.ID).Engines[string(id)].ID)
@@ -2635,7 +2653,7 @@ func (r *ChatRuntime) restartIdle(c *runtimeSession) {
 	// A settings/model change must not silently end the chat's scheduled
 	// loop: Claude Code restores cron jobs on resume, so keep the projection
 	// and warm the resumed session again.
-	if len(loops) > 0 && runtimeEngine(c.meta) == engine.Claude &&
+	if len(loops) > 0 && runtimeEngine(c.meta) == model.Claude &&
 		core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
 		c.agentStatus.SeedLoops(loops)
 		r.start(c)
@@ -2702,7 +2720,7 @@ func (r *ChatRuntime) restart(c *runtimeSession) {
 	}
 	r.closeSSH(c)
 	c.agentStatus.clear()
-	if runtimeEngine(c.meta) == engine.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
+	if runtimeEngine(c.meta) == model.Claude && core.ChatRoleOf(c.meta) == core.ChatRoleUser && !r.stopped {
 		if durable := filterExpiredLoops(durableLoopActivities(r.loopStore[c.meta.ID]), time.Now()); len(durable) > 0 {
 			c.agentStatus.SeedLoops(cloneLoopActivities(durable))
 		}
@@ -2882,7 +2900,7 @@ func (r *ChatRuntime) finishTool(c *runtimeSession, toolUseID string, content, s
 	}
 }
 
-func (r *ChatRuntime) addPermission(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) addPermission(c *runtimeSession, ev model.TurnEvent) {
 	if ev.RequestID <= 0 {
 		return
 	}
@@ -3135,23 +3153,26 @@ func (s *runtimeEngineStore) record(chatID string) *runtimeEngineRecord {
 	return record
 }
 
-var runtimeEngineChoices = []engine.ID{engine.Claude, engine.Agy, engine.Codex, engine.Pi}
+var runtimeEngineChoices = []model.EngineID{model.Claude, model.Agy, model.Codex, model.Pi}
 var runtimePermissionChoices = []string{"auto", "bypassPermissions"}
 
-func runtimeEngine(meta core.Chat) engine.ID {
-	switch engine.ID(strings.ToLower(strings.TrimSpace(meta.Engine))) {
-	case engine.Agy:
-		return engine.Agy
-	case engine.Codex:
-		return engine.Codex
-	case engine.Pi:
-		return engine.Pi
+func runtimeEngine(meta core.Chat) model.EngineID {
+	switch model.EngineID(strings.ToLower(strings.TrimSpace(meta.Engine))) {
+	case model.Agy:
+		return model.Agy
+	case model.Codex:
+		return model.Codex
+	case model.Pi:
+		return model.Pi
 	}
-	return engine.Claude
+	return model.Claude
 }
 
-func runtimeCatalogEngine(meta core.Chat) bool {
-	return engine.CapabilitiesFor(runtimeEngine(meta)).ModelCatalog
+func (r *ChatRuntime) runtimeCatalogEngine(meta core.Chat) bool {
+	if r == nil || r.cfg.Engine == nil {
+		return false
+	}
+	return r.cfg.Engine.CapabilitiesFor(runtimeEngine(meta)).ModelCatalog
 }
 
 func runtimeProjectLocal(project core.Project, deviceID string) bool {
@@ -3311,7 +3332,7 @@ func (r *ChatRuntime) sessionGone(c *runtimeSession) {
 		return
 	}
 	id := runtimeEngine(c.meta)
-	if id == engine.Claude {
+	if id == model.Claude {
 		c.agentStatus.ClearLoops()
 		r.clearPersistedLoops(c.meta.ID)
 		if r.cfg.Docs != nil {
@@ -3334,7 +3355,7 @@ func (r *ChatRuntime) sessionGone(c *runtimeSession) {
 	r.appendNotice(c, "上次的 "+id.Name()+" 会话已失效，已自动开始新会话", false)
 }
 
-func runtimeErrorText(id engine.ID, subtype, result string, errs []string) string {
+func runtimeErrorText(id model.EngineID, subtype, result string, errs []string) string {
 	label := id.ErrorLabel() + " 错误"
 	var parts []string
 	for _, s := range append([]string{result}, errs...) {
@@ -3412,7 +3433,7 @@ func pendingQuestion(items []core.ChatItem) bool {
 	return false
 }
 
-func (r *ChatRuntime) applyTextDelta(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) applyTextDelta(c *runtimeSession, ev model.TurnEvent) {
 	if c == nil || ev.Text == "" {
 		return
 	}
@@ -3476,7 +3497,7 @@ func (r *ChatRuntime) flushStreamItems(c *runtimeSession) {
 	}
 }
 
-func (r *ChatRuntime) applyText(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) applyText(c *runtimeSession, ev model.TurnEvent) {
 	if c == nil || r.cfg.Docs == nil {
 		return
 	}
@@ -3505,7 +3526,7 @@ func (r *ChatRuntime) applyText(c *runtimeSession, ev engine.Event) {
 	}
 }
 
-func (r *ChatRuntime) applyToolStart(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) applyToolStart(c *runtimeSession, ev model.TurnEvent) {
 	if c == nil || r.cfg.Docs == nil {
 		return
 	}
@@ -3522,11 +3543,11 @@ func (r *ChatRuntime) applyToolStart(c *runtimeSession, ev engine.Event) {
 	}
 }
 
-func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev model.TurnEvent) {
 	if c == nil || r.cfg.Docs == nil {
 		return
 	}
-	r.finishTool(c, ev.ToolID, ev.Data, ev.Structured, ev.Status == engine.Failed)
+	r.finishTool(c, ev.ToolID, ev.Data, ev.Structured, ev.Status == model.Failed)
 	if !ev.Subagent {
 		r.noteWorkspaceToolEnd(c, ev)
 	}
@@ -3538,7 +3559,7 @@ func (r *ChatRuntime) applyToolEnd(c *runtimeSession, ev engine.Event) {
 
 // applyTaskUpdate applies the engine's own lifecycle notice for a background
 // task. It is not a message, so nothing is appended to the transcript.
-func (r *ChatRuntime) applyTaskUpdate(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) applyTaskUpdate(c *runtimeSession, ev model.TurnEvent) {
 	if c == nil || r.cfg.Docs == nil {
 		return
 	}
@@ -3614,7 +3635,7 @@ func (r *ChatRuntime) startBtw(c *runtimeSession) error {
 	options.ForkSession = options.Resume != ""
 	options.NoSessionPersistence = true
 	options.ChatID = c.meta.ID + ":btw"
-	session, err := startRuntimeSession(r.ctx, runtimeStart{id: runtimeEngine(c.meta), opts: options})
+	session, err := r.openRuntimeSession(r.ctx, runtimeStart{id: runtimeEngine(c.meta), opts: options})
 	if err != nil {
 		return err
 	}
@@ -3631,13 +3652,13 @@ func (r *ChatRuntime) startBtw(c *runtimeSession) error {
 	return nil
 }
 
-func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, ev engine.Event) {
+func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, ev model.TurnEvent) {
 	if r == nil || r.stopped || c == nil || c.btw.gen != gen || !c.btw.open {
 		return
 	}
 	n := len(c.btw.turns)
 	switch ev.Kind {
-	case engine.TextFinal:
+	case model.TurnTextFinal:
 		if n == 0 || ev.Subagent {
 			return
 		}
@@ -3652,14 +3673,14 @@ func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, ev engine.Event) 
 		turn.answer += value
 		c.btw.version++
 		r.changed()
-	case engine.ToolStart:
+	case model.TurnToolStart:
 		if n == 0 || ev.Subagent {
 			return
 		}
 		runtimeBtwTool(&c.btw.turns[n-1], ev.ToolName)
 		c.btw.version++
 		r.changed()
-	case engine.Ended:
+	case model.Ended:
 		c.btw.working = false
 		if n > 0 {
 			c.btw.turns[n-1].working = false
@@ -3675,7 +3696,7 @@ func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, ev engine.Event) 
 		c.btw.version++
 		r.armBtwTimer(c, gen)
 		r.changed()
-	case engine.Notice:
+	case model.Notice:
 		if strings.TrimSpace(ev.Text) != "" {
 			c.btw.err = ev.Text
 			if n > 0 {
@@ -3684,7 +3705,7 @@ func (r *ChatRuntime) onBtwMessage(c *runtimeSession, gen int, ev engine.Event) 
 			c.btw.version++
 			r.changed()
 		}
-	case engine.Error:
+	case model.Error:
 		if strings.TrimSpace(ev.Error) != "" {
 			c.btw.err = ev.Error
 			if n > 0 {
@@ -3810,7 +3831,7 @@ func (r *ChatRuntime) runtimeEffectiveModel(c *runtimeSession) string {
 	if value := strings.TrimSpace(c.meta.Model); value != "" {
 		return value
 	}
-	if runtimeCatalogEngine(c.meta) {
+	if r.runtimeCatalogEngine(c.meta) {
 		if model, ok := runtimeCatalogDefault(c.models); ok {
 			return strings.TrimSpace(model.Value)
 		}
@@ -3824,8 +3845,8 @@ func (r *ChatRuntime) runtimeEffectiveModel(c *runtimeSession) string {
 
 // runtimeCatalogDefaultValue is the row the engine picks when no model is
 // named, or empty for an engine whose default is not in its catalog.
-func runtimeCatalogDefaultValue(c *runtimeSession) string {
-	if c == nil || !runtimeCatalogEngine(c.meta) {
+func (r *ChatRuntime) runtimeCatalogDefaultValue(c *runtimeSession) string {
+	if c == nil || !r.runtimeCatalogEngine(c.meta) {
 		return ""
 	}
 	model, ok := runtimeCatalogDefault(c.models)
@@ -3838,13 +3859,13 @@ func runtimeCatalogDefaultValue(c *runtimeSession) string {
 // runtimeCatalogDefault is the row an engine marks as what it picks when no
 // model is named. Only an explicit mark counts: a catalog that does not say
 // leaves the answer unknown rather than guessed.
-func runtimeCatalogDefault(models []engine.Model) (engine.Model, bool) {
+func runtimeCatalogDefault(models []model.EngineModel) (model.EngineModel, bool) {
 	for _, model := range models {
 		if model.Default {
 			return model, true
 		}
 	}
-	return engine.Model{}, false
+	return model.EngineModel{}, false
 }
 
 func (r *ChatRuntime) runtimeModelName(c *runtimeSession) string {
@@ -3863,14 +3884,14 @@ func (r *ChatRuntime) runtimeModelName(c *runtimeSession) string {
 	return "默认"
 }
 
-func withRuntimeBtwCommand(commands []engine.Command) []engine.Command {
+func withRuntimeBtwCommand(commands []model.EngineCommand) []model.EngineCommand {
 	for _, command := range commands {
 		if strings.EqualFold(strings.TrimPrefix(command.Name, "/"), "btw") {
 			return commands
 		}
 	}
-	out := make([]engine.Command, 0, len(commands)+1)
-	out = append(out, engine.Command{
+	out := make([]model.EngineCommand, 0, len(commands)+1)
+	out = append(out, model.EngineCommand{
 		Name: "btw", Description: "临时旁白：基于当前上下文提问，不污染主对话",
 		ArgumentHint: "<问题>", Builtin: true,
 	})
@@ -4121,7 +4142,7 @@ type runtimeBotResultSession interface {
 	BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error
 }
 
-func (r *ChatRuntime) handleBotRequest(c *runtimeSession, gen int, ev engine.Event) {
+func (r *ChatRuntime) handleBotRequest(c *runtimeSession, gen int, ev model.TurnEvent) {
 	if c == nil || ev.RequestID <= 0 {
 		return
 	}

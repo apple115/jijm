@@ -18,7 +18,7 @@ func TestClaudeRefreshReadsNewAliases(t *testing.T) {
 	svc := openRuntimeService(t)
 	meta := createRuntimeChat(t, svc, "claude-refresh")
 	posted := make(chan func(), 1)
-	rt := NewChatRuntime(SessionConfig{Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{}, Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
 	for _, id := range []string{"first", "second"} {
 		if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"`+id+`"}}`), 0600); err != nil {
 			t.Fatal(err)
@@ -52,7 +52,7 @@ func TestPiRefreshReadsChangedConfigDuringTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	posted := make(chan func(), 2)
-	rt := NewChatRuntime(SessionConfig{Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{}, Context: t.Context(), Docs: svc, Cwd: dir, Settings: filepath.Join(dir, "settings.json"), Post: func(f func()) { posted <- f }})
 	c := rt.chat(meta.ID)
 	live := newFakeRuntimeChat("active-pi")
 	c.orch, c.working = live, true
@@ -93,7 +93,7 @@ func TestSetChatEngineCachesModelsAndResetsCommands(t *testing.T) {
 		t.Fatalf("CreateChatRow: %v", err)
 	}
 
-	rt := NewChatRuntime(SessionConfig{
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{},
 		Docs:     svc,
 		Settings: filepath.Join(dir, "settings.json"),
 		Post:     func(fn func()) { fn() },
@@ -179,7 +179,7 @@ func TestSetChatModelClearsStaleLiveModelNameAndResolvesDisplayName(t *testing.T
 		t.Fatalf("UpdateChatFields: %v", err)
 	}
 
-	rt := NewChatRuntime(SessionConfig{
+	rt := NewChatRuntime(SessionConfig{Engine: testEngineAdapter{},
 		Docs:     svc,
 		Settings: filepath.Join(dir, "settings.json"),
 		Post:     func(fn func()) { fn() },

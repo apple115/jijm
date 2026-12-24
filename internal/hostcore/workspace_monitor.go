@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/engine"
 	"jijm/internal/localstore"
+	"jijm/internal/model"
 )
 
 // The Agent changes journal is a real-time file monitor, not a Git view.
@@ -470,7 +470,7 @@ func (c *workspaceToolClaim) matches(abs, rel string) bool {
 	return false
 }
 
-func (r *ChatRuntime) noteWorkspaceToolStart(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) noteWorkspaceToolStart(c *runtimeSession, ev model.TurnEvent) {
 	if r == nil || c == nil || ev.ToolID == "" || ev.Subagent {
 		return
 	}
@@ -489,7 +489,7 @@ func (r *ChatRuntime) noteWorkspaceToolStart(c *runtimeSession, ev engine.Event)
 	r.workspaceClaims = append(r.workspaceClaims, claim)
 }
 
-func (r *ChatRuntime) noteWorkspaceToolEnd(c *runtimeSession, ev engine.Event) {
+func (r *ChatRuntime) noteWorkspaceToolEnd(c *runtimeSession, ev model.TurnEvent) {
 	if r == nil || c == nil || ev.ToolID == "" || ev.Subagent {
 		return
 	}

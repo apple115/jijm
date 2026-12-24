@@ -19,7 +19,7 @@ func (claudeEngine) Capabilities() Capabilities {
 }
 
 func (claudeEngine) Open(ctx context.Context, opts Options) (Turn, error) {
-	base := opts.claudeOptions()
+	base := claudeOptions(opts)
 	translator := &claudeTranslator{control: map[int]claudeControl{}}
 	if opts.BotChat {
 		bot, err := claude.StartBot(ctx, base)
@@ -242,7 +242,7 @@ func engineTextFinal(fact claude.StreamFact) Event {
 	}
 }
 
-func (o Options) claudeOptions() claude.Options {
+func claudeOptions(o Options) claude.Options {
 	return claude.Options{
 		SSHLogsMCPConfig:     o.SSHLogsMCPConfig,
 		Cwd:                  o.Cwd,

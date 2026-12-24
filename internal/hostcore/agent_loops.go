@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/engine"
 	"jijm/internal/fileutil"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
@@ -162,7 +162,7 @@ func (r *ChatRuntime) resumePersistedLoops() {
 	changed := false
 	for chatID, loops := range r.loopStore {
 		c := r.chat(chatID)
-		if c == nil || core.ChatRoleOf(c.meta) != core.ChatRoleUser || runtimeEngine(c.meta) != engine.Claude {
+		if c == nil || core.ChatRoleOf(c.meta) != core.ChatRoleUser || runtimeEngine(c.meta) != model.Claude {
 			delete(r.loopStore, chatID)
 			changed = true
 			continue

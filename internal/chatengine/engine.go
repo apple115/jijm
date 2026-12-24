@@ -101,7 +101,7 @@ var (
 	// ErrSessionNotFound reports an Open that was told to resume a native
 	// session the engine does not have. Retrying the same id can only fail
 	// again, so the caller clears the id and starts a new session instead.
-	ErrSessionNotFound = errors.New("chat engine session not found")
+	ErrSessionNotFound = model.ErrEngineSessionNotFound
 )
 
 // SessionNotFound reports whether err says the resumed native session is gone.
