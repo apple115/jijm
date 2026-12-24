@@ -22,11 +22,19 @@ func (a *App) mobileSettingsBody() {
 		// leaves a dead third of the iPad stage unused on the right.
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 			ui.Column().Label("mobile.settings.column").Style(s.Width(s.Fill), s.MaxWidth(640), s.Padding(jui.Space16, jui.Space4, jui.Space40, jui.Space4), s.Gap(jui.Space20)).Children(func() {
-				// Paired hosts.
-				rev := a.mobileUIRev()
+				// Paired hosts. Rebuild the rows only when what they show
+				// changes (host state, expanded/confirm targets, language),
+				// not on every publishUI: housekeeping publishes every
+				// 350ms while a chat works, and recreating the row between
+				// a finger's press and its lift drops the tap on the ⋯
+				// menu. The desktop host section selects the same way.
+				hostsSig := sel(a, func() string {
+					return a.mobileUI.expandedHostID + "\x00" + a.mobileUI.confirmRemoveHostID + "\x00" +
+						string(i18n.Current()) + "\x00" + remoteHostsSignature(a.remoteHostStates(), time.Now())
+				})
 				mobileSectionGroup(i18n.T("Paired Macs", "已配对主机"), func() {
 					ui.Dynamic(func() {
-						rev.Get()
+						_ = hostsSig.Get()
 						hosts := a.remoteHostStates()
 						if len(hosts) == 0 {
 							ui.Text(i18n.T("No Mac paired yet.", "尚未配对任何 Mac 主机。")).Style(mobileFontSize(13), s.TextColor(s.Palette.TextMuted))

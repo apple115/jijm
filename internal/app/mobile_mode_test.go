@@ -805,6 +805,63 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	}
 }
 
+// TestMobileSettingsHostMoreTapSurvivesPublish: a finger held on the
+// paired-host ⋯ past the scroll press delay still opens its menu when
+// publishUI ticks (housekeeping every 350ms while a chat works) land
+// between the press and the lift. The host rows rebuild only when the
+// host signature changes, so the tick recreates nothing under the finger.
+func TestMobileSettingsHostMoreTapSurvivesPublish(t *testing.T) {
+	dir := t.TempDir()
+	core.SetAppDataDir(dir)
+	t.Cleanup(func() { core.SetAppDataDir("") })
+
+	reg := newRemoteHostRegistry(filepath.Join(dir, "hosts.json"))
+	_ = reg.upsert(remoteHostRecord{
+		HostID:          "0123456789abcdef",
+		Name:            "Studio",
+		Kind:            "macos",
+		Addrs:           []string{"100.64.0.1:47800"},
+		CertFingerprint: strings.Repeat("cd", 32),
+		PSK:             base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{2}, remote.PSKSize)),
+		WorkspaceID:     "ws-1",
+		DeviceID:        "dev-1",
+	})
+	a := NewMobile()
+	a.remoteHosts = newRemoteHostManager(reg, nil, remoteHostManagerConfig{})
+
+	a.phonePush(phoneRoute{kind: phoneRouteSettings})
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Advance(time.Second)
+
+	rect, ok := tt.Find("settings.host.more.0123456789abcdef")
+	if !ok {
+		t.Fatalf("expected the host ⋯ button, texts=%q", tt.Texts())
+	}
+	tt.FingerDown(rect.Center())
+	tt.Advance(150 * time.Millisecond) // past the 100ms scroll press delay
+	for range 3 {
+		a.publishUI()
+		tt.Frame()
+	}
+	tt.FingerUp(rect.Center())
+	tt.Frame()
+	if !tt.HasText("Reconnect") {
+		t.Fatalf("host ⋯ tap lost to a publish tick: texts=%q", tt.Texts())
+	}
+
+	item, ok := tt.Find("Details")
+	if !ok {
+		t.Fatalf("expected a Details menu item, texts=%q", tt.Texts())
+	}
+	tt.FingerDown(item.Center())
+	tt.Frame()
+	tt.FingerUp(item.Center())
+	tt.Frame()
+	if a.mobileUI.expandedHostID != "0123456789abcdef" {
+		t.Fatalf("Details tap did not expand the host: %q", a.mobileUI.expandedHostID)
+	}
+}
+
 func TestAgentChangeFilesRemotePathNormalization(t *testing.T) {
 	a := NewMobile()
 	a.projects = []Project{{ID: "p1", Name: "remote", Path: "/srv/project", HostID: "0123456789abcdef"}}
