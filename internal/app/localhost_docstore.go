@@ -5,19 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/doc"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
 // localHostDocStore is the desktop GUI's document store after the
 // 2026-12-24 §7/§11 step-1 switch: a.localDocs no longer is the projection
 // cache, it is a proxy to the document library the local host process
-// already owns. Reads ride chat.mirror (full history) and the doc list
-// RPCs; writes ride the chat.doc_* RPCs. The projection store survives
+// already owns. Reads ride docs.get (full chat documents for history)
+// and the doc list RPCs; writes ride the chat.doc_* RPCs. The
+// projection store survives
 // beside it (a.projection) as the staging layer for the outbox, the
 // pending host-write queues and mirror/live rows landed on disk — it is
 // no longer the source for chat/project lists or history.
@@ -33,8 +37,14 @@ import (
 // go to the local host over its link and normally answer in
 // milliseconds, but they remain the known rough edge of this step (see
 // RESULT.md). New code must not add UI-thread callers.
+// localDocCaller is the slice of a chat link the proxy needs: one RPC
+// round trip, resolved per Call by lazyLocalHostDocCaller.
+type localDocCaller interface {
+	Call(ctx context.Context, method string, params, result any) error
+}
+
 type localHostDocStore struct {
-	caller   chatMirrorCaller
+	caller   localDocCaller
 	endpoint remote.LocalEndpoint
 	// cacheDir is the GUI cache directory (where projection.db lives),
 	// NOT the host's document directory: Dir() reports where this
@@ -54,7 +64,9 @@ type localHostDocStore struct {
 	// would freeze the window on a slow link. Successful answers are
 	// cached per id and served without an RPC; the caches clear on
 	// DocSet / UpsertProject / RebindProjectHost (the writes that can
-	// change a binding). A cold miss still costs one RPC.
+	// change a binding) and on InvalidateBindingCaches, which the
+	// docs.changed path calls when a change arrives from elsewhere.
+	// A cold miss still costs one RPC.
 	chatBindings    map[string]localHostBinding
 	projectBindings map[string]string
 	projectDeleted  map[string]bool
@@ -70,7 +82,7 @@ var errLocalHostDocUnsupported = errors.New("localhostdoc: operation not support
 
 const localHostDocTimeout = 10 * time.Second
 
-func newLocalHostDocStore(caller chatMirrorCaller, endpoint remote.LocalEndpoint, cacheDir string) *localHostDocStore {
+func newLocalHostDocStore(caller localDocCaller, endpoint remote.LocalEndpoint, cacheDir string) *localHostDocStore {
 	endpoint.HostID = strings.TrimSpace(endpoint.HostID)
 	endpoint.WorkspaceID = strings.TrimSpace(endpoint.WorkspaceID)
 	return &localHostDocStore{caller: caller, endpoint: endpoint, cacheDir: cacheDir}
@@ -149,14 +161,43 @@ func (a *App) loadLocalHostDocsOnOpen(hostID string) {
 
 // --- identity / lifecycle (no RPC: routing itself reads these) ---
 
+// effectiveEndpoint is the endpoint identity this proxy routes to. A
+// proxy opened before the endpoint file existed carries an empty
+// endpoint; the local-host watcher publishes the discovered endpoint
+// on the App (a.localHostEndpoint) without reopening the store, so
+// fall back to it until this proxy's own endpoint is set. The lazy
+// caller resolves its link the same way per Call.
+func (s *localHostDocStore) effectiveEndpoint() remote.LocalEndpoint {
+	if s.endpoint.HostID != "" || s.endpoint.WorkspaceID != "" {
+		return s.endpoint
+	}
+	if lazy, ok := s.caller.(lazyLocalHostDocCaller); ok && lazy.app != nil && lazy.app.localHostEndpoint != nil {
+		return *lazy.app.localHostEndpoint
+	}
+	return s.endpoint
+}
+
 // DeviceID returns the local host's id. In the document model this
 // machine's device id and its host id are the same value (the host owns
-// the only local document library), so endpoint.HostID is the device id
-// here — unlike the projection cache's generated client id, which was
-// only the GUI install's own label.
-func (s *localHostDocStore) DeviceID() string { return s.endpoint.HostID }
+// the only local document library), so the endpoint HostID is the
+// device id here — unlike the projection cache's generated client id,
+// which was only the GUI install's own label. Before discovery (no
+// endpoint known yet) fall back to the staging projection's id: the
+// local-host watcher reads DeviceID to register the discovered host,
+// and the registry refuses a local record with an empty device id —
+// the pre-retirement discovery flow got this value from the
+// projection service the same way.
+func (s *localHostDocStore) DeviceID() string {
+	if id := s.effectiveEndpoint().HostID; id != "" {
+		return id
+	}
+	if lazy, ok := s.caller.(lazyLocalHostDocCaller); ok && lazy.app != nil && lazy.app.projection != nil {
+		return lazy.app.projection.DeviceID()
+	}
+	return ""
+}
 
-func (s *localHostDocStore) WorkspaceID() string { return s.endpoint.WorkspaceID }
+func (s *localHostDocStore) WorkspaceID() string { return s.effectiveEndpoint().WorkspaceID }
 
 func (s *localHostDocStore) Dir() string { return s.cacheDir }
 
@@ -341,6 +382,17 @@ type localHostBinding struct {
 	name   string
 }
 
+// InvalidateBindingCaches drops every cached binding answer. The
+// docs.changed handler calls it when a document change arrives from
+// another device, so the next draw-path accessor re-reads the binding
+// instead of serving the stale cache.
+func (s *localHostDocStore) InvalidateBindingCaches() {
+	if s == nil {
+		return
+	}
+	s.clearBindingCaches()
+}
+
 // clearBindingCaches drops every cached binding answer. Called after a
 // workspace write that can change bindings (DocSet, UpsertProject,
 // RebindProjectHost).
@@ -421,7 +473,7 @@ func (s *localHostDocStore) ProjectDeleted(projectID string) bool {
 }
 
 func (s *localHostDocStore) HostName(hostID string) string {
-	if strings.TrimSpace(hostID) == "" || strings.TrimSpace(hostID) == s.endpoint.HostID {
+	if strings.TrimSpace(hostID) == "" || strings.TrimSpace(hostID) == s.DeviceID() {
 		return ""
 	}
 	s.mu.Lock()
@@ -558,73 +610,331 @@ func localHostDocAppendItem(item core.ChatItem) core.ChatItem {
 	return out
 }
 
-// --- history read: chat.mirror ---
+// --- history read: docs.get chat document ---
 
-// LoadChatItems pages the full history through chat.mirror. An unknown
-// chat answers an empty slice and no error: localstore.LoadChatItems on
-// a missing document returns an empty document's rows, and a
-// mirror-missing chat must not scare the reader with a failure notice.
-// Any real page error discards every page (fetchChatMirrorHistory).
+// LoadChatItems reads the chat document ("chat-"+chatID) through
+// docs.get and converts it to rows. docs.get returns the whole
+// document in one response, so a long chat costs one full-document
+// transfer per load; callers window the rows for display but the
+// transfer is not paged (the LoadChatItems contract is full history).
+// An unknown or doc-deleted chat answers an empty slice and no error:
+// the workspace tombstone is the delete truth, and a missing document
+// must not scare the reader with a failure notice. Any other error
+// (offline link, decode failure) propagates.
 func (s *localHostDocStore) LoadChatItems(chatID string) ([]core.ChatItem, error) {
-	items, _, missing, err := fetchChatMirrorHistory(s.caller, chatID)
-	if missing {
+	if strings.TrimSpace(chatID) == "" {
 		return []core.ChatItem{}, nil
 	}
+	raw, _, err := s.DocGet(context.Background(), "chat-"+chatID)
 	if err != nil {
+		if core.IsNotFound(err) || isRemoteUnknownChatError(err) {
+			return []core.ChatItem{}, nil
+		}
 		return nil, err
 	}
-	out := make([]core.ChatItem, 0, len(items))
-	for _, item := range items {
-		out = append(out, mirrorChatItemToCore(item))
+	if len(raw) == 0 || string(raw) == "null" {
+		return []core.ChatItem{}, nil
 	}
-	return out, nil
+	var chatDoc doc.ChatDoc
+	if err := json.Unmarshal(raw, &chatDoc); err != nil {
+		return nil, fmt.Errorf("localhostdoc: decode chat document %s: %w", chatID, err)
+	}
+	return chatDocItemsToCore(&chatDoc), nil
 }
 
-// mirrorChatItemToCore converts one chat.mirror wire item back to a
-// document row. It mirrors remoteChatLink.remoteRow field for field,
-// except the row id: a mirror item's wire id IS its document id
-// (projectChatItem puts DocID on the wire), so DocID is that id for
-// 16-hex rows and ID stays the wire id — no remote: or doc: row prefix
-// is minted here. Known consequence, recorded in RESULT.md: consumers
-// that recognise replayed document rows by the doc: prefix
-// (hasHistoryRows, mergeDocRefreshRows' live-row preference) treat these
-// rows as live rows, so a later refresh merges the in-memory copy
-// instead of replacing it wholesale.
-func mirrorChatItemToCore(item remote.ChatItem) core.ChatItem {
-	row := core.ChatItem{
-		ID: item.ID, ReplyTo: item.ReplyTo, Kind: core.ChatKind(item.Kind),
-		Text: item.Text, RunID: item.RunID,
-		ToolName: item.ToolName, ToolDetail: item.ToolDetail, ToolSummary: item.ToolSummary,
-		ToolInput: normalizeChatToolInput(item.ToolInput),
-		Files:     chatFileRefsFromRemote(item.Files),
-		ToolDone:  item.ToolDone, ToolOK: item.ToolOK, ToolUnknown: item.ToolUnknown,
-		PermissionID: item.PermissionID, PermissionState: item.PermissionState,
-		PermissionNote: item.PermissionNote, PermissionError: item.PermissionError,
-		ExecState: item.ExecState, ExecAttempt: item.ExecAttempt, ExecError: item.ExecError,
-		Questions:       remoteChatQuestionsForApp(item.Questions),
-		QuestionAnswers: remoteChatAnswersCopy(item.QuestionAnswers),
-		IsErr:           item.IsErr,
+// chatDocItemsToCore converts one chat document to rows, replicating
+// localstore's conversion (its converter is unexported): items order
+// by (HLC, author, id), and a non-user reply is grouped directly under
+// the user row its reply_to names, so the thread reads turn by turn.
+// Row ids take the doc: prefix localstore mints, so history-row
+// recognition (hasHistoryRows, mergeDocRefreshRows) treats these rows
+// as document rows, exactly like a directly opened local store.
+func chatDocItemsToCore(chat *doc.ChatDoc) []core.ChatItem {
+	if chat == nil {
+		return nil
 	}
-	if isLocalHexID(item.ID) {
-		row.DocID = item.ID
+	type entry struct {
+		id   string
+		item *doc.Item
 	}
-	if row.Kind == core.ChatUser {
-		for _, ref := range item.Images {
-			row.Images = append(row.Images, core.ChatImage{
-				Name: ref.Name, MediaType: ref.MediaType, Placeholder: true,
-			})
+	entries := make([]entry, 0, len(chat.Items))
+	for id, item := range chat.Items {
+		entries = append(entries, entry{id: id, item: item})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		left, right := entries[i], entries[j]
+		if cmp := left.item.HLC.Compare(right.item.HLC); cmp != 0 {
+			return cmp < 0
 		}
-		for _, ref := range item.Attachments {
-			row.Attachments = append(row.Attachments, core.ChatAttachment{
-				BlobID: ref.BlobID, Name: ref.Name, MediaType: ref.MediaType,
-				Size: ref.Size, Placeholder: true,
-			})
+		if left.item.Author != right.item.Author {
+			return left.item.Author < right.item.Author
+		}
+		return left.id < right.id
+	})
+	userIDs := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if core.ChatKind(entry.item.Kind) == core.ChatUser {
+			userIDs[entry.id] = struct{}{}
 		}
 	}
-	if len(row.Questions) > 0 {
-		row.QuestionDraft = newChatQuestionDraft(row.Questions)
+	var (
+		children map[string][]core.ChatItem
+		topLevel []core.ChatItem
+	)
+	topLevel = make([]core.ChatItem, 0, len(entries))
+	for _, entry := range entries {
+		row := chatDocItemToCore(entry.id, entry.item)
+		if row.Kind != core.ChatUser && row.ReplyTo != "" {
+			if _, ok := userIDs[row.ReplyTo]; ok {
+				if children == nil {
+					children = make(map[string][]core.ChatItem)
+				}
+				children[row.ReplyTo] = append(children[row.ReplyTo], row)
+				continue
+			}
+		}
+		topLevel = append(topLevel, row)
 	}
-	return row
+	if len(children) == 0 {
+		return topLevel
+	}
+	out := make([]core.ChatItem, 0, len(entries))
+	for _, row := range topLevel {
+		out = append(out, row)
+		if row.Kind == core.ChatUser {
+			if kids := children[row.DocID]; len(kids) > 0 {
+				out = append(out, kids...)
+			}
+		}
+	}
+	return out
+}
+
+// chatDocItemToCore maps one document item onto a UI row, field for
+// field like localstore's converter: text through core.DocItemText (an
+// LWW override wins over the chunks), LWW fields through the exported
+// core.DocStringField/DocBoolField, blobs as placeholders carrying
+// their blob id, and a permission card still pending when its process
+// stopped becomes expired.
+func chatDocItemToCore(id string, item *doc.Item) core.ChatItem {
+	out := core.ChatItem{
+		ID:    core.DocRowPrefix + id,
+		DocID: id,
+		Kind:  core.ChatKind(item.Kind),
+		Text:  core.DocItemText(item),
+	}
+	if item.CreatedMS != 0 {
+		out.Time = time.UnixMilli(item.CreatedMS)
+	}
+	if value, ok := core.DocStringField(item, "tool_name"); ok {
+		out.ToolName = value
+	}
+	if value, ok := core.DocStringField(item, "tool_detail"); ok {
+		out.ToolDetail = value
+	}
+	if value, ok := core.DocStringField(item, "tool_summary"); ok {
+		out.ToolSummary = value
+	}
+	if value, ok := core.DocBoolField(item, "tool_done"); ok {
+		out.ToolDone = value
+	}
+	if value, ok := core.DocBoolField(item, "tool_ok"); ok {
+		out.ToolOK = value
+	}
+	if value, ok := core.DocBoolField(item, "tool_unknown"); ok {
+		out.ToolUnknown = value
+	}
+	if value, ok := chatDocIntField(item, "tool_end_ms"); ok && value > 0 {
+		out.ToolEnd = time.UnixMilli(int64(value))
+	}
+	if value, ok := core.DocBoolField(item, "is_err"); ok {
+		out.IsErr = value
+	}
+	if value, ok := core.DocStringField(item, "action"); ok {
+		out.Action = value
+	}
+	if value, ok := core.DocBoolField(item, "undelivered"); ok {
+		out.Undelivered = value
+	}
+	if value, ok := core.DocBoolField(item, "subagent"); ok {
+		out.Subagent = value
+	}
+	if value, ok := core.DocStringField(item, "reply_to"); ok {
+		out.ReplyTo = value
+	}
+	if item.Exec != nil {
+		out.ExecState = item.Exec.State
+		out.ExecAttempt = item.Exec.Attempt
+		out.ExecError = item.Exec.Error
+	}
+	if value, ok := core.DocStringField(item, "permission_state"); ok {
+		out.PermissionState = value
+	}
+	if value, ok := core.DocStringField(item, "permission_note"); ok {
+		out.PermissionNote = value
+	}
+	if value, ok := core.DocStringField(item, "permission_error"); ok {
+		out.PermissionError = value
+	}
+	if value, ok := chatDocIntField(item, "permission_id"); ok {
+		out.PermissionID = value
+	}
+	out.ToolInput = chatDocRawField(item, "tool_input")
+	if len(out.ToolInput) == 0 || string(out.ToolInput) == "null" {
+		out.ToolInput = nil
+	}
+	out.Files = chatDocFilesField(item, "files")
+	out.Questions = chatDocQuestionsField(item, "questions")
+	out.QuestionAnswers = chatDocAnswersField(item, "question_answers")
+	for _, blob := range item.Blobs {
+		if strings.HasPrefix(strings.ToLower(blob.MediaType), "image/") {
+			out.Images = append(out.Images, core.ChatImage{
+				Name:        blob.Name,
+				MediaType:   blob.MediaType,
+				Placeholder: true,
+				BlobID:      blob.BlobID,
+			})
+			continue
+		}
+		out.Attachments = append(out.Attachments, core.ChatAttachment{
+			Name:        blob.Name,
+			MediaType:   blob.MediaType,
+			Size:        blob.Size,
+			Placeholder: true,
+			BlobID:      blob.BlobID,
+		})
+	}
+	if out.Kind == core.ChatPermission &&
+		(out.PermissionState == "" || out.PermissionState == core.PermissionPending) {
+		out.PermissionState = core.PermissionExpired
+	}
+	return out
+}
+
+func chatDocIntField(item *doc.Item, name string) (int, bool) {
+	field, ok := item.Fields[name]
+	if !ok {
+		return 0, false
+	}
+	switch value := field.Value.(type) {
+	case float64:
+		return int(value), true
+	case int:
+		return value, true
+	case json.Number:
+		n, err := value.Int64()
+		return int(n), err == nil
+	default:
+		return 0, false
+	}
+}
+
+func chatDocRawField(item *doc.Item, name string) json.RawMessage {
+	field, ok := item.Fields[name]
+	if !ok {
+		return nil
+	}
+	// A live write stores the decoded value; a migrated transcript
+	// stores the raw JSON text as a string. Both must come back as
+	// JSON bytes or a migrated tool row loses its detail.
+	if text, ok := field.Value.(string); ok {
+		if raw := json.RawMessage(strings.TrimSpace(text)); json.Valid(raw) {
+			return raw
+		}
+		raw, err := json.Marshal(text)
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	raw, err := json.Marshal(field.Value)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func chatDocFilesField(item *doc.Item, name string) []core.ChatFileRef {
+	field, ok := item.Fields[name]
+	if !ok {
+		return nil
+	}
+	raw, err := json.Marshal(field.Value)
+	if err != nil {
+		return nil
+	}
+	var stored []model.ChatFileRefJSON
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil
+	}
+	out := make([]core.ChatFileRef, 0, len(stored))
+	for _, ref := range stored {
+		out = append(out, core.ChatFileRef{
+			Path:           ref.Path,
+			Dir:            ref.Dir,
+			Line:           ref.Line,
+			Tool:           ref.Tool,
+			Counted:        ref.Counted,
+			Added:          ref.Added,
+			Deleted:        ref.Deleted,
+			Patch:          ref.Patch,
+			BeforeSnapshot: ref.BeforeSnapshot,
+			AfterSnapshot:  ref.AfterSnapshot,
+			BeforeText:     ref.BeforeText,
+			AfterText:      ref.AfterText,
+			Confidence:     ref.Confidence,
+			Truncated:      ref.Truncated,
+		})
+	}
+	return out
+}
+
+func chatDocQuestionsField(item *doc.Item, name string) []core.ChatQuestion {
+	field, ok := item.Fields[name]
+	if !ok {
+		return nil
+	}
+	raw, err := json.Marshal(field.Value)
+	if err != nil {
+		return nil
+	}
+	var stored []model.ChatQuestion
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil
+	}
+	out := make([]core.ChatQuestion, 0, len(stored))
+	for _, question := range stored {
+		options := make([]core.ChatQuestionOption, 0, len(question.Options))
+		for _, option := range question.Options {
+			options = append(options, core.ChatQuestionOption{
+				Label:       option.Label,
+				Description: option.Description,
+			})
+		}
+		out = append(out, core.ChatQuestion{
+			Header:      question.Header,
+			Question:    question.Question,
+			MultiSelect: question.MultiSelect,
+			Options:     options,
+		})
+	}
+	return out
+}
+
+func chatDocAnswersField(item *doc.Item, name string) map[string]string {
+	field, ok := item.Fields[name]
+	if !ok {
+		return nil
+	}
+	raw, err := json.Marshal(field.Value)
+	if err != nil {
+		return nil
+	}
+	var answers map[string]string
+	if err := json.Unmarshal(raw, &answers); err != nil {
+		return nil
+	}
+	return answers
 }
 
 // --- terminal presets / repairs: no contract RPC, safe defaults ---

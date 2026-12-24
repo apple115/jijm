@@ -26,6 +26,34 @@ type chatDocChannelFakeBackend struct {
 	docSeq   int
 }
 
+// newDocChannelServer starts a test host whose post (the UI-thread hop
+// callUI uses) discards its work: the document channel runs on the
+// connection goroutine and never calls callUI, so its requests must
+// still answer here.
+func newDocChannelServer(t *testing.T, backend Backend) (*Server, Device, []byte) {
+	t.Helper()
+	certPEM, keyPEM, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{
+		Addr:    "127.0.0.1:0",
+		Port:    DefaultPort,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []Device{device},
+	}, backend, func(func()) {})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	return srv, device, certPEM
+}
+
 func newChatDocChannelFakeBackend() *chatDocChannelFakeBackend {
 	return &chatDocChannelFakeBackend{
 		Backend: newFakeBackend(),
@@ -46,6 +74,9 @@ func (b *chatDocChannelFakeBackend) DocGet(name string) (json.RawMessage, uint64
 		raw, err := json.Marshal(core.ProjectsDocValue{Projects: b.projects})
 		return raw, b.version, err
 	default:
+		if id, ok := strings.CutPrefix(name, "chat-"); ok {
+			return json.RawMessage(`{"schema":1,"chat_id":"` + id + `","items":{}}`), 3, nil
+		}
 		return nil, 0, core.ErrNotFound
 	}
 }
@@ -226,7 +257,7 @@ func decodeDocResult[T any](t *testing.T, resp serverMessage) T {
 
 func TestServerChatDocChannelDocsRoundtrip(t *testing.T) {
 	backend := newChatDocChannelFakeBackend()
-	srv, device, certPEM := newMirrorServer(t, backend)
+	srv, device, certPEM := newDocChannelServer(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	// Empty lists normalize to [] rather than null.
@@ -281,7 +312,7 @@ func TestServerChatDocChannelDocsRoundtrip(t *testing.T) {
 
 func TestServerChatDocChannelAppendMetaAndLists(t *testing.T) {
 	backend := newChatDocChannelFakeBackend()
-	srv, device, certPEM := newMirrorServer(t, backend)
+	srv, device, certPEM := newDocChannelServer(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	resp := client.request(t, "chat.doc_create_row", map[string]any{
@@ -403,7 +434,7 @@ func TestServerChatDocChannelAppendMetaAndLists(t *testing.T) {
 
 func TestServerChatDocChannelBadRequest(t *testing.T) {
 	backend := newChatDocChannelFakeBackend()
-	srv, device, certPEM := newMirrorServer(t, backend)
+	srv, device, certPEM := newDocChannelServer(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	cases := []struct {
@@ -441,7 +472,7 @@ func TestServerChatDocChannelBadRequest(t *testing.T) {
 }
 
 func TestServerChatDocChannelUnsupported(t *testing.T) {
-	srv, device, certPEM := newMirrorServer(t, newFakeBackend())
+	srv, device, certPEM := newDocChannelServer(t, newFakeBackend())
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	for _, tc := range []struct {
@@ -470,7 +501,7 @@ func TestServerChatDocChannelUnsupported(t *testing.T) {
 
 func TestServerBroadcastDocsChangedReachesClient(t *testing.T) {
 	backend := newChatDocChannelFakeBackend()
-	srv, device, certPEM := newMirrorServer(t, backend)
+	srv, device, certPEM := newDocChannelServer(t, backend)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	srv.BroadcastDocsChanged("workspace")
@@ -494,5 +525,35 @@ func TestServerBroadcastDocsChangedReachesClient(t *testing.T) {
 	srv.BroadcastDocsChanged(core.ChatsDoc)
 	if _, err := client.readFrame(300 * time.Millisecond); err == nil {
 		t.Fatalf("docs.changed broadcast for %q reached the client", core.ChatsDoc)
+	}
+}
+
+// TestServerDocsGetChatDocument covers the docs.get chat-document gate
+// the desktop proxy's LoadChatItems rides since chat.mirror retired:
+// a well-formed "chat-"+id name reaches the backend, docs.set on a
+// chat document stays refused, and malformed names are bad_request.
+func TestServerDocsGetChatDocument(t *testing.T) {
+	backend := newChatDocChannelFakeBackend()
+	srv, device, certPEM := newDocChannelServer(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	get := decodeDocResult[struct {
+		Value   json.RawMessage `json:"value"`
+		Version uint64          `json:"version"`
+	}](t, client.request(t, "docs.get", map[string]any{"name": "chat-a1b2c3d4"}))
+	if !strings.Contains(string(get.Value), `"a1b2c3d4"`) {
+		t.Fatalf("docs.get chat value = %s, want the chat document", get.Value)
+	}
+
+	resp := client.request(t, "docs.set", map[string]any{
+		"name": "chat-a1b2c3d4", "value": json.RawMessage(`{}`), "version": 0,
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("docs.set chat doc = %+v, want bad_request", resp.Error)
+	}
+
+	resp = client.request(t, "docs.get", map[string]any{"name": "chat-../etc"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("docs.get malformed chat name = %+v, want bad_request", resp.Error)
 	}
 }

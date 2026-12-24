@@ -1,14 +1,30 @@
 package hostcore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"jijm/internal/core"
 	"jijm/internal/model"
 )
+
+// newMirrorRuntime builds a runtime that was never started and never
+// opened the chat, backed only by the given document service. (The name
+// is historical: it first served the retired mirror tests.)
+func newMirrorRuntime(t *testing.T, docs core.DocService) *ChatRuntime {
+	t.Helper()
+	return NewChatRuntime(SessionConfig{
+		Docs:     docs,
+		Context:  context.Background(),
+		Post:     func(fn func()) { fn() },
+		Cwd:      t.TempDir(),
+		Settings: filepath.Join(t.TempDir(), "settings.json"),
+	})
+}
 
 func TestChatDocChannelDocGetSetRoundtrip(t *testing.T) {
 	svc := openRuntimeService(t)

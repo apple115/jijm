@@ -229,8 +229,6 @@ type ChatDocDeleteBackend = core.ChatDocDeleteBackend
 
 type ChatDocBackend = core.ChatDocBackend
 
-type ChatMirrorBackend = core.ChatMirrorBackend
-
 func captureChat(backend PublishSource, chatID string) (ChatSnapshot, func([]ChatItem), error) {
 	if capturer, ok := backend.(chatCaptureBackend); ok {
 		return capturer.CaptureChat(chatID)
@@ -3630,6 +3628,17 @@ func validDocName(name string) bool {
 	return name == core.ChatsDoc || name == core.ProjectsDoc
 }
 
+// validChatDocName reports whether name is one chat document
+// ("chat-"+id) docs.get may read. The id validation mirrors
+// localstore.SyncChatID so a name the store would refuse never reaches
+// the backend. docs.set keeps the narrower validDocName: chat
+// documents are read whole and written through item ops, never CAS-set.
+func validChatDocName(name string) bool {
+	id, ok := strings.CutPrefix(name, "chat-")
+	return ok && id != "" && id != "." && id != ".." &&
+		!strings.ContainsAny(id, `/\`) && !strings.Contains(id, "..")
+}
+
 // handleChatDocChannel serves the local document channel (docs.*,
 // chat.doc_*, project.doc_*, host.doc_name) from core.ChatDocBackend.
 //
@@ -3659,7 +3668,7 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 		var params struct {
 			Name string `json:"name"`
 		}
-		if err := decodeParams(req.Params, &params); err != nil || !validDocName(params.Name) {
+		if err := decodeParams(req.Params, &params); err != nil || !(validDocName(params.Name) || validChatDocName(params.Name)) {
 			badRequest("unknown document name")
 			return
 		}
@@ -4101,48 +4110,6 @@ func (c *conn) handleRequest(req request) {
 			c.pushSettings(params.ChatID, settings, true)
 		}
 		c.chatSendMu.Unlock()
-
-	case "chat.mirror":
-		var params struct {
-			ChatID string `json:"chat_id"`
-			Offset int    `json:"offset"`
-			Limit  int    `json:"limit"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
-			c.respondError(req.ID, "bad_request", "chat_id required")
-			return
-		}
-		backend, ok := s.backend.(ChatMirrorBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "chat.mirror is not supported")
-			return
-		}
-		offset := params.Offset
-		if offset < 0 {
-			offset = 0
-		}
-		limit := params.Limit
-		if limit <= 0 {
-			limit = 50
-		}
-		if limit > 200 {
-			limit = 200
-		}
-		// chat.mirror is a read-only document-store read (full history, no
-		// live-window limit). It may block on disk IO, so it must not occupy
-		// the UI thread through callUI like chat.open does: call the backend
-		// here on this connection's goroutine. Unknown or deleted chats
-		// answer through errorCode as unknown_chat.
-		items, total, callErr := backend.FullChatItems(params.ChatID, offset, limit)
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{
-			"items":  nonNilItems(items),
-			"total":  total,
-			"offset": offset,
-		})
 
 	case "chat.close":
 		c.chatSendMu.Lock()

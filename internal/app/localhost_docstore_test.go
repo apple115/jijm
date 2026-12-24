@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/doc"
 	"jijm/internal/remote"
 )
 
@@ -22,17 +23,46 @@ type fakeDocCall struct {
 }
 
 type fakeDocCaller struct {
-	mu           sync.Mutex
-	calls        []fakeDocCall
-	errByMethod  map[string]error
-	blobData     []byte
-	mirrorTotal  int
-	mirrorItems  []remote.ChatItem
-	docGetValue  json.RawMessage
-	docGetName   string
-	retryAttempt int
-	moved        []string
-	appendDocID  string
+	mu            sync.Mutex
+	calls         []fakeDocCall
+	errByMethod   map[string]error
+	blobData      []byte
+	chatDocValue  json.RawMessage
+	bindingHostID string
+	docGetValue   json.RawMessage
+	docGetName    string
+	retryAttempt  int
+	moved         []string
+	appendDocID   string
+}
+
+func (f *fakeDocCaller) setBindingHostID(hostID string) {
+	f.mu.Lock()
+	f.bindingHostID = hostID
+	f.mu.Unlock()
+}
+
+func (f *fakeDocCaller) bindingHost() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.bindingHostID != "" {
+		return f.bindingHostID
+	}
+	return "0123456789abcdef"
+}
+
+// chatDocJSON marshals one chat document for the fake's docs.get.
+func chatDocJSON(t *testing.T, chatID string, items map[string]*doc.Item) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(doc.ChatDoc{Schema: 1, ChatID: chatID, Items: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func docField(value any) doc.Field {
+	return doc.Field{Value: value}
 }
 
 func (f *fakeDocCaller) Call(_ context.Context, method string, params, result any) error {
@@ -97,6 +127,17 @@ func testLocalEndpoint() remote.LocalEndpoint {
 func (f *fakeDocCaller) respond(method string, params map[string]any, result any) error {
 	switch method {
 	case "docs.get":
+		name, _ := params["name"].(string)
+		if strings.HasPrefix(name, "chat-") {
+			if name == "chat-missing" {
+				return &remote.ProtocolError{Code: "not_found", Message: "not_found: " + name}
+			}
+			value := f.chatDocValue
+			if value == nil {
+				value = json.RawMessage(`{"schema":1,"chat_id":"91dd6eaf","items":{}}`)
+			}
+			return docRespond(result, map[string]any{"value": value, "version": 3})
+		}
 		value := f.docGetValue
 		if value == nil {
 			value = json.RawMessage(`{"chats":[]}`)
@@ -104,25 +145,6 @@ func (f *fakeDocCaller) respond(method string, params map[string]any, result any
 		return docRespond(result, map[string]any{"value": value, "version": 7})
 	case "docs.set":
 		return docRespond(result, map[string]any{"version": 8})
-	case "chat.mirror":
-		chatID, _ := params["chat_id"].(string)
-		if chatID == "missing" {
-			return &remote.ProtocolError{Code: "unknown_chat", Message: "no such chat"}
-		}
-		offset := int(docNumber(params["offset"]))
-		limit := int(docNumber(params["limit"]))
-		if limit <= 0 {
-			limit = 50
-		}
-		end := offset + limit
-		if end > len(f.mirrorItems) {
-			end = len(f.mirrorItems)
-		}
-		if offset > len(f.mirrorItems) {
-			offset = len(f.mirrorItems)
-		}
-		page := append([]remote.ChatItem(nil), f.mirrorItems[offset:end]...)
-		return docRespond(result, map[string]any{"items": page, "total": f.mirrorTotal, "offset": offset})
 	case "chat.doc_list":
 		return docRespond(result, map[string]any{"chats": []core.Chat{{ID: "91dd6eaf", Title: "Listed"}}})
 	case "project.doc_list":
@@ -132,7 +154,7 @@ func (f *fakeDocCaller) respond(method string, params map[string]any, result any
 	case "chat.doc_title":
 		return docRespond(result, map[string]any{"title": "Meta", "ok": true})
 	case "chat.doc_host_binding":
-		return docRespond(result, map[string]any{"host_id": "0123456789abcdef", "name": ""})
+		return docRespond(result, map[string]any{"host_id": f.bindingHost(), "name": ""})
 	case "project.doc_host_binding":
 		return docRespond(result, map[string]any{"host_id": "0123456789abcdef"})
 	case "project.doc_deleted":
@@ -404,35 +426,74 @@ func TestLocalHostDocStoreReads(t *testing.T) {
 	}
 }
 
-// TestLocalHostDocStoreLoadChatItemsPaging pages 55 mirror items and
-// checks DocID carry-through; an unknown chat is empty, not an error.
-func TestLocalHostDocStoreLoadChatItemsPaging(t *testing.T) {
-	fake := &fakeDocCaller{mirrorTotal: 55}
-	for i := 0; i < 55; i++ {
-		kind := "assistant"
-		if i%2 == 0 {
-			kind = "user"
-		}
-		fake.mirrorItems = append(fake.mirrorItems, remote.ChatItem{
-			ID: fmt.Sprintf("%016x", i+1), Kind: kind, Text: fmt.Sprintf("msg %d", i),
-		})
-	}
+// TestLocalHostDocStoreLoadChatItemsViaDocsGet serves one chat document
+// through docs.get ("chat-"+id) and checks the conversion: HLC order,
+// a reply grouped under its user turn even with an earlier HLC, chunk
+// text materialization, tool fields, and blob placeholders. An unknown
+// chat is empty, not an error.
+func TestLocalHostDocStoreLoadChatItemsViaDocsGet(t *testing.T) {
+	fake := &fakeDocCaller{chatDocValue: chatDocJSON(t, "91dd6eaf", map[string]*doc.Item{
+		"aaaaaaaaaaaaaaaa": {
+			Kind: "user", Author: "dev1", HLC: doc.HLC{MS: 100}, CreatedMS: 1000,
+			Text: []doc.TextChunk{{Device: "dev1", Seq: 1, HLC: doc.HLC{MS: 100}, Text: "question"}},
+		},
+		"bbbbbbbbbbbbbbbb": {
+			Kind: "assistant", Author: "dev1", HLC: doc.HLC{MS: 90}, CreatedMS: 900,
+			Text:   []doc.TextChunk{{Device: "dev1", Seq: 1, HLC: doc.HLC{MS: 90}, Text: "reply"}},
+			Fields: map[string]doc.Field{"reply_to": docField("aaaaaaaaaaaaaaaa")},
+		},
+		"cccccccccccccccc": {
+			Kind: "assistant", Author: "dev1", HLC: doc.HLC{MS: 110}, CreatedMS: 1100,
+			Text: []doc.TextChunk{
+				{Device: "dev1", Seq: 2, HLC: doc.HLC{MS: 111}, Text: "world"},
+				{Device: "dev1", Seq: 1, HLC: doc.HLC{MS: 110}, Text: "hello "},
+			},
+		},
+		"dddddddddddddddd": {
+			Kind: "tool", Author: "dev1", HLC: doc.HLC{MS: 120}, CreatedMS: 1200,
+			Fields: map[string]doc.Field{
+				"tool_name":   docField("Bash"),
+				"tool_done":   docField(true),
+				"tool_ok":     docField(true),
+				"tool_input":  docField(map[string]any{"command": "ls"}),
+				"tool_end_ms": docField(float64(1250)),
+			},
+		},
+		"eeeeeeeeeeeeeeee": {
+			Kind: "user", Author: "dev1", HLC: doc.HLC{MS: 130}, CreatedMS: 1300,
+			Blobs: []doc.BlobRef{{BlobID: "ffffffffffffffffffffffffffffffff", Name: "a.png", MediaType: "image/png", Size: 3}},
+		},
+	})}
 	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
 	items, err := store.LoadChatItems("91dd6eaf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 55 {
-		t.Fatalf("LoadChatItems len = %d", len(items))
+	wantIDs := []string{"aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc", "dddddddddddddddd", "eeeeeeeeeeeeeeee"}
+	if len(items) != len(wantIDs) {
+		t.Fatalf("LoadChatItems len = %d, want %d (%+v)", len(items), len(wantIDs), items)
 	}
-	for i, item := range items {
-		wantID := fmt.Sprintf("%016x", i+1)
-		if item.DocID != wantID || item.ID != wantID {
-			t.Fatalf("item %d ID/DocID = %q/%q, want %q", i, item.ID, item.DocID, wantID)
+	for i, id := range wantIDs {
+		if items[i].DocID != id || items[i].ID != "doc:"+id {
+			t.Fatalf("item %d ID/DocID = %q/%q, want doc:%s/%s", i, items[i].ID, items[i].DocID, id, id)
 		}
 	}
-	if calls := fake.callsFor("chat.mirror"); len(calls) != 2 || docNumber(calls[1].Params["offset"]) != 50 {
-		t.Fatalf("mirror calls = %+v, want pages at 0 and 50", calls)
+	if items[0].Text != "question" || items[1].Text != "reply" || items[2].Text != "hello world" {
+		t.Fatalf("texts = %q/%q/%q", items[0].Text, items[1].Text, items[2].Text)
+	}
+	if items[3].ToolName != "Bash" || !items[3].ToolDone || !items[3].ToolOK ||
+		!strings.Contains(string(items[3].ToolInput), `"ls"`) || items[3].ToolEnd.UnixMilli() != 1250 {
+		t.Fatalf("tool item = %+v", items[3])
+	}
+	if len(items[4].Images) != 1 || items[4].Images[0].BlobID != "ffffffffffffffffffffffffffffffff" || !items[4].Images[0].Placeholder {
+		t.Fatalf("image item = %+v", items[4])
+	}
+	calls := fake.callsFor("docs.get")
+	if len(calls) != 1 || calls[0].Params["name"] != "chat-91dd6eaf" {
+		t.Fatalf("docs.get calls = %+v, want one for chat-91dd6eaf", calls)
+	}
+	if n := fake.count("chat.mirror"); n != 0 {
+		t.Fatalf("chat.mirror calls = %d, want 0 (retired)", n)
 	}
 
 	items, err = store.LoadChatItems("missing")
@@ -473,7 +534,8 @@ func TestLocalHostDocStoreBlobRange(t *testing.T) {
 
 // TestGUIOpenerProxyWithAndWithoutEndpoint covers both opener branches:
 // endpoint known -> proxy service over a non-nil projection; no
-// endpoint anywhere -> the old projection-only behaviour.
+// endpoint anywhere -> proxy with an absent endpoint (never the
+// projection as service).
 func TestGUIOpenerProxyWithAndWithoutEndpoint(t *testing.T) {
 	t.Run("endpoint known", func(t *testing.T) {
 		ep := writeLocalEndpointForTest(t, "fedcba9876543210")
@@ -507,24 +569,34 @@ func TestGUIOpenerProxyWithAndWithoutEndpoint(t *testing.T) {
 		if opened.err != nil {
 			t.Fatal(opened.err)
 		}
-		cache, ok := opened.service.(*projectionStore)
+		// No endpoint anywhere: the service is still the proxy (with an
+		// absent endpoint), never the projection cache.
+		store, ok := opened.service.(*localHostDocStore)
 		if !ok {
-			t.Fatalf("service = %T, want *projectionStore fallback", opened.service)
+			t.Fatalf("service = %T, want *localHostDocStore proxy", opened.service)
 		}
-		if opened.projection != cache {
-			t.Fatal("fallback service and projection differ")
+		if opened.projection == nil {
+			t.Fatal("projection is nil")
+		}
+		if _, isProjection := opened.service.(*projectionStore); isProjection {
+			t.Fatal("projection assigned as service")
+		}
+		if store.DeviceID() != "" || store.WorkspaceID() != "" {
+			t.Fatalf("absent-endpoint proxy identity = %q/%q, want empty", store.DeviceID(), store.WorkspaceID())
 		}
 	})
 }
 
 // TestDocsChangedEventRefreshesChatDoc drives a docs.changed event
-// through handleEvent and asserts the proxy's mirror read happens and
-// the open chat's rows refresh.
+// through handleEvent and asserts the proxy's docs.get chat-document
+// read happens and the open chat's rows refresh.
 func TestDocsChangedEventRefreshesChatDoc(t *testing.T) {
-	fake := &fakeDocCaller{mirrorTotal: 2, mirrorItems: []remote.ChatItem{
-		{ID: "0000000000000001", Kind: "user", Text: "one"},
-		{ID: "0000000000000002", Kind: "assistant", Text: "two"},
-	}}
+	fake := &fakeDocCaller{chatDocValue: chatDocJSON(t, "91dd6eaf", map[string]*doc.Item{
+		"0000000000000001": {Kind: "user", Author: "dev1", HLC: doc.HLC{MS: 100}, CreatedMS: 1000,
+			Text: []doc.TextChunk{{Device: "dev1", Seq: 1, HLC: doc.HLC{MS: 100}, Text: "one"}}},
+		"0000000000000002": {Kind: "assistant", Author: "dev1", HLC: doc.HLC{MS: 110}, CreatedMS: 1100,
+			Text: []doc.TextChunk{{Device: "dev1", Seq: 1, HLC: doc.HLC{MS: 110}, Text: "two"}}},
+	})}
 	a := New("")
 	ui := newTestUILoop(a)
 	t.Cleanup(ui.stop)
@@ -540,8 +612,13 @@ func TestDocsChangedEventRefreshesChatDoc(t *testing.T) {
 			Data: json.RawMessage(`{"doc_id":"chat-91dd6eaf"}`),
 		})
 	})
-	waitFor(t, "chat.mirror after docs.changed", 5*time.Second, func() bool {
-		return fake.count("chat.mirror") >= 1
+	waitFor(t, "docs.get chat doc after docs.changed", 5*time.Second, func() bool {
+		for _, c := range fake.callsFor("docs.get") {
+			if c.Params["name"] == "chat-91dd6eaf" {
+				return true
+			}
+		}
+		return false
 	})
 	// Give the apply step on the UI loop a moment, then read on it.
 	time.Sleep(100 * time.Millisecond)
@@ -602,6 +679,57 @@ func TestLocalHostDocStoreLazyCallerOffline(t *testing.T) {
 	}
 	if items, err := store.LoadChatItems("91dd6eaf"); !errors.Is(err, errRemoteChatOffline) || items != nil {
 		t.Fatalf("LoadChatItems offline = %+v, %v", items, err)
+	}
+}
+
+// TestLocalHostBindingCachesInvalidateOnDocsChanged populates the
+// proxy's binding cache, fires the docs.changed path, and asserts the
+// next accessor re-RPCs and returns the new binding; a direct
+// InvalidateBindingCaches does the same.
+func TestLocalHostBindingCachesInvalidateOnDocsChanged(t *testing.T) {
+	fake := &fakeDocCaller{}
+	a := New("")
+	ui := newTestUILoop(a)
+	t.Cleanup(ui.stop)
+	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
+	ui.do(t, func() { a.localDocs = store })
+
+	if hostID, _ := store.ChatHostBinding("1a2b3c4d"); hostID != "0123456789abcdef" {
+		t.Fatalf("initial ChatHostBinding = %q", hostID)
+	}
+	if n := fake.count("chat.doc_host_binding"); n != 1 {
+		t.Fatalf("binding RPCs = %d, want 1", n)
+	}
+	// Served from cache: no second RPC.
+	if hostID, _ := store.ChatHostBinding("1a2b3c4d"); hostID != "0123456789abcdef" {
+		t.Fatalf("cached ChatHostBinding = %q", hostID)
+	}
+	if n := fake.count("chat.doc_host_binding"); n != 1 {
+		t.Fatalf("binding RPCs after cache hit = %d, want 1", n)
+	}
+
+	fake.setBindingHostID("fedcba9876543210")
+	link := &remoteChatLink{app: a}
+	ui.do(t, func() {
+		link.handleEvent(link.gen, remote.Event{
+			Name: "docs.changed",
+			Data: json.RawMessage(`{"doc_id":"workspace"}`),
+		})
+	})
+	if hostID, _ := store.ChatHostBinding("1a2b3c4d"); hostID != "fedcba9876543210" {
+		t.Fatalf("ChatHostBinding after docs.changed = %q, want re-read binding", hostID)
+	}
+	if n := fake.count("chat.doc_host_binding"); n != 2 {
+		t.Fatalf("binding RPCs after docs.changed = %d, want 2", n)
+	}
+
+	fake.setBindingHostID("aaaaaaaaaaaaaaaa")
+	store.InvalidateBindingCaches()
+	if hostID, _ := store.ChatHostBinding("1a2b3c4d"); hostID != "aaaaaaaaaaaaaaaa" {
+		t.Fatalf("ChatHostBinding after InvalidateBindingCaches = %q", hostID)
+	}
+	if n := fake.count("chat.doc_host_binding"); n != 3 {
+		t.Fatalf("binding RPCs after invalidate = %d, want 3", n)
 	}
 }
 

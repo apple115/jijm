@@ -1133,6 +1133,12 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 		if docID == "" {
 			docID = payload.Doc
 		}
+		// A change that arrived from elsewhere can move host bindings
+		// the proxy cached for its synchronous draw-path accessors;
+		// drop them so the next accessor re-reads through the link.
+		if store, ok := l.app.localDocs.(*localHostDocStore); ok {
+			store.InvalidateBindingCaches()
+		}
 		l.app.onLocalDocumentChanged(docID)
 	case "chat.settings":
 		var payload struct {

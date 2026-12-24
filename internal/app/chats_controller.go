@@ -1270,16 +1270,30 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 		// writing it would make it outlive the failure it reports.
 		return ""
 	}
+	// Assign the durable document id before the first write attempt:
+	// when the local host is unreachable the write is queued with this
+	// id (local_write_queue.go) and the replay applies the same id, so
+	// the row lands exactly once instead of being lost or duplicated.
+	if item.DocID == "" {
+		item.DocID = core.NewHexID(8)
+	}
 	// The workspace row, host binding included, must land before the first
 	// document item: a sync session routes the chat document by that
 	// binding (spec 5/7). This covers the implicit creation paths (startup
 	// placeholder, delete default) that do not go through newChatWithHost.
-	if err := a.localDocs.CreateChatRow(c.meta); err != nil {
-		a.notify("保存会话绑定失败："+err.Error(), true)
+	createErr := a.localDocs.CreateChatRow(c.meta)
+	if createErr != nil {
+		if a.enqueueFailedChatWrites(c, item, true) {
+			return item.DocID
+		}
+		a.notify("保存会话绑定失败："+createErr.Error(), true)
 		return ""
 	}
 	docID, err := a.localDocs.AppendChatItem(c.meta.ID, item)
 	if err != nil {
+		if a.enqueueFailedChatWrites(c, item, false) {
+			return item.DocID
+		}
 		a.notify("保存聊天记录失败："+err.Error(), true)
 		return ""
 	}

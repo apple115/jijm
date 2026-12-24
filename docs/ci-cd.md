@@ -49,7 +49,7 @@ go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
 | checks | 静态检查 | `make vet`、`make archcheck` | `go vet ./...` 加 Clean Architecture 检查 |
 | checks | Go 测试 | `go test -count=1 -timeout=10m ./...` | `-count=1` 禁用测试缓存 |
 | checks | Go 构建 | `go build ./...` | 编译全部包 |
-| formal | 判定受影响路径 | 对 base commit `git diff --name-only <base>...HEAD` | 命中 `docs/formal/**`、`internal/doc/**`、`internal/localsync/**`、`internal/localstore/**`、`internal/remote/**`、`internal/hostcore/**`、`internal/app/remotechat.go`、`internal/app/chat_mirror.go` 任一才置 `affected=true`；拿不到 base（手动触发或分支首次 push）时对空树 diff，必跑；未命中则跳过后续步骤（job 仍成功） |
+| formal | 判定受影响路径 | 对 base commit `git diff --name-only <base>...HEAD` | 命中 `docs/formal/**`、`internal/doc/**`、`internal/localsync/**`、`internal/localstore/**`、`internal/remote/**`、`internal/hostcore/**`、`internal/app/remotechat.go` 任一才置 `affected=true`；拿不到 base（手动触发或分支首次 push）时对空树 diff，必跑；未命中则跳过后续步骤（job 仍成功） |
 | formal | 形式化模型 | `make formal`（Java 21 + node / jq） | 仅 `affected=true` 时运行（后续步骤以该输出为条件） |
 | chat-e2e | Chat E2E | `uses: ./.github/workflows/chat-e2e.yml` | 真实 `jijm-host` 二进制端到端，见下节 |
 
@@ -57,7 +57,16 @@ Go 版本来自 `go.mod`（`go 1.27.3`），module 缓存由 `setup-go` 的 `cac
 
 `ci.yml` 只做检查：不打包、不签名、不发布，也不需要 secret。它同时声明了 `workflow_call`：`preview.yml` 与 `host.yml` 的发布 job 都通过 `uses: ./.github/workflows/ci.yml` 把整套 CI（lint、checks、formal、chat-e2e）作为门禁在同一 commit 上运行，CI 失败则不构建、不发布（门禁与 preview 的独立 CI run 重复一遍全套，是已接受的成本，见两工作流中的注释）。
 
-第四轮起文档同步新增 `chat.mirror`（只读全量历史镜像读取）、`chat.doc_delete`（删除墓碑投递）与 `chat.doc_*` 文档通道（`chat.doc_append`、`chat.doc_set_text`、`chat.doc_set_fields`、`chat.doc_retry`、`chat.doc_create_row`、`chat.doc_upsert_project`、`chat.doc_rebind_chat`、`chat.doc_rebind_project`、`chat.doc_meta`、`chat.doc_list`、`chat.doc_host_binding`、`chat.doc_title` 及对应的 `project.doc_*` / `host.doc_name`），均已在树：服务端分发在 `internal/remote/server.go`，实现见 `internal/hostcore/chat_mirror.go`、`internal/hostcore/chat_doc_delete.go` 与 `internal/hostcore` 后端；本文只登记其存在，线协议细节以代码为准。
+第四轮起文档同步新增 `chat.doc_delete`（删除墓碑投递）与 `chat.doc_*` 文档通道（`chat.doc_append`、`chat.doc_set_text`、`chat.doc_set_fields`、`chat.doc_retry`、`chat.doc_create_row`、`chat.doc_upsert_project`、`chat.doc_rebind_chat`、`chat.doc_rebind_project`、`chat.doc_meta`、`chat.doc_list`、`chat.doc_host_binding`、`chat.doc_title` 及对应的 `project.doc_*` / `host.doc_name`，只读历史经 `docs.get` 读聊天文档），均已在树：服务端分发在 `internal/remote/server.go`，实现见 `internal/hostcore/chat_doc_delete.go` 与 `internal/hostcore` 后端；本文只登记其存在，线协议细节以代码为准。
+
+### Document channel deposits（文档通道投递契约）
+
+`chat.doc_append` 投递一条 user item 不是历史导入，而是一次**投递（deposit）**：通道强制把该行标记为 `exec=queued`（`ChatRuntime.AppendChatDocItem`，`internal/hostcore/chat_doc_channel.go`），随后由绑定到该 chat 的 host 的文档执行器领取并执行恰好一轮。
+
+- 没有通过此 RPC 导入历史的用法：经文档通道追加的任何 user 行都会被当作待执行投递。需要留档的历史请走正常发送/同步路径，不要用 `chat.doc_append` 写 user item 充当历史镜像（只读历史走文档通道的 `docs.get` 读聊天文档）。
+- 执行归属由 chat 的 host 绑定决定，不由行决定：投递落进文档后，只有绑定 host 的执行器（`ChatExecCandidates` 的 bound 门）会运行它；绑定到其他 host 的 chat 即使已有 queued 行，本机驻留的副本也永不执行，行保持 queued 等待其绑定 host。
+- 配对即执行信任：能通过配对通道向某个 bound chat 投递的客户端，等价于被信任在本机执行引擎上运行任意文本的一轮。保护配对凭据就是保护本机执行权，不要把文档通道暴露给不可信客户端。
+- 与之相对，直接 `chat.send`（不带 itemID）是同一进程内的直发：行故意不标记 queued、由发送方自行入队执行，执行器不会再领取同一行。
 
 ### 本地复现
 

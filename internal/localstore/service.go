@@ -732,8 +732,12 @@ func (s *Service) Close() error {
 }
 
 // DocGet returns the materialized project or chat list and its CAS version.
-// An unknown name is hc's not_found so the existing loaders keep treating a
-// missing document as empty.
+// A "chat-"+id name returns that chat document's snapshot JSON (the
+// read-only full-history read the desktop proxy's LoadChatItems rides
+// since the mirror RPC retired), with the version vector's total as its
+// version; an unknown or workspace-deleted chat is not_found like any
+// other missing document. An unknown name is hc's not_found so the
+// existing loaders keep treating a missing document as empty.
 func (s *Service) DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
@@ -752,7 +756,27 @@ func (s *Service) DocGet(ctx context.Context, name string) (json.RawMessage, uin
 	case core.ChatsDoc:
 		value = core.ChatsDocValue{Chats: s.chatListLocked()}
 	default:
-		return nil, 0, localNotFound(name)
+		chatID, ok := SyncChatID(name)
+		if !ok {
+			return nil, 0, localNotFound(name)
+		}
+		if err := s.syncChatMetaLocked(chatID); err != nil {
+			return nil, 0, localNotFound(name)
+		}
+		chat, err := s.chatDocLocked(chatID)
+		if err != nil {
+			return nil, 0, err
+		}
+		snapshot := chat.Snapshot()
+		raw, err := json.Marshal(snapshot)
+		if err != nil {
+			return nil, 0, fmt.Errorf("app: marshal chat %s snapshot: %w", chatID, err)
+		}
+		var version uint64
+		for _, n := range snapshot.VV {
+			version += n
+		}
+		return raw, version, nil
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {

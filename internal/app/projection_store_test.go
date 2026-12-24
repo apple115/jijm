@@ -179,7 +179,7 @@ func TestProjectionOutboxSurvivesRestart(t *testing.T) {
 	}
 }
 
-func TestProjectionHostIngestDerivesBotsAndKeepsLocalDeletes(t *testing.T) {
+func TestProjectionHostIngestDerivesBots(t *testing.T) {
 	store, err := openProjectionStore(filepath.Join(t.TempDir(), "cache"))
 	if err != nil {
 		t.Fatal(err)
@@ -216,14 +216,14 @@ func TestProjectionHostIngestDerivesBotsAndKeepsLocalDeletes(t *testing.T) {
 	if _, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{Chats: []Chat{{ID: "abcdef21", Title: "Bot"}}}, version); err != nil {
 		t.Fatal(err)
 	}
-	store.UpdateHostChats("0123456789abcdef", []remote.ChatSummary{
-		{ID: "abcdef21", Title: "Bot", ProjectID: "p1", Role: core.ChatRoleBot, BotID: "b1"},
-		{ID: "abcdef22", Title: "Work back", ProjectID: "p1"},
-	})
-	for _, chat := range store.ChatList() {
-		if chat.ID == "abcdef22" {
-			t.Fatal("a locally deleted chat came back from a host list")
-		}
+	// The chat tombstone table retired (§7.3 step 3):
+	// staging membership is the slice itself, so the DocSet above is
+	// the delete — abcdef22 is gone from ChatList without a tombstone
+	// lookup. (A later host summary can re-land a row in staging; the
+	// document service, not this staging slice, is the list truth.)
+	chats = store.ChatList()
+	if len(chats) != 1 || chats[0].ID != "abcdef21" {
+		t.Fatalf("chats after DocSet delete = %+v, want only abcdef21", chats)
 	}
 }
 

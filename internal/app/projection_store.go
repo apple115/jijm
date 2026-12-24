@@ -91,8 +91,11 @@ type pendingPresentation struct {
 	Archived *bool   `json:"archived,omitempty"`
 }
 
+// projectionDeleted persists only the project tombstones. Chat
+// tombstones retired (§7.3 step 3): the docs workspace
+// tombstone, landed through the document service, is the only chat-delete
+// truth now, and the staging chat slice itself is the membership test.
 type projectionDeleted struct {
-	Chats    map[string]bool `json:"chats,omitempty"`
 	Projects map[string]bool `json:"projects,omitempty"`
 }
 
@@ -115,7 +118,6 @@ type projectionStore struct {
 	chatsVersion    uint64
 	projects        []core.Project
 	projectsVersion uint64
-	deletedChats    map[string]bool
 	deletedProjects map[string]bool
 	presets         []core.TerminalPreset
 	commandsCache   map[string][]claude.SlashCommand
@@ -160,7 +162,6 @@ func openProjectionStore(dir string) (*projectionStore, error) {
 		dir:             dir,
 		db:              db,
 		blobs:           blobs,
-		deletedChats:    make(map[string]bool),
 		deletedProjects: make(map[string]bool),
 		commandsCache:   make(map[string][]claude.SlashCommand),
 		items:           make(map[string][]core.ChatItem),
@@ -333,9 +334,6 @@ func (p *projectionStore) load() error {
 	} else if ok {
 		var value projectionDeleted
 		if err := json.Unmarshal(raw, &value); err == nil {
-			if value.Chats != nil {
-				p.deletedChats = value.Chats
-			}
 			if value.Projects != nil {
 				p.deletedProjects = value.Projects
 			}
@@ -395,9 +393,6 @@ func (p *projectionStore) ChatList() []core.Chat {
 	defer p.mu.Unlock()
 	out := make([]core.Chat, 0, len(p.chats))
 	for _, chat := range p.chats {
-		if p.deletedChats[chat.ID] {
-			continue
-		}
 		out = append(out, chat)
 	}
 	sortProjectionChats(out)
@@ -409,7 +404,7 @@ func (p *projectionStore) ChatMeta(chatID string) (core.Chat, bool) {
 	defer p.mu.Unlock()
 	for _, chat := range p.chats {
 		if chat.ID == chatID {
-			return chat, !p.deletedChats[chatID]
+			return chat, true
 		}
 	}
 	return core.Chat{}, false
@@ -526,8 +521,6 @@ func (p *projectionStore) CreateChatRow(chat core.Chat) error {
 	if chat.Updated == 0 {
 		chat.Updated = time.Now().UnixMilli()
 	}
-	wasDeleted := p.deletedChats[chat.ID]
-	delete(p.deletedChats, chat.ID)
 	found := false
 	changed := false
 	for i := range p.chats {
@@ -550,11 +543,6 @@ func (p *projectionStore) CreateChatRow(chat core.Chat) error {
 	if !found {
 		p.chats = append(p.chats, chat)
 		changed = true
-	}
-	if wasDeleted {
-		if err := p.persistDeletedLocked(); err != nil {
-			return err
-		}
 	}
 	if !changed {
 		return nil
@@ -1023,9 +1011,6 @@ func (p *projectionStore) DocGet(ctx context.Context, name string) (json.RawMess
 	case core.ChatsDoc:
 		chats := make([]core.Chat, 0, len(p.chats))
 		for _, chat := range p.chats {
-			if p.deletedChats[chat.ID] {
-				continue
-			}
 			chats = append(chats, chat)
 		}
 		sortProjectionChats(chats)
@@ -1125,20 +1110,14 @@ func (p *projectionStore) DocSet(ctx context.Context, name string, value any, ve
 					chat.HostID = existing.HostID
 				}
 			}
-			delete(p.deletedChats, chat.ID)
 			next = append(next, chat)
 		}
-		for _, chat := range p.chats {
-			if !seen[chat.ID] {
-				p.deletedChats[chat.ID] = true
-			}
-		}
+		// Absent rows leave the slice with this write: membership in
+		// p.chats is the delete truth the landing wrote, no tombstone
+		// table is kept beside it.
 		p.chats = next
 		p.chatsVersion++
 		if err := p.persistChatsLocked(); err != nil {
-			return 0, err
-		}
-		if err := p.persistDeletedLocked(); err != nil {
 			return 0, err
 		}
 		p.setVersion(projectionChatsVer, p.chatsVersion)
@@ -1150,7 +1129,7 @@ func (p *projectionStore) DocSet(ctx context.Context, name string, value any, ve
 func (p *projectionStore) chatLocked(chatID string) (core.Chat, bool) {
 	for _, chat := range p.chats {
 		if chat.ID == chatID {
-			return chat, !p.deletedChats[chatID]
+			return chat, true
 		}
 	}
 	return core.Chat{}, false
@@ -1173,7 +1152,7 @@ func (p *projectionStore) persistProjectsLocked() error {
 }
 
 func (p *projectionStore) persistDeletedLocked() error {
-	raw, err := json.Marshal(projectionDeleted{Chats: p.deletedChats, Projects: p.deletedProjects})
+	raw, err := json.Marshal(projectionDeleted{Projects: p.deletedProjects})
 	if err != nil {
 		return err
 	}
@@ -1426,10 +1405,7 @@ func (p *projectionStore) RenameChat(oldID, newID string) {
 			newIdx = i
 		}
 	}
-	wasDeleted := p.deletedChats[oldID] || p.deletedChats[newID]
-	delete(p.deletedChats, oldID)
-	delete(p.deletedChats, newID)
-	if oldIdx < 0 && !wasDeleted {
+	if oldIdx < 0 {
 		p.mu.Unlock()
 		return
 	}
@@ -1452,9 +1428,6 @@ func (p *projectionStore) RenameChat(oldID, newID string) {
 			p.chats[oldIdx].ID = newID
 		}
 		changed = true
-	}
-	if wasDeleted {
-		_ = p.persistDeletedLocked()
 	}
 	if changed {
 		p.chatsVersion++
@@ -1490,7 +1463,7 @@ func (p *projectionStore) UpdateHostChats(hostID string, summaries []remote.Chat
 	}
 	for _, summary := range summaries {
 		id := strings.TrimSpace(summary.ID)
-		if id == "" || p.deletedChats[id] {
+		if id == "" {
 			continue
 		}
 		host := strings.TrimSpace(summary.HostID)
