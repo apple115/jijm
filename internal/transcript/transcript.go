@@ -17,7 +17,6 @@ import (
 
 const maxLineBytes = 16 << 20
 
-// line share UUID and Time.
 type Item struct {
 	UUID string
 
@@ -132,8 +131,6 @@ func readLine(br *bufio.Reader) (line []byte, tooLong bool, err error) {
 		}
 	}
 }
-
-// line as tooLong. An I/O error during the discard is still returned so Parse
 
 func discardLine(br *bufio.Reader) (line []byte, tooLong bool, err error) {
 	for {

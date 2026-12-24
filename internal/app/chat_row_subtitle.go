@@ -10,8 +10,6 @@ import (
 
 const chatRowRecentWindow = time.Hour
 
-// line follows its tools and narration as they arrive. A chat with nothing
-
 func chatRowSubtitle(chat *chatState, activity chatRowActivity, run Run, now time.Time) (label, text string) {
 	if chat == nil {
 		return "", ""

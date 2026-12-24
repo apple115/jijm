@@ -1658,7 +1658,6 @@ type gitTrackPart struct {
 var gitStatLine = regexp.MustCompile(
 	`^(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$`)
 
-// line did not match, as a localized git prints it.
 var gitStatChanges = regexp.MustCompile(`\d+ insertions?\(\+\)|\d+ deletions?\(-\)`)
 
 func commitDayLabel(unix int64, now time.Time) string {

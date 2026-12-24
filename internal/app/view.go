@@ -1358,8 +1358,6 @@ func (a *App) outboxStrip() {
 	})
 }
 
-// line (docs/architecture.md 10.1). Attachments, text and actions share one
-
 func (a *App) composer() {
 	if a.mobileMode {
 		a.mobileComposer()

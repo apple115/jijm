@@ -504,7 +504,6 @@ func workspaceRepoDisplayName(p Project, repo string) string {
 	return filepath.Base(filepath.Clean(repo))
 }
 
-// line here.
 func (a *App) chatHoverWorkspaceLabel(c *chatState) string {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
 		return ""

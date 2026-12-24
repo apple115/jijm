@@ -1795,7 +1795,6 @@ func chatToolGroupFailureLabel(failed int) string {
 	return fmt.Sprintf("%d 个失败", failed)
 }
 
-// line is the tool and its command, the same pair its opened row shows.
 func chatToolGroupFailureTip(tools []ChatItem) string {
 	var lines []string
 	for _, tool := range tools {

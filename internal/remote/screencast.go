@@ -43,8 +43,6 @@ type screenCastVirtualBackend interface {
 	NewDisplayController(uint32) core.CastController
 }
 
-// line written when the stream ends; it is the baseline record for how
-
 type screenCastStats struct {
 	written          atomic.Int64
 	dropped          atomic.Int64

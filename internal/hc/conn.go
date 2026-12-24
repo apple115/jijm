@@ -92,8 +92,6 @@ func (c *rpcConn) readLoop() {
 		c.pendingMu.Unlock()
 		if call != nil {
 
-			// line is read. events.subscribe uses this to hand its
-
 			if call.onResponse != nil {
 				call.onResponse(&msg)
 			}

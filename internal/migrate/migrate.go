@@ -330,8 +330,6 @@ func buildChat(c Chat, path string, capBytes int64, device, host string) (ops []
 	return b.ops, b.items, truncated, true, nil
 }
 
-// line converts one transcript line into item ops. The line's absolute byte
-
 func (b *chatBuilder) line(line []byte, offset int64, openTools *transcript.ToolPairer[string]) error {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {

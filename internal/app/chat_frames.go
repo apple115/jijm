@@ -1,7 +1,5 @@
 package app
 
-// line a tool row shows. The host parses the engine's own frames; only these
-
 import (
 	"bytes"
 	"encoding/json"
