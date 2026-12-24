@@ -1419,21 +1419,27 @@ func completeChatSnapshot(chatID string, chat ChatSnapshot, resolveImages func([
 }
 
 func trimOldest[T any](items []T, budget int) []T {
+	if budget <= 0 {
+		return items[len(items):]
+	}
+	kept := make([]T, 0, len(items))
 	total := 0
-	start := len(items)
 	for i := len(items) - 1; i >= 0; i-- {
 		raw, err := json.Marshal(items[i])
 		if err != nil {
-			break
+			continue
 		}
 		size := len(raw) + 1
-		if total+size > budget {
-			break
+		if size > budget || total+size > budget {
+			continue
 		}
 		total += size
-		start = i
+		kept = append(kept, items[i])
 	}
-	return items[start:]
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	return kept
 }
 
 func (s *Server) acceptLoop(ln *quic.Listener) {
@@ -3262,6 +3268,10 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 		}
 		if len(value) == 0 {
 			value = json.RawMessage("null")
+		}
+		if len(value) > MaxFrameSize-1024 {
+			c.respondError(req.ID, "too_large", fmt.Sprintf("docs.get %s: %d bytes exceeds the frame limit", params.Name, len(value)))
+			return
 		}
 		c.respond(req.ID, struct {
 			Value   json.RawMessage `json:"value"`

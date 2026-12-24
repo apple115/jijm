@@ -62,7 +62,7 @@ func (s *Store) saveWorkspace(w *Workspace, backupNew bool) error {
 		return errors.New("doc: nil workspace")
 	}
 	cp := w.Snapshot()
-	data, err := json.MarshalIndent(&cp, "", "  ")
+	data, err := moegojson.Marshal(&cp)
 	if err != nil {
 		return fmt.Errorf("doc: marshal workspace: %w", err)
 	}
@@ -201,7 +201,7 @@ func (s *Store) saveChat(c *ChatDoc, backupNew bool) error {
 		return fmt.Errorf("doc: invalid chat id %q", c.ChatID)
 	}
 	cp := c.Snapshot()
-	data, err := json.MarshalIndent(&cp, "", "  ")
+	data, err := moegojson.Marshal(&cp)
 	if err != nil {
 		return fmt.Errorf("doc: marshal chat %s: %w", c.ChatID, err)
 	}
