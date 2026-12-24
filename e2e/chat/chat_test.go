@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
@@ -47,7 +48,7 @@ type harness struct {
 	done       chan error
 	stderrFile *os.File
 
-	client     *remote.Client
+	client     core.PairedClient
 	connCancel context.CancelFunc
 	stream     *eventStream
 }
@@ -401,7 +402,7 @@ type eventStream struct {
 	events    []string
 }
 
-func newEventStream(client *remote.Client) *eventStream {
+func newEventStream(client core.PairedClient) *eventStream {
 	stream := &eventStream{
 		chats:    make(map[string]remote.ChatSnapshot),
 		chatGens: make(map[string]uint64),
