@@ -976,6 +976,13 @@ func (l *remoteChatLink) postOpen(client core.PairedClient, gen int) {
 		// connection. Retry it now, before the next reconcile tick.
 		l.app.flushRemoteChatPermissionModes()
 		l.app.flushOutboxHost(l.record.HostID)
+		// Offline writes queued against this host (offline archive/
+		// rename presentations, doc-delete tombstones) replay on the
+		// new connection. postOpen is the once-per-connection hook, so
+		// it does not re-fire per message; the pendingBusy guard inside
+		// flushPendingHostWrites makes the flushOutboxHost trigger
+		// above (which funnels through the same point) harmless.
+		l.app.flushPendingHostWrites(l.record.HostID, l)
 	})
 }
 

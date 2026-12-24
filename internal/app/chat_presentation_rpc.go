@@ -2,11 +2,8 @@ package app
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
-
-	"jijm/internal/remote"
 )
 
 // chatPresentationLink resolves the host connection that owns a chat's
@@ -25,19 +22,21 @@ func (a *App) chatPresentationLink(c *chatState) (*remoteChatLink, bool, error) 
 }
 
 // submitChatPresentation sends an archive or title change to the chat's host.
-// An older host without chat.presentation answers "unsupported" and keeps the
-// desktop's local projection; a brand-new local draft unknown to the host also
-// keeps its local state. Any other failure invokes onFail on the UI loop so
-// the caller can revert the optimistic local copy.
+//
+// The local change has already been applied and persisted by the caller, so
+// a host that cannot be reached must not roll it back: while the owning
+// link is offline (or has no link at all) the change joins the durable
+// pending_presentations queue and replays when the link next comes online.
+// When the link is online the call runs on a goroutine and its failure is
+// classified by classifyPresentationFailure: an explicit refusal
+// (bad_request/chat_refused) is the only failure that still invokes onFail
+// so the caller can revert its optimistic copy and tell the person; an
+// older host without chat.presentation ("unsupported"), or a brand-new
+// local draft unknown to the host, keeps the local state silently; every
+// other failure queues the change and keeps the local state.
 func (a *App) submitChatPresentation(c *chatState, title *string, archived *bool, onFail func(error)) {
 	link, hosted, err := a.chatPresentationLink(c)
 	if !hosted {
-		return
-	}
-	if err != nil {
-		if onFail != nil {
-			onFail(err)
-		}
 		return
 	}
 	chatID := strings.TrimSpace(c.meta.ID)
@@ -48,6 +47,29 @@ func (a *App) submitChatPresentation(c *chatState, title *string, archived *bool
 	if archived != nil {
 		params["archived"] = *archived
 	}
+	pending := pendingPresentation{
+		ChatID:   chatID,
+		Title:    cloneStringPtr(title),
+		Archived: cloneBoolPtr(archived),
+	}
+	if err != nil {
+		if a.queuePendingPresentation(pending) {
+			return
+		}
+		if onFail != nil {
+			onFail(err)
+		}
+		return
+	}
+	if link == nil || link.State() != remoteChatOnline {
+		if a.queuePendingPresentation(pending) {
+			return
+		}
+		if onFail != nil {
+			onFail(errRemoteChatOffline)
+		}
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -56,19 +78,23 @@ func (a *App) submitChatPresentation(c *chatState, title *string, archived *bool
 			if a.stopping || err == nil {
 				return
 			}
-			var protoErr *remote.ProtocolError
-			if errors.As(err, &protoErr) {
-				if protoErr.Code == "unsupported" {
+			cur := a.chatByID(chatID)
+			unknownChatExempt := cur != nil && len(cur.items) == 0
+			switch classifyPresentationFailure(err, unknownChatExempt) {
+			case presentationFailureDrop:
+				return
+			case presentationFailureRollback:
+				if onFail != nil {
+					onFail(err)
+				}
+			default: // presentationFailurePending
+				if a.queuePendingPresentation(pending) {
+					a.publishUI()
 					return
 				}
-				if protoErr.Code == "unknown_chat" {
-					if cur := a.chatByID(chatID); cur != nil && len(cur.items) == 0 {
-						return
-					}
+				if onFail != nil {
+					onFail(err)
 				}
-			}
-			if onFail != nil {
-				onFail(err)
 			}
 			a.publishUI()
 		})

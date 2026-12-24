@@ -37,11 +37,18 @@ const (
 	// claims rows the cache does not hold.
 	projectionChatVersionPrefix = "chat_version:"
 	projectionChatRepairKey     = "chat_version_repair"
-	outboxQueued                = "queued"
-	outboxSending               = "sending"
-	outboxSent                  = "sent"
-	outboxFailed                = "error"
-	outboxItemPrefix            = "outbox:"
+	// pendingDocDeletesKey holds the JSON string array of chat ids whose
+	// chat.doc_delete tombstone still has to reach the owning host.
+	pendingDocDeletesKey = "pending_doc_deletes"
+	// pendingPresentationsKey holds the JSON object array of archive/title
+	// changes made while the owning host was offline (or whose send failed
+	// transiently), replayed on the next online transition.
+	pendingPresentationsKey = "pending_presentations"
+	outboxQueued            = "queued"
+	outboxSending           = "sending"
+	outboxSent              = "sent"
+	outboxFailed            = "error"
+	outboxItemPrefix        = "outbox:"
 )
 
 type projectionOutboxEntry struct {
@@ -76,6 +83,14 @@ type projectionAttachment struct {
 	Data      []byte `json:"data,omitempty"`
 }
 
+// pendingPresentation is one queued chat.presentation change: the chat id
+// plus whichever of title/archived the person changed while offline.
+type pendingPresentation struct {
+	ChatID   string  `json:"chat_id"`
+	Title    *string `json:"title,omitempty"`
+	Archived *bool   `json:"archived,omitempty"`
+}
+
 type projectionDeleted struct {
 	Chats    map[string]bool `json:"chats,omitempty"`
 	Projects map[string]bool `json:"projects,omitempty"`
@@ -106,6 +121,11 @@ type projectionStore struct {
 	commandsCache   map[string][]claude.SlashCommand
 
 	docHook func(string)
+
+	// pendingMu serialises read-modify-write cycles on the pending host
+	// write queues (doc deletes and presentations) so a queue append from
+	// the UI loop and a removal from a flush goroutine cannot lose entries.
+	pendingMu sync.Mutex
 
 	itemMu      sync.Mutex
 	items       map[string][]core.ChatItem
@@ -1239,6 +1259,148 @@ func (p *projectionStore) OutboxForChat(chatID string) []projectionOutboxEntry {
 		out = append(out, entry)
 	}
 	return out
+}
+
+// PendingDocDeletes returns the chat ids whose chat.doc_delete tombstone
+// has not yet been delivered to the owning host. The queue is durable:
+// it lives in the projection KV cache and survives a restart.
+func (p *projectionStore) PendingDocDeletes() []string {
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	return p.pendingDocDeletesLocked()
+}
+
+func (p *projectionStore) pendingDocDeletesLocked() []string {
+	raw, ok, err := p.getKV(pendingDocDeletesKey)
+	if err != nil || !ok {
+		return nil
+	}
+	var ids []string
+	if err := json.Unmarshal(raw, &ids); err != nil {
+		return nil
+	}
+	return ids
+}
+
+// AddPendingDocDelete queues one tombstone for delivery. It is idempotent:
+// a chat deleted twice (or a delete retried after a crash) queues once.
+func (p *projectionStore) AddPendingDocDelete(chatID string) {
+	if strings.TrimSpace(chatID) == "" {
+		return
+	}
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	ids := p.pendingDocDeletesLocked()
+	for _, id := range ids {
+		if id == chatID {
+			return
+		}
+	}
+	ids = append(ids, chatID)
+	if raw, err := json.Marshal(ids); err == nil {
+		_ = p.setKV(pendingDocDeletesKey, raw)
+	}
+}
+
+// RemovePendingDocDelete drops one delivered tombstone from the queue.
+func (p *projectionStore) RemovePendingDocDelete(chatID string) {
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	ids := p.pendingDocDeletesLocked()
+	kept := ids[:0]
+	for _, id := range ids {
+		if id != chatID {
+			kept = append(kept, id)
+		}
+	}
+	if len(kept) == len(ids) {
+		return
+	}
+	if kept == nil {
+		kept = []string{}
+	}
+	if raw, err := json.Marshal(kept); err == nil {
+		_ = p.setKV(pendingDocDeletesKey, raw)
+	}
+}
+
+// PendingPresentations returns the archive/title changes still waiting for
+// their host. Like the doc-delete queue it is durable across restarts.
+func (p *projectionStore) PendingPresentations() []pendingPresentation {
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	return p.pendingPresentationsLocked()
+}
+
+func (p *projectionStore) pendingPresentationsLocked() []pendingPresentation {
+	raw, ok, err := p.getKV(pendingPresentationsKey)
+	if err != nil || !ok {
+		return nil
+	}
+	var pending []pendingPresentation
+	if err := json.Unmarshal(raw, &pending); err != nil {
+		return nil
+	}
+	return pending
+}
+
+func samePendingPresentation(a, b pendingPresentation) bool {
+	if a.ChatID != b.ChatID {
+		return false
+	}
+	if (a.Title == nil) != (b.Title == nil) || (a.Title != nil && *a.Title != *b.Title) {
+		return false
+	}
+	if (a.Archived == nil) != (b.Archived == nil) || (a.Archived != nil && *a.Archived != *b.Archived) {
+		return false
+	}
+	return true
+}
+
+// AddPendingPresentation queues one presentation change for the next
+// online transition. An identical entry already queued is not duplicated.
+func (p *projectionStore) AddPendingPresentation(pending pendingPresentation) {
+	if strings.TrimSpace(pending.ChatID) == "" || (pending.Title == nil && pending.Archived == nil) {
+		return
+	}
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	pendingList := p.pendingPresentationsLocked()
+	for _, queued := range pendingList {
+		if samePendingPresentation(queued, pending) {
+			return
+		}
+	}
+	pendingList = append(pendingList, pending)
+	if raw, err := json.Marshal(pendingList); err == nil {
+		_ = p.setKV(pendingPresentationsKey, raw)
+	}
+}
+
+// RemovePendingPresentation drops the first queued entry equal to pending
+// (a delivered, or permanently refused-by-unknown-host, change).
+func (p *projectionStore) RemovePendingPresentation(pending pendingPresentation) {
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	pendingList := p.pendingPresentationsLocked()
+	out := pendingList[:0]
+	removed := false
+	for _, queued := range pendingList {
+		if !removed && samePendingPresentation(queued, pending) {
+			removed = true
+			continue
+		}
+		out = append(out, queued)
+	}
+	if !removed {
+		return
+	}
+	if out == nil {
+		out = []pendingPresentation{}
+	}
+	if raw, err := json.Marshal(out); err == nil {
+		_ = p.setKV(pendingPresentationsKey, raw)
+	}
 }
 
 func (p *projectionStore) RenameOutboxChat(oldID, newID string) {

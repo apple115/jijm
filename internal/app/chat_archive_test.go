@@ -339,7 +339,12 @@ func TestArchiveSurvivesRemoteChatAdoption(t *testing.T) {
 	}
 }
 
-func TestTurnStartUnarchivesRealDocument(t *testing.T) {
+// TestTurnStartKeepsChatArchived pins spec 2026-12-24 §5.1: a new message
+// arriving at an archived chat (here: a remote turn starting through
+// sendRemoteTurn, the path that used to auto-unarchive on turn start)
+// does not cancel the archive. The stamp survives in memory and in the
+// document; only an explicit un-archive restores the chat.
+func TestTurnStartKeepsChatArchived(t *testing.T) {
 	ctx := context.Background()
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	f := newArchiveFixtureOn(t, svc)
@@ -350,13 +355,16 @@ func TestTurnStartUnarchivesRealDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.app.unarchiveChatForTurn(f.done)
+	// A turn on a host-bound chat: binding it first keeps sendRemoteTurn
+	// on its append path instead of its "still connecting" bail-out.
+	f.done.meta.HostID = "host-turn-test"
+	f.app.sendRemoteTurn(f.done, "回合开始的新消息", nil, nil)
 	drainPosts(t, f.posted)
 	if err := f.app.persistChatsNow(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if chatArchived(f.done) {
-		t.Fatal("the turn left the chat archived in memory")
+	if !chatArchived(f.done) || f.done.meta.ArchivedAt != archiveTestTime.UnixMilli() {
+		t.Fatalf("the turn moved the archive stamp: %+v", f.done.meta)
 	}
 	metas, _, err := LoadChats(ctx, svc)
 	if err != nil {
@@ -364,8 +372,8 @@ func TestTurnStartUnarchivesRealDocument(t *testing.T) {
 	}
 	for _, meta := range metas {
 		if meta.ID == f.done.meta.ID {
-			if meta.ArchivedAt != 0 {
-				t.Fatalf("the turn left archived_at %d in the document", meta.ArchivedAt)
+			if meta.ArchivedAt != archiveTestTime.UnixMilli() {
+				t.Fatalf("the turn left archived_at %d in the document, want the archive stamp %d", meta.ArchivedAt, archiveTestTime.UnixMilli())
 			}
 			return
 		}

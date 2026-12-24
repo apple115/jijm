@@ -437,10 +437,9 @@ func (a *App) renameChat(id, name string) bool {
 	if c.meta.Title == name {
 		return true
 	}
-	if _, hosted, linkErr := a.chatPresentationLink(c); hosted && linkErr != nil {
-		a.notify("重命名失败："+linkErr.Error(), true)
-		return false
-	}
+	// No link (or an offline one) no longer refuses a rename: the title
+	// lands locally and submitChatPresentation queues it in
+	// pending_presentations for the host's next online transition.
 	prevTitle, prevAutoTitle, prevLocked := c.meta.Title, c.meta.AutoTitle, c.meta.TitleLocked
 	wasPlaceholder := c.placeholder
 	c.meta.Title = name
@@ -452,6 +451,9 @@ func (a *App) renameChat(id, name string) bool {
 	a.saveChats()
 	if !wasPlaceholder {
 		wantTitle := name
+		// onFail fires only on an explicit host refusal
+		// (bad_request/chat_refused); offline/transient failures queue
+		// the rename instead of rolling the title back.
 		a.submitChatPresentation(c, &wantTitle, nil, func(rpcErr error) {
 			cur := a.chatByID(id)
 			if cur != nil && cur.meta.Title == wantTitle {
@@ -626,6 +628,22 @@ func (a *App) requestDeleteChatFrom(id, anchor string) {
 		return
 	}
 	impact := deleteImpact(a.liveWorkersForChat(id), "聊天")
+	if a.projection != nil {
+		unsent := 0
+		for _, entry := range a.projection.OutboxForChat(id) {
+			if entry.State != outboxSent {
+				unsent++
+			}
+		}
+		if unsent > 0 {
+			sentence := fmt.Sprintf("含 %d 条未发送消息，将一并放弃", unsent)
+			if impact != "" {
+				impact += "；" + sentence
+			} else {
+				impact = sentence
+			}
+		}
+	}
 	a.confirmDialog = confirmDialogState{
 		open:   true,
 		kind:   deleteChatKind,

@@ -93,7 +93,9 @@ func (a *App) applyChatArchive(c *chatState, archived bool, now time.Time) (bool
 // idempotent: a chat already in that state changes nothing and writes
 // nothing. When the desktop runs against a host, the change is also sent
 // through chat.presentation so the host's next chats snapshot does not revert
-// it and paired devices stay in step.
+// it and paired devices stay in step. A host that is offline (or has no
+// link) does not roll the archive back: submitChatPresentation queues the
+// change in pending_presentations and it replays when the host returns.
 func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool, error) {
 	if c == nil {
 		return false, fmt.Errorf("%w: chat is not loaded", ErrChatArchiveRefused)
@@ -102,10 +104,6 @@ func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool,
 	changed, err := a.applyChatArchive(c, archived, now)
 	if err != nil || !changed {
 		return changed, err
-	}
-	if _, hosted, linkErr := a.chatPresentationLink(c); hosted && linkErr != nil {
-		c.meta.ArchivedAt = prevArchivedAt
-		return false, linkErr
 	}
 	if archived {
 		a.setChatUnread(c.meta.ID, false)
@@ -118,6 +116,10 @@ func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool,
 	chatID := c.meta.ID
 	wantArchived := archived
 	appliedStamp := c.meta.ArchivedAt
+	// onFail now fires only when the host explicitly refused the change
+	// (bad_request/chat_refused — see classifyPresentationFailure); an
+	// offline or transiently failing host queues it instead of rolling
+	// the archive back.
 	a.submitChatPresentation(c, nil, &wantArchived, func(rpcErr error) {
 		cur := a.chatByID(chatID)
 		if cur != nil && cur.meta.ArchivedAt == appliedStamp {
@@ -131,19 +133,6 @@ func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool,
 		}
 	})
 	return true, nil
-}
-
-// unarchiveChatForTurn clears the archive as a turn starts. A conversation
-// that moves again must be visible again: desktop turns, bot chat_send, phone
-// document turns and park wakes all reach this through sendTurnFor,
-// sendRemoteTurn or the document executor. It never refuses and never blocks
-// the turn.
-func (a *App) unarchiveChatForTurn(c *chatState) {
-	if !chatArchived(c) {
-		return
-	}
-	c.meta.ArchivedAt = 0
-	a.saveChats()
 }
 
 // chatArchiveReasonLabel turns an internal activity sentence into the short

@@ -47,6 +47,13 @@ func (a *App) flushOutboxHost(hostID string) {
 	if link == nil || link.State() != remoteChatOnline {
 		return
 	}
+	// Every online transition funnels through here (postOpen, the local
+	// host watch, outbox kicks), so the durable pending queues replay
+	// from here too — before the outbox-empty early return below, which
+	// must not skip them when nothing is queued to send. The busy guard
+	// in flushPendingHostWrites keeps these frequent triggers from
+	// running two flushes for one host at once.
+	a.flushPendingHostWrites(hostID, link)
 	if a.outboxBusy == nil {
 		a.outboxBusy = make(map[string]bool)
 	}

@@ -1150,6 +1150,17 @@ func (a *App) deleteChat(id string) {
 	// conversation never ends one.
 	a.pruneChatRowState()
 	a.saveChats()
+	// The local row is gone and persisted; now its queued-but-unsent
+	// messages are discarded with it, so a host coming back online can
+	// never resurrect this chat through createHostChatForOutbox, and the
+	// delete leaves a chat.doc_delete tombstone on the owning host
+	// (durable pending queue first, live call when that host is online).
+	if a.projection != nil {
+		for _, entry := range a.projection.OutboxForChat(id) {
+			a.projection.DeleteOutbox(entry.ID)
+		}
+	}
+	a.submitDocDelete(c)
 }
 
 // stopChat forgets a chat's runtime: its live controls, permission cards and
@@ -1291,9 +1302,9 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage, atta
 	}
 	c.noteUsed()
 	a.clearChatUnread(c.meta.ID)
-	// A host turn is a continuation too: the chat returns to the visible
-	// list before its document writes the new row.
-	a.unarchiveChatForTurn(c)
+	// A new turn never un-archives a chat (spec 2026-12-24 §5.1): an
+	// archived conversation stays archived, with its activity only
+	// marked in the archive view. Restoring is an explicit un-archive.
 	if strings.TrimSpace(text) != "" {
 		a.setDerivedChatTitle(c, text)
 	}
