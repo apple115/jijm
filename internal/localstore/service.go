@@ -20,13 +20,10 @@ import (
 
 	"jijm/internal/blobstore"
 	"jijm/internal/doc"
-	"jijm/internal/migrate"
 )
 
 const (
 	localDocsDeviceFile = "device"
-
-	localDocsMigrationMarker = "migration.done"
 
 	localDocsCompactBytes = 4 << 20
 	localDocsCompactOps   = 4096
@@ -872,47 +869,6 @@ func (s *Service) appendHostUpsertLocked() error {
 	}
 	s.lastHostTouchMS = now
 	return nil
-}
-
-func (s *Service) MigrationDone() bool {
-	_, err := os.Stat(s.migrationMarkerPath())
-	return err == nil
-}
-
-func (s *Service) migrationMarkerPath() string {
-	return filepath.Join(s.dir, localDocsMigrationMarker)
-}
-
-func (s *Service) MarkMigrationDone(stats migrate.Stats) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return ErrClosed
-	}
-	raw, err := json.Marshal(localMigrationMarker{
-		Projects:      stats.Projects,
-		Chats:         stats.Chats,
-		Items:         stats.Items,
-		Truncated:     stats.Truncated,
-		Skipped:       stats.Skipped,
-		CompletedAtMS: time.Now().UnixMilli(),
-	})
-	if err != nil {
-		return fmt.Errorf("app: marshal migration marker: %w", err)
-	}
-	if err := writeLocalFileAtomic(s.migrationMarkerPath(), raw); err != nil {
-		return fmt.Errorf("app: write migration marker: %w", err)
-	}
-	return nil
-}
-
-type localMigrationMarker struct {
-	Projects      int   `json:"projects"`
-	Chats         int   `json:"chats"`
-	Items         int   `json:"items"`
-	Truncated     int   `json:"truncated"`
-	Skipped       int   `json:"skipped,omitempty"`
-	CompletedAtMS int64 `json:"completed_at_ms"`
 }
 
 func (s *Service) ImportWorkspaceOps(ops []doc.Op) error {

@@ -27,7 +27,6 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/doc":        LayerDomain,
 	"jijm/internal/transcript": LayerDomain,
 	"jijm/internal/localsync":  LayerDomain,
-	"jijm/internal/migrate":    LayerDomain,
 	"jijm/internal/blobstore":  LayerDomain,
 	"jijm/internal/bot":        LayerDomain,
 	"jijm/internal/cron":       LayerDomain,

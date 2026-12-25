@@ -12,7 +12,6 @@ type localDocsAPI interface {
 	WorkspaceID() string
 	Dir() string
 	Close() error
-	MigrationDone() bool
 	SetReplicaHost(string)
 	SetBlobPruneLogf(func(string, ...any))
 	SetWriteErrorHook(func(error))

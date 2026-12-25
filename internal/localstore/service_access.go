@@ -125,10 +125,6 @@ func (s *Service) ExpireHostTouch() {
 	s.lastHostTouchMS = 0
 }
 
-func (s *Service) MigrationMarkerPath() string {
-	return s.migrationMarkerPath()
-}
-
 func (s *Service) JoinMarkerPath() string {
 	return s.joinMarkerPath()
 }

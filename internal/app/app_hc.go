@@ -102,7 +102,6 @@ func (a *App) startHCClient(ctx context.Context) {
 
 					a.loadProjects()
 					a.loadChats()
-					a.maybeMigrateLegacy()
 				}
 			})
 		},

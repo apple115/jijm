@@ -56,7 +56,6 @@ func doctorCommand(args []string, stdout, stderr io.Writer) int {
 		if free := diskFree(docs); free != "" {
 			fmt.Fprintf(stdout, "disk: %s free\n", free)
 		}
-		fmt.Fprintf(stdout, "migration: %s\n", migrationState(docs))
 		checkIndex(stdout, docs)
 	}
 
@@ -111,13 +110,6 @@ func diskFree(dir string) string {
 	}
 	bytes := float64(st.Bavail) * float64(st.Bsize)
 	return fmt.Sprintf("%.1f GB", bytes/(1<<30))
-}
-
-func migrationState(dir string) string {
-	if _, err := os.Stat(filepath.Join(dir, "migration.done")); err == nil {
-		return "done"
-	}
-	return "pending"
 }
 
 func docsLockState(dir string) string {

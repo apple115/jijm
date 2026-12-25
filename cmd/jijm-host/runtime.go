@@ -79,8 +79,6 @@ type hostRuntime struct {
 	state                 hc.State
 	runsMu                sync.RWMutex
 	runs                  []core.Run
-	migrating             bool
-	migration             sync.WaitGroup
 	restartCh             chan struct{}
 	screenPermissionOnce  sync.Once
 	controlPermissionOnce sync.Once
@@ -592,9 +590,7 @@ func (r *hostRuntime) startHC() {
 			})
 		},
 		OnStatus: func(status hc.ConnStatus) {
-			if status.Connected() {
-				r.post(r.migrateLegacy)
-			}
+			_ = status
 		},
 	})
 	r.client.Start(r.ctx)
@@ -731,31 +727,6 @@ func (r *hostRuntime) botWorkChatState(chatID string) (hostcore.BotToolChatState
 	return state, ok
 }
 
-func (r *hostRuntime) migrateLegacy() {
-	if r.migrating || r.docs.MigrationDone() {
-		return
-	}
-	r.migrating = true
-	workspaceID, deviceID := r.docs.WorkspaceID(), r.docs.DeviceID()
-	r.migration.Go(func() {
-		ctx, cancel := context.WithTimeout(r.ctx, localstore.LegacyMigrationTimeout)
-		defer cancel()
-		stats, err := localstore.ImportLegacy(ctx, r.client, r.docs, workspaceID, deviceID, r.cwd)
-		r.post(func() {
-			r.migrating = false
-			if err != nil {
-				r.notice("迁移旧数据失败，将在下次连接重试："+err.Error(), true)
-				return
-			}
-			if stats.Skipped > 0 {
-				r.notice(fmt.Sprintf("有 %d 个会话的历史未能读取，其余历史已迁移", stats.Skipped), true)
-			}
-			r.ChatRuntime.DocumentsChanged("")
-			r.bot.DocumentsChanged("")
-		})
-	})
-}
-
 func (r *hostRuntime) stop() {
 	r.logInfo("host stopping", nil)
 	r.cancel()
@@ -780,7 +751,6 @@ func (r *hostRuntime) stop() {
 	r.workflows.Close()
 	r.client.Close()
 	r.peers.Stop()
-	r.migration.Wait()
 	r.writeMetrics()
 	if err := r.docs.Close(); err != nil {
 		r.notice("关闭本地文档失败："+err.Error(), true)

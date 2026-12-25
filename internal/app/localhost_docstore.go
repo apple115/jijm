@@ -132,8 +132,6 @@ func (s *localHostDocStore) Dir() string { return s.cacheDir }
 
 func (s *localHostDocStore) Close() error { return nil }
 
-func (s *localHostDocStore) MigrationDone() bool { return true }
-
 func (s *localHostDocStore) SetReplicaHost(string) {}
 
 func (s *localHostDocStore) SetActiveChatDoc(string) {}

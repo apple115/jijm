@@ -291,10 +291,6 @@ type App struct {
 
 	localDocsFailed bool
 
-	legacyMigrationRunning bool
-
-	legacyDocs DocStore
-
 	docsOverride DocStore
 
 	execOverride execCaller

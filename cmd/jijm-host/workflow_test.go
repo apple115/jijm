@@ -172,7 +172,6 @@ func TestHostWorkflowRecoversUnacknowledgedHCLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(docs, "migration.done"), "{}", 0600)
 	repo := filepath.Join(dir, "repo")
 	if err = os.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
