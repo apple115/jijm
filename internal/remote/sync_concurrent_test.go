@@ -135,3 +135,86 @@ func TestCallUISkipsCallbackAfterTimeout(t *testing.T) {
 		t.Fatal("timed-out callUI callback still executed after timeout")
 	}
 }
+
+func TestServerSlowCallUIDoesNotBlockConcurrentRPC(t *testing.T) {
+	certPEM, keyPEM, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	releaseUI := make(chan struct{})
+	var closeOnce sync.Once
+	unlockUI := func() { closeOnce.Do(func() { close(releaseUI) }) }
+	t.Cleanup(unlockUI)
+
+	backend := newFakeBackend()
+
+	srv := New(Config{
+		Addr:    "127.0.0.1:0",
+		Port:    DefaultPort,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []Device{device},
+	}, backend, func(fn func()) {
+		go func() {
+			<-releaseUI
+			fn()
+		}()
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+
+	setModelReq, err := json.Marshal(map[string]any{
+		"id":     int64(101),
+		"method": "chat.set_model",
+		"params": map[string]any{"chat_id": "chat-1", "value": "opus"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.writeFrame(t, setModelReq)
+
+	pingReq, err := json.Marshal(map[string]any{
+		"id":     int64(102),
+		"method": "ping",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.writeFrame(t, pingReq)
+
+	raw, err := client.readFrame(500 * time.Millisecond)
+	if err != nil {
+		t.Fatalf("ping RPC blocked behind slow chat.set_model: %v", err)
+	}
+	var pingResp serverMessage
+	if err := json.Unmarshal(raw, &pingResp); err != nil {
+		t.Fatalf("decode ping response: %v", err)
+	}
+	if pingResp.ID != 102 || !pingResp.OK {
+		t.Fatalf("unexpected first response: %+v", pingResp)
+	}
+
+	unlockUI()
+
+	raw, err = client.readFrame(2 * time.Second)
+	if err != nil {
+		t.Fatalf("chat.set_model did not complete after releasing UI: %v", err)
+	}
+	var setModelResp serverMessage
+	if err := json.Unmarshal(raw, &setModelResp); err != nil {
+		t.Fatalf("decode chat.set_model response: %v", err)
+	}
+	if setModelResp.ID != 101 || !setModelResp.OK {
+		t.Fatalf("unexpected chat.set_model response: %+v", setModelResp)
+	}
+}

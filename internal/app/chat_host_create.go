@@ -74,7 +74,9 @@ func (a *App) callChatSetting(ctx context.Context, link *remoteChatLink, method,
 		return settings, chatID, createErr
 	}
 	params["chat_id"] = adopted
-	err = link.Call(ctx, method, params, &settings)
+	retryCtx, cancel := context.WithTimeout(context.Background(), turnTimeout)
+	defer cancel()
+	err = link.Call(retryCtx, method, params, &settings)
 	return settings, adopted, err
 }
 

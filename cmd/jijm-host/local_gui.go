@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"time"
@@ -16,7 +17,11 @@ func (r *hostRuntime) startLocalGUI() error {
 	}
 	socket, endpointPath := core.LocalSocketPath(), core.LocalEndpointPath()
 	local := hostcore.NewHost(hostcore.Deps{Post: r.post})
-	srv := remote.New(remote.Config{Version: version, OnPublishInterest: local.WakePublish}, r, r.post).WithSSHLogs(remoteSSHLogsAdapter{})
+	srv := remote.New(remote.Config{
+		Version:           version,
+		OnPublishInterest: local.WakePublish,
+		Logf:              func(format string, args ...any) { r.logInfo(fmt.Sprintf(format, args...), nil) },
+	}, r, r.post).WithSSHLogs(remoteSSHLogsAdapter{})
 	if err := srv.StartLocal(socket); err != nil {
 		return err
 	}

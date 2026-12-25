@@ -208,6 +208,7 @@ type ChatRuntime struct {
 	monitorMu          sync.Mutex
 	monitors           map[string]*workspaceMonitor
 	titleSeq           map[string]uint64
+	claimsMu           sync.Mutex
 	workspaceClaims    []*workspaceToolClaim
 	snapshotOnce       sync.Once
 	snapshotStoreValue *changeSnapshots
@@ -2066,7 +2067,7 @@ func (r *ChatRuntime) next(c *runtimeSession) {
 		images = append(images, model.Image{MediaType: image.MediaType, Data: image.Data})
 	}
 	if cwd, ok := r.localTurnCwd(c.meta); ok {
-		r.ensureWorkspaceMonitor(cwd)
+		r.ensureWorkspaceMonitorAsync(cwd)
 	}
 	promptText, prepErr := r.promptWithAttachments(c, pending.text, pending.attachments)
 	var err error

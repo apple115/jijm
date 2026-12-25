@@ -189,11 +189,21 @@ func TestWorkspaceMonitorSkipsAmbiguousSharedPath(t *testing.T) {
 	if err := os.WriteFile(path, []byte("one\nchanged\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case fn := <-posted:
-		fn()
-	case <-time.After(15 * time.Second):
-		t.Fatal("monitor did not deliver the shared-path change")
+	deadline := time.Now().Add(15 * time.Second)
+	observed := false
+	for time.Now().Before(deadline) {
+		m := rt.ensureWorkspaceMonitor(dir)
+		m.mu.Lock()
+		got := string(m.known["shared.go"].data)
+		m.mu.Unlock()
+		if got == "one\nchanged\n" {
+			observed = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !observed {
+		t.Fatal("monitor did not observe the shared-path change")
 	}
 	drainPosted(posted)
 	if len(c1.items[0].Files) != 0 || len(c2.items[0].Files) != 0 {
@@ -845,4 +855,93 @@ func TestWorkspacePythonMultilineLists(t *testing.T) {
 	if len(sc.targets) != 2 || sc.targets[0] != "a.go" || sc.targets[1] != "b.go" || sc.unknown {
 		t.Fatalf("multiline list assign targets = %v unk=%v", sc.targets, sc.unknown)
 	}
+}
+
+func TestWorkspaceMonitorRejectsHomeAndDataDir(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no user home dir")
+	}
+	root := t.TempDir()
+	docsDir := filepath.Join(root, "docs")
+	docs, err := localstore.OpenService(docsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer docs.Close()
+
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Docs: docs})
+	defer rt.Stop()
+
+	if m := rt.ensureWorkspaceMonitor(home); m != nil {
+		t.Fatalf("expected monitor to reject home dir %q", home)
+	}
+	if m := rt.ensureWorkspaceMonitor(root); m != nil {
+		t.Fatalf("expected monitor to reject ancestor of docs dir %q", root)
+	}
+	if m := rt.ensureWorkspaceMonitor(docsDir); m != nil {
+		t.Fatalf("expected monitor to reject docs dir %q", docsDir)
+	}
+	if m := rt.ensureWorkspaceMonitor(filepath.Join(docsDir, "sub")); m != nil {
+		t.Fatalf("expected monitor to reject subdir of docs dir")
+	}
+}
+
+func TestWorkspaceMonitorFlushCapsKnownAndSkipsIdleSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.go")
+	if err := os.WriteFile(file, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 8)
+	rt := NewChatRuntime(SessionConfig{WatchPaths: gitwatch.WatchPaths, Cwd: dir, Post: func(fn func()) { posted <- fn }})
+	defer rt.Stop()
+
+	m := rt.ensureWorkspaceMonitor(dir)
+	if m == nil {
+		t.Skip("file watching unavailable on this platform")
+	}
+	if err := os.WriteFile(file, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.pending["a.go"] = true
+	m.mu.Unlock()
+	m.flush()
+
+	select {
+	case <-posted:
+		t.Fatal("expected no posted callback with zero active claims")
+	default:
+	}
+
+	if rt.snapshotStoreValue != nil {
+		rt.snapshotStoreValue.mu.Lock()
+		memLen := len(rt.snapshotStoreValue.mem)
+		rt.snapshotStoreValue.mu.Unlock()
+		if memLen != 0 {
+			t.Fatalf("expected 0 in-memory snapshots when idle, got %d", memLen)
+		}
+	}
+
+	// Verify setKnownLocked enforces workspaceMonitorMaxBytes.
+	m.mu.Lock()
+	m.known = make(map[string]workspaceFileVersion)
+	m.knownBytes = 0
+	m.complete = true
+	big := workspaceFileVersion{ok: true, exists: true, data: make([]byte, workspaceMonitorMaxBytes/2+1)}
+	if !m.setKnownLocked("f1", big) {
+		m.mu.Unlock()
+		t.Fatal("expected first half-cap file to fit")
+	}
+	if m.setKnownLocked("f2", big) {
+		m.mu.Unlock()
+		t.Fatal("expected second half-cap file to be rejected by byte cap")
+	}
+	if m.complete || m.knownBytes > workspaceMonitorMaxBytes {
+		complete, kb := m.complete, m.knownBytes
+		m.mu.Unlock()
+		t.Fatalf("expected complete=false and knownBytes <= %d, got complete=%v knownBytes=%d", workspaceMonitorMaxBytes, complete, kb)
+	}
+	m.mu.Unlock()
 }

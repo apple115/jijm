@@ -1737,9 +1737,13 @@ type conn struct {
 	closeOnce     sync.Once
 	closeDisarmed atomic.Bool
 
-	chatSendMu sync.Mutex
-	mu         sync.Mutex
-	chatWatch  chatSubscription
+	chatSendMu  sync.Mutex
+	chatOpenSeq atomic.Uint64
+	syncMu      sync.Mutex
+	blobMu      sync.Mutex
+	docWriteMu  sync.Mutex
+	mu          sync.Mutex
+	chatWatch   chatSubscription
 
 	gitWatchMu     sync.Mutex
 	gitWatchSeq    uint64
@@ -2990,13 +2994,38 @@ func (s *Server) callUI(fn func()) bool {
 		}
 		fn()
 	})
+	timer := time.NewTimer(uiCallTimeout)
+	defer timer.Stop()
 	select {
 	case <-done:
 		return true
-	case <-time.After(uiCallTimeout):
+	case <-timer.C:
 		timedOut.Store(true)
 		return false
 	}
+}
+
+func (s *Server) callUIAsync(fn func(), onDone func(ok bool)) {
+	done := make(chan struct{})
+	var timedOut atomic.Bool
+	s.post(func() {
+		defer close(done)
+		if timedOut.Load() {
+			return
+		}
+		fn()
+	})
+	go func() {
+		timer := time.NewTimer(uiCallTimeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+			onDone(true)
+		case <-timer.C:
+			timedOut.Store(true)
+			onDone(false)
+		}
+	}()
 }
 
 func syncTrace(raw string) string {
@@ -3006,6 +3035,37 @@ func syncTrace(raw string) string {
 		}
 	}
 	return "-"
+}
+
+func (c *conn) callSyncUIAsync(req request, messages int, fn func() error, onDone func(ok bool, err error)) {
+	const slow = 250 * time.Millisecond
+	trace := syncTrace(req.Trace)
+	queued := time.Now()
+	var started atomic.Bool
+	var callErr error
+	c.srv.callUIAsync(func() {
+		start := time.Now()
+		started.Store(true)
+		callErr = fn()
+		elapsed := time.Since(start)
+		wait := start.Sub(queued)
+		if wait+elapsed >= slow || callErr != nil {
+			code := "ok"
+			if callErr != nil {
+				code = errorCode(callErr)
+			}
+			c.srv.logf("rpc method=%s client=%s id=%d conn=%s messages=%d params_bytes=%d status=completed code=%s ui_queue_ms=%d ui_exec_ms=%d",
+				req.Method, trace, req.ID, c.id, messages, len(req.Params), code, wait.Milliseconds(), elapsed.Milliseconds())
+		}
+	}, func(ok bool) {
+		if !ok {
+			c.srv.logf("rpc method=%s client=%s id=%d conn=%s messages=%d params_bytes=%d status=timeout code=not_ready ui_started=%t ui_wait_ms=%d",
+				req.Method, trace, req.ID, c.id, messages, len(req.Params), started.Load(), time.Since(queued).Milliseconds())
+			onDone(false, nil)
+			return
+		}
+		onDone(true, callErr)
+	})
 }
 
 func (c *conn) callSyncUI(req request, messages int, fn func() error) (bool, error) {
@@ -3673,7 +3733,8 @@ func (c *conn) handleRequest(req request) {
 		var settings ChatSettings
 		var settingsErr error
 		var callErr error
-		if !s.callUI(func() {
+		seq := c.chatOpenSeq.Add(1)
+		s.callUIAsync(func() {
 			if err := s.backend.SubscribeChat(params.ChatID); err != nil {
 				callErr = err
 				return
@@ -3683,25 +3744,33 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			settings, settingsErr = s.backend.ChatSettings(params.ChatID)
-		}) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		snapshot = completeChatSnapshot(params.ChatID, snapshot, resolveImages)
-		c.chatSendMu.Lock()
-		c.setChat(params.ChatID, snapshot.Version)
-		c.respond(req.ID, map[string]any{})
-		s.pushChatOpen(c, params.ChatID, snapshot, params.HaveVersion, params.SyncEpoch)
-		if settingsErr == nil {
-			c.pushSettings(params.ChatID, settings, true)
-		}
-		c.chatSendMu.Unlock()
+		}, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			snapshot = completeChatSnapshot(params.ChatID, snapshot, resolveImages)
+			c.chatSendMu.Lock()
+			if c.chatOpenSeq.Load() != seq {
+				c.respond(req.ID, map[string]any{})
+				c.chatSendMu.Unlock()
+				return
+			}
+			c.setChat(params.ChatID, snapshot.Version)
+			c.respond(req.ID, map[string]any{})
+			s.pushChatOpen(c, params.ChatID, snapshot, params.HaveVersion, params.SyncEpoch)
+			if settingsErr == nil {
+				c.pushSettings(params.ChatID, settings, true)
+			}
+			c.chatSendMu.Unlock()
+		})
 
 	case "chat.close":
+		c.chatOpenSeq.Add(1)
 		c.chatSendMu.Lock()
 		c.setChat("", 0)
 		c.respond(req.ID, map[string]any{})
@@ -3733,15 +3802,17 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = reader.MarkChatRead(params.ChatID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		s.callUIAsync(func() { callErr = reader.MarkChatRead(params.ChatID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "chat.doc_delete":
 		var params struct {
@@ -3757,23 +3828,31 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = deleter.DeleteChatDoc(params.ChatID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		s.callUIAsync(func() { callErr = deleter.DeleteChatDoc(params.ChatID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
-	case "docs.get", "docs.set",
+	case "docs.get", "chat.doc_meta", "chat.doc_list", "project.doc_list":
+		go s.handleChatDocChannel(c, req)
+
+	case "docs.set",
 		"chat.doc_append", "chat.doc_set_text", "chat.doc_set_fields", "chat.doc_retry",
 		"chat.doc_create_row", "chat.doc_upsert_project", "chat.doc_rebind_chat",
-		"chat.doc_rebind_project", "chat.doc_meta", "chat.doc_list",
-		"project.doc_list", "chat.doc_host_binding", "project.doc_host_binding",
+		"chat.doc_rebind_project", "chat.doc_host_binding", "project.doc_host_binding",
 		"project.doc_deleted", "host.doc_name", "chat.doc_title":
-		s.handleChatDocChannel(c, req)
+		go func() {
+			c.docWriteMu.Lock()
+			defer c.docWriteMu.Unlock()
+			s.handleChatDocChannel(c, req)
+		}()
 
 	case "chat.send":
 		var params struct {
@@ -3804,7 +3883,7 @@ func (c *conn) handleRequest(req request) {
 			c.respond(req.ID, map[string]any{})
 			return
 		}
-		ok, callErr := c.callSyncUI(req, 0, func() error {
+		c.callSyncUIAsync(req, 0, func() error {
 			if params.ClientMsgID != "" && s.isClientMsgSeen(params.ChatID, params.ClientMsgID) {
 				return nil
 			}
@@ -3813,16 +3892,17 @@ func (c *conn) handleRequest(req request) {
 				s.markClientMsgSeen(params.ChatID, params.ClientMsgID)
 			}
 			return err
+		}, func(ok bool, callErr error) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
 		})
-		if !ok {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
 
 	case "chat.interrupt":
 		var params struct {
@@ -3833,15 +3913,17 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = s.backend.InterruptChat(params.ChatID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		s.callUIAsync(func() { callErr = s.backend.InterruptChat(params.ChatID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "chat.commands":
 		var params struct {
@@ -3877,15 +3959,17 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = backend.SendChatBtw(params.ChatID, params.Text) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		s.callUIAsync(func() { callErr = backend.SendChatBtw(params.ChatID, params.Text) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "chat.btw.interrupt":
 		var params struct {
@@ -3901,15 +3985,17 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = backend.InterruptChatBtw(params.ChatID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		s.callUIAsync(func() { callErr = backend.InterruptChatBtw(params.ChatID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "chat.btw.close":
 		var params struct {
@@ -3925,15 +4011,17 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = backend.CloseChatBtw(params.ChatID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		s.callUIAsync(func() { callErr = backend.CloseChatBtw(params.ChatID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "chat.restart", "chat.refresh_models":
 		var params struct {
@@ -3956,15 +4044,17 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = action(params.ChatID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		s.callUIAsync(func() { callErr = action(params.ChatID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "chat.settings":
 		var params struct {
@@ -3976,15 +4066,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var settings ChatSettings
 		var callErr error
-		if !s.callUI(func() { settings, callErr = s.backend.ChatSettings(params.ChatID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, settings)
+		s.callUIAsync(func() { settings, callErr = s.backend.ChatSettings(params.ChatID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, settings)
+		})
 
 	case "chat.set_model", "chat.set_effort", "chat.set_permission", "chat.set_engine":
 		var params struct {
@@ -4017,7 +4109,7 @@ func (c *conn) handleRequest(req request) {
 		var settings ChatSettings
 		var callErr error
 		var unknownEffort bool
-		if !s.callUI(func() {
+		s.callUIAsync(func() {
 			if req.Method == "chat.set_effort" && !validEffortValue(params.Value) {
 				current, err := s.backend.ChatSettings(params.ChatID)
 				if err != nil {
@@ -4036,19 +4128,21 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			settings, callErr = s.backend.ChatSettings(params.ChatID)
-		}) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if unknownEffort {
-			c.respondError(req.ID, "bad_request", "unknown effort")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, settings)
+		}, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if unknownEffort {
+				c.respondError(req.ID, "bad_request", "unknown effort")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, settings)
+		})
 
 	case "chat.new":
 		var params struct {
@@ -4085,8 +4179,19 @@ func (c *conn) handleRequest(req request) {
 		}
 		var chatID string
 		var callErr error
+		onDone := func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{"chat_id": chatID})
+		}
 		if creator, ok := s.backend.(ClientChatCreator); ok {
-			if !s.callUI(func() {
+			s.callUIAsync(func() {
 				chatID, callErr = creator.CreateChat(NewChatParams{
 					ProjectID: params.ProjectID,
 					ChatID:    params.ChatID,
@@ -4094,21 +4199,10 @@ func (c *conn) handleRequest(req request) {
 					AutoTitle: params.AutoTitle,
 					Settings:  params.Settings,
 				})
-			}) {
-				c.respondError(req.ID, "not_ready", "desktop is busy")
-				return
-			}
+			}, onDone)
 		} else {
-			if !s.callUI(func() { chatID, callErr = s.backend.NewChat(params.ProjectID) }) {
-				c.respondError(req.ID, "not_ready", "desktop is busy")
-				return
-			}
+			s.callUIAsync(func() { chatID, callErr = s.backend.NewChat(params.ProjectID) }, onDone)
 		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{"chat_id": chatID})
 
 	case "approval.resolve":
 		var params struct {
@@ -4121,17 +4215,19 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() {
+		s.callUIAsync(func() {
 			callErr = s.backend.ResolveApproval(params.ChatID, params.PermissionID, params.Allow)
-		}) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		}, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "chat.answer_question":
 		var params struct {
@@ -4148,17 +4244,19 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() {
+		s.callUIAsync(func() {
 			callErr = s.backend.AnswerQuestion(params.ChatID, params.PermissionID, params.Answers)
-		}) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		}, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "run.interrupt":
 		var params struct {
@@ -4169,15 +4267,17 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = s.backend.Interrupt(params.RunID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, map[string]any{})
+		s.callUIAsync(func() { callErr = s.backend.Interrupt(params.RunID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, map[string]any{})
+		})
 
 	case "terminal.keys":
 		var params struct {
@@ -4549,15 +4649,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var missing []string
 		var callErr error
-		if !s.callUI(func() { missing, callErr = s.backend.BlobCheck(params.IDs) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, BlobCheckResult{Missing: nonNilStrings(missing)})
+		s.callUIAsync(func() { missing, callErr = s.backend.BlobCheck(params.IDs) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, BlobCheckResult{Missing: nonNilStrings(missing)})
+		})
 
 	case "blob.put":
 		var params struct {
@@ -4588,7 +4690,9 @@ func (c *conn) handleRequest(req request) {
 				fmt.Sprintf("chunk exceeds %d KiB", MaxBlobPutChunkBytes>>10))
 			return
 		}
+		c.blobMu.Lock()
 		assembled, err := c.addBlobChunk(params.ID, params.TransferID, params.Seq, params.Final, params.Data)
+		c.blobMu.Unlock()
 		if err != nil {
 			c.respondError(req.ID, "bad_request", err.Error())
 			return
@@ -4598,15 +4702,17 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = s.backend.BlobPut(params.ID, assembled) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, BlobPutResult{Received: params.Seq})
+		s.callUIAsync(func() { callErr = s.backend.BlobPut(params.ID, assembled) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, BlobPutResult{Received: params.Seq})
+		})
 
 	case "blob.get":
 		var params struct {
@@ -4629,118 +4735,123 @@ func (c *conn) handleRequest(req request) {
 		}
 		var page BlobGetResult
 		var callErr error
-		if !s.callUI(func() { page, callErr = s.backend.BlobGet(params.ID, params.Offset, int(max)) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-
-		if len(page.Data) > MaxBlobGetBytes {
-			c.respondError(req.ID, errorCode(ErrUnsupported), "blob page exceeds the frame budget")
-			return
-		}
-		c.respond(req.ID, page)
-
-	case "sync":
-
-		var params struct {
-			Messages     []localsync.Message `json:"messages"`
-			MessagesZstd []byte              `json:"messages_zstd"`
-			AcceptZstd   bool                `json:"accept_zstd"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil {
-			c.respondError(req.ID, "bad_request", "messages must be an array of sync messages")
-			return
-		}
-		if len(params.MessagesZstd) > 0 {
-			decoded, err := DecodeSyncMessagesZstd(params.MessagesZstd)
-			if err != nil {
-				c.respondError(req.ID, "bad_request", err.Error())
+		s.callUIAsync(func() { page, callErr = s.backend.BlobGet(params.ID, params.Offset, int(max)) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
 				return
 			}
-			params.Messages = decoded
-		}
-		deviceID := c.authenticatedDeviceID()
-		if deviceID == "" {
-			c.respondError(req.ID, "not_ready", "connection is not authenticated")
-			return
-		}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
 
-		if len(params.MessagesZstd) == 0 && params.Messages != nil && len(params.Messages) == 0 {
-			result := c.drainSyncPage(params.AcceptZstd)
+			if len(page.Data) > MaxBlobGetBytes {
+				c.respondError(req.ID, errorCode(ErrUnsupported), "blob page exceeds the frame budget")
+				return
+			}
+			c.respond(req.ID, page)
+		})
+
+	case "sync":
+		go func() {
+			c.syncMu.Lock()
+			defer c.syncMu.Unlock()
+			var params struct {
+				Messages     []localsync.Message `json:"messages"`
+				MessagesZstd []byte              `json:"messages_zstd"`
+				AcceptZstd   bool                `json:"accept_zstd"`
+			}
+			if err := decodeParams(req.Params, &params); err != nil {
+				c.respondError(req.ID, "bad_request", "messages must be an array of sync messages")
+				return
+			}
+			if len(params.MessagesZstd) > 0 {
+				decoded, err := DecodeSyncMessagesZstd(params.MessagesZstd)
+				if err != nil {
+					c.respondError(req.ID, "bad_request", err.Error())
+					return
+				}
+				params.Messages = decoded
+			}
+			deviceID := c.authenticatedDeviceID()
+			if deviceID == "" {
+				c.respondError(req.ID, "not_ready", "connection is not authenticated")
+				return
+			}
+
+			if len(params.MessagesZstd) == 0 && params.Messages != nil && len(params.Messages) == 0 {
+				result := c.drainSyncPage(params.AcceptZstd)
+				result.SyncEpoch = s.syncEpoch
+				c.respond(req.ID, result)
+				return
+			}
+			if c.syncReplyPending() {
+				c.respondError(req.ID, "bad_request", "drain the previous sync reply first")
+				return
+			}
+
+			trusted := c.local || (s.cfg.TrustedDevice != nil && s.cfg.TrustedDevice(deviceID))
+			policy := localsync.Policy{
+				Epoch:       s.syncEpoch,
+				Trusted:     trusted,
+				BindAuthors: !trusted,
+			}
+			var out []localsync.Message
+			var ok bool
+			var callErr error
+			if concurrent, isConcurrent := s.backend.(ConcurrentSyncBackend); isConcurrent {
+				const slow = 250 * time.Millisecond
+				ok = true
+				start := time.Now()
+				out, callErr = concurrent.SyncWithPolicy(deviceID, policy, params.Messages)
+				elapsed := time.Since(start)
+				if elapsed >= slow || callErr != nil {
+					code := "ok"
+					if callErr != nil {
+						code = errorCode(callErr)
+					}
+					s.logf("rpc method=%s client=%s id=%d conn=%s messages=%d params_bytes=%d status=completed code=%s ui_queue_ms=0 ui_exec_ms=%d",
+						req.Method, syncTrace(req.Trace), req.ID, c.id, len(params.Messages), len(req.Params), code, elapsed.Milliseconds())
+				}
+			} else {
+				ok, callErr = c.callSyncUI(req, len(params.Messages), func() error {
+					if policyBackend, ok := s.backend.(SyncPolicyBackend); ok {
+						policyBackend.SetSyncPolicy(deviceID, policy)
+					}
+					var err error
+					out, err = s.backend.Sync(deviceID, params.Messages)
+					return err
+				})
+			}
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+
+			for _, msg := range params.Messages {
+				if msg.Type != localsync.TypeHello {
+					continue
+				}
+				var hello localsync.Hello
+				if err := msg.Decode(&hello); err != nil || hello.DeviceID == "" {
+					continue
+				}
+				c.mu.Lock()
+				c.docDeviceID = hello.DeviceID
+				c.mu.Unlock()
+			}
+			result, err := c.queueSyncReply(out, params.AcceptZstd)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
 			result.SyncEpoch = s.syncEpoch
 			c.respond(req.ID, result)
-			return
-		}
-		if c.syncReplyPending() {
-			c.respondError(req.ID, "bad_request", "drain the previous sync reply first")
-			return
-		}
-
-		trusted := c.local || (s.cfg.TrustedDevice != nil && s.cfg.TrustedDevice(deviceID))
-		policy := localsync.Policy{
-			Epoch:       s.syncEpoch,
-			Trusted:     trusted,
-			BindAuthors: !trusted,
-		}
-		var out []localsync.Message
-		var ok bool
-		var callErr error
-		if concurrent, isConcurrent := s.backend.(ConcurrentSyncBackend); isConcurrent {
-			const slow = 250 * time.Millisecond
-			ok = true
-			start := time.Now()
-			out, callErr = concurrent.SyncWithPolicy(deviceID, policy, params.Messages)
-			elapsed := time.Since(start)
-			if elapsed >= slow || callErr != nil {
-				code := "ok"
-				if callErr != nil {
-					code = errorCode(callErr)
-				}
-				s.logf("rpc method=%s client=%s id=%d conn=%s messages=%d params_bytes=%d status=completed code=%s ui_queue_ms=0 ui_exec_ms=%d",
-					req.Method, syncTrace(req.Trace), req.ID, c.id, len(params.Messages), len(req.Params), code, elapsed.Milliseconds())
-			}
-		} else {
-			ok, callErr = c.callSyncUI(req, len(params.Messages), func() error {
-				if policyBackend, ok := s.backend.(SyncPolicyBackend); ok {
-					policyBackend.SetSyncPolicy(deviceID, policy)
-				}
-				var err error
-				out, err = s.backend.Sync(deviceID, params.Messages)
-				return err
-			})
-		}
-		if !ok {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-
-		for _, msg := range params.Messages {
-			if msg.Type != localsync.TypeHello {
-				continue
-			}
-			var hello localsync.Hello
-			if err := msg.Decode(&hello); err != nil || hello.DeviceID == "" {
-				continue
-			}
-			c.mu.Lock()
-			c.docDeviceID = hello.DeviceID
-			c.mu.Unlock()
-		}
-		result, err := c.queueSyncReply(out, params.AcceptZstd)
-		if err != nil {
-			c.respondError(req.ID, errorCode(err), err.Error())
-			return
-		}
-		result.SyncEpoch = s.syncEpoch
-		c.respond(req.ID, result)
+		}()
 
 	case "bot.board":
 		backend, ok := s.backend.(BotBackend)
@@ -4754,15 +4865,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var result BotBoardResult
 		var callErr error
-		if !s.callUI(func() { result, callErr = backend.BotBoard(projectID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, normalizeBotBoard(result))
+		s.callUIAsync(func() { result, callErr = backend.BotBoard(projectID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, normalizeBotBoard(result))
+		})
 
 	case "bot.goals":
 		backend, ok := s.backend.(BotBackend)
@@ -4776,15 +4889,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var result BotGoalsResult
 		var callErr error
-		if !s.callUI(func() { result, callErr = backend.BotGoals(projectID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, clampBotGoals(result))
+		s.callUIAsync(func() { result, callErr = backend.BotGoals(projectID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, clampBotGoals(result))
+		})
 
 	case "bot.memory":
 		backend, ok := s.backend.(BotBackend)
@@ -4798,15 +4913,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var result BotMemoryResult
 		var callErr error
-		if !s.callUI(func() { result, callErr = backend.BotMemory(projectID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, clampBotMemory(result))
+		s.callUIAsync(func() { result, callErr = backend.BotMemory(projectID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, clampBotMemory(result))
+		})
 
 	case "bot.memory.save", "bot.memory.delete":
 		backend, ok := s.backend.(BotMemoryEditor)
@@ -4822,15 +4939,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var result BotMemorySaved
 		var callErr error
-		if !s.callUI(func() { result, callErr = backend.EditBotMemory(edit, deleting) }) {
-			c.respondError(req.ID, "not_ready", "host is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, result)
+		s.callUIAsync(func() { result, callErr = backend.EditBotMemory(edit, deleting) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "host is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, result)
+		})
 
 	case "bot.rename":
 		backend, ok := s.backend.(BotRenamer)
@@ -4844,15 +4963,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var result BotRenameResult
 		var callErr error
-		if !s.callUI(func() { result, callErr = backend.RenameBot(chatID, name) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, result)
+		s.callUIAsync(func() { result, callErr = backend.RenameBot(chatID, name) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, result)
+		})
 
 	case "bot.create":
 		backend, ok := s.backend.(BotCreator)
@@ -4866,15 +4987,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var result BotCreateResult
 		var callErr error
-		if !s.callUI(func() { result, callErr = backend.CreateProjectBot(projectID, name, instructions, model) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, result)
+		s.callUIAsync(func() { result, callErr = backend.CreateProjectBot(projectID, name, instructions, model) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, result)
+		})
 
 	case "bot.owner":
 		backend, ok := s.backend.(BotOwnerSetter)
@@ -4888,15 +5011,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var result BotOwnerResult
 		var callErr error
-		if !s.callUI(func() { result, callErr = backend.SetBotOwner(projectID, homeID, botID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, result)
+		s.callUIAsync(func() { result, callErr = backend.SetBotOwner(projectID, homeID, botID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, result)
+		})
 
 	case "bot.delete":
 		backend, ok := s.backend.(BotDeleter)
@@ -4910,15 +5035,17 @@ func (c *conn) handleRequest(req request) {
 		}
 		var result BotDeleteResult
 		var callErr error
-		if !s.callUI(func() { result, callErr = backend.DeleteBot(homeID, botID) }) {
-			c.respondError(req.ID, "not_ready", "desktop is busy")
-			return
-		}
-		if callErr != nil {
-			c.respondError(req.ID, errorCode(callErr), callErr.Error())
-			return
-		}
-		c.respond(req.ID, result)
+		s.callUIAsync(func() { result, callErr = backend.DeleteBot(homeID, botID) }, func(ok bool) {
+			if !ok {
+				c.respondError(req.ID, "not_ready", "desktop is busy")
+				return
+			}
+			if callErr != nil {
+				c.respondError(req.ID, errorCode(callErr), callErr.Error())
+				return
+			}
+			c.respond(req.ID, result)
+		})
 
 	case "preview.open":
 		var params PreviewOpenParams

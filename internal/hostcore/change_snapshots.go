@@ -17,10 +17,13 @@ const changeSnapshotMissing = "missing"
 
 const changeSnapshotTextLimit = 128 * 1024
 
+const changeSnapshotMemLimit = 16 << 20
+
 type changeSnapshots struct {
-	mu    sync.Mutex
-	store *blobstore.Store
-	mem   map[string][]byte
+	mu       sync.Mutex
+	store    *blobstore.Store
+	mem      map[string][]byte
+	memBytes int
 }
 
 func (r *ChatRuntime) snapshots() *changeSnapshots {
@@ -53,11 +56,30 @@ func (cs *changeSnapshots) put(data []byte) string {
 	defer cs.mu.Unlock()
 	if cs.store != nil {
 		if _, err := cs.store.Put(encoded); err == nil {
-			delete(cs.mem, id)
+			if old, ok := cs.mem[id]; ok {
+				cs.memBytes -= len(old)
+				delete(cs.mem, id)
+			}
 			return id
 		}
 	}
+	if old, ok := cs.mem[id]; ok {
+		if len(old) == len(encoded) {
+			return id
+		}
+		next := cs.memBytes - len(old) + len(encoded)
+		if next > changeSnapshotMemLimit {
+			return ""
+		}
+		cs.mem[id] = append([]byte(nil), encoded...)
+		cs.memBytes = next
+		return id
+	}
+	if cs.memBytes+len(encoded) > changeSnapshotMemLimit {
+		return ""
+	}
 	cs.mem[id] = append([]byte(nil), encoded...)
+	cs.memBytes += len(encoded)
 	return id
 }
 
