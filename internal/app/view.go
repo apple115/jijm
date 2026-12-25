@@ -81,23 +81,117 @@ func (a *App) View() {
 	})
 }
 
+func (a *App) wakeHousekeeping() {
+	if a.mobileMode || a.stopping || a.inDesktopHousekeep {
+		return
+	}
+	a.desktopHousekeepPublish = true
+	a.wakeHousekeepingDeferred()
+}
+
+func (a *App) wakeHousekeepingDeferred() {
+	if a.mobileMode || a.stopping || a.inDesktopHousekeep {
+		return
+	}
+	a.desktopHousekeepDirty = true
+	if a.desktopHousekeepLoop != nil {
+		a.desktopHousekeepLoop.Start()
+	}
+	if !a.desktopTickFast && a.desktopTickResched != nil && a.desktopNeedsTick() {
+		a.desktopTickResched()
+	}
+}
+
+func (a *App) desktopNeedsTick() bool {
+	if len(a.deleting) > 0 || len(a.notices) > 0 || a.hasWorkingRun.Load() || a.chatRefPending != nil || a.chatRefScroll != nil {
+		return true
+	}
+	for _, c := range a.chats {
+		if c != nil && (c.sending || a.remoteChatWorking(c)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) desktopHousekeepingPass() {
+	needPublish := a.win == nil || a.desktopHousekeepPublish
+	a.desktopHousekeepDirty = false
+	a.desktopHousekeepPublish = false
+	a.inDesktopHousekeep = true
+	defer func() { a.inDesktopHousekeep = false }()
+	a.applyThemeIfChanged()
+	a.syncBindings()
+	a.syncFolds()
+	a.publishChatRows()
+	if needPublish {
+		a.viewSerial++
+		a.publishUI()
+	}
+	a.applyPendingChatRef()
+	a.applyPendingChatRefScroll()
+	a.noteRenderedChat()
+	a.tickDeletingChats(time.Now())
+	a.drainNotices()
+}
+
 func (a *App) startHousekeeping() {
 	if a.mobileMode {
 		return
 	}
-	ui.OnFrame(func(ui.Frame) bool {
-		a.applyThemeIfChanged()
+	c := ui.Current()
+	a.desktopHousekeepLoop = ui.OnFrame(func(ui.Frame) bool {
+		a.desktopHousekeepingPass()
+		if a.win == nil {
+			return true
+		}
+		return a.desktopHousekeepDirty
+	})
+	ui.AfterFrame(func() {
 		a.syncBindings()
 		a.syncFolds()
-		a.publishUI()
-		a.viewSerial++
-		a.publishChatRows()
-		a.applyPendingChatRef()
-		a.applyPendingChatRefScroll()
-		a.noteRenderedChat()
-		a.tickDeletingChats(time.Now())
-		a.drainNotices()
-		return true
+		if len(a.notices) > 0 {
+			a.drainNotices()
+		}
+		if a.chatRefPending != nil || a.chatRefScroll != nil {
+			a.wakeHousekeeping()
+		}
+	})
+	if a.win == nil {
+		return
+	}
+	var cancelTimer func()
+	var schedule func()
+	schedule = func() {
+		if a.stopping {
+			return
+		}
+		if cancelTimer != nil {
+			cancelTimer()
+			cancelTimer = nil
+		}
+		fast := a.desktopNeedsTick()
+		a.desktopTickFast = fast
+		interval := 15 * time.Second
+		if fast {
+			interval = 250 * time.Millisecond
+		}
+		cancelTimer = c.After(interval, func() {
+			if a.stopping {
+				return
+			}
+			a.wakeHousekeeping()
+			schedule()
+		})
+	}
+	a.desktopTickResched = schedule
+	schedule()
+	ui.OnCleanup(func() {
+		a.desktopTickResched = nil
+		a.desktopTickFast = false
+		if cancelTimer != nil {
+			cancelTimer()
+		}
 	})
 }
 
@@ -313,7 +407,9 @@ func (a *App) conversationColumn() {
 						if a.chatFollowEnd {
 							messages.FollowEnd()
 						}
-						messages.FollowAnimation(ui.Smooth)
+						if !a.activeChatStreaming() {
+							messages.FollowAnimation(ui.Smooth)
+						}
 
 						followChatID := a.activeChatID
 						ui.Effect(func() {
@@ -639,6 +735,7 @@ func (a *App) closeToolFold(key string) {
 		a.lastToolFold = toolFoldRef{}
 	}
 	a.holdChatList = true
+	a.publishUI()
 }
 
 func (a *App) forgetToolFold(key string) {
@@ -852,8 +949,7 @@ func (a *App) userMessage(item ChatItem) {
 		return
 	}
 	t := c.Theme()
-	waiting := item.ExecState == "queued" || item.ExecState == "waiting_blob" ||
-		(item.ExecState == "" && strings.HasPrefix(item.DocID, outboxItemPrefix))
+	waiting := item.ExecState == "queued" || item.ExecState == "waiting_blob"
 	ink, imageOpacity := s.Palette.Background, float32(1)
 	if waiting {
 		ink, imageOpacity = t.Background.Alpha(0.75), 0.65

@@ -75,3 +75,32 @@ func TestStreamingReplyFrontierAdvancesWithoutNewText(t *testing.T) {
 		t.Fatalf("head missing after reveal: %q", tt.Texts())
 	}
 }
+
+func TestChatStreamDoneSticksOnceStreamingStarted(t *testing.T) {
+	a := New("")
+	c := a.active()
+	c.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "q"},
+		{ID: "as1", Kind: ChatAssistant, Text: "reply"},
+	}
+	if done := a.chatStreamDone(c.items[1]); done != nil {
+		t.Fatal("before the turn runs, the row must render as View")
+	}
+	c.sending = true
+	done := a.chatStreamDone(c.items[1])
+	if done == nil {
+		t.Fatal("while streaming, the row must render as Stream")
+	}
+	if done() {
+		t.Fatal("done must be false while the turn runs")
+	}
+	c.sending = false
+	if done := a.chatStreamDone(c.items[1]); done == nil {
+		t.Fatal("once streaming started, the row must stay Stream")
+	} else if !done() {
+		t.Fatal("done must report true after the turn ends")
+	}
+	if done := a.chatStreamDone(c.items[0]); done != nil {
+		t.Fatal("user rows must never stream")
+	}
+}

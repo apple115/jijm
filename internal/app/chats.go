@@ -25,10 +25,11 @@ type chatState struct {
 	items          []ChatItem
 	replyAttention *remote.ChatReplyAttention
 
-	itemsRev  int
-	rowsMemo  chatRowsMemo
-	facts     chatFacts
-	textParts map[string]*chatTextParts
+	itemsRev    int
+	rowsMemo    chatRowsMemo
+	facts       chatFacts
+	textParts   map[string]*chatTextParts
+	streamedIDs map[string]bool
 
 	sending     bool
 	draft       string
@@ -151,43 +152,112 @@ func runBelongsToChat(r Run, chatID string, includeUnlabelled bool) bool {
 }
 
 func syncChatItems(items []ChatItem, runs []Run, chatID string, includeUnlabelled bool) (out []ChatItem, changed bool) {
-	live := make(map[string]Run)
-	for _, r := range runs {
-		if runBelongsToChat(r, chatID, includeUnlabelled) {
-			live[r.ID] = r
+	var live map[string]struct{}
+	for i := range runs {
+		if runBelongsToChat(runs[i], chatID, includeUnlabelled) {
+			if live == nil {
+				live = make(map[string]struct{})
+			}
+			live[runs[i].ID] = struct{}{}
 		}
 	}
 
-	kept := items[:0]
-	seen := make(map[string]bool, len(live))
-	for _, item := range items {
-		if item.Kind != ChatRun {
-			kept = append(kept, item)
+	if len(live) == 0 {
+		hasRun := false
+		for i := range items {
+			if items[i].Kind == ChatRun {
+				hasRun = true
+				break
+			}
+		}
+		if !hasRun {
+			return items, false
+		}
+	}
+
+	w := 0
+	var seen map[string]bool
+	for i := range items {
+		if items[i].Kind != ChatRun {
+			if w != i {
+				items[w] = items[i]
+			}
+			w++
 			continue
 		}
-		if _, ok := live[item.RunID]; !ok || seen[item.RunID] {
+		if len(live) == 0 {
 			changed = true
 			continue
 		}
-		seen[item.RunID] = true
-		kept = append(kept, item)
-	}
-	for _, r := range runs {
-		if !runBelongsToChat(r, chatID, includeUnlabelled) || seen[r.ID] {
+		if _, ok := live[items[i].RunID]; !ok {
+			changed = true
 			continue
 		}
-		seen[r.ID] = true
-		changed = true
-		kept = append(kept, ChatItem{ID: "run:" + r.ID, Kind: ChatRun, RunID: r.ID})
+		if seen == nil {
+			seen = make(map[string]bool, len(live))
+		}
+		if seen[items[i].RunID] {
+			changed = true
+			continue
+		}
+		seen[items[i].RunID] = true
+		if w != i {
+			items[w] = items[i]
+		}
+		w++
+	}
+	if w < len(items) {
+		clear(items[w:])
+	}
+	kept := items[:w]
+	if len(live) > 0 {
+		for i := range runs {
+			if !runBelongsToChat(runs[i], chatID, includeUnlabelled) {
+				continue
+			}
+			if seen != nil && seen[runs[i].ID] {
+				continue
+			}
+			if seen == nil {
+				seen = make(map[string]bool, len(live))
+			}
+			seen[runs[i].ID] = true
+			changed = true
+			kept = append(kept, ChatItem{ID: "run:" + runs[i].ID, Kind: ChatRun, RunID: runs[i].ID})
+		}
 	}
 	return kept, changed
 }
 
-func (a *App) chatByID(id string) *chatState {
-	for _, c := range a.chats {
-		if c.meta.ID == id {
-			return c
+func (a *App) rebuildChatIndex() {
+	if a.chatIndex == nil {
+		a.chatIndex = make(map[string]int, len(a.chats))
+	} else {
+		clear(a.chatIndex)
+	}
+	for i, c := range a.chats {
+		if c != nil && c.meta.ID != "" {
+			if _, exists := a.chatIndex[c.meta.ID]; !exists {
+				a.chatIndex[c.meta.ID] = i
+			}
 		}
+	}
+}
+
+func (a *App) chatByID(id string) *chatState {
+	if id == "" || len(a.chats) == 0 {
+		return nil
+	}
+	if a.chatIndex != nil {
+		if idx, ok := a.chatIndex[id]; ok && idx >= 0 && idx < len(a.chats) {
+			if c := a.chats[idx]; c != nil && c.meta.ID == id {
+				return c
+			}
+		}
+	}
+	a.rebuildChatIndex()
+	if idx, ok := a.chatIndex[id]; ok && idx >= 0 && idx < len(a.chats) {
+		return a.chats[idx]
 	}
 	return nil
 }

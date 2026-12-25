@@ -1,52 +1,11 @@
 package app
 
 import (
-	"context"
-	"sync"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/claude"
 )
-
-type fakeBtwSession struct {
-	mu          sync.Mutex
-	turns       []string
-	interrupted int
-	closed      int
-	events      chan claude.Message
-}
-
-func newFakeBtwSession() *fakeBtwSession {
-	return &fakeBtwSession{events: make(chan claude.Message, 32)}
-}
-
-func (f *fakeBtwSession) Turn(_ context.Context, text string, _ ...claude.Image) error {
-	f.mu.Lock()
-	f.turns = append(f.turns, text)
-	f.mu.Unlock()
-	return nil
-}
-
-func (f *fakeBtwSession) Interrupt(_ context.Context) error {
-	f.mu.Lock()
-	f.interrupted++
-	f.mu.Unlock()
-	return nil
-}
-
-func (f *fakeBtwSession) SetModel(_ string, _ int) error { return nil }
-
-func (f *fakeBtwSession) Close() error {
-	f.mu.Lock()
-	f.closed++
-	f.mu.Unlock()
-	return nil
-}
-
-func (f *fakeBtwSession) Events() <-chan claude.Message { return f.events }
 
 func TestParseBtwCommand(t *testing.T) {
 	cases := []struct {

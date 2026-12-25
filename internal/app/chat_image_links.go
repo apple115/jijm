@@ -20,7 +20,7 @@ func (a *App) chatMarkdownFor(text string, origin chatFileOrigin) {
 }
 
 func (a *App) chatMarkdownForItem(text string, origin chatFileOrigin, itemID string) {
-	a.chatMarkdownRow(text, origin, itemID, false)
+	a.chatMarkdownRow(text, origin, itemID, nil)
 }
 
 func (a *App) chatMarkdownForChatItem(item ChatItem, origin chatFileOrigin) {
@@ -32,26 +32,26 @@ func (a *App) chatMarkdownForAssistantItem(item ChatItem, origin chatFileOrigin)
 }
 
 func (a *App) chatMarkdownForChatItemCapped(item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {
-	a.chatMarkdownRowCapped(item.Text, origin, item.ID, false, proseMaxWidth)
+	a.chatMarkdownRowCapped(item.Text, origin, item.ID, nil, proseMaxWidth)
 }
 
 func (a *App) chatMarkdownForReply(item ChatItem, origin chatFileOrigin, proseMaxWidth float32) {
-	a.chatMarkdownReply(item.Text, origin, item.ID, proseMaxWidth, a.chatItemStreaming(item))
+	a.chatMarkdownReply(item.Text, origin, item.ID, proseMaxWidth, a.chatStreamDone(item))
 }
 
-func (a *App) chatMarkdownReply(text string, origin chatFileOrigin, itemID string, proseMaxWidth float32, streaming bool) {
-	a.chatMarkdownRowWith(text, origin, itemID, streaming, proseMaxWidth, true)
+func (a *App) chatMarkdownReply(text string, origin chatFileOrigin, itemID string, proseMaxWidth float32, done func() bool) {
+	a.chatMarkdownRowWith(text, origin, itemID, done, proseMaxWidth, true)
 }
 
-func (a *App) chatMarkdownRow(text string, origin chatFileOrigin, itemID string, streaming bool) {
-	a.chatMarkdownRowCapped(text, origin, itemID, streaming, 0)
+func (a *App) chatMarkdownRow(text string, origin chatFileOrigin, itemID string, done func() bool) {
+	a.chatMarkdownRowCapped(text, origin, itemID, done, 0)
 }
 
-func (a *App) chatMarkdownRowCapped(text string, origin chatFileOrigin, itemID string, streaming bool, proseMaxWidth float32) {
-	a.chatMarkdownRowWith(text, origin, itemID, streaming, proseMaxWidth, false)
+func (a *App) chatMarkdownRowCapped(text string, origin chatFileOrigin, itemID string, done func() bool, proseMaxWidth float32) {
+	a.chatMarkdownRowWith(text, origin, itemID, done, proseMaxWidth, false)
 }
 
-func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID string, streaming bool, proseMaxWidth float32, stripImages bool) {
+func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID string, done func() bool, proseMaxWidth float32, stripImages bool) {
 	c := ui.Current()
 	text = a.chatRefMarkdown(text)
 	box := ui.Column().Style(s.Width(s.Fill))
@@ -118,13 +118,13 @@ func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID str
 	}
 
 	if chunks := splitChatImageParagraphs(text); len(chunks) > 1 || len(chunks) == 1 && len(chunks[0].images) > 0 {
-		a.chatMarkdownChunks(chunks, origin, itemID, anchor, o, streaming, proseMaxWidth, stripImages)
+		a.chatMarkdownChunks(chunks, origin, itemID, anchor, o, done, proseMaxWidth, stripImages)
 		return
 	}
 
 	if proseMaxWidth <= 0 {
 		box.Children(func() {
-			views = append(views, renderChatMarkdownSegment(text, o, streaming))
+			views = append(views, renderChatMarkdownSegment(text, o, done))
 		})
 		return
 	}
@@ -141,7 +141,7 @@ func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID str
 				wrap.Style(s.Width(s.Fill), s.MaxWidth(proseMaxWidth))
 			}
 			wrap.Children(func() {
-				views = append(views, renderChatMarkdownSegment(seg.text, o, streaming))
+				views = append(views, renderChatMarkdownSegment(seg.text, o, done))
 			})
 			return
 		}
@@ -168,7 +168,7 @@ func (a *App) chatMarkdownRowWith(text string, origin chatFileOrigin, itemID str
 			}
 			a.attachUICodeHandlers(segOpts, seg.text, origin, itemID, seg.uiBase)
 			wrap.Children(func() {
-				views = append(views, renderChatMarkdownSegment(seg.text, segOpts, streaming))
+				views = append(views, renderChatMarkdownSegment(seg.text, segOpts, done))
 			})
 		}
 	})
@@ -191,33 +191,76 @@ func (a *App) newChatMarkdownOptions(origin chatFileOrigin, itemID string, block
 	}
 }
 
-func (a *App) chatItemStreaming(item ChatItem) bool {
-	if item.Kind != ChatAssistant || item.Subagent || item.ID == "" {
-		return false
-	}
-	c := a.active()
+func streamCandidateID(c *chatState) string {
 	if c == nil {
-		return false
+		return ""
 	}
-	candidate := ""
 	for i := len(c.items) - 1; i >= 0; i-- {
 		if c.items[i].Subagent {
 			continue
 		}
 		if c.items[i].Kind == ChatAssistant {
-			candidate = c.items[i].ID
+			return c.items[i].ID
 		}
-		break
+		return ""
 	}
-	if candidate == "" || candidate != item.ID {
+	return ""
+}
+
+func (a *App) chatItemStreaming(item ChatItem) bool {
+	if item.Kind != ChatAssistant || item.Subagent || item.ID == "" {
+		return false
+	}
+	c := a.active()
+	if c == nil || streamCandidateID(c) != item.ID {
 		return false
 	}
 	return c.sending || a.remoteChatWorking(c)
 }
 
-func renderChatMarkdownSegment(text string, o *markdown.Options, streaming bool) *markdown.ViewElement {
-	if streaming {
-		return markdown.Stream(text, false, o)
+func (a *App) activeChatStreaming() bool {
+	c := a.active()
+	if c == nil || streamCandidateID(c) == "" {
+		return false
+	}
+	return c.sending || a.remoteChatWorking(c)
+}
+
+func (a *App) chatStreamDone(item ChatItem) func() bool {
+	if item.Kind != ChatAssistant || item.Subagent || item.ID == "" {
+		return nil
+	}
+	c := a.active()
+	if c == nil {
+		return nil
+	}
+	if a.chatItemStreaming(item) {
+		if c.streamedIDs == nil {
+			c.streamedIDs = make(map[string]bool)
+		}
+		if !c.streamedIDs[item.ID] {
+			c.streamedIDs[item.ID] = true
+			present := make(map[string]bool, len(c.items))
+			for _, it := range c.items {
+				present[it.ID] = true
+			}
+			for id := range c.streamedIDs {
+				if !present[id] {
+					delete(c.streamedIDs, id)
+				}
+			}
+		}
+	}
+	if !c.streamedIDs[item.ID] {
+		return nil
+	}
+	return func() bool { return !a.chatItemStreaming(item) }
+}
+
+func renderChatMarkdownSegment(text string, o *markdown.Options, done func() bool) *markdown.ViewElement {
+	if done != nil {
+		o.Reveal = &markdown.Reveal{Unit: markdown.ByWord, Fade: -1}
+		return markdown.Stream(text, done, o)
 	}
 	o.Reveal = nil
 	return markdown.View(text, o)

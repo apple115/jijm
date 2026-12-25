@@ -623,7 +623,7 @@ func (a *App) projectActivity(projectID string) bool {
 		if strings.TrimSpace(chat.meta.ProjectID) != projectID || chatArchived(chat) {
 			continue
 		}
-		if a.chatUnread(chat.meta.ID) {
+		if a.chatUnreadState(chat) {
 			return true
 		}
 		if activity, _ := a.chatActivityFor(chat); activity == chatRowWorking {

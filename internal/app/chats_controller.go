@@ -106,8 +106,22 @@ func (a *App) includeUnlabelledRuns(c *chatState) bool {
 }
 
 func (a *App) syncChats() {
+	var runsByChat map[string][]Run
+	if len(a.runs) > 0 {
+		runsByChat = make(map[string][]Run)
+		for _, r := range a.runs {
+			if r.ChatID != "" {
+				runsByChat[r.ChatID] = append(runsByChat[r.ChatID], r)
+			}
+		}
+	}
 	for _, c := range a.chats {
-		items, changed := syncChatItems(c.items, a.runs, c.meta.ID, a.includeUnlabelledRuns(c))
+		includeUnlabelled := a.includeUnlabelledRuns(c)
+		runs := runsByChat[c.meta.ID]
+		if includeUnlabelled {
+			runs = a.runs
+		}
+		items, changed := syncChatItems(c.items, runs, c.meta.ID, includeUnlabelled)
 		if changed {
 			c.items = items
 			c.touchItems()
@@ -589,8 +603,8 @@ func (a *App) selectChat(id string) {
 	if c.meta.ID == a.activeChatID {
 		if a.workspace.open {
 			a.setWorkspaceOpen(false)
-			a.publishUI()
 		}
+		a.publishUI()
 		return
 	}
 
@@ -618,6 +632,10 @@ func (a *App) selectChat(id string) {
 	a.persistActiveProject()
 	a.replayChatHistory(c)
 	a.syncHostPanelsForActive()
+	if a.uiRev != nil {
+		a.publishChatRows()
+	}
+	a.publishUI()
 }
 
 func (a *App) newChatProjectID() string {

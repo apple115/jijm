@@ -220,35 +220,39 @@ func (s *toolRunStatus) add(tool ChatItem) {
 	s.running = true
 }
 
-func chatFoldKeys(items []ChatItem) map[string]bool {
-	keys := make(map[string]bool)
-	for _, item := range items {
+func collectChatFoldKeys(items []ChatItem, rows []chatRow, dst map[string]bool) {
+	for i := range items {
+		item := &items[i]
 		if !item.Subagent && (item.Kind == ChatTool || isContextSummary(item.Text, false)) {
-			keys[item.ID] = true
+			dst[item.ID] = true
 		}
 		if !item.Subagent && item.Kind == ChatUser && item.Text != "" {
-			keys[chatUserFoldKey(item)] = true
+			dst[chatUserFoldKey(*item)] = true
 		}
 	}
+	for i := range rows {
+		if len(rows[i].process) > 0 {
+			k := rows[i].key()
+			dst["proc:"+k] = true
+			dst["proc-more:"+k] = true
+			dst["proc-failed:"+k] = true
+		}
+	}
+}
+
+func chatFoldKeys(items []ChatItem) map[string]bool {
+	keys := make(map[string]bool)
 	rows, _ := chatRowsAndKeys(items)
-	for _, row := range rows {
-		if len(row.process) > 0 {
-			keys["proc:"+row.key()] = true
-			keys["proc-more:"+row.key()] = true
-			keys["proc-failed:"+row.key()] = true
-		}
-	}
+	collectChatFoldKeys(items, rows, keys)
 	return keys
 }
 
-func assistantItemKeys(items []ChatItem) map[string]bool {
-	keys := make(map[string]bool)
-	for _, item := range items {
-		if item.Kind == ChatAssistant && !item.Subagent {
-			keys[item.ID] = true
+func collectAssistantItemKeys(items []ChatItem, dst map[string]bool) {
+	for i := range items {
+		if items[i].Kind == ChatAssistant && !items[i].Subagent {
+			dst[items[i].ID] = true
 		}
 	}
-	return keys
 }
 
 func (a *App) pruneChatRowState() {
@@ -259,39 +263,59 @@ func (a *App) pruneChatRowState() {
 			break
 		}
 	}
-	if len(a.toolGroups) == 0 && len(a.fileMore) == 0 && len(a.mobileUI.chatChangeOpen) == 0 && !hasParts {
+	needFolds := len(a.toolGroups) > 0
+	needAssistant := len(a.fileMore) > 0 || len(a.mobileUI.chatChangeOpen) > 0 || hasParts
+	if !needFolds && !needAssistant {
 		return
 	}
-	liveFolds := chatFoldKeys(a.chat)
-	liveAssistant := assistantItemKeys(a.chat)
-	for _, c := range a.chats {
-		for key := range chatFoldKeys(c.items) {
-			liveFolds[key] = true
+	active := a.chatByID(a.activeChatID)
+	activeCovered := active != nil && sameChatItems(a.chat, active.items)
+	if needFolds {
+		liveFolds := make(map[string]bool)
+		if !activeCovered && len(a.chat) > 0 {
+			rows, _ := chatRowsAndKeys(a.chat)
+			collectChatFoldKeys(a.chat, rows, liveFolds)
 		}
-		for key := range assistantItemKeys(c.items) {
-			liveAssistant[key] = true
+		for _, c := range a.chats {
+			if len(c.items) == 0 {
+				continue
+			}
+			rows, _ := c.rowsAndKeys()
+			collectChatFoldKeys(c.items, rows, liveFolds)
 		}
-	}
-	for key := range a.toolGroups {
-		if !liveFolds[key] {
-			a.forgetToolFold(key)
-		}
-	}
-	for key := range a.fileMore {
-		if !liveAssistant[key] {
-			delete(a.fileMore, key)
-		}
-	}
-	for rowKey := range a.mobileUI.chatChangeOpen {
-		parts := strings.Split(rowKey, "\x00")
-		if len(parts) < 2 || !liveAssistant[parts[1]] {
-			delete(a.mobileUI.chatChangeOpen, rowKey)
+		for key := range a.toolGroups {
+			if !liveFolds[key] {
+				a.forgetToolFold(key)
+			}
 		}
 	}
-	for _, c := range a.chats {
-		for id := range c.textParts {
-			if !liveAssistant[id] {
-				delete(c.textParts, id)
+	if needAssistant {
+		liveAssistant := make(map[string]bool)
+		if !activeCovered && len(a.chat) > 0 {
+			collectAssistantItemKeys(a.chat, liveAssistant)
+		}
+		for _, c := range a.chats {
+			if len(c.items) == 0 {
+				continue
+			}
+			collectAssistantItemKeys(c.items, liveAssistant)
+		}
+		for key := range a.fileMore {
+			if !liveAssistant[key] {
+				delete(a.fileMore, key)
+			}
+		}
+		for rowKey := range a.mobileUI.chatChangeOpen {
+			parts := strings.Split(rowKey, "\x00")
+			if len(parts) < 2 || !liveAssistant[parts[1]] {
+				delete(a.mobileUI.chatChangeOpen, rowKey)
+			}
+		}
+		for _, c := range a.chats {
+			for id := range c.textParts {
+				if !liveAssistant[id] {
+					delete(c.textParts, id)
+				}
 			}
 		}
 	}

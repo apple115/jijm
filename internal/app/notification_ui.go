@@ -27,7 +27,7 @@ func notificationStatusGlyph(a *App) (*ui.SVG, s.Color) {
 
 func (a *App) settingsNotifications() {
 	f := &a.settingsForm
-	tick := settingsFrameTick()
+	tick := a.uiRevStore()
 	notifSig := a.bindBool(&f.notifications)
 	sound := a.bindBool(&f.completionSound)
 	barkSig := a.bindString(&f.barkInput)

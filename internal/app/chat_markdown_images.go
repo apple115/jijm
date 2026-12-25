@@ -63,7 +63,7 @@ func splitChatImageParagraphs(src string) []chatMarkdownChunk {
 	return chunks
 }
 
-func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrigin, itemID string, anchor *ui.Signal[string], base *markdown.Options, streaming bool, proseMaxWidth float32, stripImages bool) {
+func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrigin, itemID string, anchor *ui.Signal[string], base *markdown.Options, done func() bool, proseMaxWidth float32, stripImages bool) {
 	fontSize := textSize(textBody, 0)
 	maxWidth := proseMaxWidth
 	if maxWidth <= 0 {
@@ -99,7 +99,7 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 				width = append(width, s.MaxWidth(proseMaxWidth))
 			}
 			ui.Column().Style(width...).Children(func() {
-				renderChatMarkdownSegment(chunk.text, o, streaming)
+				renderChatMarkdownSegment(chunk.text, o, done)
 			})
 		}
 	})

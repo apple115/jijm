@@ -51,7 +51,7 @@ func (a *App) workbenchActivityGroupFor(chat *chatState) (chatActivityGroup, s.C
 	if a.remoteChatWorking(chat) {
 		return activityRunning, s.Palette.Success, false
 	}
-	if a.chatUnread(chat.meta.ID) {
+	if a.chatUnreadState(chat) {
 		return activityUpdates, s.Color{}, true
 	}
 	return activityQuiet, s.Color{}, false

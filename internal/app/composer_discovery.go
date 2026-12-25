@@ -210,11 +210,16 @@ func (a *App) composerDiscoveryView(chat *chatState, in *ui.TextAreaElement, box
 	}
 	draft := a.bindString(&a.draft)
 	var last composerDiscoveryPoll
-	ui.OnFrame(func(ui.Frame) bool {
+	ui.Effect(func() {
+		_ = draft.Get()
 		if ui.Untrack(func() bool { return a.pollComposerDiscovery(chat, in, draft, &last) }) {
 			a.publishUI()
 		}
-		return true
+	})
+	ui.AfterFrame(func() {
+		if ui.Untrack(func() bool { return a.pollComposerDiscovery(chat, in, draft, &last) }) {
+			a.publishUI()
+		}
 	})
 	a.composerSlashView(chat, in, box)
 	files := &chat.composer.files

@@ -92,19 +92,7 @@ func cloneChatEngineStore(src *chatEngineStore) *chatEngineStore {
 	return out
 }
 
-func loadChatEngineStore() *chatEngineStore {
-	path := chatEngineStorePath()
-	if path == "" {
-		return &chatEngineStore{Version: chatEngineStoreVersion, Chats: map[string]*chatEngineRecord{}}
-	}
-	chatEngineCacheMu.Lock()
-	if chatEngineCachePath == path && chatEngineCacheStore != nil {
-		cp := cloneChatEngineStore(chatEngineCacheStore)
-		chatEngineCacheMu.Unlock()
-		return cp
-	}
-	chatEngineCacheMu.Unlock()
-
+func decodeChatEngineStoreFromDisk(path string) *chatEngineStore {
 	store := &chatEngineStore{Version: chatEngineStoreVersion, Chats: map[string]*chatEngineRecord{}}
 	if raw, err := chatEngineWriter.ReadPendingOrDisk(path); err == nil {
 		var decoded chatEngineStore
@@ -129,11 +117,39 @@ func loadChatEngineStore() *chatEngineStore {
 			store = &decoded
 		}
 	}
-	chatEngineCacheMu.Lock()
-	chatEngineCachePath = path
-	chatEngineCacheStore = cloneChatEngineStore(store)
-	chatEngineCacheMu.Unlock()
 	return store
+}
+
+func readChatEngineStore(fn func(*chatEngineStore)) {
+	path := chatEngineStorePath()
+	if path == "" {
+		fn(&chatEngineStore{Version: chatEngineStoreVersion, Chats: map[string]*chatEngineRecord{}})
+		return
+	}
+	chatEngineCacheMu.Lock()
+	if chatEngineCachePath == path && chatEngineCacheStore != nil {
+		fn(chatEngineCacheStore)
+		chatEngineCacheMu.Unlock()
+		return
+	}
+	chatEngineCacheMu.Unlock()
+
+	store := decodeChatEngineStoreFromDisk(path)
+	chatEngineCacheMu.Lock()
+	if chatEngineCachePath != path || chatEngineCacheStore == nil {
+		chatEngineCachePath = path
+		chatEngineCacheStore = store
+	}
+	fn(chatEngineCacheStore)
+	chatEngineCacheMu.Unlock()
+}
+
+func loadChatEngineStore() *chatEngineStore {
+	var cp *chatEngineStore
+	readChatEngineStore(func(store *chatEngineStore) {
+		cp = cloneChatEngineStore(store)
+	})
+	return cp
 }
 
 func saveChatEngineStore(store *chatEngineStore) error {
@@ -204,7 +220,12 @@ func (a *App) chatEngineReference(c *chatState, id chatengine.ID) chatEngineRef 
 	if c == nil {
 		return chatEngineRef{}
 	}
-	ref := loadChatEngineStore().record(c.meta.ID).Engines[string(id)]
+	var ref chatEngineRef
+	readChatEngineStore(func(store *chatEngineStore) {
+		if rec := store.Chats[c.meta.ID]; rec != nil {
+			ref = rec.Engines[string(id)]
+		}
+	})
 	if id == chatengine.Claude {
 		ref.ID = c.meta.SessionID
 	}
@@ -215,7 +236,13 @@ func (a *App) chatEngineCarry(c *chatState) bool {
 	if c == nil {
 		return false
 	}
-	return !loadChatEngineStore().record(c.meta.ID).CarryOff
+	carry := true
+	readChatEngineStore(func(store *chatEngineStore) {
+		if rec := store.Chats[c.meta.ID]; rec != nil {
+			carry = !rec.CarryOff
+		}
+	})
+	return carry
 }
 
 func (a *App) setChatEngineCarry(c *chatState, carry bool) {

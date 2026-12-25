@@ -588,7 +588,7 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 }
 
 func focusComposer(in *ui.TextAreaElement, s *composerState, draft *ui.Signal[string]) {
-	ui.OnFrame(func(ui.Frame) bool {
+	ui.AfterFrame(func() {
 		if s.setCaret {
 			in.SetTextSelection(s.caret, s.caret)
 			s.setCaret = false
@@ -602,6 +602,5 @@ func focusComposer(in *ui.TextAreaElement, s *composerState, draft *ui.Signal[st
 			in.SetTextSelection(n, n)
 			s.caretEnd = false
 		}
-		return true
 	})
 }

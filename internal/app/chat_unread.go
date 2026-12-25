@@ -2,11 +2,18 @@ package app
 
 import "github.com/egoist/mygo/ui"
 
-func (a *App) chatUnread(id string) bool {
-	if c := a.chatByID(id); c != nil && a.chatIsRemote(c) {
+func (a *App) chatUnreadState(c *chatState) bool {
+	if c == nil {
+		return false
+	}
+	if a.chatIsRemote(c) {
 		return a.remoteChatUnread(c)
 	}
-	return a.unread[id]
+	return a.unread[c.meta.ID]
+}
+
+func (a *App) chatUnread(id string) bool {
+	return a.chatUnreadState(a.chatByID(id))
 }
 
 func (a *App) setChatUnread(id string, unread bool) {
@@ -26,6 +33,7 @@ func (a *App) setChatUnread(id string, unread bool) {
 		next[key] = true
 	}
 	queueSettings(func(s *settingsState) { s.UnreadChats = next })
+	a.publishUI()
 }
 
 func (a *App) markChatUnread(id string) {
@@ -74,7 +82,7 @@ func (a *App) observeActiveChatInput(ev ui.InputEvent) {
 		return
 	}
 	c := a.active()
-	if c == nil || !a.chatUnread(c.meta.ID) {
+	if c == nil || !a.chatUnreadState(c) {
 		return
 	}
 	a.clearChatUnread(c.meta.ID)

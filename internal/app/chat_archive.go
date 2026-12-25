@@ -83,6 +83,7 @@ func (a *App) setChatArchived(c *chatState, archived bool, now time.Time) (bool,
 		a.closeChatHCWorkers(c.meta.ID)
 	}
 
+	a.publishUI()
 	return true, nil
 }
 

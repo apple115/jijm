@@ -119,7 +119,7 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr, hl *slidingL
 		status, ink := a.sidebarBotCardState(t, project, chat)
 		switch status {
 		case "空闲":
-			if chat != nil && a.chatUnread(chat.meta.ID) {
+			if chat != nil && a.chatUnreadState(chat) {
 				return indicator{i18n.T("New reply", "新回复"), jui.InkTertiaryColor(t), true}
 			}
 		case "运行中":
@@ -300,7 +300,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 	t := c.Theme()
 	deleting := sel(a, func() bool { return a.chatDeleting(chat.meta.ID) })
 	active := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.active() == chat })
-	fresh := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.chatUnread(chat.meta.ID) })
+	fresh := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.chatUnreadState(chat) })
 	backdrop := sel(a, func() chatRowBackdropKey {
 		return chatRowBackdropKey{active: active.Get(), fresh: fresh.Get() && !active.Get(), deleting: deleting.Get()}
 	})
@@ -331,7 +331,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 			switch {
 			case a.remoteChatWorking(chat):
 				key.dot = s.Palette.Success
-			case a.chatUnread(chat.meta.ID):
+			case a.chatUnreadState(chat):
 				key.dot = t.Text
 				key.ring = true
 			default:

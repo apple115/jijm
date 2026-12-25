@@ -43,6 +43,7 @@ func (a *App) openDiagramView(code, lang string, key diagramKey) {
 	v.chatID = key.chatID
 	v.code = code
 	v.lang = lang
+	a.publishUI()
 }
 
 func (a *App) closeDiagramView() {
@@ -58,6 +59,7 @@ func (a *App) closeDiagramView() {
 		v.pane.Destroy()
 	}
 	*v = diagramViewState{request: v.request}
+	a.publishUI()
 }
 
 func (a *App) diagramView() {
@@ -106,7 +108,7 @@ func (a *App) diagramView() {
 					c.Clipboard().SetText(v.code)
 					c.Toast("已复制 Mermaid 源码")
 				})
-				jui.IconButton(jui.IconEsc, "close diagram", "关闭", false, func() { v.open = false })
+				jui.IconButton(jui.IconEsc, "close diagram", "关闭", false, a.closeDiagramView)
 			})
 			jui.DialogRule()
 			if !v.started && v.pane == nil && v.err == "" {

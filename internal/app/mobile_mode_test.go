@@ -271,6 +271,7 @@ func TestMobileComposerLongDraftStacksFullWidth(t *testing.T) {
 
 	tt := ui.NewTester(a.MobileView, 390, 844)
 	a.draft = strings.Repeat("那我觉得需要优化一下的", 8)
+	a.publishUI()
 	tt.Frame()
 
 	field, ok := tt.Find("message")
@@ -292,6 +293,7 @@ func TestMobileComposerLongDraftStacksFullWidth(t *testing.T) {
 	}
 
 	a.draft = ""
+	a.publishUI()
 	tt.Frame()
 	capsule, ok := tt.Find("mobile composer capsule")
 	if !ok {

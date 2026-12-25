@@ -44,15 +44,6 @@ func (s *filePickerViewState) selection() *ui.Signal[string] {
 	return s.listSelection
 }
 
-func settingsFrameTick() *ui.Signal[int] {
-	tick := ui.NewSignal(0)
-	ui.OnFrame(func(ui.Frame) bool {
-		tick.Update(func(v int) int { return v + 1 })
-		return true
-	})
-	return tick
-}
-
 func (a *App) applyTheme() {
 	c := a.uiCtx
 	if c == nil {
@@ -80,7 +71,7 @@ func (a *App) settingsView() {
 	f := &a.settingsForm
 	a.syncSettingsPickerMirror()
 
-	tick := settingsFrameTick()
+	tick := a.uiRevStore()
 	wasOpen := false
 	ui.Watch(func() bool {
 		tick.Get()
@@ -113,7 +104,7 @@ func (a *App) settingsView() {
 func (a *App) settingsMobile() {
 	c := ui.Current()
 	f := &a.settingsForm
-	tick := settingsFrameTick()
+	tick := a.uiRevStore()
 	offConfirm := sel(a, func() bool { return f.mobileOffConfirm })
 	relayResetOpen := sel(a, func() bool { return f.relayResetOpen })
 	relayErr := sel(a, func() string { return f.mobileRelayErr })
@@ -406,7 +397,7 @@ func (a *App) mobileStatusText(t *ui.Theme) (string, style.Color, *ui.SVG) {
 func (a *App) mobilePairingView() {
 	c := ui.Current()
 	p := &a.mobilePairing
-	tick := settingsFrameTick()
+	tick := a.uiRevStore()
 	uriSig := a.bindString(&p.uri)
 	deviceName := a.bindString(&p.deviceName)
 	qrShown := func() bool { tick.Get(); return p.qr != nil }
@@ -826,7 +817,7 @@ func (a *App) settingsProgramPaths() {
 
 func (a *App) filePickerView() {
 	p := &a.settingsForm.picker
-	tick := settingsFrameTick()
+	tick := a.uiRevStore()
 	selection := p.selection()
 
 	linked := sel(a, func() bool { return p.linked })

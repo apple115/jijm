@@ -33,7 +33,7 @@ func (a *App) templatesView() {
 		ui.DynamicOn(stateKey.Get, func(string) {
 			key := a.templateModalOn
 			dialogHeader(jui.IconTemplate, "模板", a.machineSummary(templateOn(key)), "close",
-				func() { a.templateModalOpen = false })
+				func() { a.templateModalOpen = false; a.publishUI() })
 			state := a.templateState(key)
 			if len(state.precheck.Statuses) == 0 {
 				ui.Column().Style(s.Grow(1), s.MinHeight(0)).Children(func() {

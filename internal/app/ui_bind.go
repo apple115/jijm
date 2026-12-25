@@ -16,8 +16,8 @@ func (b *uiBinding[T]) sync() {
 		*b.ptr = sig
 		b.last = sig
 	case cur != b.last:
-		b.sig.Set(cur)
 		b.last = cur
+		b.sig.Set(cur)
 	}
 }
 
@@ -25,49 +25,47 @@ type uiBindings struct {
 	bools   map[*bool]*uiBinding[bool]
 	strings map[*string]*uiBinding[string]
 	syncs   []func()
-	ticking bool
-}
-
-func (a *App) startBindingTick() {
-	if a.binds.ticking {
-		return
-	}
-	a.binds.ticking = true
-	ui.OnFrame(func(ui.Frame) bool {
-		a.syncBindings()
-		return true
-	})
 }
 
 func (a *App) bindBool(p *bool) *ui.Signal[bool] {
-	if inWindow() {
-		a.startBindingTick()
-	}
 	if a.binds.bools == nil {
 		a.binds.bools = make(map[*bool]*uiBinding[bool])
 	}
-	if b, ok := a.binds.bools[p]; ok {
-		return b.sig
+	b, ok := a.binds.bools[p]
+	if !ok {
+		b = &uiBinding[bool]{ptr: p, sig: ui.NewSignal(*p), last: *p}
+		a.binds.bools[p] = b
+		a.binds.syncs = append(a.binds.syncs, b.sync)
 	}
-	b := &uiBinding[bool]{ptr: p, sig: ui.NewSignal(*p), last: *p}
-	a.binds.bools[p] = b
-	a.binds.syncs = append(a.binds.syncs, b.sync)
+	if inWindow() {
+		ui.Effect(func() {
+			if b.sig.Get() != b.last {
+				b.sync()
+				a.wakeHousekeeping()
+			}
+		})
+	}
 	return b.sig
 }
 
 func (a *App) bindString(p *string) *ui.Signal[string] {
-	if inWindow() {
-		a.startBindingTick()
-	}
 	if a.binds.strings == nil {
 		a.binds.strings = make(map[*string]*uiBinding[string])
 	}
-	if b, ok := a.binds.strings[p]; ok {
-		return b.sig
+	b, ok := a.binds.strings[p]
+	if !ok {
+		b = &uiBinding[string]{ptr: p, sig: ui.NewSignal(*p), last: *p}
+		a.binds.strings[p] = b
+		a.binds.syncs = append(a.binds.syncs, b.sync)
 	}
-	b := &uiBinding[string]{ptr: p, sig: ui.NewSignal(*p), last: *p}
-	a.binds.strings[p] = b
-	a.binds.syncs = append(a.binds.syncs, b.sync)
+	if inWindow() {
+		ui.Effect(func() {
+			if b.sig.Get() != b.last {
+				b.sync()
+				a.wakeHousekeeping()
+			}
+		})
+	}
 	return b.sig
 }
 
@@ -92,6 +90,14 @@ func (a *App) foldSignal(key string, kind toolFoldKind) *ui.Signal[bool] {
 		f = &foldState{open: ui.NewSignal(a.toolGroups[key]), last: a.toolGroups[key], kind: kind}
 		a.folds[key] = f
 	}
+	if inWindow() {
+		ui.Effect(func() {
+			if f.open.Get() != f.last {
+				a.syncFolds()
+				a.wakeHousekeeping()
+			}
+		})
+	}
 	return f.open
 }
 
@@ -105,8 +111,8 @@ func (a *App) syncFolds() {
 			a.toolFoldChanged(key, f.kind, sig)
 			f.last = sig
 		case cur != f.last:
-			f.open.Set(cur)
 			f.last = cur
+			f.open.Set(cur)
 		}
 	}
 }

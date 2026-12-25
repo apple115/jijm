@@ -62,7 +62,7 @@ type App struct {
 	sshResources sshResourcePanel
 	win          *mygo.Window
 	frames       *frameLoop
-	themeSig     string
+	themeSig     themeSignature
 	uiRev        *ui.Store[uint64]
 	uiCtx        *uiContext
 	chatRows     *ui.Signal[[]chatRow]
@@ -249,6 +249,8 @@ type App struct {
 	botSurface botSurfaceState
 
 	chats         []*chatState
+	chatIndex     map[string]int
+	botChatIndex  map[botChatKey]int
 	activeChatID  string
 	startupChatID string
 
@@ -335,6 +337,14 @@ type App struct {
 	windowActive  func() bool
 
 	notices []notice
+
+	desktopHousekeepLoop    *ui.FrameLoop
+	desktopHousekeepDirty   bool
+	desktopHousekeepPublish bool
+	publishCount            uint64
+	inDesktopHousekeep      bool
+	desktopTickFast         bool
+	desktopTickResched      func()
 }
 
 func New(hcPath string) *App {
@@ -503,11 +513,25 @@ func (a *App) runOnUI(fn func()) {
 
 func (a *App) submit(fn func()) {
 	wrap := fn
-	if a.mobileMode && fn != nil {
-		wrap = func() {
-			fn()
-			if !a.stopping {
-				a.mobileUI.dirty.Store(true)
+	if fn != nil {
+		if a.mobileMode {
+			wrap = func() {
+				fn()
+				if !a.stopping {
+					a.mobileUI.dirty.Store(true)
+				}
+			}
+		} else {
+			wrap = func() {
+				pub := a.publishCount
+				fn()
+				if !a.stopping {
+					if a.publishCount == pub {
+						a.wakeHousekeeping()
+					} else {
+						a.wakeHousekeepingDeferred()
+					}
+				}
 			}
 		}
 	}
@@ -949,6 +973,7 @@ func (a *App) openNewWorker() {
 	if a.newWorker.On == "" {
 		a.newWorker.On = "local"
 	}
+	a.publishUI()
 }
 
 func (a *App) startWorker() {
@@ -1000,6 +1025,7 @@ func (a *App) loadMachines() {
 
 func (a *App) notify(text string, isErr bool) {
 	a.notices = append(a.notices, notice{text: text, isErr: isErr})
+	a.wakeHousekeeping()
 }
 
 func (a *App) notifyUndo(text, action string, onAction func()) {
@@ -1009,6 +1035,7 @@ func (a *App) notifyUndo(text, action string, onAction func()) {
 		onAction: onAction,
 		timeout:  6 * time.Second,
 	})
+	a.wakeHousekeeping()
 }
 
 func newRunID() string { return core.NewHexID(8) }

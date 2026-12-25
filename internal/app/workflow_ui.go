@@ -192,7 +192,7 @@ func (a *App) newWorkerView() {
 		return strings.TrimSpace(a.newWorker.Name) != "" && strings.TrimSpace(a.newWorker.Task) != "" && !a.sending
 	})
 	dialogPanel(a.bindBool(&a.newWorkerOpen), "new worker dialog", 500, func(width, height float32) {
-		dialogHeader(jui.IconBot, "新建 worker", "", "cancel", func() { a.newWorkerOpen = false })
+		dialogHeader(jui.IconBot, "新建 worker", "", "cancel", func() { a.newWorkerOpen = false; a.publishUI() })
 		if width < 560 {
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Gap(jui.Space12), s.Width(s.Fill)).Children(func() {

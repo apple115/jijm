@@ -1,12 +1,16 @@
 package app
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
 )
 
 type uiContext = ui.Context
+
+type themeSignature struct {
+	theme string
+	sizes textSizePreferences
+	font  string
+}
 
 func (a *App) initUIRev() {
 	if a.uiRev == nil {
@@ -14,10 +18,24 @@ func (a *App) initUIRev() {
 	}
 }
 
+func (a *App) uiRevStore() *ui.Store[uint64] {
+	a.initUIRev()
+	return a.uiRev
+}
+
 func (a *App) publishUI() {
 	a.syncLiveGit()
+	if !a.inDesktopHousekeep {
+		a.syncBindings()
+		a.syncFolds()
+		a.viewSerial++
+	}
+	a.publishCount++
 	a.initUIRev()
 	a.uiRev.Update(func(v *uint64) { *v++ })
+	if !a.inDesktopHousekeep {
+		a.wakeHousekeepingDeferred()
+	}
 }
 
 func sel[T comparable](a *App, fn func() T) *ui.Memo[T] {
@@ -31,7 +49,7 @@ func selFunc[T any](a *App, fn func() T, equal func(a, b T) bool) *ui.Memo[T] {
 }
 
 func (a *App) applyThemeIfChanged() {
-	sig := fmt.Sprint(a.cfg.Theme, a.cfg.Sizes, a.fontFamily(fontInterface))
+	sig := themeSignature{theme: a.cfg.Theme, sizes: a.cfg.Sizes, font: a.fontFamily(fontInterface)}
 	if sig == a.themeSig {
 		return
 	}
@@ -58,14 +76,4 @@ func (a *App) publishChatRows() {
 		listRows[i] = chatListRow{key: row.key(), row: row}
 	}
 	a.chatListRows.Set(listRows)
-}
-
-func (a *App) uiPublishWhile(cond func() bool) {
-	ui.OnFrame(func(ui.Frame) bool {
-		if !cond() {
-			return false
-		}
-		a.publishUI()
-		return true
-	})
 }

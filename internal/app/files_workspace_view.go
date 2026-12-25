@@ -139,7 +139,7 @@ func (a *App) filesEditorMount(key filesEditorKey, text func() string, label str
 	es.state, es.key, es.text = st, key, incoming
 	es.version = st.Buffer.Version()
 	editor.View(st).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
-	ui.OnFrame(func(ui.Frame) bool {
+	ui.AfterFrame(func() {
 		if !key.readOnly {
 			if v := st.Buffer.Version(); v != es.version {
 				w.document.text = filesEditorText(st)
@@ -166,7 +166,6 @@ func (a *App) filesEditorMount(key filesEditorKey, text func() string, label str
 			w.jumpLine = 0
 			a.publishUI()
 		}
-		return true
 	})
 }
 

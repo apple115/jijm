@@ -11,8 +11,6 @@ import (
 	jui "jijm/internal/ui"
 )
 
-type chatBtwViewState struct{}
-
 const (
 	btwMinHeight     float32 = 160
 	btwDefaultFrac   float32 = 0.44
@@ -56,14 +54,6 @@ func (a *App) chatBtwCard() {
 	dragBase := ui.NewSignal(float32(0))
 	dragHeight := ui.NewSignal(float32(0))
 
-	var lastSig string
-	ui.OnFrame(func(ui.Frame) bool {
-		if sig := a.chatBtwSignature(); sig != lastSig {
-			lastSig = sig
-			a.publishUI()
-		}
-		return true
-	})
 	ui.Dynamic(func() {
 		v := snap.Get()
 		if !v.open {
@@ -71,20 +61,6 @@ func (a *App) chatBtwCard() {
 		}
 		a.chatBtwCardBody(v, dragStart, dragBase, dragHeight)
 	})
-}
-
-func (a *App) chatBtwSignature() string {
-	chat := a.active()
-	if chat == nil {
-		return ""
-	}
-	btw := &chat.btw
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%t|%t|%s|%t|%v|%d|%d", chat.meta.ID, btw.open, btw.working, btw.err, btw.expanded, btw.height, btw.version, len(btw.turns))
-	for _, turn := range btw.turns {
-		fmt.Fprintf(&b, "|%t:%d:%d:%d", turn.Collapsed, len(turn.Tools), len(turn.Question), len(turn.Answer))
-	}
-	return b.String()
 }
 
 func (a *App) chatBtwCardBody(snap chatBtwSnapshot, dragStart, dragBase, dragHeight *ui.Signal[float32]) {

@@ -169,22 +169,53 @@ func (a *App) mutateProjectBots(projectID string, mutate func([]Bot) []Bot) {
 	}
 }
 
-func (a *App) botChatForBot(projectID, botID string) *chatState {
-	projectID = strings.TrimSpace(projectID)
-	botID = normalizeChatRef(botID)
-	if projectID == "" || botID == "" {
-		return nil
+type botChatKey struct {
+	projectID string
+	botID     string
+}
+
+func (a *App) rebuildBotChatIndex() {
+	if a.botChatIndex == nil {
+		a.botChatIndex = make(map[botChatKey]int)
+	} else {
+		clear(a.botChatIndex)
 	}
-	for _, c := range a.chats {
+	for i, c := range a.chats {
 		if c == nil || ChatRoleOf(c.meta) != ChatRoleBot {
 			continue
 		}
-		if strings.TrimSpace(c.meta.ProjectID) != projectID {
+		projectID := strings.TrimSpace(c.meta.ProjectID)
+		botID := normalizeChatRef(c.meta.BotID)
+		if projectID == "" || botID == "" {
 			continue
 		}
-		if normalizeChatRef(c.meta.BotID) == botID {
-			return c
+		key := botChatKey{projectID: projectID, botID: botID}
+		if _, exists := a.botChatIndex[key]; !exists {
+			a.botChatIndex[key] = i
 		}
+	}
+}
+
+func (a *App) botChatForBot(projectID, botID string) *chatState {
+	projectID = strings.TrimSpace(projectID)
+	botID = normalizeChatRef(botID)
+	if projectID == "" || botID == "" || len(a.chats) == 0 {
+		return nil
+	}
+	key := botChatKey{projectID: projectID, botID: botID}
+	if a.botChatIndex != nil {
+		if idx, ok := a.botChatIndex[key]; ok && idx >= 0 && idx < len(a.chats) {
+			if c := a.chats[idx]; c != nil &&
+				ChatRoleOf(c.meta) == ChatRoleBot &&
+				strings.TrimSpace(c.meta.ProjectID) == projectID &&
+				normalizeChatRef(c.meta.BotID) == botID {
+				return c
+			}
+		}
+	}
+	a.rebuildBotChatIndex()
+	if idx, ok := a.botChatIndex[key]; ok && idx >= 0 && idx < len(a.chats) {
+		return a.chats[idx]
 	}
 	return nil
 }

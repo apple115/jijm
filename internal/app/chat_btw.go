@@ -34,7 +34,6 @@ type chatBtwState struct {
 	expanded bool
 	height   float32
 	dragBase float32
-	chatBtwViewState
 }
 
 func parseBtwCommand(raw string) (string, bool) {
@@ -148,6 +147,7 @@ func (a *App) remoteSendBtw(c *chatState, text string) {
 	c.btw.open = true
 	c.btw.working = true
 	c.btw.err = ""
+	a.publishUI()
 	chatID := c.meta.ID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -160,6 +160,7 @@ func (a *App) remoteSendBtw(c *chatState, text string) {
 			a.submit(func() {
 				c.btw.working = false
 				c.btw.err = err.Error()
+				a.publishUI()
 			})
 		}
 	}()
@@ -186,6 +187,7 @@ func (a *App) remoteCloseBtw(c *chatState) {
 	c.btw.err = ""
 	c.btw.turns = nil
 	c.btw.expanded = false
+	a.publishUI()
 	if l == nil {
 		return
 	}
@@ -231,4 +233,5 @@ func applyRemoteChatBtw(l *remoteChatLink, st remote.ChatBtwState) {
 	c.btw.err = st.Error
 	c.btw.version = st.Version
 	c.btw.turns = turns
+	l.app.publishUI()
 }

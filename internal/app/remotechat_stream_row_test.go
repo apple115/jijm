@@ -14,7 +14,7 @@ func TestRemoteChatCompleteSnapshotDropsStreamRow(t *testing.T) {
 		{ID: remoteRowPrefix + "1111111111111111", DocID: "1111111111111111", Kind: ChatUser, Text: "提交吧"},
 		{ID: "as:as:pi:engine-2:5:0", Kind: ChatAssistant, Text: "已提交并推送", ReplyTo: "1111111111111111"},
 		{ID: "notice:3", Kind: ChatNotice, Text: "local notice"},
-		{ID: outboxItemPrefix + "abc", DocID: outboxItemPrefix + "abc", Kind: ChatUser, Text: "unsent"},
+		{ID: docRowPrefix + "abc", DocID: "abc", Kind: ChatUser, Text: "unsent", ExecState: "queued"},
 	}
 	a.chats = []*chatState{c}
 	a.activeChatID = chatID
@@ -29,7 +29,7 @@ func TestRemoteChatCompleteSnapshotDropsStreamRow(t *testing.T) {
 		{ID: "2222222222222222", ReplyTo: "1111111111111111", Kind: "assistant", Text: "已提交并推送"},
 	}, false)
 
-	want := []string{remoteRowPrefix + "1111111111111111", remoteRowPrefix + "2222222222222222", "notice:3", outboxItemPrefix + "abc"}
+	want := []string{remoteRowPrefix + "1111111111111111", remoteRowPrefix + "2222222222222222", "notice:3", docRowPrefix + "abc"}
 	if len(c.items) != len(want) {
 		t.Fatalf("len(c.items) = %d, want %d: %+v", len(c.items), len(want), c.items)
 	}
@@ -49,7 +49,7 @@ func TestRemoteChatTruncatedSnapshotDropsCachedStreamRowAndKeepsOlderDocRows(t *
 		{ID: "as:as:agy:engine-3:0:0", Kind: ChatAssistant, Text: "pushed", ReplyTo: "1111111111111111"},
 		{ID: "as:as:agy:engine-3:1:0", Kind: ChatAssistant, Text: "streaming", ReplyTo: "2222222222222222"},
 		{ID: "notice:3", Kind: ChatNotice, Text: "local notice"},
-		{ID: outboxItemPrefix + "abc", DocID: outboxItemPrefix + "abc", Kind: ChatUser, Text: "unsent"},
+		{ID: docRowPrefix + "abc", DocID: "abc", Kind: ChatUser, Text: "unsent", ExecState: "queued"},
 	}
 	a.chats = []*chatState{c}
 	a.activeChatID = chatID
@@ -83,7 +83,7 @@ func TestRemoteChatTruncatedSnapshotDropsCachedStreamRowAndKeepsOlderDocRows(t *
 		remoteRowPrefix + "3333333333333333",
 		"as:as:agy:engine-3:1:0",
 		"notice:3",
-		outboxItemPrefix + "abc",
+		docRowPrefix + "abc",
 	}
 	if len(c.items) != len(wantIDs) {
 		t.Fatalf("len(c.items) = %d, want %d: %+v", len(c.items), len(wantIDs), c.items)

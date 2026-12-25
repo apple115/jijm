@@ -1848,7 +1848,7 @@ func isEphemeralStreamRow(row ChatItem) bool {
 
 func chatProjectionRow(row ChatItem) bool {
 
-	if strings.HasPrefix(row.ID, docRowPrefix) || strings.HasPrefix(row.DocID, outboxItemPrefix) {
+	if strings.HasPrefix(row.ID, docRowPrefix) {
 		return false
 	}
 	if row.DocID != "" || strings.HasPrefix(row.ID, remoteRowPrefix) {

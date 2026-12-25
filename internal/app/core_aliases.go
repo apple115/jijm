@@ -39,8 +39,6 @@ const (
 
 	docRowPrefix = core.DocRowPrefix
 
-	outboxItemPrefix = "outbox:"
-
 	permissionPending = core.PermissionPending
 	permissionExpired = core.PermissionExpired
 
