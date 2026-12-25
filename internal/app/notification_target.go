@@ -37,9 +37,7 @@ func (a *App) RevealNotification(id string) {
 	if id == "settings:notifications" {
 		a.submit(func() {
 			a.openSettings()
-			if a.win != nil {
-				a.win.Focus()
-			}
+			a.focusWindow()
 		})
 		return
 	}
@@ -78,9 +76,7 @@ func (a *App) applyNotificationTarget() {
 					}
 				}
 				if link := a.remoteChatLink(); !found && link != nil && !link.projected() {
-					if a.win != nil {
-						a.win.Focus()
-					}
+					a.focusWindow()
 					return
 				}
 			}
@@ -101,7 +97,5 @@ func (a *App) applyNotificationTarget() {
 		}
 	}
 	a.notifications.pending = nil
-	if a.win != nil {
-		a.win.Focus()
-	}
+	a.focusWindow()
 }

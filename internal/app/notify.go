@@ -82,6 +82,17 @@ func (a *App) windowInFront() bool {
 	return a.win != nil && mygo.App.IsActive()
 }
 
+func (a *App) focusWindow() {
+	if a.win == nil {
+		return
+	}
+	a.submit(func() {
+		if a.win != nil {
+			a.win.Focus()
+		}
+	})
+}
+
 func (a *App) watchNotifications(reset bool) {
 	seed := reset || !a.notifySeeded
 	if seed || a.notified == nil {
@@ -200,7 +211,5 @@ func (a *App) revealRun(id string) {
 	a.selectRun(id)
 	delete(a.readKeys, id)
 	a.readLater(r.Terminal, readLines(r))
-	if a.win != nil {
-		a.win.Focus()
-	}
+	a.focusWindow()
 }
