@@ -233,13 +233,22 @@ func (a *App) chatChangePath(origin chatFileOrigin, path string) (string, bool) 
 }
 
 func (a *App) assistantFileRows(item ChatItem) {
-	origin := a.messageFileOrigin(item)
-	refs := ui.NewMemoFunc(func() []chatFileRef {
+	a.assistantFileRowsLive(func() ChatItem { return item }, a.messageFileOrigin(item))
+}
+
+func (a *App) assistantFileRowsLive(itemFn func() ChatItem, origin chatFileOrigin) {
+	type liveFileRefs struct {
+		id   string
+		refs []chatFileRef
+	}
+	state := ui.NewMemoFunc(func() liveFileRefs {
 		a.chatRows.Get()
-		return a.assistantChangeFiles(item, origin)
-	}, func(x, y []chatFileRef) bool { return reflect.DeepEqual(x, y) })
+		item := itemFn()
+		return liveFileRefs{id: item.ID, refs: a.assistantChangeFiles(item, origin)}
+	}, func(x, y liveFileRefs) bool { return x.id == y.id && reflect.DeepEqual(x.refs, y.refs) })
 	ui.Dynamic(func() {
-		v := refs.Get()
+		cur := state.Get()
+		v, itemID := cur.refs, cur.id
 		if len(v) == 0 {
 			return
 		}
@@ -250,10 +259,10 @@ func (a *App) assistantFileRows(item ChatItem) {
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 			).Children(func() {
 				if len(v) == 1 {
-					a.mobileChatChangeRow(item.ID, origin, v[0])
+					a.mobileChatChangeRow(itemID, origin, v[0])
 					return
 				}
-				a.chatChangeList(item.ID, origin, v)
+				a.chatChangeList(itemID, origin, v)
 			})
 			return
 		}
@@ -262,7 +271,7 @@ func (a *App) assistantFileRows(item ChatItem) {
 				a.chatChangeRow(origin, v[0])
 				return
 			}
-			a.chatChangeList(item.ID, origin, v)
+			a.chatChangeList(itemID, origin, v)
 		})
 	})
 }

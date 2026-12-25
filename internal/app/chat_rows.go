@@ -12,9 +12,10 @@ type chatRow struct {
 }
 
 type chatListRow struct {
-	key           string
-	row           chatRow
-	stableProcess bool
+	key             string
+	row             chatRow
+	stableProcess   bool
+	stableAssistant bool
 }
 
 func (r chatRow) key() string {

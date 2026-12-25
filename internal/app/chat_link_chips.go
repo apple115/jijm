@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -80,8 +81,7 @@ func chatAssistantLinks(c *chatState, text string) []chatLinkRef {
 	return chatTextLinks(text)
 }
 
-func (a *App) assistantLinkRows(item ChatItem) {
-	c := ui.Current()
+func (a *App) assistantLinkRefs(item ChatItem) (string, []chatLinkRef) {
 	chat := a.chatByID(item.FileOrigin.ChatID)
 	if chat == nil {
 		chat = a.active()
@@ -90,15 +90,41 @@ func (a *App) assistantLinkRows(item ChatItem) {
 	if chat != nil {
 		chatID = chat.meta.ID
 	}
-	var refs []chatLinkRef
 	if chat != nil {
-		refs = chat.partsFor(item).linkRefs(chat)
-	} else {
-		refs = chatAssistantLinks(nil, item.Text)
+		return chatID, chat.partsFor(item).linkRefs(chat)
 	}
+	return chatID, chatAssistantLinks(nil, item.Text)
+}
+
+func (a *App) assistantLinkRows(item ChatItem) {
+	chatID, refs := a.assistantLinkRefs(item)
 	if len(refs) == 0 {
 		return
 	}
+	a.renderAssistantLinkRows(chatID, refs)
+}
+
+func (a *App) assistantLinkRowsLive(itemFn func() ChatItem) {
+	type liveLinkRefs struct {
+		chatID string
+		refs   []chatLinkRef
+	}
+	state := ui.NewMemoFunc(func() liveLinkRefs {
+		a.chatRows.Get()
+		chatID, refs := a.assistantLinkRefs(itemFn())
+		return liveLinkRefs{chatID: chatID, refs: refs}
+	}, func(x, y liveLinkRefs) bool { return x.chatID == y.chatID && slices.Equal(x.refs, y.refs) })
+	ui.Dynamic(func() {
+		cur := state.Get()
+		if len(cur.refs) == 0 {
+			return
+		}
+		a.renderAssistantLinkRows(cur.chatID, cur.refs)
+	})
+}
+
+func (a *App) renderAssistantLinkRows(chatID string, refs []chatLinkRef) {
+	c := ui.Current()
 
 	ui.Row().Style(s.Width(s.Fill), s.MaxWidth(jui.ChatContentWidth), s.Wrap(true), s.Gap(jui.Space8), s.Align(s.Center)).Label("chat links").Children(func() {
 		ui.For(refs, func(ref chatLinkRef) string { return ref.url }, func(ref chatLinkRef) {

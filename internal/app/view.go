@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -347,6 +348,10 @@ func (a *App) conversationColumn() {
 									a.turnProcessWindowLive(row.key)
 									return
 								}
+								if row.stableAssistant {
+									a.assistantMessageLive(row.key)
+									return
+								}
 								r := row.row
 								if len(r.process) > 0 {
 									a.turnProcessWindow(r)
@@ -651,6 +656,45 @@ func (a *App) composerHostLabel(chat *chatState) (string, string) {
 		name = hostID
 	}
 	return name, "在 " + name + " 上运行"
+}
+
+func (a *App) assistantItemByKey(key string) (ChatItem, bool) {
+	rows := a.chatRows.Get()
+	for i := len(rows) - 1; i >= 0; i-- {
+		if len(rows[i].process) == 0 && rows[i].item.ID == key {
+			item := rows[i].item
+			if rows[i].shown != "" {
+				item.Text = rows[i].shown
+			}
+			return item, true
+		}
+	}
+	return ChatItem{}, false
+}
+
+func (a *App) assistantMessageLive(key string) {
+	var last ChatItem
+	itemMemo := ui.NewMemoFunc(func() ChatItem {
+		if it, ok := a.assistantItemByKey(key); ok {
+			last = it
+		}
+		return last
+	}, func(x, y ChatItem) bool { return reflect.DeepEqual(x, y) })
+	initial := itemMemo.Peek()
+	if initial.ID == "" {
+		return
+	}
+	origin := a.messageFileOrigin(initial)
+	done := sel(a, func() bool {
+		a.chatRows.Get()
+		return !a.chatItemStreamingID(key)
+	})
+	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
+		a.chatMarkdownForReplyLive(key, itemMemo.Get, origin, jui.ChatContentWidth, done.Get)
+		a.assistantFileRowsLive(itemMemo.Get, origin)
+		a.assistantLinkRowsLive(itemMemo.Get)
+		a.assistantImagesLive(itemMemo.Get, origin, 6)
+	})
 }
 
 func (a *App) assistantMessage(item ChatItem) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -311,6 +312,30 @@ func (a *App) assistantImages(item ChatItem, origin chatFileOrigin, radius float
 	if len(dests) == 0 {
 		return
 	}
+	a.renderAssistantImages(item, origin, dests, radius)
+}
+
+func (a *App) assistantImagesLive(itemFn func() ChatItem, origin chatFileOrigin, radius float32) {
+	type liveAssistantImages struct {
+		item  ChatItem
+		dests []string
+	}
+	state := ui.NewMemoFunc(func() liveAssistantImages {
+		item := itemFn()
+		return liveAssistantImages{item: item, dests: a.partsForItem(item).imageDests()}
+	}, func(x, y liveAssistantImages) bool {
+		return slices.Equal(x.dests, y.dests) && remoteWireItemID(x.item) == remoteWireItemID(y.item)
+	})
+	ui.Dynamic(func() {
+		cur := state.Get()
+		if len(cur.dests) == 0 {
+			return
+		}
+		a.renderAssistantImages(cur.item, origin, cur.dests, radius)
+	})
+}
+
+func (a *App) renderAssistantImages(item ChatItem, origin chatFileOrigin, dests []string, radius float32) {
 	type resolvedImage struct {
 		src  ui.ImageSource
 		path string

@@ -67,10 +67,15 @@ func (a *App) publishChatRows() {
 	rows, _ := a.activeChatRowsAndKeys()
 	a.chatRows.Set(rows)
 
+	isBot := a.activeBotChat() != nil
 	listRows := make([]chatListRow, len(rows))
 	for i, row := range rows {
 		if len(row.process) > 0 {
 			listRows[i] = chatListRow{key: row.key(), stableProcess: true}
+			continue
+		}
+		if !isBot && row.item.Kind == ChatAssistant && !isContextSummary(row.item.Text, false) && a.chatStreamDone(row.item) != nil {
+			listRows[i] = chatListRow{key: row.key(), stableAssistant: true}
 			continue
 		}
 		listRows[i] = chatListRow{key: row.key(), row: row}
