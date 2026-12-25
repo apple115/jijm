@@ -735,6 +735,16 @@ func (a *App) newChatWithHost(projectID, hostID string) {
 	a.openNewChat(c)
 }
 
+func (a *App) recordChatBaseline(meta Chat) {
+	for i := range a.chatsBaseline {
+		if a.chatsBaseline[i].ID == meta.ID {
+			a.chatsBaseline[i] = meta
+			return
+		}
+	}
+	a.chatsBaseline = append(a.chatsBaseline, meta)
+}
+
 func (a *App) openNewChat(c *chatState) {
 	if c.meta.ProjectID == "" {
 		a.lastNewChatHostID = c.meta.HostID
@@ -748,6 +758,8 @@ func (a *App) openNewChat(c *chatState) {
 	if a.localDocs != nil {
 		if err := a.localDocs.CreateChatRow(c.meta); err != nil {
 			a.notify("创建会话失败："+err.Error(), true)
+		} else {
+			a.recordChatBaseline(c.meta)
 		}
 	}
 	panelOpen, panelTab := a.git.open, a.inspector.tab

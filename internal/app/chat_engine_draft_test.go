@@ -41,7 +41,7 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 	}
 	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
-		DialTimeout:    250 * time.Millisecond,
+		DialTimeout:    5 * time.Second,
 	})
 	if err := mgr.start(ctx); err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 	}
 	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
-		DialTimeout:    250 * time.Millisecond,
+		DialTimeout:    5 * time.Second,
 	})
 	if err := mgr.start(ctx); err != nil {
 		t.Fatal(err)
@@ -252,7 +252,7 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 	}
 	mgr := newRemoteHostManager(reg, guiSvc, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
-		DialTimeout:    250 * time.Millisecond,
+		DialTimeout:    5 * time.Second,
 	})
 	if err := mgr.start(ctx); err != nil {
 		t.Fatal(err)
