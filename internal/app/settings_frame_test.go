@@ -46,7 +46,7 @@ func TestSettingsFrameAppearanceShowsModelFontsAndSizes(t *testing.T) {
 	if _, ok := tt.Find("interface font"); !ok {
 		t.Fatalf("font rows missing: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("interface text size"); !ok {
+	if _, ok := tt.Find("overall text size"); !ok {
 		t.Fatalf("text size rows missing: %q", tt.Texts())
 	}
 	for _, heading := range []string{"Language & theme", "Fonts", "Font size"} {

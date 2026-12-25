@@ -10,8 +10,8 @@ import (
 func TestAppearanceKeepsControlBaseline(t *testing.T) {
 	light := AppAppearance(myui.LightTheme())
 	dark := AppAppearance(myui.DarkTheme())
-	if light.FontSize != 13 || dark.FontSize != 13 {
-		t.Fatalf("font size = %v/%v, want 13", light.FontSize, dark.FontSize)
+	if light.FontSize != 15 || dark.FontSize != 15 {
+		t.Fatalf("font size = %v/%v, want 15", light.FontSize, dark.FontSize)
 	}
 	if light.Accent != light.Text {
 		t.Fatalf("light accent = %v, want the ink %v", light.Accent, light.Text)

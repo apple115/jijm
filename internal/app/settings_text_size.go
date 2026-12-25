@@ -105,7 +105,7 @@ func (a *App) settingsUnifiedTextSizeRow() {
 			for _, opt := range textSizePresetOptions() {
 				opt := opt
 				active := sel(a, func() bool { return selected.Get() == opt.preset })
-				b := ui.ButtonBase().Label("text size preset " + opt.key).Style(
+				b := ui.ButtonBase().Label("text size preset "+opt.key).Style(
 					style.Height(28), style.Padding(0, jui.Space12), style.Radius(jui.RadiusSM),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.When(active, style.Background(t.SurfacePressed)),

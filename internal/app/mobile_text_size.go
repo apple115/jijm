@@ -46,7 +46,7 @@ func (a *App) mobileTextSizeSettings() {
 				for _, opt := range textSizePresetOptions() {
 					opt := opt
 					active := sel(a, func() bool { return selected.Get() == opt.preset })
-					b := ui.ButtonBase().Label("settings.textSize.preset." + opt.key).Style(
+					b := ui.ButtonBase().Label("settings.textSize.preset."+opt.key).Style(
 						s.Grow(1), s.Height(32), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 						s.Background(func() s.Color {
 							if active.Get() {

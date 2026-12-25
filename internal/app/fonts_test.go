@@ -171,7 +171,7 @@ func TestFontInterfaceThemeIsLocalAndBodyIsIndependent(t *testing.T) {
 	for _, mode := range []string{"light", "dark"} {
 		a.cfg.Theme = mode
 		tt.Frame()
-		if got.Font != a.cfg.Fonts.Interface || got.FontSize != 13 || got.Dark != (mode == "dark") {
+		if got.Font != a.cfg.Fonts.Interface || got.FontSize != 15 || got.Dark != (mode == "dark") {
 			t.Fatalf("theme=%+v", got)
 		}
 	}
@@ -222,7 +222,7 @@ func TestFontBodyChangesRenderedTextButKeepsCodeAndPaths(t *testing.T) {
 	before := measure()
 	a.cfg.Fonts.Body = installedTestFont(t, fontBody, "Courier")
 	after := measure()
-	attrs := style.Of(style.Font(a.fontFamily(fontBody)), style.FontSize(13))
+	attrs := style.Of(style.Font(a.fontFamily(fontBody)), style.FontSize(textSize(textBody, 0)))
 	expectedUser := ui.ShapeText(userText, attrs, 0).Width
 	user := after[userText]
 	if viewFont != a.cfg.Fonts.Body {
