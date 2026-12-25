@@ -759,7 +759,8 @@ func applyGitFullSectionTexts(sections []gitDiffSection, fullTexts map[string]gi
 		if sec.state == nil || sec.path == "" {
 			continue
 		}
-		ft, ok := fullTexts[sec.label+"\x00"+sec.path]
+		key := gitFullTextKey(sec)
+		ft, ok := fullTexts[key]
 		if !ok || ft.oldText == ft.newText {
 			continue
 		}

@@ -1,6 +1,10 @@
 package app
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -248,6 +252,113 @@ func TestWorkbenchGitFullTextsEnableExpandableSeparatorsAndHideContextDropdown(t
 	}
 	if a.git.sections[0].state.ContextLines != 3 || a.git.sections[0].state.ExpansionLines != 100 {
 		t.Fatalf("unexpected context/expansion = %d/%d", a.git.sections[0].state.ContextLines, a.git.sections[0].state.ExpansionLines)
+	}
+	if !tt.HasText("17 unmodified lines") || !tt.HasText("16 unmodified lines") {
+		t.Fatalf("Git diff is missing unmodified-line expanders: %q", tt.Texts())
+	}
+	if err := tt.Click("Expand 17 unmodified lines"); err != nil {
+		t.Fatalf("click expand unmodified lines: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Expand 16 unmodified lines"); err != nil {
+		t.Fatalf("click expand second unmodified lines: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("unmodified lines") {
+		t.Fatalf("unmodified-line expanders remained after expanding: %q", tt.Texts())
+	}
+}
+
+func runGitTest(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestLocalGitFullContextLoadsModifiedFile(t *testing.T) {
+	dir := t.TempDir()
+	runGitTest(t, dir, "init", "-q")
+	var oldLines, newLines []string
+	for i := 0; i < 40; i++ {
+		line := "line"
+		oldLines = append(oldLines, line)
+		if i == 20 {
+			newLines = append(newLines, "changed")
+		} else {
+			newLines = append(newLines, line)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "long.go"), []byte(strings.Join(oldLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, dir, "add", "long.go")
+	runGitTest(t, dir, "commit", "-q", "-m", "init")
+	if err := os.WriteFile(filepath.Join(dir, "long.go"), []byte(strings.Join(newLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fd := git.FileDiff{Work: git.Diff{Text: `diff --git a/long.go b/long.go
+--- a/long.go
++++ b/long.go
+@@ -18,5 +18,5 @@
+ line
+ line
+-line
++changed
+ line
+`}}
+	req := gitDiffRequest{runID: "project:p1", on: "local", cwd: dir}
+	res := loadGitFullSectionTexts(context.Background(), dir, req, fd, git.Diff{})
+	key := "working tree: long.go\x00long.go"
+	ft, ok := res[key]
+	if !ok || ft.oldText != strings.Join(oldLines, "\n")+"\n" || ft.newText != strings.Join(newLines, "\n")+"\n" {
+		t.Fatalf("full text = %+v ok=%v", ft, ok)
+	}
+}
+
+func TestLocalGitFullContextSkipsOverBudgetAndLargeFiles(t *testing.T) {
+	dir := t.TempDir()
+	runGitTest(t, dir, "init", "-q")
+	bigLine := strings.Repeat("a\n", gitFullTextMaxBytes/2)
+	changedLine := "b\n" + strings.Repeat("a\n", gitFullTextMaxBytes/2-1)
+	var patches []string
+	for i := 0; i < 17; i++ {
+		name := filepath.Join(dir, "f"+string(rune('a'+i))+".go")
+		if err := os.WriteFile(name, []byte(bigLine), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rel := filepath.Base(name)
+		patches = append(patches, "diff --git a/"+rel+" b/"+rel+"\n--- a/"+rel+"\n+++ b/"+rel+"\n@@ -1 +1 @@\n-a\n+b\n")
+	}
+	hugePath := filepath.Join(dir, "huge.go")
+	if err := os.WriteFile(hugePath, []byte(bigLine+"x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	patches = append(patches, "diff --git a/huge.go b/huge.go\n--- a/huge.go\n+++ b/huge.go\n@@ -1 +1 @@\n-a\n+b\n")
+	runGitTest(t, dir, "add", ".")
+	runGitTest(t, dir, "commit", "-q", "-m", "init")
+	for i := 0; i < 17; i++ {
+		name := "f" + string(rune('a'+i)) + ".go"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(changedLine), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(hugePath, []byte("b\n"+strings.Repeat("a\n", gitFullTextMaxBytes/2-1)+"x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fd := git.FileDiff{Work: git.Diff{Text: strings.Join(patches, "")}}
+	req := gitDiffRequest{runID: "project:p1", on: "local", cwd: dir}
+	res := loadGitFullSectionTexts(context.Background(), dir, req, fd, git.Diff{})
+	if len(res) != 0 {
+		t.Fatalf("over-budget load returned %d texts, want none", len(res))
+	}
+	hugeFD := git.FileDiff{Work: git.Diff{Text: patches[len(patches)-1]}}
+	if huge := loadGitFullSectionTexts(context.Background(), dir, req, hugeFD, git.Diff{}); len(huge) != 0 {
+		t.Fatalf("oversized file loaded %d texts, want none", len(huge))
 	}
 }
 

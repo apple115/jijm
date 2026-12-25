@@ -3,8 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"jijm/internal/git"
@@ -14,12 +17,31 @@ import (
 
 const (
 	gitFullTextMaxBytes = 512 << 10
-	gitFullTextMaxFiles = 40
+	gitFullTextBudget   = 16 << 20
 )
 
 type gitSectionFullText struct {
 	oldText string
 	newText string
+}
+
+type gitTextSource struct {
+	spec string
+	file string
+}
+
+type gitTextReadStatus uint8
+
+const (
+	gitTextOK gitTextReadStatus = iota
+	gitTextMissing
+	gitTextTooLarge
+	gitTextBinary
+	gitTextFailed
+)
+
+func gitFullTextKey(sec *gitDiffSection) string {
+	return sec.label + "\x00" + sec.path
 }
 
 func (a *App) filteredGitEntries(entries []git.Entry) []git.Entry {
@@ -72,31 +94,217 @@ func (a *App) submitInlineGitCommit() {
 		})
 }
 
-func readGitObjectText(ctx context.Context, repoDir, spec string) (string, bool) {
+func gitObjectSize(ctx context.Context, repoDir, spec string) (int64, bool) {
 	if strings.TrimSpace(repoDir) == "" || strings.TrimSpace(spec) == "" {
-		return "", false
+		return 0, false
 	}
-	out, err := platform.RunCommandOutput(ctx, "git", "-C", repoDir, "show", spec)
-	if err != nil || len(out) > gitFullTextMaxBytes || bytes.IndexByte(out, 0) >= 0 {
-		return "", false
+	out, err := platform.RunCommandOutput(ctx, "git", "-C", repoDir, "cat-file", "-s", spec)
+	if err != nil {
+		return 0, false
 	}
-	return string(out), true
+	n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
-func readWorktreeFileText(repoDir, relPath string) (string, bool) {
+func readGitObjectText(ctx context.Context, repoDir, spec string) (string, gitTextReadStatus) {
+	if strings.TrimSpace(repoDir) == "" || strings.TrimSpace(spec) == "" {
+		return "", gitTextOK
+	}
+	if size, ok := gitObjectSize(ctx, repoDir, spec); ok && size > gitFullTextMaxBytes {
+		return "", gitTextTooLarge
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "show", spec)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", gitTextFailed
+	}
+	if err := cmd.Start(); err != nil {
+		return "", gitTextFailed
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdout, gitFullTextMaxBytes+1))
+	if len(data) > gitFullTextMaxBytes {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return "", gitTextTooLarge
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil || waitErr != nil {
+		if ctx.Err() != nil {
+			return "", gitTextFailed
+		}
+		return "", gitTextMissing
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", gitTextBinary
+	}
+	return string(data), gitTextOK
+}
+
+func readWorktreeFileText(repoDir, relPath string) (string, gitTextReadStatus) {
 	if strings.TrimSpace(repoDir) == "" || strings.TrimSpace(relPath) == "" {
-		return "", false
+		return "", gitTextOK
 	}
 	full := filepath.Join(repoDir, filepath.FromSlash(relPath))
 	info, err := os.Stat(full)
-	if err != nil || info.IsDir() || info.Size() > gitFullTextMaxBytes {
-		return "", false
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", gitTextMissing
+		}
+		return "", gitTextFailed
 	}
-	data, err := os.ReadFile(full)
-	if err != nil || len(data) > gitFullTextMaxBytes || bytes.IndexByte(data, 0) >= 0 {
-		return "", false
+	if info.IsDir() {
+		return "", gitTextMissing
 	}
-	return string(data), true
+	if info.Size() > gitFullTextMaxBytes {
+		return "", gitTextTooLarge
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", gitTextMissing
+		}
+		return "", gitTextFailed
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, gitFullTextMaxBytes+1))
+	if err != nil {
+		return "", gitTextFailed
+	}
+	if len(data) > gitFullTextMaxBytes {
+		return "", gitTextTooLarge
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", gitTextBinary
+	}
+	return string(data), gitTextOK
+}
+
+func gitTextSourceSize(ctx context.Context, repoDir string, src gitTextSource) (int64, bool) {
+	if src.spec != "" {
+		return gitObjectSize(ctx, repoDir, src.spec)
+	}
+	if src.file != "" {
+		info, err := os.Stat(filepath.Join(repoDir, filepath.FromSlash(src.file)))
+		if err != nil || info.IsDir() {
+			return 0, false
+		}
+		return info.Size(), true
+	}
+	return 0, true
+}
+
+func readGitTextSource(ctx context.Context, repoDir string, src gitTextSource) (string, gitTextReadStatus) {
+	switch {
+	case src.spec != "":
+		return readGitObjectText(ctx, repoDir, src.spec)
+	case src.file != "":
+		return readWorktreeFileText(repoDir, src.file)
+	default:
+		return "", gitTextOK
+	}
+}
+
+func gitSectionTextSources(ctx context.Context, repoDir string, req gitDiffRequest, sec *gitDiffSection) (gitTextSource, gitTextSource) {
+	path := sec.path
+	if req.commit != "" {
+		return gitTextSource{spec: req.commit + "~1:" + path}, gitTextSource{spec: req.commit + ":" + path}
+	}
+	switch {
+	case strings.HasPrefix(sec.label, "staged:"):
+		return gitTextSource{spec: "HEAD:" + path}, gitTextSource{spec: ":" + path}
+	case strings.HasPrefix(sec.label, "untracked:") || strings.HasPrefix(sec.label, "new file:"):
+		return gitTextSource{}, gitTextSource{file: path}
+	default:
+		old := gitTextSource{spec: ":" + path}
+		if _, ok := gitObjectSize(ctx, repoDir, old.spec); !ok {
+			old = gitTextSource{spec: "HEAD:" + path}
+		}
+		return old, gitTextSource{file: path}
+	}
+}
+
+func isGitNewFileSection(sec *gitDiffSection) bool {
+	return strings.HasPrefix(sec.label, "untracked:") || strings.HasPrefix(sec.label, "new file:")
+}
+
+func gitFullTextSections(req gitDiffRequest, fd git.FileDiff, d git.Diff) ([]gitDiffSection, bool) {
+	if req.commit != "" {
+		sections, err := buildGitCommitSections(d)
+		if err != nil {
+			return nil, false
+		}
+		return sections, true
+	}
+	sections, err := buildGitDiffSections(fd)
+	if err != nil {
+		return nil, false
+	}
+	return sections, true
+}
+
+func loadGitFullSectionTexts(ctx context.Context, repoDir string, req gitDiffRequest, fd git.FileDiff, d git.Diff) map[string]gitSectionFullText {
+	out := map[string]gitSectionFullText{}
+	on := strings.TrimSpace(req.on)
+	if (on != "" && on != "local") || strings.HasPrefix(req.runID, "remote:") {
+		return out
+	}
+	repoDir = resolveGitTopLevel(ctx, repoDir)
+	if repoDir == "" {
+		return out
+	}
+	sections, ok := gitFullTextSections(req, fd, d)
+	if !ok {
+		return out
+	}
+	type candidate struct {
+		key    string
+		oldSrc gitTextSource
+		newSrc gitTextSource
+	}
+	var candidates []candidate
+	var total int64
+	for i := range sections {
+		sec := &sections[i]
+		if sec.state == nil || sec.path == "" {
+			continue
+		}
+		oldSrc, newSrc := gitSectionTextSources(ctx, repoDir, req, sec)
+		oldSize, oldOK := gitTextSourceSize(ctx, repoDir, oldSrc)
+		newSize, newOK := gitTextSourceSize(ctx, repoDir, newSrc)
+		if (oldOK && oldSize > gitFullTextMaxBytes) || (newOK && newSize > gitFullTextMaxBytes) {
+			continue
+		}
+		if !newOK && isGitNewFileSection(sec) {
+			continue
+		}
+		total += oldSize + newSize
+		if total > gitFullTextBudget {
+			return out
+		}
+		candidates = append(candidates, candidate{key: gitFullTextKey(sec), oldSrc: oldSrc, newSrc: newSrc})
+	}
+	for _, c := range candidates {
+		oldText, oldSt := readGitTextSource(ctx, repoDir, c.oldSrc)
+		newText, newSt := readGitTextSource(ctx, repoDir, c.newSrc)
+		if oldSt == gitTextTooLarge || newSt == gitTextTooLarge ||
+			oldSt == gitTextFailed || newSt == gitTextFailed ||
+			oldSt == gitTextBinary || newSt == gitTextBinary {
+			continue
+		}
+		if oldSt == gitTextMissing {
+			oldText = ""
+		}
+		if newSt == gitTextMissing {
+			newText = ""
+		}
+		if oldText != newText {
+			out[c.key] = gitSectionFullText{oldText: oldText, newText: newText}
+		}
+	}
+	return out
 }
 
 func resolveGitTopLevel(ctx context.Context, dir string) string {
@@ -111,74 +319,4 @@ func resolveGitTopLevel(ctx context.Context, dir string) string {
 		}
 	}
 	return dir
-}
-
-func loadGitFullSectionTexts(ctx context.Context, repoDir string, req gitDiffRequest, fd git.FileDiff, d git.Diff) map[string]gitSectionFullText {
-	on := strings.TrimSpace(req.on)
-	if (on != "" && on != "local") || strings.HasPrefix(req.runID, "remote:") {
-		return nil
-	}
-	repoDir = resolveGitTopLevel(ctx, repoDir)
-	if repoDir == "" {
-		return nil
-	}
-	out := make(map[string]gitSectionFullText)
-	if req.commit != "" {
-		sections, err := buildGitCommitSections(d)
-		if err != nil {
-			return nil
-		}
-		loaded := 0
-		for _, sec := range sections {
-			if sec.state == nil || sec.path == "" || loaded >= gitFullTextMaxFiles {
-				continue
-			}
-			loaded++
-			oldText, _ := readGitObjectText(ctx, repoDir, req.commit+"~1:"+sec.path)
-			newText, _ := readGitObjectText(ctx, repoDir, req.commit+":"+sec.path)
-			if oldText != "" || newText != "" {
-				out[sec.label+"\x00"+sec.path] = gitSectionFullText{oldText: oldText, newText: newText}
-			}
-		}
-		return out
-	}
-
-	sections, err := buildGitDiffSections(fd)
-	if err != nil {
-		return nil
-	}
-	loaded := 0
-	for _, sec := range sections {
-		if sec.state == nil || sec.path == "" || loaded >= gitFullTextMaxFiles {
-			continue
-		}
-		loaded++
-		var oldText, newText string
-		var ok bool
-		switch {
-		case strings.HasPrefix(sec.label, "staged:"):
-			oldText, _ = readGitObjectText(ctx, repoDir, "HEAD:"+sec.path)
-			newText, ok = readGitObjectText(ctx, repoDir, ":"+sec.path)
-			if !ok {
-				continue
-			}
-		case strings.HasPrefix(sec.label, "untracked:") || strings.HasPrefix(sec.label, "new file:"):
-			oldText = ""
-			newText, ok = readWorktreeFileText(repoDir, sec.path)
-			if !ok {
-				continue
-			}
-		default:
-			var oldOK bool
-			oldText, oldOK = readGitObjectText(ctx, repoDir, ":"+sec.path)
-			if !oldOK {
-				oldText, _ = readGitObjectText(ctx, repoDir, "HEAD:"+sec.path)
-			}
-			newText, _ = readWorktreeFileText(repoDir, sec.path)
-		}
-		if oldText != newText {
-			out[sec.label+"\x00"+sec.path] = gitSectionFullText{oldText: oldText, newText: newText}
-		}
-	}
-	return out
 }
