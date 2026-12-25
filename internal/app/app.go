@@ -71,11 +71,14 @@ type App struct {
 	diagramRev   *ui.Signal[int]
 	chatRowsChat string
 	chatRowsRev  int
-	binds        uiBindings
-	folds        map[string]*foldState
-	power        powerState
-	resizeTimer  *time.Timer
-	hcPath       string
+
+	docRefreshBusy  map[string]bool
+	docRefreshAgain map[string]bool
+	binds           uiBindings
+	folds           map[string]*foldState
+	power           powerState
+	resizeTimer     *time.Timer
+	hcPath          string
 
 	hcResolveErr error
 

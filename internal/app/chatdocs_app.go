@@ -62,6 +62,17 @@ func (a *App) refreshChatDocProjection(chatID string) {
 
 		return
 	}
+	if a.docRefreshBusy[chatID] {
+		if a.docRefreshAgain == nil {
+			a.docRefreshAgain = make(map[string]bool)
+		}
+		a.docRefreshAgain[chatID] = true
+		return
+	}
+	if a.docRefreshBusy == nil {
+		a.docRefreshBusy = make(map[string]bool)
+	}
+	a.docRefreshBusy[chatID] = true
 	service := a.localDocs
 	req := chatDocRefresh{
 		chatID:     chatID,
@@ -72,7 +83,14 @@ func (a *App) refreshChatDocProjection(chatID string) {
 	go func() {
 		items, err := service.LoadChatItems(req.chatID)
 		deriveChatDocRows(items)
-		a.submit(func() { a.applyChatDocRefresh(req, items, err) })
+		a.submit(func() {
+			a.applyChatDocRefresh(req, items, err)
+			delete(a.docRefreshBusy, req.chatID)
+			if a.docRefreshAgain[req.chatID] {
+				delete(a.docRefreshAgain, req.chatID)
+				a.refreshChatDocProjection(req.chatID)
+			}
+		})
 	}()
 }
 

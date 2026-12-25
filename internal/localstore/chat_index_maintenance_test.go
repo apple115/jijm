@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,5 +186,50 @@ func TestChatIndexMaintenanceReclaimsDeletedSpace(t *testing.T) {
 	hits, ok, err := idx.SearchChatItems("needle-maintenance-mark", 5)
 	if err != nil || !ok || len(hits) == 0 {
 		t.Fatalf("SearchChatItems after Maintenance: ok=%v hits=%d err=%v", ok, len(hits), err)
+	}
+}
+
+type gatedCacheStore struct {
+	gate    chan struct{}
+	entered chan struct{}
+	calls   atomic.Int32
+}
+
+func (g *gatedCacheStore) store(chatID string, items []core.ChatItem, vv doc.VV, gen uint64) error {
+	g.calls.Add(1)
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
+	<-g.gate
+	return nil
+}
+
+func TestChatItemCacheDrainCoalescesQueuedStores(t *testing.T) {
+	svc, err := OpenService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	gated := &gatedCacheStore{gate: make(chan struct{}), entered: make(chan struct{}, 8)}
+	svc.mu.Lock()
+	svc.chatItemCache = gated.store
+	svc.mu.Unlock()
+
+	items := []core.ChatItem{{ID: "i1", DocID: "i1", Kind: core.ChatUser, Text: "x"}}
+	svc.queueChatItemCache("c1", items, doc.VV{"dev1": 1})
+	select {
+	case <-gated.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first cache store never started")
+	}
+	for seq := uint64(2); seq <= 6; seq++ {
+		svc.queueChatItemCache("c1", items, doc.VV{"dev1": seq})
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(gated.gate)
+	svc.flushChatItemCache()
+	if got := gated.calls.Load(); got != 2 {
+		t.Fatalf("cache store calls = %d, want 2 (first plus latest coalesced)", got)
 	}
 }

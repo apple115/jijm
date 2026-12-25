@@ -288,17 +288,49 @@ func (s *Service) chatItemCacheLoop() {
 				return
 			}
 			s.drainPendingClears()
-			if job.done == nil {
-				s.mu.Lock()
-				store := s.chatItemCache
-				s.mu.Unlock()
-				if store != nil {
-					_ = store(job.chatID, job.items, job.vv, job.gen)
+			batch := []chatItemsCacheJob{job}
+			closed := false
+		drainBatch:
+			for {
+				select {
+				case extra, ok := <-jobs:
+					if !ok {
+						closed = true
+						break drainBatch
+					}
+					batch = append(batch, extra)
+				default:
+					break drainBatch
+				}
+			}
+			latest := make(map[string]chatItemsCacheJob)
+			var order []string
+			var barriers []chan struct{}
+			for _, j := range batch {
+				if j.done != nil {
+					barriers = append(barriers, j.done)
+					continue
+				}
+				if _, seen := latest[j.chatID]; !seen {
+					order = append(order, j.chatID)
+				}
+				latest[j.chatID] = j
+			}
+			s.mu.Lock()
+			store := s.chatItemCache
+			s.mu.Unlock()
+			if store != nil {
+				for _, id := range order {
+					j := latest[id]
+					_ = store(j.chatID, j.items, j.vv, j.gen)
 				}
 			}
 			s.drainPendingClears()
-			if job.done != nil {
-				close(job.done)
+			for _, done := range barriers {
+				close(done)
+			}
+			if closed {
+				return
 			}
 		}
 	}
