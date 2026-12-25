@@ -46,15 +46,9 @@ func (a *App) View() {
 		case a.commandPalette.open:
 			a.closeCommandPalette()
 		case a.settingsOpen:
-			if !a.retractWorkbenchPeek() {
-				a.closeSettingsFromEscape()
-			}
-		case a.peek.open:
-			a.retractWorkbenchPeek()
+			a.closeSettingsFromEscape()
 		case a.archive.open:
-			if !a.retractWorkbenchPeek() {
-				a.closeArchive()
-			}
+			a.closeArchive()
 		}
 	})
 	a.startHousekeeping()
@@ -102,10 +96,7 @@ func (a *App) wakeHousekeepingDeferred() {
 	}
 }
 
-func (a *App) desktopNeedsTick() bool {
-	if len(a.deleting) > 0 || len(a.notices) > 0 || a.hasWorkingRun.Load() || a.chatRefPending != nil || a.chatRefScroll != nil {
-		return true
-	}
+func (a *App) hasWorkingChat() bool {
 	for _, c := range a.chats {
 		if c != nil && (c.sending || a.remoteChatWorking(c)) {
 			return true
@@ -114,12 +105,11 @@ func (a *App) desktopNeedsTick() bool {
 	return false
 }
 
-func (a *App) desktopHousekeepingPass() {
-	needPublish := a.win == nil || a.desktopHousekeepPublish
-	a.desktopHousekeepDirty = false
-	a.desktopHousekeepPublish = false
-	a.inDesktopHousekeep = true
-	defer func() { a.inDesktopHousekeep = false }()
+func (a *App) desktopNeedsTick() bool {
+	return len(a.deleting) > 0 || len(a.notices) > 0 || a.hasWorkingRun.Load() || a.chatRefPending != nil || a.chatRefScroll != nil || a.hasWorkingChat()
+}
+
+func (a *App) runHousekeepingPass(needPublish bool) {
 	a.applyThemeIfChanged()
 	a.syncBindings()
 	a.syncFolds()
@@ -133,6 +123,15 @@ func (a *App) desktopHousekeepingPass() {
 	a.noteRenderedChat()
 	a.tickDeletingChats(time.Now())
 	a.drainNotices()
+}
+
+func (a *App) desktopHousekeepingPass() {
+	needPublish := a.win == nil || a.desktopHousekeepPublish
+	a.desktopHousekeepDirty = false
+	a.desktopHousekeepPublish = false
+	a.inDesktopHousekeep = true
+	defer func() { a.inDesktopHousekeep = false }()
+	a.runHousekeepingPass(needPublish)
 }
 
 func (a *App) startHousekeeping() {
@@ -230,23 +229,6 @@ func (a *App) drainNotices() {
 		c.Toast(n.text)
 	}
 	a.notices = a.notices[:0]
-}
-
-func (a *App) sidebarSettingsEntry() {
-	t := ui.Current().Theme()
-	b := ui.ButtonBase().Style(
-		s.Height(24), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space8), s.Gap(jui.Space4),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
-	).Label("sidebar settings").Tooltip("设置（⌘,）").Children(func() {
-		ui.Icon(jui.IconGear).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-		ui.Show(sel(a, func() bool { return a.sidebarWidth >= 180 }), func() {
-			ui.Text("设置").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			ui.Text("⌘,").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
-		})
-	})
-	b.OnClick(func() {
-		a.openSettings()
-	})
 }
 
 func (a *App) connDot() ui.Element {
@@ -459,13 +441,6 @@ func (a *App) conversationColumn() {
 			}
 			a.composer()
 		})
-	})
-}
-
-func chatEmptyState(hint string) {
-	ui.Column().Label("chat messages").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space12)).Children(func() {
-		ui.Icon(jui.IconChat).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted)).Label("empty chat")
-		ui.Text(hint).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
@@ -1601,9 +1576,6 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 			return true
 		}
 		if a.composerKey(chat, k) {
-			return true
-		}
-		if k.Key == ui.KeyEscape && k.Mods == 0 && a.retractWorkbenchPeek() {
 			return true
 		}
 		if k.Key == ui.KeyEscape && k.Mods == 0 && a.handleBtwEscape(chat) {

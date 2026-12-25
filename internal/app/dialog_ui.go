@@ -139,17 +139,6 @@ func dialogActionsAuto(hint string, actions func()) {
 	})
 }
 
-func destructiveFooterAuto(cancelLabel, actionText, actionLabel, actionTip, reason string, disabled bool, cancel, confirm func()) {
-	if reason != "" {
-		ui.Text(reason).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.Width(s.Fill))
-	}
-	jui.DialogRule()
-	dialogActionsAuto("esc 关闭", func() {
-		actionButton(actionNeutral, "取消", cancelLabel, "", false, cancel).AutoFocus()
-		actionButton(actionDanger, actionText, actionLabel, actionTip, disabled, confirm)
-	})
-}
-
 func dialogRule() {
 	jui.Hairline(s.Palette.Border, false)
 }

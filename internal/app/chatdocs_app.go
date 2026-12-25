@@ -6,15 +6,6 @@ import (
 	"jijm/internal/core"
 )
 
-func (a *App) persistChatText(c *chatState, item ChatItem, text string) {
-	if a.localDocs == nil || c == nil || item.DocID == "" {
-		return
-	}
-	if err := a.localDocs.SetChatItemText(c.meta.ID, item.DocID, text); err != nil {
-		a.notify("保存聊天记录失败："+err.Error(), true)
-	}
-}
-
 func (a *App) persistChatFields(c *chatState, item ChatItem, fields map[string]any) {
 	if a.localDocs == nil || c == nil || item.DocID == "" || len(fields) == 0 {
 		return

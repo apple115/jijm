@@ -2029,14 +2029,6 @@ func writeTunnelAck(stream streamConn, deadline time.Time, ack tunnelAck) error 
 	return err
 }
 
-func (s *Server) serveStream(c *conn, deadline time.Time) {
-	hello, ok := s.readHello(c, deadline)
-	if !ok {
-		return
-	}
-	s.serveHello(c, hello, deadline)
-}
-
 func (s *Server) readHello(c *conn, deadline time.Time) (helloMessage, bool) {
 	stream := c.stream
 	_ = stream.SetReadDeadline(deadline)

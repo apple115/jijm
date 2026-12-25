@@ -267,11 +267,7 @@ func (a *App) gitMoreWorktrees(busy bool) {
 		return
 	}
 
-	keys := make([]string, len(a.git.data.Worktrees))
-	for i, w := range a.git.data.Worktrees {
-		keys[i] = "git-wt:" + w.Path
-	}
-	tr := a.listExitTransition("git-worktrees", keys, jui.ListRowExitMotion())
+	tr := jui.ListRowExitMotion()
 	ui.For(a.git.data.Worktrees, func(w model.Worktree) string { return w.Path }, func(w model.Worktree) {
 		selected := samePath(w.Path, current.Path)
 		label := "worktree " + w.Path

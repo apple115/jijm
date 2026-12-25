@@ -162,24 +162,6 @@ func sortChatsByRecency(chats []*chatState) {
 	sort.SliceStable(chats, func(i, j int) bool { return newerChat(chats[i], chats[j]) })
 }
 
-type sidebarRunsData struct {
-	runs      []Run
-	total     int
-	filtered  bool
-	available bool
-}
-
-func sidebarRowLook(t *ui.Theme, selected, hovered bool) (s.Color, int) {
-	switch {
-	case selected:
-		return jui.SidebarSelectedFill(t), 600
-	case hovered:
-		return t.SurfaceHover, 500
-	default:
-		return s.Transparent, 500
-	}
-}
-
 func projectHostLabel(p Project, localID string, nameOf func(string) string) string {
 	if machine := strings.TrimSpace(p.Machine); machine != "" {
 		return machine

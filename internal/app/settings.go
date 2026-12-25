@@ -94,7 +94,6 @@ type filePickerState struct {
 }
 
 func (a *App) openSettings() {
-	a.retractWorkbenchPeek()
 	if a.settingsOpen {
 		a.leaveProjectSettings()
 	}
@@ -198,14 +197,6 @@ func (a *App) onModelChoiceChanged() {
 	if f.modelChoice != "custom" {
 		a.applySettingsModel()
 	}
-}
-
-func (a *App) modelChoiceApplied() bool {
-	f := &a.settingsForm
-	if f.modelChoice == "custom" && validateModelID(f.modelCustom) != nil {
-		return false
-	}
-	return modelFromForm(f.modelChoice, f.modelCustom) == a.cfg.Model
 }
 
 func (a *App) applySettingsTheme() {
@@ -591,10 +582,6 @@ func validateExecutablePath(name, path string) error {
 
 func validateHCPath(path string) error {
 	return validateExecutablePath("hc", path)
-}
-
-func (a *App) applyHCPath(path string) bool {
-	return a.applyPath(pathTargetHC, path)
 }
 
 func (a *App) applyPath(target, path string) bool {

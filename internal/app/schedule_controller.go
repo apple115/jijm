@@ -11,8 +11,6 @@ import (
 )
 
 type scheduleTask = schedule.Task
-type scheduleRequest = host.ScheduleRequest
-type scheduleResponse = host.ScheduleResponse
 
 func (a *App) scheduleCall(d *scheduleDialog, method string, req host.ScheduleRequest, done func(host.ScheduleResponse)) {
 	if d.busy || !d.open || a.stopping {

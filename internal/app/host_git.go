@@ -55,10 +55,6 @@ func (a *App) lookupHostProject(projectID string) (host.ProjectTarget, bool) {
 	return host.ProjectTarget{On: pathPickerOn(p.Host()), Cwd: p.Path}, true
 }
 
-func (a *App) resolveHostGitTarget(ctx context.Context, ref host.ProjectRef) (host.Target, error) {
-	return a.serverHost().ResolveTarget(ctx, ref)
-}
-
 func (a *App) hostServesProject(projectID string) bool {
 	if a.localDocs == nil {
 		return true
@@ -181,8 +177,6 @@ func (a *App) remoteHostCaps() (host.Caps, bool) {
 	}
 	return l.Caps(), l.HelloSeen()
 }
-
-func (a *App) remoteGitCaps() (host.Caps, bool) { return a.remoteHostCaps() }
 
 func (a *App) hostNeedsUpgrade() bool {
 	caps, seen := a.remoteHostCaps()

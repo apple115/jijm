@@ -535,7 +535,7 @@ func BuildChatIndexEntry(chat *doc.ChatDoc, snapStamp, opsStamp *FileStamp) Chat
 			hasActive = true
 		}
 	}
-	items := chatItemsFromDoc(chat)
+	items := ChatItemsFromDoc(chat)
 
 	preview, assistantTurns, lastExecError, _ := core.ChatBoardSummary(items)
 	blobs := chat.ReferencedBlobIDs()

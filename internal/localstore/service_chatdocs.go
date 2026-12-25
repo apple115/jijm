@@ -27,7 +27,7 @@ func (s *Service) ChatSummary(chatID string) (ChatSummary, bool) {
 		return ChatSummary{}, false
 	}
 	if chat := s.chats[chatID]; chat != nil {
-		preview, turns, lastErr, execRunning := core.ChatBoardSummary(chatItemsFromDoc(chat))
+		preview, turns, lastErr, execRunning := core.ChatBoardSummary(ChatItemsFromDoc(chat))
 		s.mu.Unlock()
 		return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr, ExecRunning: execRunning}, true
 	}
@@ -55,7 +55,7 @@ func (s *Service) ChatSummary(chatID string) (ChatSummary, bool) {
 		s.mu.Unlock()
 		return ChatSummary{}, false
 	}
-	preview, turns, lastErr, execRunning := core.ChatBoardSummary(chatItemsFromDoc(chat))
+	preview, turns, lastErr, execRunning := core.ChatBoardSummary(ChatItemsFromDoc(chat))
 	s.mu.Unlock()
 	s.scheduleIndexSave()
 	return ChatSummary{Preview: preview, AssistantTurns: turns, LastExecError: lastErr, ExecRunning: execRunning}, true
@@ -69,7 +69,7 @@ func (s *Service) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 	}
 	if chat := s.chats[chatID]; chat != nil {
 		s.touchChatDocLocked(chatID)
-		items := chatItemsFromDoc(chat)
+		items := ChatItemsFromDoc(chat)
 		s.mu.Unlock()
 		return items, nil
 	}
@@ -94,14 +94,14 @@ func (s *Service) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	items := chatItemsFromDoc(chat)
+	items := ChatItemsFromDoc(chat)
 	if !loaded && s.index != nil {
 		s.queueChatItemCache(chatID, items, chat.VV)
 	}
 	return items, nil
 }
 
-func chatItemsFromDoc(chat *doc.ChatDoc) []core.ChatItem {
+func ChatItemsFromDoc(chat *doc.ChatDoc) []core.ChatItem {
 	if chat == nil {
 		return nil
 	}

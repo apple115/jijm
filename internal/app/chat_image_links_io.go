@@ -41,28 +41,6 @@ func imageLinkPath(dest string) (string, bool) {
 	return path, ok
 }
 
-func (a *App) imageLinkTarget() (dirs []string, on string, err error) {
-	if c := a.active(); c != nil && c.meta.ProjectID != "" {
-		if _, ok := a.projectByID(c.meta.ProjectID); !ok {
-			return nil, "", errors.New("会话项目尚未加载，无法确定图片所在机器")
-		}
-	}
-	if p, ok := a.chatProject(); ok && strings.TrimSpace(p.Machine) != "" {
-		return []string{p.Path}, p.Machine, nil
-	}
-
-	if _, ok := a.chatProject(); !ok {
-		chatID := a.activeChatID
-		for _, r := range a.runs {
-			if r.ChatID == chatID && r.Host != "" {
-				return []string{r.Cwd}, r.Host, nil
-			}
-		}
-	}
-	dirs, _ = a.chatImageDirs()
-	return dirs, "", nil
-}
-
 func imageLinkCandidates(dest string, dirs []string) []string {
 	if filepath.IsAbs(dest) {
 		return []string{filepath.Clean(dest)}
@@ -81,10 +59,6 @@ func imageLinkCacheKey(on, path string) string {
 		return path
 	}
 	return "remote:" + on + "\x00" + path
-}
-
-func (a *App) openChatImageLink(dest string) {
-	a.openChatImageLinkFrom(dest, a.chatFileOriginFor(a.active()))
 }
 
 func (a *App) openChatImageLinkFrom(dest string, origin chatFileOrigin) {

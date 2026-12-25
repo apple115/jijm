@@ -261,66 +261,6 @@ func (a *App) botChatForProject(projectID string) *chatState {
 	return nil
 }
 
-func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnapshot, error) {
-	projectID = strings.TrimSpace(projectID)
-	botID = normalizeChatRef(botID)
-	if botID == "" {
-		botID = projectID
-	}
-	project, ok := a.projectByID(projectID)
-	if !ok {
-		return BotRunSnapshot{}, fmt.Errorf("%w: %q", ErrBotProjectMissing, projectID)
-	}
-	botChat := a.botChatForBot(projectID, botID)
-	if botChat == nil {
-		return BotRunSnapshot{}, fmt.Errorf("app: project %q has no bot chat for bot %q",
-			projectID, botID)
-	}
-	bot, ok := core.FindBot(project, botID)
-	if !ok {
-		if normalizeChatRef(botID) != normalizeChatRef(projectID) {
-			return BotRunSnapshot{}, fmt.Errorf("%w: %q", ErrProjectBotMissing, botID)
-		}
-		bot = DefaultBot(projectID, now)
-	}
-	chats := make([]BoardChat, 0, len(a.chats))
-	for _, c := range a.chats {
-		if c == nil {
-			continue
-		}
-		chats = append(chats, a.botToolBoardChat(c))
-	}
-	core, goals := botMemorySnapshot(projectID, botID)
-	model := strings.TrimSpace(bot.Model)
-	if model == "" {
-		model = strings.TrimSpace(botChat.meta.Model)
-	}
-	cwd := chatSidecarCwd(a.cwd, &project, a.localDeviceID())
-	var peers []Bot
-	for _, candidate := range ProjectBots(project) {
-		if normalizeChatRef(candidate.Key()) == normalizeChatRef(bot.Key()) {
-			continue
-		}
-		peers = append(peers, candidate)
-	}
-	return BotRunSnapshot{
-		ProjectID:      projectID,
-		ProjectName:    project.Name,
-		Bot:            bot,
-		PeerBots:       peers,
-		BotChat:        botChat.meta,
-		Cwd:            cwd,
-		Model:          model,
-		Effort:         bot.Effort,
-		PermissionMode: permissionModeForChat(botChat.meta),
-		Now:            now,
-		Board:          BuildBotBoard(a.projects, projectID, botID, chats, botToolBoardRuns(a.runs)),
-		Chats:          chats,
-		Goals:          goals,
-		MemoryCore:     core,
-	}, nil
-}
-
 func botMemorySnapshot(projectID, botID string) (string, []memory.Goal) {
 	root, err := BotMemoryRoot()
 	if err != nil {

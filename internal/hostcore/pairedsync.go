@@ -826,15 +826,6 @@ func (s *SyncSession) ackVV(docID string, replies []localsync.Message, fallback 
 	return fallback, nil
 }
 
-func (s *SyncSession) checkReplies(docID string, replies []localsync.Message) error {
-	for _, msg := range replies {
-		if _, err := s.resolveMessage(msg); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func syncDocGone(err error) bool {
 	return errors.Is(err, localsync.ErrDocNotFound) || errors.Is(err, localsync.ErrDocDeleted)
 }

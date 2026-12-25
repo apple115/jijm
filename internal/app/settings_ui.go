@@ -627,56 +627,12 @@ func settingsLanguageValue(label string) string {
 	}
 }
 
-func settingsModelLabels() []string {
-	return []string{
-		i18n.T("Default (CLI default)", "默认（CLI 默认）"),
-		"Haiku",
-		"Sonnet",
-		"Opus",
-		i18n.T("Custom", "自定义"),
-	}
-}
-
 func settingsThemeLabels() []string {
 	return []string{
 		i18n.T("Follow system", "跟随系统"),
 		i18n.T("Light", "浅色"),
 		i18n.T("Dark", "深色"),
 	}
-}
-
-func settingsModelLabel(value string) string {
-	labels := settingsModelLabels()
-	switch value {
-	case "default":
-		return labels[0]
-	case "custom":
-		return labels[4]
-	case "haiku":
-		return labels[1]
-	case "sonnet":
-		return labels[2]
-	case "opus":
-		return labels[3]
-	}
-	return value
-}
-
-func settingsModelValue(label string) string {
-	labels := settingsModelLabels()
-	switch label {
-	case labels[0], "Default (CLI default)", "默认（CLI 默认）":
-		return "default"
-	case labels[4], "Custom", "自定义":
-		return "custom"
-	case labels[1]:
-		return "haiku"
-	case labels[2]:
-		return "sonnet"
-	case labels[3]:
-		return "opus"
-	}
-	return label
 }
 
 func settingsThemeLabel(value string) string {

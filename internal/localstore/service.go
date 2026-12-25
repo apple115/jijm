@@ -2575,12 +2575,6 @@ func (s *Service) PruneOrphanBlobs(minAge time.Duration) (blobPruneResult, error
 	return result, nil
 }
 
-func (s *Service) logBlobPruneLocked(format string, args ...any) {
-	if s.BlobPruneLogf != nil {
-		s.BlobPruneLogf(format, args...)
-	}
-}
-
 func (s *Service) reindexChatBlobWaitsLocked(chatID string) {
 	s.removeChatBlobWaitsLocked(chatID)
 	chat := s.chats[chatID]

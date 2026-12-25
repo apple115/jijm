@@ -1,8 +1,6 @@
 package app
 
 import (
-	"slices"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -558,10 +556,6 @@ func mobileChatTitle(c *chatState) string {
 		return c.meta.Title
 	}
 	return i18n.T("New chat", "新对话")
-}
-
-func mobileSameStrings(x, y []string) bool {
-	return slices.Equal(x, y)
 }
 
 func (a *App) mobileUIRev() *ui.Memo[uint64] {

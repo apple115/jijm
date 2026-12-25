@@ -404,10 +404,6 @@ func readOps(path string) ([]Op, error) {
 	return ops, nil
 }
 
-func repairOpLog(path string) error {
-	return fileutil.RepairTail(path, fileutil.TailTruncate)
-}
-
 func writeOps(path string, ops []Op) error {
 	if len(ops) == 0 {
 		return truncateFile(path)

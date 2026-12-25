@@ -120,7 +120,6 @@ type App struct {
 	fileMore       map[string]bool
 	sidebarWidth   float32
 	workbenchPage  workbenchPage
-	peek           workbenchPeekState
 	commandPalette commandPaletteState
 
 	workbenchChatFilter     string
@@ -497,20 +496,6 @@ func (a *App) loadConfig() {
 	a.applyConfig(cfg, err)
 }
 
-func (a *App) runOnUI(fn func()) {
-	if fn == nil {
-		return
-	}
-	if a.post != nil {
-		a.post(fn)
-		return
-	}
-	if a.win == nil {
-		return
-	}
-	mygo.RunOnMain(fn)
-}
-
 func (a *App) submit(fn func()) {
 	wrap := fn
 	if fn != nil {
@@ -749,23 +734,6 @@ func (a *App) persistSelection() {
 	id := a.selectedRun
 	a.savedSelection = id
 	queueSettings(func(s *settingsState) { s.SelectedRun = id })
-}
-
-func (a *App) revealRunInChat(id string) {
-	r, ok := a.runByID(id)
-	if !ok {
-		return
-	}
-	if r.ChatID != "" && a.chatByID(r.ChatID) != nil {
-		a.selectChat(r.ChatID)
-	}
-	open := a.openCards[id]
-	if open == nil {
-		open = new(bool)
-		a.openCards[id] = open
-	}
-	*open = true
-	a.selectRun(id)
 }
 
 func (a *App) selectRun(id string) {

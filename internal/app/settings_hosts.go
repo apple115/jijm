@@ -193,11 +193,7 @@ func (a *App) settingsRemoteHosts() {
 				})
 				return
 			}
-			keys := make([]string, len(states))
-			for i, state := range states {
-				keys[i] = "remote host " + state.HostID
-			}
-			tr := a.listExitTransition("settings-remote-hosts", keys, jui.ListRowExitMotion())
+			tr := jui.ListRowExitMotion()
 			for _, state := range states {
 				a.settingsRemoteHostRow(state, now, tr)
 			}

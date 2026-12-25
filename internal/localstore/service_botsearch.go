@@ -105,7 +105,7 @@ func (s *Service) botHistoryRowsLocked(chatIDs []string) ([]core.BotHistoryRow, 
 			continue
 		}
 		if s.index != nil {
-			s.queueChatItemCache(id, chatItemsFromDoc(chat), chat.VV)
+			s.queueChatItemCache(id, ChatItemsFromDoc(chat), chat.VV)
 		}
 		rows = append(rows, core.BotHistoryRowsFromDoc(id, chat)...)
 	}

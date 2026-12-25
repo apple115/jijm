@@ -1650,11 +1650,6 @@ const (
 	gitTrackAhead
 )
 
-type gitTrackPart struct {
-	text string
-	tone gitTrackTone
-}
-
 var gitStatLine = regexp.MustCompile(
 	`^(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$`)
 

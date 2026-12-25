@@ -1,9 +1,7 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -181,72 +179,6 @@ func (a *App) flushRemoteChatPermissionModes() {
 	}
 }
 
-func permissionInputDetail(tool string, input json.RawMessage) string {
-	if len(input) == 0 {
-		return ""
-	}
-	detail := ""
-	switch tool {
-	case "Bash", "run_command":
-		var v struct {
-			Command     string `json:"command"`
-			CommandLine string `json:"CommandLine"`
-		}
-		if json.Unmarshal(input, &v) == nil {
-			detail = v.Command
-			if detail == "" {
-				detail = v.CommandLine
-			}
-		}
-	case "Read", "Write", "Edit", "NotebookEdit", "read_file", "write_file", "edit_file":
-		var v struct {
-			FilePath string `json:"file_path"`
-			Path     string `json:"Path"`
-			PathLow  string `json:"path"`
-		}
-		if json.Unmarshal(input, &v) == nil {
-			detail = v.FilePath
-			if detail == "" {
-				detail = v.Path
-			}
-			if detail == "" {
-				detail = v.PathLow
-			}
-		}
-	case "Glob", "Grep":
-		var v struct {
-			Pattern string `json:"pattern"`
-			Path    string `json:"path"`
-		}
-		if json.Unmarshal(input, &v) == nil {
-			switch {
-			case v.Pattern != "" && v.Path != "":
-				detail = v.Pattern + " · " + v.Path
-			case v.Pattern != "":
-				detail = v.Pattern
-			default:
-				detail = v.Path
-			}
-		}
-	case "WebFetch":
-		var v struct {
-			URL string `json:"url"`
-		}
-		if json.Unmarshal(input, &v) == nil {
-			detail = v.URL
-		}
-	}
-	if strings.TrimSpace(detail) == "" {
-		var buf bytes.Buffer
-		if json.Compact(&buf, input) == nil {
-			detail = buf.String()
-		}
-	}
-	detail = strings.ReplaceAll(detail, "\r\n", "\n")
-	detail = strings.ReplaceAll(detail, "\r", "\n")
-	return strings.TrimSpace(detail)
-}
-
 func permissionInputSummary(detail string) string {
 	return truncate(strings.Join(strings.Fields(detail), " "), 120)
 }
@@ -281,17 +213,6 @@ func (a *App) answerPendingPermission(allow bool) {
 
 func permissionCardID(generation, requestID int) string {
 	return "permission:" + strconv.Itoa(generation) + ":" + strconv.Itoa(requestID)
-}
-
-func (a *App) setPermissionCardState(c *chatState, requestID int, state, errText string) {
-	if c == nil || requestID <= 0 {
-		return
-	}
-	a.setPermissionCardStateByID(c, permissionCardID(c.generation, requestID), state, errText)
-}
-
-func (a *App) setPermissionCardStateByID(c *chatState, id, state, errText string) {
-	a.setPermissionCardStateInPlace(c, id, state, errText, true)
 }
 
 func (a *App) setPermissionCardStateByIDLocal(c *chatState, id, state, errText string) {

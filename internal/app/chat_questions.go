@@ -84,10 +84,6 @@ func (a *App) answerRemoteQuestion(c *chatState, item ChatItem, answers map[stri
 	}()
 }
 
-func (a *App) setQuestionCardStateByID(c *chatState, id, state string, answers map[string]string, errText string) {
-	a.setQuestionCardStateInPlace(c, id, state, answers, errText, true)
-}
-
 func (a *App) setQuestionCardStateByIDLocal(c *chatState, id, state string, answers map[string]string, errText string) {
 	a.setQuestionCardStateInPlace(c, id, state, answers, errText, false)
 }

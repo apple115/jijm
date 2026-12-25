@@ -775,14 +775,7 @@ func (a *App) botMemoryPage() {
 								ui.Dynamic(func() {
 									rows := groups.Get()
 									selKey := selected.Get()
-									var keys []string
-									for _, group := range rows {
-										keys = append(keys, "memory-group:"+group.title)
-										for _, row := range group.rows {
-											keys = append(keys, "memory-row:"+row.key)
-										}
-									}
-									tr := a.listExitTransition("memory-list:"+filter.Get(), keys, jui.ListRowExitMotion())
+									tr := jui.ListRowExitMotion()
 									ui.Column().Key("memory-list:"+filter.Get()).Style(style.Width(style.Fill), style.Padding(jui.Space12, jui.Space8), style.Gap(jui.Space8)).Children(func() {
 										for _, group := range rows {
 											a.botMemoryGroupView(group, tr, selKey)

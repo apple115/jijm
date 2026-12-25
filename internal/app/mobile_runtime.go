@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
@@ -185,15 +184,7 @@ func (a *App) startMobileHousekeepingLoop(ctx context.Context) {
 }
 
 func (a *App) mobileNeedsTick() bool {
-	if len(a.deleting) > 0 || len(a.notices) > 0 {
-		return true
-	}
-	for _, c := range a.chats {
-		if c != nil && (c.sending || a.remoteChatWorking(c)) {
-			return true
-		}
-	}
-	return false
+	return len(a.deleting) > 0 || len(a.notices) > 0 || a.hasWorkingChat()
 }
 
 func (a *App) mobileHousekeepingPass() {
@@ -201,17 +192,7 @@ func (a *App) mobileHousekeepingPass() {
 		return
 	}
 	a.mobileUI.dirty.Store(false)
-	a.applyThemeIfChanged()
-	a.syncBindings()
-	a.syncFolds()
-	a.viewSerial++
-	a.publishUI()
-	a.publishChatRows()
-	a.applyPendingChatRef()
-	a.applyPendingChatRefScroll()
-	a.noteRenderedChat()
-	a.tickDeletingChats(time.Now())
-	a.drainNotices()
+	a.runHousekeepingPass(true)
 }
 
 func (a *App) SetMobileForeground(active bool) {
@@ -390,18 +371,6 @@ func (a *App) mobileNewChatOnHost(projectID, hostID string) {
 		a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: a.activeChatID})
 	}
 	a.mobileHousekeepingPass()
-}
-
-func (a *App) mobileNotifyLocal(id, title, body string) {
-	if !a.cfg.notificationsEnabled() {
-		return
-	}
-	n := mygo.NewNotification(mygo.NotificationOptions{
-		ID:    id,
-		Title: title,
-		Body:  body,
-	})
-	n.Show()
 }
 
 func (a *App) mobileSetTheme(theme string) {

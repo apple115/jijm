@@ -205,10 +205,6 @@ func (p pixelBotPalette) svg(variant int) string {
 	return b.String()
 }
 
-func (a *App) pixelBotAvatar(t *ui.Theme) ui.ImageSource {
-	return a.pixelBotAvatarFor(t, "")
-}
-
 func (a *App) pixelBotAvatarFor(t *ui.Theme, botID string) ui.ImageSource {
 	variant := botAvatarVariant(botID)
 	p := pixelBotPaletteOf(t)

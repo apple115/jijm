@@ -157,12 +157,3 @@ func (a *App) discardFilesDocument() {
 		a.retryFiles()
 	}
 }
-
-type filesSearchRow struct {
-	header bool
-	key    any
-	name   string
-	path   string
-	count  int
-	hit    int
-}

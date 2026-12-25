@@ -37,38 +37,6 @@ func (a *App) workbenchView() {
 	})
 }
 
-func emptyIntentButton(primary bool, icon *ui.SVG, text, shortcut, label string, onClick func()) {
-	c := ui.Current()
-	t := c.Theme()
-	bg := jui.RaisedSurface(t)
-	fg := s.Palette.Text
-	hoverBg := s.Palette.SurfaceHover
-	if primary {
-		bg = s.Palette.Text
-		fg = s.Palette.Background
-		hoverBg = s.Palette.AccentHover
-	}
-	b := ui.ButtonBase().Style(
-		s.Height(30), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
-		s.Background(bg), s.Hover(s.Background(hoverBg)),
-		s.When(!primary, s.Of(s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))),
-	).Label(label)
-	b.Children(func() {
-		if icon != nil {
-			ui.Icon(icon).Style(s.FontSize(12), s.TextColor(fg), s.NoShrink(true))
-		}
-		ui.Text(text).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
-		if shortcut != "" {
-			scColor := jui.InkTertiaryColor(t)
-			if primary {
-				scColor = fg.Alpha(0.72)
-			}
-			ui.Text(shortcut).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(scColor), s.SingleLine(true))
-		}
-	})
-	b.OnClick(onClick)
-}
-
 func (a *App) workbenchBandProjectSwitcher() {
 	c := ui.Current()
 	t := c.Theme()
@@ -229,43 +197,6 @@ func (a *App) workbenchBotRow(entry sidebarBotEntry, layout s.Attr, hl *slidingL
 		a.openBot(projectID, bot.Key())
 		a.publishUI()
 	})
-}
-
-func sidebarTrailing(t *ui.Theme, visible func() bool, count int, width float32, actions func()) {
-	hidden := func() bool { return !visible() }
-	slot := ui.Box().Style(
-		s.Position(s.Absolute), s.Right(6), s.Top((sidebarRowHeight-20)/2),
-		s.Width(width), s.Height(20), s.Align(s.Center), s.Justify(s.Center),
-	)
-	slot.Children(func() {
-		if count > 0 {
-			ui.Text(strconv.Itoa(count)).Style(
-				s.Font("monospace"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true),
-				s.Opacity(1),
-				s.When(visible, s.Opacity(0)),
-				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
-			)
-		}
-		if actions == nil {
-			return
-		}
-		ui.Row().Style(
-			s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-			s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.SpaceTight),
-			s.Opacity(1),
-			s.When(hidden, s.Opacity(0)),
-			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
-		).Children(actions)
-	})
-}
-
-func sidebarAction(label string, ic *ui.SVG, tip string, fn func()) {
-	b := ui.ButtonBase().Style(s.Width(20), s.Height(20), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
-		s.Hover(s.Background(s.RGBA(27, 27, 24, 0.08)))).Label(label).Tooltip(tip)
-	b.Children(func() {
-		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-	})
-	b.OnClick(fn)
 }
 
 type workbenchChatRowKey struct {
@@ -702,11 +633,6 @@ func (a *App) workbenchBotBoardView(chat *chatState, projectName string, board c
 	})
 }
 
-type workbenchBotPageKey struct {
-	chatID string
-	memory bool
-}
-
 func (a *App) workbenchGitTabs() {
 	c := ui.Current()
 	t := c.Theme()
@@ -743,59 +669,6 @@ func (a *App) workbenchGitTabs() {
 				})
 			})
 		})
-}
-
-func (a *App) workbenchFilesTree() {
-	c := ui.Current()
-	t := c.Theme()
-	entries := a.files.data.entries
-	dir := a.files.data.dir
-	if a.files.data.file != "" && a.files.navigation.dir != "" {
-		dir = a.files.navigation.dir
-		entries = a.files.navigation.entries
-	}
-	if dir == "" {
-		return
-	}
-	rows := make([]pathEntry, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Name == ".." {
-			continue
-		}
-		rows = append(rows, entry)
-	}
-	ui.ScrollView().Label("files tree scroll").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(jui.Space4, jui.Space8)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Children(func() {
-			for _, entry := range rows {
-				entry := entry
-				path := filepath.Join(dir, entry.Name)
-				active := !entry.Dir && path == a.files.req.file
-				b := ui.ButtonBase().Label("files tree row "+entry.Name).Style(s.Width(s.Fill), s.Height(26), s.Radius(jui.RadiusXS), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center),
-					s.When(active, s.Background(jui.SidebarSelectedFill(t))),
-					s.When(!active, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-					Tooltip(path)
-				b.Children(func() {
-					if entry.Dir {
-						ui.Icon(jui.IconChevronRight).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-						ui.Icon(jui.IconFolder).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					} else {
-						ui.Box().Style(s.Width(9), s.NoShrink(true))
-						ui.Icon(jui.IconFile).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					}
-					ui.Text(entry.Name).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.
-						Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-				})
-				b.OnClick(func() {
-					if entry.Dir {
-						a.enterFilesDir(entry.Name)
-					} else {
-						a.openFilesFile(entry.Name)
-					}
-					a.publishUI()
-				})
-			}
-		})
-	})
 }
 
 type workbenchFilesPathKey struct {
@@ -866,10 +739,6 @@ func gitLogListItems(commits []model.Commit, now time.Time) []gitLogListItem {
 		items = append(items, gitLogListItem{commit: commit, day: day})
 	}
 	return items
-}
-
-func (a *App) gitLogCommitRow(commit model.Commit, selected, compact bool, now time.Time) ui.Element {
-	return a.gitLogCommitRowDynamic(commit, func() bool { return selected }, compact, now)
 }
 
 func (a *App) gitLogCommitRowLive(commit model.Commit, selected *ui.Memo[bool], compact bool, now time.Time) ui.Element {
@@ -994,61 +863,6 @@ func (a *App) workbenchGitHistory() {
 		})
 	}, func() {
 		ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space12, jui.Space12))
-	})
-}
-
-func (a *App) workbenchRailRow(label string, ic *ui.SVG, text string, count int, active bool, fn func()) {
-	c := ui.Current()
-	t := c.Theme()
-	ink := sidebarRowInk(t, active)
-	b := ui.ButtonBase().Label(label).Style(s.Width(s.Fill), jui.ListRowStyle(sidebarRowHeight),
-		s.When(active, sidebarActiveRow(t)),
-		s.When(!active, s.Hover(s.Background(sidebarHoverFill(t)))),
-		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}, Colors: true}))
-	b.Children(func() {
-		ui.Icon(ic).Style(s.FontSize(16), s.TextColor(ink), s.NoShrink(true))
-		ui.Text(text).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-		if count > 0 {
-			ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
-		}
-	})
-	b.OnClick(func() {
-		if active {
-			return
-		}
-		fn()
-		a.publishUI()
-	})
-}
-
-func (a *App) workbenchFilesTreeHeader() {
-	target := a.files.req.target
-	root := filepath.Base(target.Root)
-	if root == "." || root == "/" {
-		root = target.Root
-	}
-	ui.Row().Label("files tree header").Style(s.Height(44), s.Width(s.Fill), s.Padding(0, jui.Space16), s.Gap(jui.Space8), s.Align(s.Center), s.BorderColor(s.Palette.
-		Border), s.BorderWidth(0, 0, 0.5, 0)).
-		Children(func() {
-			ui.Text(i18n.T("Files", "文件")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text))
-			if root != "" {
-				ui.Text(root).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).Tooltip(target.Root)
-			}
-			ui.Spacer()
-			ui.Show(sel(a, func() bool { return a.files.loading }), func() {
-				a.spinner("files tree", s.Palette.TextMuted)
-			})
-			jui.IconButton(jui.IconRefresh, "refresh files", "刷新", false, a.retryFiles)
-		})
-}
-
-func (a *App) workbenchFilesSearch() {
-	ui.Row().Style(s.Width(s.Fill), s.Height(38), s.NoShrink(true), s.Padding(jui.Space8, jui.Space12)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Radius(jui.RadiusSM), s.Background(s.Palette.SurfaceHover), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center),
-			s.Hover(s.Background(s.Palette.SurfacePressed))).Children(func() {
-			ui.Icon(iconSearch).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			ui.Text(i18n.T("Go to file…", "跳转到文件…")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1))
-		})
 	})
 }
 

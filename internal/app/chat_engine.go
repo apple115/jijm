@@ -256,19 +256,6 @@ func (a *App) setChatEngineCarry(c *chatState, carry bool) {
 	}
 }
 
-func chatEngineLastTextID(c *chatState) string {
-	if c == nil {
-		return ""
-	}
-	for i := len(c.items) - 1; i >= 0; i-- {
-		item := c.items[i]
-		if item.Kind == ChatAssistant && !item.Subagent && item.ID != "" {
-			return item.ID
-		}
-	}
-	return ""
-}
-
 func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error {
 	if c == nil {
 		return errors.New("没有打开的聊天")

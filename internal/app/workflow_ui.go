@@ -545,10 +545,6 @@ func (a *App) requestDeleteChatFrom(id, anchor string) {
 
 const botDeleteImpact = "删除后会归档这个 bot 的 bot 聊天，以及它创建的所有工作聊天；它的 Goals 和记忆会保留在磁盘但不再显示。此操作不会删除聊天记录。"
 
-func (a *App) requestDeleteBot(projectID, botID string) {
-	a.requestDeleteBotFrom(projectID, botID, "")
-}
-
 func (a *App) requestDeleteBotFrom(projectID, botID, anchor string) {
 	project, ok := a.projectByID(strings.TrimSpace(projectID))
 	if !ok {

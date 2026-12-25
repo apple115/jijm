@@ -49,17 +49,6 @@ type sshResourcePanel struct {
 	localAudit       []sshlogs.AuditEntry
 }
 
-type sshResourceViewRow struct {
-	id      string
-	summary string
-}
-
-type sshAuditViewRow struct {
-	header  string
-	command string
-	errText string
-}
-
 func sshResourceConfigPath() string {
 	if settings := settingsPath(); settings != "" {
 		return filepath.Join(filepath.Dir(settings), "ssh-logs.json")

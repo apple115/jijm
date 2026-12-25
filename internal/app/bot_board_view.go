@@ -339,10 +339,6 @@ func (a *App) sidebarBotEntries() []sidebarBotEntry {
 	return entries
 }
 
-func (a *App) createBotInProject(projectID string) {
-	a.openNewBotDialog(projectID)
-}
-
 func (a *App) standaloneBotEntries() []sidebarBotEntry {
 	var entries []sidebarBotEntry
 	sidebarFilter := cleanName(a.sidebarFilter)

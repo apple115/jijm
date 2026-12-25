@@ -187,7 +187,3 @@ func sidebarRunStatusIcon(r Run) sidebarIconFrames {
 		return sbIdle
 	}
 }
-
-type sidebarGlyphLayers struct {
-	box, rest, hover ui.Element
-}

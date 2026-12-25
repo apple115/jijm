@@ -101,14 +101,6 @@ func filesRow(row filesListRow, selected func() bool, t *ui.Theme) {
 	})
 }
 
-type filesCrumb struct {
-	label    string
-	dir      string
-	root     bool
-	current  bool
-	ellipsis bool
-}
-
 func filesLineOffsets(text string, line int) (int, int) {
 	start := 0
 	for n := 1; n < line; n++ {

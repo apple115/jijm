@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"jijm/internal/git"
 	"jijm/internal/host"
 )
 
@@ -169,37 +168,6 @@ func (a *App) isLinkedWorktreePath(path, baseCwd string, remote bool) bool {
 	return false
 }
 
-func (a *App) gitRailWorktrees() []git.Worktree {
-	base, ok := a.gitBaseTarget()
-	if !ok {
-		return nil
-	}
-	if len(a.git.data.Worktrees) == 0 {
-		return nil
-	}
-	mainPath := base.cwd
-	if sel := a.git.repositories.selected; sel != "" {
-		mainPath = sel
-	}
-	main := a.git.data.Worktrees[0]
-	if main.Path != "" {
-		mainPath = main.Path
-	} else {
-		main.Path = mainPath
-	}
-	if main.Branch == "" && samePath(main.Path, mainPath) {
-		main.Branch = a.git.data.Status.Branch
-	}
-	out := []git.Worktree{main}
-	for _, w := range a.git.data.Worktrees[1:] {
-		if w.Path == "" || samePath(w.Path, mainPath) {
-			continue
-		}
-		out = append(out, w)
-	}
-	return out
-}
-
 func (a *App) ensureRailGitRepositories() {
 	if !a.chatIsRemote(a.active()) {
 		a.ensureGitRepositories(false)
@@ -258,20 +226,3 @@ func (a *App) selectGitRepository(path string) {
 }
 
 func (a *App) refreshGitRepositories() { a.ensureGitRepositories(true); a.loadGit() }
-
-func (a *App) gitRepositoriesAreWorktrees() bool {
-	worktrees := a.git.data.Worktrees
-	if len(worktrees) < 2 || len(a.git.repositories.paths) == 0 {
-		return false
-	}
-	paths := make(map[string]bool, len(worktrees))
-	for _, w := range worktrees {
-		paths[filepath.Clean(w.Path)] = true
-	}
-	for _, path := range a.git.repositories.paths {
-		if !paths[filepath.Clean(path)] {
-			return false
-		}
-	}
-	return true
-}

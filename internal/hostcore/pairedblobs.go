@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 
@@ -226,38 +225,6 @@ type remoteBlobRef struct {
 	kind   string
 	author string
 	state  string
-}
-
-func chatSnapshotBlobRefs(raw json.RawMessage) []remoteBlobRef {
-	var chat doc.ChatDoc
-	if err := json.Unmarshal(raw, &chat); err != nil {
-		return nil
-	}
-	ids := make([]string, 0, len(chat.Items))
-	for id := range chat.Items {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	refs := make([]remoteBlobRef, 0)
-	for _, id := range ids {
-		item := chat.Items[id]
-		if item == nil {
-			continue
-		}
-		state := ""
-		if item.Exec != nil {
-			state = item.Exec.State
-		}
-		for _, blob := range item.Blobs {
-			refs = append(refs, remoteBlobRef{
-				id:     blob.BlobID,
-				kind:   item.Kind,
-				author: item.Author,
-				state:  state,
-			})
-		}
-	}
-	return refs
 }
 
 func queuedBlobState(state string) bool {

@@ -2142,19 +2142,6 @@ func (a *App) appendRemoteNotice(c *chatState, text string, isErr bool) {
 	a.mirrorActive(c)
 }
 
-func (l *remoteChatLink) latestRunID() string {
-	if l == nil {
-		return ""
-	}
-	for i := len(l.snapshot.Items) - 1; i >= 0; i-- {
-		item := l.snapshot.Items[i]
-		if item.Kind == string(ChatRun) && item.RunID != "" {
-			return item.RunID
-		}
-	}
-	return ""
-}
-
 func (a *App) interruptRemoteChatTurn(c *chatState) {
 	link := a.remoteChatLink()
 	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline || !link.projected() {

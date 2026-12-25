@@ -53,18 +53,6 @@ type botSurfaceState struct {
 	memorySaving        bool
 }
 
-func (a *App) openBotGoals(projectID, botID string) {
-	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		return
-	}
-	a.botSurface.goalsOpen = true
-	a.botSurface.goalsProjectID = projectID
-	a.botSurface.goalsBotID = normalizeChatRef(botID)
-	a.loadBotGoals(projectID, botID)
-	a.publishUI()
-}
-
 func (a *App) ensureBotGoalsLoaded(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {

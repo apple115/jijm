@@ -32,7 +32,6 @@ type commandPaletteItem struct {
 }
 
 func (a *App) openCommandPalette() {
-	a.retractWorkbenchPeek()
 	a.commandPalette.open = true
 	a.commandPalette.query = ""
 	a.commandPalette.selected = 0

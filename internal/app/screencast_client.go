@@ -409,10 +409,6 @@ func (a *App) castRelease() {
 	a.sendScreenCastInput(screencast.Input{Action: "release"})
 }
 
-func (a *App) castTap(x, y float64, double bool) {
-	a.castClick(x, y, double)
-}
-
 func (a *App) castRightClick(x, y float64) {
 	a.sendScreenCastInput(screencast.Input{
 		Action: "right",

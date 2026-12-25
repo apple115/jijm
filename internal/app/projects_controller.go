@@ -75,14 +75,6 @@ func (a *App) remoteProjectHostID(machine, hostID string) string {
 	return projectHostBinding(machine, hostID, a.localDeviceID())
 }
 
-func projectPathIsLocal(machine, hostID, localDeviceID string) bool {
-	machine = strings.TrimSpace(machine)
-	if machine != "" && machine != "local" {
-		return false
-	}
-	return projectHostBinding(machine, hostID, localDeviceID) == ""
-}
-
 func projectHostBinding(machine, hostID, localDeviceID string) string {
 	machine = strings.TrimSpace(machine)
 	if machine != "" && machine != "local" {
@@ -959,10 +951,6 @@ func (a *App) machineOptions(current string) []string {
 		opts = append(opts, current)
 	}
 	return opts
-}
-
-func (a *App) projectMachineOptions() []string {
-	return a.machineOptions(a.projectForm.Machine)
 }
 
 type projectTargetOption struct {

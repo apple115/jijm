@@ -30,35 +30,8 @@ func resolveWireModel(c *chatState, value string) string {
 	return value
 }
 
-func (a *App) wireChatModel(c *chatState) string {
-	return resolveWireModel(c, a.chatModel(c))
-}
-
 func sameWireModel(c *chatState, left, right string) bool {
 	return resolveWireModel(c, left) == resolveWireModel(c, right)
-}
-
-func modelProvider(model string) string {
-	model = strings.TrimSuffix(strings.TrimSpace(model), "[1m]")
-	if model == "" {
-		return ""
-	}
-	if i := strings.IndexByte(model, '/'); i > 0 {
-		return strings.ToLower(model[:i])
-	}
-	switch model {
-	case "default", "sonnet", "opus", "haiku":
-		return "anthropic"
-	}
-	if strings.HasPrefix(model, "claude") {
-		return "anthropic"
-	}
-	return ""
-}
-
-func providerMismatch(current, next string) bool {
-	a, b := modelProvider(current), modelProvider(next)
-	return a != "" && b != "" && a != b
 }
 
 func (a *App) setChatModel(c *chatState, value string) {

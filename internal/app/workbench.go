@@ -29,36 +29,9 @@ func workbenchPageAppearance(base *ui.Theme) *ui.Theme {
 	return &t
 }
 
-func workbenchRailAppearance(base *ui.Theme) *ui.Theme {
-	t := *base
-	if !base.Dark {
-		t.Background = s.Hex(workbenchCanvas)
-		t.Surface = s.Hex(workbenchCanvas)
-	}
-	t.Accent, t.AccentText = base.SurfacePressed, base.Text
-	return &t
-}
-
 const (
 	sidebarInkMuted = "#6B6F76"
 )
-
-func sidebarRowInk(t *ui.Theme, active bool) s.Color {
-	if active {
-		return t.Text
-	}
-	if t.Dark {
-		return t.TextMuted
-	}
-	return s.Hex(sidebarInkMuted)
-}
-
-func sidebarHoverFill(t *ui.Theme) s.Color {
-	if t.Dark {
-		return t.SurfaceHover
-	}
-	return s.RGBA(27, 27, 24, 0.05)
-}
 
 func sidebarActiveFill(t *ui.Theme) s.Color {
 	if t.Dark {
@@ -78,12 +51,6 @@ func sidebarActiveRow(t *ui.Theme) s.Attr {
 	return s.Of(s.Background(sidebarActiveFill(t)), s.BorderWidth(0.5), s.BorderColor(t.Border))
 }
 
-func pickerAppearance(base *ui.Theme) *ui.Theme {
-	t := *base
-	t.Background = jui.RaisedSurface(base)
-	return &t
-}
-
 func workbenchPopover(anchor ui.Element, open *ui.Signal[bool], build func(panel ui.Element)) {
 	c := ui.Current()
 	ui.Popover(anchor, open, func(panel ui.Element) {
@@ -101,7 +68,6 @@ const (
 )
 
 func (a *App) setWorkbenchPage(p workbenchPage) {
-	a.retractWorkbenchPeek()
 	a.settingsOpen = false
 	if a.archive.open {
 		a.closeArchive()

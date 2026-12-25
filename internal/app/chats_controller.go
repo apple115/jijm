@@ -136,8 +136,6 @@ func (a *App) loadChats() { a.fetchChats(loadOnce) }
 
 func (a *App) refreshChats() { a.fetchChats(loadOnChange) }
 
-func (a *App) refreshChatsThen(after func()) { a.fetchChatsThen(loadOnChange, after) }
-
 func (a *App) reloadChats() { a.fetchChats(loadAlways) }
 
 func (a *App) fetchChats(mode docLoadMode) { a.fetchChatsThen(mode, nil) }

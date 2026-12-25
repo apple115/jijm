@@ -27,10 +27,6 @@ func pageSurfaceHover(t *ui.Theme) style.Color {
 	return jui.SettingsSurfaceHover(t)
 }
 
-func pageAccent(t *ui.Theme) style.Color {
-	return jui.SettingsAccent(t)
-}
-
 func pageIconBox[C style.ColorValue](ic *ui.SVG, color C) ui.Element {
 	return ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Icon(ic).Style(style.FontSize(18), style.TextColor(color))

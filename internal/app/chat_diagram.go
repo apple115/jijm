@@ -122,10 +122,6 @@ func (a *App) attachDiagrams(w *mygo.Window) {
 	}
 }
 
-func (a *App) chatDiagram(b *markdown.CodeBlockView, origin chatFileOrigin, itemID string) {
-	a.chatDiagramAt(b, origin, itemID, 0)
-}
-
 func (a *App) chatDiagramAt(b *markdown.CodeBlockView, origin chatFileOrigin, itemID string, blockIndex int) {
 	code := strings.TrimRight(b.Code(), "\n")
 	if b.Open() || len(code) > diagramMaxCode || a.diagrams.factory == nil || a.diagrams.pagePath == "" {

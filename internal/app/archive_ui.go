@@ -18,14 +18,7 @@ type archiveUIState struct {
 	query string
 }
 
-type archiveGroup struct {
-	Project Project
-	Name    string
-	Chats   []*chatState
-}
-
 func (a *App) openArchive() {
-	a.retractWorkbenchPeek()
 	if a.settingsOpen {
 		a.closeSettings()
 		if a.settingsOpen {
@@ -67,38 +60,6 @@ func (a *App) restoreArchivedChat(chat *chatState) {
 		})
 	}
 	a.publishUI()
-}
-
-func (a *App) archiveGroups() []archiveGroup {
-	chats := a.archivedChats()
-	groups := make([]archiveGroup, 0, len(a.projects)+1)
-	index := make(map[string]int, len(a.projects))
-	for _, p := range a.projects {
-		index[p.ID] = len(groups)
-		name := strings.TrimSpace(p.Name)
-		if name == "" {
-			name = "未命名项目"
-		}
-		groups = append(groups, archiveGroup{Project: p, Name: name})
-	}
-	var loose []*chatState
-	for _, chat := range chats {
-		if i, ok := index[strings.TrimSpace(chat.meta.ProjectID)]; ok {
-			groups[i].Chats = append(groups[i].Chats, chat)
-			continue
-		}
-		loose = append(loose, chat)
-	}
-	out := groups[:0]
-	for _, group := range groups {
-		if len(group.Chats) > 0 {
-			out = append(out, group)
-		}
-	}
-	if len(loose) > 0 {
-		out = append([]archiveGroup{{Name: generalChatName(), Chats: loose}}, out...)
-	}
-	return out
 }
 
 func archiveChatMatches(query, projectName string, chat *chatState) bool {
@@ -355,26 +316,4 @@ func archiveEmptyCard(icon *ui.SVG, title, subtitle, actionText string, onAction
 			b.OnClick(onAction)
 		}
 	})
-}
-
-func (a *App) archivePane() ui.Element {
-	narrow := a.sidebarWidth < 100
-	count := len(a.archivedChats())
-	active := sel(a, func() bool { return a.archive.open })
-	tip := "归档：查看和恢复归档的会话"
-	if count > 0 {
-		tip += fmt.Sprintf(" · %d 个", count)
-	}
-	b := ui.ButtonBase().Style(s.Padding(jui.SpaceTight, jui.Space4), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover)), s.When(active, s.Background(s.Palette.Surface))).Label("archive entry").Tooltip(tip)
-	b.Children(func() {
-		if narrow {
-			ui.Icon(jui.IconArchive).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-			return
-		}
-		ui.Text(i18n.T("Archive", "归档")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-	})
-	b.OnClick(func() {
-		a.openArchive()
-	})
-	return b
 }

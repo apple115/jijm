@@ -4,8 +4,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"github.com/egoist/mygo/ui"
 )
 
 type previewTarget struct {
@@ -127,17 +125,6 @@ func (a *App) chatPreviewLabel(chatID, dest string) (string, bool) {
 		return "", false
 	}
 	return "通过 " + a.previewHostName(chat.meta.HostID) + " 打开", true
-}
-
-func (a *App) chatPreviewMenu(m *ui.Menu, dest, chatID string) bool {
-	label, ok := a.chatPreviewLabel(chatID, dest)
-	if !ok {
-		return false
-	}
-	chosen := false
-	m.Item(label).OnClick(func() { chosen = true })
-	m.Separator()
-	return chosen
 }
 
 func (a *App) chatLinkTunnel(chatID, rawURL string) bool {

@@ -164,11 +164,7 @@ func (a *App) projectList() {
 			})
 			return
 		}
-		keys := make([]string, len(projects))
-		for i, p := range projects {
-			keys[i] = "settings-project:" + p.ID
-		}
-		tr := a.listExitTransition("settings-projects:"+cleanName(a.sidebarFilter), keys, jui.ListRowExitMotion())
+		tr := jui.ListRowExitMotion()
 		for _, p := range projects {
 			a.projectSettingsRow(p, tr)
 		}

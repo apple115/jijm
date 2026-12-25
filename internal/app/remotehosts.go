@@ -507,22 +507,6 @@ func (transportFactoryAdapter) NewDirectTransport() core.Transport {
 	return remote.NewDirectTransport()
 }
 
-func pairedHostDialUnused(spec core.DialSpec) remote.PairedHostDial {
-	return remote.PairedHostDial{
-		Local:           spec.Local,
-		Socket:          spec.Socket,
-		Addrs:           spec.Addrs,
-		CertFingerprint: spec.CertFingerprint,
-		DeviceID:        spec.DeviceID,
-		DeviceName:      spec.DeviceName,
-		PSK:             spec.PSK,
-		Link:            spec.Link,
-		RelayURL:        spec.RelayURL,
-		Room:            spec.Room,
-		DialTimeout:     spec.DialTimeout,
-	}
-}
-
 type serverFactoryAdapter struct{}
 
 func (serverFactoryAdapter) NewServer(cfg core.RemoteConfig, backend core.Backend, post func(func()), sshLogs model.SSHLogsPort) hostcore.Server {

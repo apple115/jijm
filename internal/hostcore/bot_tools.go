@@ -548,8 +548,6 @@ func (t *BotTools) memorySearch(scope botToolScope, raw json.RawMessage) (any, e
 	return out, nil
 }
 
-type botToolGoalStep = bottools.GoalStep
-
 type botToolGoalResult = bottools.GoalResult
 
 func (t *BotTools) goalUpdate(scope botToolScope, raw json.RawMessage) (any, error) {

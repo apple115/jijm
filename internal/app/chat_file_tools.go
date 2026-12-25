@@ -17,10 +17,6 @@ func chatToolFiles(name string, input json.RawMessage) []chatFileRef {
 	return core.ParseToolFileRefs(name, input)
 }
 
-func chatApplyPatchFiles(patch string) []chatFileRef {
-	return core.ParseApplyPatchFiles(patch)
-}
-
 func updateChatToolFiles(item *ChatItem, content, result json.RawMessage) {
 	kind := chatFileTool(item.ToolName)
 	if kind == "" || kind == "read" || !item.ToolOK {

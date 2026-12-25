@@ -2,7 +2,6 @@ package hostcore
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -345,24 +344,6 @@ func (r *BotRuntime) RenameBot(chatID, name string) (model.BotRenameResult, erro
 		return model.BotRenameResult{}, fmt.Errorf("%w: the bot chat could not be renamed", model.ErrNotReady)
 	}
 	return model.BotRenameResult{ChatID: chat.ID, Name: updated.Name}, nil
-}
-
-func newMobileHostBotID(projectID string, existing []core.Bot) (string, error) {
-	used := make(map[string]bool, len(existing))
-	for _, b := range existing {
-		used[core.NormalizeChatRef(b.Key())] = true
-	}
-	var raw [4]byte
-	for i := 0; i < 100; i++ {
-		if _, err := rand.Read(raw[:]); err != nil {
-			return "", err
-		}
-		id := hex.EncodeToString(raw[:])
-		if id != core.NormalizeChatRef(projectID) && !used[id] {
-			return id, nil
-		}
-	}
-	return "", errors.New("hostcore: could not generate unique bot id")
 }
 
 func validateBotRename(name string) (string, error) {

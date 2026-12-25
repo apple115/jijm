@@ -253,18 +253,3 @@ func (a *App) managedBot(homeID, botID string) (Project, Bot, bool) {
 	}
 	return home, bot, true
 }
-
-func projectPrimaryBotName(project Project) string {
-	if bot, ok := botByKey(project, normalizeChatRef(project.ID)); ok {
-		return botEntryName(bot, nil)
-	}
-	return BotDefaultName
-}
-
-func botIsProjectMember(project Project, homeID, botID string) bool {
-	if strings.TrimSpace(project.ID) != strings.TrimSpace(homeID) {
-		return false
-	}
-	_, ok := botByKey(project, botID)
-	return ok
-}

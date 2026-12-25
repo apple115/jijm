@@ -27,14 +27,6 @@ func (c *chatState) partsFor(item ChatItem) *chatTextParts {
 	return p
 }
 
-func (p *chatTextParts) fileRefs() []chatFileRef {
-	if !p.filesDone {
-		p.files = chatTextFiles(p.text)
-		p.filesDone = true
-	}
-	return p.files
-}
-
 func (p *chatTextParts) linkRefs(c *chatState) []chatLinkRef {
 	if !p.linksDone {
 		p.links = chatAssistantLinks(c, p.text)

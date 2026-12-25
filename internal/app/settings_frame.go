@@ -173,16 +173,6 @@ func (a *App) settingsFormLabelWidth() float32 {
 	return settingsFormLabelBase
 }
 
-func (a *App) settingsRail(base *ui.Theme) {
-	ui.Themed(workbenchRailAppearance(base)).Label("settings rail").
-		Style(style.Width(workbenchRailWidth), style.NoShrink(true), style.Height(style.Fill)).
-		Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(jui.Space12, jui.Space12, jui.Space12, jui.Space12)).Children(func() {
-				a.settingsRailBody()
-			})
-		})
-}
-
 func (a *App) settingsRailBody() {
 	c := ui.Current()
 	t := c.Theme()
@@ -247,7 +237,6 @@ func (a *App) settingsRailBody() {
 				ui.Text(i18n.T("About", "关于")).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(style.Weight(weight)), style.TextColor(settingsTextPrimary(t)), style.SingleLine(true))
 			})
 			b.OnClick(func() {
-				a.retractWorkbenchPeek()
 				a.settingsForm.section = settingsSectionAbout
 				a.publishUI()
 			})
@@ -274,7 +263,6 @@ func (a *App) settingsNavRow(section settingsSection, active bool) {
 		ui.Text(section.title()).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(style.Weight(weight)), style.TextColor(settingsTextPrimary(t)), style.SingleLine(true), style.Grow(1))
 	})
 	b.OnClick(func() {
-		a.retractWorkbenchPeek()
 		if a.settingsForm.section == settingsSectionProjects && section != settingsSectionProjects {
 			a.leaveProjectSettings()
 		}
@@ -373,11 +361,6 @@ func (a *App) settingsFormRow(id, label string, control func()) {
 		ui.Text(label).Label(id+" label").Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(500), style.TextColor(settingsTextPrimary(t)), style.Width(func() float32 { return a.settingsFormLabelWidth() }), style.NoShrink(true), style.SingleLine(true))
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(jui.Space8)).Children(control)
 	})
-}
-
-func settingsFormHelp(text string) {
-	t := ui.Current().Theme()
-	ui.Text(text).Style(style.FontSize(textSize(textInterface, -1.5)), style.TextColor(settingsTextSecondary(t)), style.Width(style.Fill))
 }
 
 func settingsFormHelpMemo(text *ui.Memo[string]) {
