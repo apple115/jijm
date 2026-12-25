@@ -17,8 +17,7 @@ import (
 )
 
 func init() {
-	SetClaudeStarter(testClaudeStarter{})
-	SetNativeFactory(testNativeFactory{})
+	Wire(testClaudeStarter{}, testNativeFactory{})
 }
 
 type testClaudeStarter struct{}

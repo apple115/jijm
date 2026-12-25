@@ -84,9 +84,10 @@ var (
 	nativeFactory core.NativeFactory
 )
 
-func SetClaudeStarter(starter core.ClaudeStarter) { claudeStarter = starter }
-
-func SetNativeFactory(factory core.NativeFactory) { nativeFactory = factory }
+func Wire(starter core.ClaudeStarter, native core.NativeFactory) {
+	claudeStarter = starter
+	nativeFactory = native
+}
 
 func Register(e Engine) {
 	if e == nil {

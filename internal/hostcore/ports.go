@@ -26,10 +26,26 @@ var (
 	newFileWriter    func(delay time.Duration) core.AsyncFileWriter
 )
 
-func SetSyncStoreFactory(factory core.SyncStoreFactory) { syncStoreFactory = factory }
+type Wiring struct {
+	SyncStore  core.SyncStoreFactory
+	Transport  TransportFactory
+	Server     ServerFactory
+	FileWriter func(delay time.Duration) core.AsyncFileWriter
+}
 
-func SetFileWriterFactory(factory func(delay time.Duration) core.AsyncFileWriter) {
-	newFileWriter = factory
+func Wire(w Wiring) {
+	if w.SyncStore != nil {
+		syncStoreFactory = w.SyncStore
+	}
+	if w.Transport != nil {
+		pairedTransportFactory = w.Transport
+	}
+	if w.Server != nil {
+		pairedServerFactory = w.Server
+	}
+	if w.FileWriter != nil {
+		newFileWriter = w.FileWriter
+	}
 }
 
 func newSyncStore(docs core.DocService, boundOnly bool) core.SyncStore {
@@ -71,7 +87,7 @@ func (directFileWriter) Flush(context.Context) error { return nil }
 
 func (w *directFileWriter) SetErrorHandler(fn func(path string, err error)) { w.onError = fn }
 
-type transportFactory interface {
+type TransportFactory interface {
 	Dial(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error)
 	ClientConfigFor(spec core.DialSpec) core.ClientConfig
 	DialConfigFor(spec core.DialSpec) core.ClientConfig
@@ -80,19 +96,15 @@ type transportFactory interface {
 	NewDirectTransport() core.Transport
 }
 
-type serverFactory interface {
+type ServerFactory interface {
 	NewServer(cfg core.RemoteConfig, backend core.Backend, post func(func()), sshLogs model.SSHLogsPort) Server
 	NewRelay(cfg core.RelayConfig, logf func(string, ...any)) Relay
 }
 
 var (
-	pairedTransportFactory transportFactory
-	pairedServerFactory    serverFactory
+	pairedTransportFactory TransportFactory
+	pairedServerFactory    ServerFactory
 )
-
-func SetTransportFactory(factory transportFactory) { pairedTransportFactory = factory }
-
-func SetServerFactory(factory serverFactory) { pairedServerFactory = factory }
 
 func dialPairedHost(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
 	if pairedTransportFactory == nil {

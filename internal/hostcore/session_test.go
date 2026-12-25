@@ -251,13 +251,14 @@ func (testEngineAdapter) DiscoverModels(ctx context.Context, id model.EngineID, 
 }
 
 func init() {
-	engine.SetClaudeStarter(testClaudeStarter{})
-	engine.SetNativeFactory(testNativeFactory{})
-	SetSyncStoreFactory(testSyncStoreFactory{})
-	SetTransportFactory(testTransportFactory{})
-	SetServerFactory(testServerFactory{})
-	SetFileWriterFactory(func(delay time.Duration) core.AsyncFileWriter {
-		return localstore.NewAsyncFileWriter(delay)
+	engine.Wire(testClaudeStarter{}, testNativeFactory{})
+	Wire(Wiring{
+		SyncStore: testSyncStoreFactory{},
+		Transport: testTransportFactory{},
+		Server:    testServerFactory{},
+		FileWriter: func(delay time.Duration) core.AsyncFileWriter {
+			return localstore.NewAsyncFileWriter(delay)
+		},
 	})
 }
 
@@ -1946,11 +1947,11 @@ func (testTransportFactory) Dial(ctx context.Context, cfg core.ClientConfig) (co
 }
 
 func (testTransportFactory) ClientConfigFor(spec core.DialSpec) core.ClientConfig {
-	return testPairedHostDial(spec).ClientConfig()
+	return remote.ClientConfigFor(spec)
 }
 
 func (testTransportFactory) DialConfigFor(spec core.DialSpec) core.ClientConfig {
-	return testPairedHostDial(spec).DialConfig()
+	return remote.DialConfigFor(spec)
 }
 
 func (testTransportFactory) NewLocalTransport(socket string) core.Transport {
@@ -1958,7 +1959,7 @@ func (testTransportFactory) NewLocalTransport(socket string) core.Transport {
 }
 
 func (testTransportFactory) RelayDialer(base core.Dialer, spec core.DialSpec) (core.Dialer, bool) {
-	relay, ok := testPairedHostDial(spec).RelayConfig()
+	relay, ok := remote.RelayConfigFor(spec)
 	if !ok {
 		return nil, false
 	}
@@ -1967,22 +1968,6 @@ func (testTransportFactory) RelayDialer(base core.Dialer, spec core.DialSpec) (c
 
 func (testTransportFactory) NewDirectTransport() core.Transport {
 	return remote.NewDirectTransport()
-}
-
-func testPairedHostDial(spec core.DialSpec) remote.PairedHostDial {
-	return remote.PairedHostDial{
-		Local:           spec.Local,
-		Socket:          spec.Socket,
-		Addrs:           spec.Addrs,
-		CertFingerprint: spec.CertFingerprint,
-		DeviceID:        spec.DeviceID,
-		DeviceName:      spec.DeviceName,
-		PSK:             spec.PSK,
-		Link:            spec.Link,
-		RelayURL:        spec.RelayURL,
-		Room:            spec.Room,
-		DialTimeout:     spec.DialTimeout,
-	}
 }
 
 type testServerFactory struct{}

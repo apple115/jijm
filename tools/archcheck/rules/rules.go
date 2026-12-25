@@ -60,6 +60,7 @@ var PackageLayers = map[string]Layer{
 
 	"jijm":                              LayerDelivery,
 	"jijm/internal/app":                 LayerDelivery,
+	"jijm/internal/hostwire":            LayerDelivery,
 	"jijm/internal/i18n":                LayerDelivery,
 	"jijm/internal/ui":                  LayerDelivery,
 	"jijm/internal/ui/pages/settings":   LayerDelivery,

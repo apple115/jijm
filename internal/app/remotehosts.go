@@ -10,25 +10,13 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/hostcore"
+	"jijm/internal/hostwire"
 	"jijm/internal/localstore"
-	"jijm/internal/model"
 	"jijm/internal/remote"
 )
 
 func init() {
-	hostcore.SetSyncStoreFactory(syncStoreFactoryAdapter{})
-	hostcore.SetTransportFactory(transportFactoryAdapter{})
-	hostcore.SetServerFactory(serverFactoryAdapter{})
-}
-
-type syncStoreFactoryAdapter struct{}
-
-func (syncStoreFactoryAdapter) NewSyncStore(docs core.DocService, boundOnly bool) core.SyncStore {
-	return localstore.NewSyncStore(docs.(*localstore.Service), boundOnly)
-}
-
-func (syncStoreFactoryAdapter) NewClientSyncStore(docs core.DocService, hostID string, beginApply, endApply func()) core.SyncStore {
-	return localstore.NewClientSyncStore(docs.(*localstore.Service), hostID, beginApply, endApply)
+	hostwire.WireHostCore()
 }
 
 type remoteHostRecord = hostcore.HostRecord
@@ -74,7 +62,7 @@ func newRemoteHostManager(reg *remoteHostRegistry, svc *localstore.Service, cfg 
 	m.cacheOnly = true
 	m.tunnels = make(map[string]remote.Transport)
 	if m.cfg.Dial == nil {
-		m.cfg.Dial = transportFactoryAdapter{}.Dial
+		m.cfg.Dial = hostwire.Dial
 	}
 	if m.cfg.InitialBackoff <= 0 {
 		m.cfg.InitialBackoff = time.Second
@@ -332,23 +320,7 @@ func remoteRelayConfig(record remoteHostRecord, dialTimeout time.Duration) (remo
 	if !ok {
 		return remote.RelayClientConfig{}, false
 	}
-	return pairedHostDial(spec).RelayConfig()
-}
-
-func pairedHostDial(spec core.DialSpec) remote.PairedHostDial {
-	return remote.PairedHostDial{
-		Local:           spec.Local,
-		Socket:          spec.Socket,
-		Addrs:           spec.Addrs,
-		CertFingerprint: spec.CertFingerprint,
-		DeviceID:        spec.DeviceID,
-		DeviceName:      spec.DeviceName,
-		PSK:             spec.PSK,
-		Link:            spec.Link,
-		RelayURL:        spec.RelayURL,
-		Room:            spec.Room,
-		DialTimeout:     spec.DialTimeout,
-	}
+	return remote.RelayConfigFor(spec)
 }
 func remoteDialConfig(record remoteHostRecord, dialTimeout time.Duration) (core.ClientConfig, error) {
 	return hostcore.DialConfig(record, dialTimeout)
@@ -475,44 +447,4 @@ func (a *App) installRemoteHostsDocHook() {
 		return
 	}
 	svc.SetDocumentChangeHook(a.onLocalDocumentChanged)
-}
-
-type transportFactoryAdapter struct{}
-
-func (transportFactoryAdapter) Dial(ctx context.Context, cfg core.ClientConfig) (core.PairedClient, error) {
-	return remote.Dial(ctx, cfg)
-}
-
-func (transportFactoryAdapter) ClientConfigFor(spec core.DialSpec) core.ClientConfig {
-	return pairedHostDial(spec).ClientConfig()
-}
-
-func (transportFactoryAdapter) DialConfigFor(spec core.DialSpec) core.ClientConfig {
-	return pairedHostDial(spec).DialConfig()
-}
-
-func (transportFactoryAdapter) NewLocalTransport(socket string) core.Transport {
-	return remote.NewLocalTransport(socket)
-}
-
-func (transportFactoryAdapter) RelayDialer(base core.Dialer, spec core.DialSpec) (core.Dialer, bool) {
-	relay, ok := pairedHostDial(spec).RelayConfig()
-	if !ok {
-		return nil, false
-	}
-	return remote.RelayFallbackDialer(base, relay), true
-}
-
-func (transportFactoryAdapter) NewDirectTransport() core.Transport {
-	return remote.NewDirectTransport()
-}
-
-type serverFactoryAdapter struct{}
-
-func (serverFactoryAdapter) NewServer(cfg core.RemoteConfig, backend core.Backend, post func(func()), sshLogs model.SSHLogsPort) hostcore.Server {
-	return remote.New(cfg, backend, post).WithSSHLogs(sshLogs)
-}
-
-func (serverFactoryAdapter) NewRelay(cfg core.RelayConfig, logf func(string, ...any)) hostcore.Relay {
-	return remote.NewRelay(cfg, logf)
 }

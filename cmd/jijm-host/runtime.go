@@ -22,6 +22,7 @@ import (
 	"jijm/internal/hc"
 	"jijm/internal/host"
 	"jijm/internal/hostcore"
+	"jijm/internal/hostwire"
 	"jijm/internal/localstore"
 	"jijm/internal/localsync"
 	"jijm/internal/memory"
@@ -35,6 +36,10 @@ const (
 	hostReconcileEvery = 30 * time.Second
 	hostMetricsEvery   = 30 * time.Second
 )
+
+func init() {
+	hostwire.WireAll()
+}
 
 type runtimeSettings struct {
 	HCPath          string       `json:"hc_path"`
@@ -137,7 +142,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	r.chatTerms = r.chatTerminals()
 	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
-		WatchPaths: gitwatch.WatchPaths, SSHLogs: sshLogsAdapter{}, Engine: engineAdapter{},
+		WatchPaths: gitwatch.WatchPaths, SSHLogs: sshLogsAdapter{}, Engine: hostwire.EnginePort(),
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
 		Changed: r.mobileChanged,
 		Runs:    r.runsSnapshot,

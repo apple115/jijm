@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/hostwire"
 	"jijm/internal/remote"
 )
 
@@ -66,7 +67,7 @@ func TestRemoteHostTransportSharedWithChatLink(t *testing.T) {
 	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
 		ReconcileEvery: time.Hour,
 		Transport: func(_ context.Context, _ remoteHostRecord) (remote.Transport, error) {
-			transport := &countingTransport{inner: testDialTransport{open: transportFactoryAdapter{}.Dial}}
+			transport := &countingTransport{inner: testDialTransport{open: hostwire.Dial}}
 			mu.Lock()
 			transports = append(transports, transport)
 			mu.Unlock()

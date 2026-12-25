@@ -2,25 +2,11 @@ package remote
 
 import (
 	"strings"
-	"time"
+
+	"jijm/internal/core"
 )
 
-type PairedHostDial struct {
-	Local           bool
-	Socket          string
-	Addrs           []string
-	CertFingerprint string
-	DeviceID        string
-	DeviceName      string
-	PSK             []byte
-
-	Link        string
-	RelayURL    string
-	Room        string
-	DialTimeout time.Duration
-}
-
-func (d PairedHostDial) ClientConfig() ClientConfig {
+func ClientConfigFor(d core.DialSpec) ClientConfig {
 	cfg := ClientConfig{DeviceID: d.DeviceID, DeviceName: d.DeviceName}
 	if d.Local {
 		cfg.Addrs = []string{strings.TrimSpace(d.Socket)}
@@ -37,7 +23,7 @@ func (d PairedHostDial) ClientConfig() ClientConfig {
 	return cfg
 }
 
-func (d PairedHostDial) RelayConfig() (RelayClientConfig, bool) {
+func RelayConfigFor(d core.DialSpec) (RelayClientConfig, bool) {
 	if d.Local || d.RelayURL == "" || d.Room == "" {
 		return RelayClientConfig{}, false
 	}
@@ -48,9 +34,9 @@ func (d PairedHostDial) RelayConfig() (RelayClientConfig, bool) {
 	return relay, true
 }
 
-func (d PairedHostDial) DialConfig() ClientConfig {
-	cfg := d.ClientConfig()
-	if relay, ok := d.RelayConfig(); ok {
+func DialConfigFor(d core.DialSpec) ClientConfig {
+	cfg := ClientConfigFor(d)
+	if relay, ok := RelayConfigFor(d); ok {
 		cfg = ClientConfigWithRelay(cfg, relay)
 	}
 	return cfg
