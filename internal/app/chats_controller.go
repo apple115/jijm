@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,10 +51,14 @@ func (a *App) persistActiveProject() {
 	})
 }
 
+const maxResidentChats = 5
+
 func (a *App) loadActiveMirror(c *chatState) {
 	if c == nil {
 		return
 	}
+	a.chatViewSeq++
+	c.lastViewed = a.chatViewSeq
 	switched := a.activeChatID != c.meta.ID
 	prev := a.active()
 	if a.activeChatID != c.meta.ID {
@@ -92,9 +97,60 @@ func (a *App) loadActiveMirror(c *chatState) {
 
 		a.releaseChatImageCaches()
 		a.applyChatPanel(c, prev)
+		a.evictInactiveChatItems()
 	}
 
 	a.syncRemoteChatLink()
+}
+
+func (a *App) canEvictChatItems(c *chatState) bool {
+	if c == nil || len(c.items) == 0 || c.meta.ID == a.activeChatID || c.sending || c.placeholder || a.docRefreshBusy[c.meta.ID] || c.itemFacts().hasPending {
+		return false
+	}
+	for _, item := range c.items {
+		if item.Kind == ChatRun {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) evictChatItems(c *chatState) {
+	c.items = nil
+	c.rowsMemo = chatRowsMemo{}
+	c.facts = chatFacts{}
+	c.textParts = nil
+	c.streamedIDs = nil
+	c.touchItems()
+	delete(a.historyTried, c.meta.ID)
+	for _, link := range a.remoteChats {
+		if link != nil {
+			link.noteChatRows(c.meta.ID, false)
+		}
+	}
+}
+
+func (a *App) evictInactiveChatItems() {
+	if a.localDocs == nil {
+		return
+	}
+	var candidates []*chatState
+	for _, c := range a.chats {
+		if a.canEvictChatItems(c) {
+			candidates = append(candidates, c)
+		}
+	}
+	keepInactive := maxResidentChats - 1
+	if len(candidates) <= keepInactive {
+		return
+	}
+	slices.SortFunc(candidates, func(x, y *chatState) int {
+		return cmp.Compare(x.lastViewed, y.lastViewed)
+	})
+	for _, c := range candidates[:len(candidates)-keepInactive] {
+		a.evictChatItems(c)
+	}
+	a.pruneChatRowState()
 }
 
 func (a *App) resetChatList() {
@@ -267,12 +323,6 @@ func sameChatList(states []*chatState, remote []Chat) bool {
 func (a *App) applyReloadedChats(remote []Chat) {
 	a.stashActiveMirror()
 	added := a.adoptRemoteChats(remote)
-
-	for _, id := range added {
-		if c := a.chatByID(id); c != nil {
-			a.replayChatHistory(c)
-		}
-	}
 	changed := false
 	if len(a.chats) == 0 {
 		keep := a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
@@ -288,6 +338,9 @@ func (a *App) applyReloadedChats(remote []Chat) {
 		a.persistActiveProject()
 	}
 	a.syncChats()
+	if active := a.active(); active != nil && slices.Contains(added, active.meta.ID) {
+		a.replayChatHistory(active)
+	}
 	a.syncGitPanel()
 	if changed {
 		a.saveChats()
@@ -453,10 +506,6 @@ func (a *App) applyLoadedChats(loaded []Chat) {
 	a.persistActiveProject()
 
 	a.syncChats()
-
-	for _, chat := range a.chats {
-		a.replayChatHistory(chat)
-	}
 
 	a.syncOrchestratorProject()
 	activeID := c.meta.ID

@@ -71,6 +71,7 @@ type App struct {
 	diagramRev   *ui.Signal[int]
 	chatRowsChat string
 	chatRowsRev  int
+	chatViewSeq  uint64
 
 	docRefreshBusy  map[string]bool
 	docRefreshAgain map[string]bool

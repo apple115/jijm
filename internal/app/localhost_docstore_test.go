@@ -559,6 +559,7 @@ func TestDocsChangedEventRefreshesChatDoc(t *testing.T) {
 	ui.do(t, func() {
 		a.localDocs = store
 		a.chats = []*chatState{{meta: core.Chat{ID: "91dd6eaf", ProjectID: "1a2b3c4d"}}}
+		a.activeChatID = "91dd6eaf"
 	})
 	link := &remoteChatLink{app: a}
 	ui.do(t, func() {
@@ -692,7 +693,7 @@ type offlineThenOnlineDocCaller struct {
 }
 
 func (c *offlineThenOnlineDocCaller) Call(ctx context.Context, method string, params, result any) error {
-	if method == "docs.get" {
+	if method == "chat.doc_list" {
 		c.mu.Lock()
 		c.calls++
 		n := c.calls

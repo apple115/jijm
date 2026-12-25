@@ -3,8 +3,8 @@ package app
 func (a *App) syncOrchestratorProject() {
 
 	if !a.projectsLoaded && len(a.projects) == 0 {
-		for _, ch := range a.chats {
-			a.replayChatHistory(ch)
+		if active := a.active(); active != nil {
+			a.replayChatHistory(active)
 		}
 		return
 	}
@@ -45,8 +45,8 @@ func (a *App) syncOrchestratorProject() {
 		a.saveChats()
 	}
 
-	for _, ch := range a.chats {
-		a.replayChatHistory(ch)
+	if active := a.active(); active != nil {
+		a.replayChatHistory(active)
 	}
 }
 

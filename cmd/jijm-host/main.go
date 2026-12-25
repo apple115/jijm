@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -170,6 +171,10 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("run", stderr, &common)
 	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
 		return code
+	}
+
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(256 << 20)
 	}
 
 	runtime, state, err := startHostRuntime(ctx, stderr)

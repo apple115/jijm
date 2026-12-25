@@ -26,6 +26,7 @@ type chatState struct {
 	replyAttention *remote.ChatReplyAttention
 
 	itemsRev    int
+	lastViewed  uint64
 	rowsMemo    chatRowsMemo
 	facts       chatFacts
 	textParts   map[string]*chatTextParts

@@ -1,6 +1,7 @@
 package hostcore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,11 +51,14 @@ type SessionConfig struct {
 
 type chatSession = core.Turn
 
+const maxLoadedRuntimeSessions = 8
+
 type runtimeSession struct {
 	meta        core.Chat
 	items       []core.ChatItem
 	streamItems []core.ChatItem
 	rev         uint64
+	lastLoaded  uint64
 
 	observedRepo     string
 	observedWorktree string
@@ -208,6 +212,7 @@ type ChatRuntime struct {
 	monitorMu          sync.Mutex
 	monitors           map[string]*workspaceMonitor
 	titleSeq           map[string]uint64
+	loadSeq            uint64
 	claimsMu           sync.Mutex
 	workspaceClaims    []*workspaceToolClaim
 	snapshotOnce       sync.Once
@@ -1101,6 +1106,7 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 		ref.ID = c.meta.SessionID
 	}
 	if ref.Turns > 0 || current == model.Claude {
+		r.loadItems(c)
 		ref.Through = lastAssistantRowID(c.items)
 	}
 	ref.Model = c.meta.Model
@@ -1666,7 +1672,12 @@ func (r *ChatRuntime) chat(chatID string) *runtimeSession {
 }
 
 func (r *ChatRuntime) loadItems(c *runtimeSession) {
-	if c == nil || r.cfg.Docs == nil || (!c.dirty && c.loaded) {
+	if c == nil || r.cfg.Docs == nil {
+		return
+	}
+	r.loadSeq++
+	c.lastLoaded = r.loadSeq
+	if !c.dirty && c.loaded {
 		return
 	}
 	items, err := r.cfg.Docs.LoadChatItems(c.meta.ID)
@@ -1685,6 +1696,48 @@ func (r *ChatRuntime) loadItems(c *runtimeSession) {
 	c.dirty = false
 	c.preview, c.assistantTurns, c.lastExecError, c.execRunning = core.ChatBoardSummary(items)
 	c.summaryOK = true
+	r.evictLoadedItems(c.meta.ID)
+}
+
+func (r *ChatRuntime) canUnloadItems(c *runtimeSession, keepID string) bool {
+	if c == nil || !c.loaded || c.meta.ID == keepID || c.orch != nil || c.busy() || len(c.pending) != 0 || len(c.streamItems) != 0 {
+		return false
+	}
+	return !pendingPermission(c.items) && !pendingQuestion(c.items)
+}
+
+func (r *ChatRuntime) unloadItems(c *runtimeSession) {
+	c.preview, c.assistantTurns, c.lastExecError, c.execRunning = core.ChatBoardSummary(c.items)
+	c.summaryOK = true
+	c.items = nil
+	c.docIDs = map[string]string{}
+	c.toolDocIDs = map[string]string{}
+	c.loaded = false
+	c.dirty = true
+}
+
+func (r *ChatRuntime) evictLoadedItems(keepID string) {
+	var candidates []*runtimeSession
+	for _, c := range r.chats {
+		if r.canUnloadItems(c, keepID) {
+			candidates = append(candidates, c)
+		}
+	}
+	keep := maxLoadedRuntimeSessions
+	if keepID != "" {
+		if kept := r.chats[keepID]; kept != nil && kept.loaded {
+			keep = maxLoadedRuntimeSessions - 1
+		}
+	}
+	if len(candidates) <= keep {
+		return
+	}
+	slices.SortFunc(candidates, func(a, b *runtimeSession) int {
+		return cmp.Compare(a.lastLoaded, b.lastLoaded)
+	})
+	for _, c := range candidates[:len(candidates)-keep] {
+		r.unloadItems(c)
+	}
 }
 
 func (r *ChatRuntime) pump(chatID string) {
@@ -2652,6 +2705,7 @@ func (r *ChatRuntime) sweepIdleSessions(now time.Time) {
 			r.restartIdle(c)
 		}
 	}
+	r.evictLoadedItems("")
 }
 
 func (r *ChatRuntime) sessionIdleDue(c *runtimeSession, now time.Time) bool {

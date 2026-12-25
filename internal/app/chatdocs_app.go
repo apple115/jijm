@@ -53,6 +53,9 @@ func (a *App) refreshChatDocProjection(chatID string) {
 
 		return
 	}
+	if c.meta.ID != a.activeChatID && len(c.items) == 0 {
+		return
+	}
 	if a.docRefreshBusy[chatID] {
 		if a.docRefreshAgain == nil {
 			a.docRefreshAgain = make(map[string]bool)
@@ -121,6 +124,9 @@ func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err erro
 	c.touchItems()
 	a.mirrorActive(c)
 	a.pruneChatRowState()
+	if req.chatID != a.activeChatID {
+		a.evictInactiveChatItems()
+	}
 	if req.chatID == a.activeChatID {
 		if a.agentChangesOpen() {
 			a.loadAgentChangeFiles()

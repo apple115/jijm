@@ -237,6 +237,9 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	a.syncChats()
 
 	a.pruneChatRowState()
+	if c.meta.ID != a.activeChatID {
+		a.evictInactiveChatItems()
+	}
 }
 
 func mergeHistoryRows(replayed, live []ChatItem) []ChatItem {

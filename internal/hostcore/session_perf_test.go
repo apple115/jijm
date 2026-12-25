@@ -153,3 +153,65 @@ func TestSendAndSnapshotLatencyWithManyColdChats(t *testing.T) {
 		t.Fatalf("5 workspace change + snapshot cycles over 260 cold chats took %v, want <500ms", elapsed)
 	}
 }
+
+func TestRuntimeEvictsIdleLoadedSessions(t *testing.T) {
+	_, svc := seedColdRuntimeChats(t, 12)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	rt := NewChatRuntime(SessionConfig{
+		Docs:    svc,
+		Context: ctx,
+		Post:    func(fn func()) { fn() },
+	})
+	rt.Start()
+	t.Cleanup(rt.Stop)
+
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("c%d", i)
+		snap, _, err := rt.CaptureChat(id)
+		if err != nil {
+			t.Fatalf("CaptureChat(%s): %v", id, err)
+		}
+		if len(snap.Items) != 2 {
+			t.Fatalf("CaptureChat(%s) items = %d, want 2", id, len(snap.Items))
+		}
+	}
+
+	loadedCount := 0
+	for i := 0; i < 12; i++ {
+		c := rt.chats[fmt.Sprintf("c%d", i)]
+		if c == nil {
+			t.Fatalf("missing runtime session c%d", i)
+		}
+		if c.loaded {
+			loadedCount++
+		} else if !c.summaryOK || c.assistantTurns != 1 || c.preview == "" {
+			t.Fatalf("evicted session c%d lost summary: summaryOK=%v turns=%d preview=%q", i, c.summaryOK, c.assistantTurns, c.preview)
+		}
+	}
+	if loadedCount > maxLoadedRuntimeSessions {
+		t.Fatalf("loaded runtime sessions = %d, want <= %d", loadedCount, maxLoadedRuntimeSessions)
+	}
+
+	for _, st := range rt.SummaryListState() {
+		if st.Preview == "" || st.AssistantTurns != 1 {
+			t.Fatalf("SummaryListState lost summary for %s: %+v", st.Meta.ID, st)
+		}
+	}
+
+	evictedID := "c0"
+	if rt.chats[evictedID].loaded {
+		t.Fatalf("expected oldest session %s to be evicted", evictedID)
+	}
+	snap, _, err := rt.CaptureChat(evictedID)
+	if err != nil {
+		t.Fatalf("reload CaptureChat(%s): %v", evictedID, err)
+	}
+	if len(snap.Items) != 2 {
+		t.Fatalf("reloaded CaptureChat(%s) items = %d, want 2", evictedID, len(snap.Items))
+	}
+	if !rt.chats[evictedID].loaded {
+		t.Fatalf("expected reloaded session %s to be loaded", evictedID)
+	}
+}

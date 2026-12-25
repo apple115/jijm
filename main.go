@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -28,6 +29,10 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(256 << 20)
 	}
 
 	mygo.App.SetName("jijm")
