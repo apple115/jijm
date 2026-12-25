@@ -70,6 +70,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/iosnative/iossketch": LayerDelivery,
 	"jijm/cmd/jijm-host":                LayerDelivery,
 	"jijm/cmd/jijm-remote-fixture":      LayerDelivery,
+	"jijm/scripts/sim-perf/pair":        LayerDelivery,
 }
 
 var ListenAllowedPackages = map[string]bool{

@@ -25,6 +25,10 @@ const (
 	chatIndexDBFileName   = "chat-index.db"
 	chatIndexVersion      = 2
 	chatItemCacheMaxChats = 64
+
+	maintenanceMinFreelistPages = 256
+	maintenanceMinFTSDataBytes  = 16 << 20
+	maintenanceFTSBloatRatio    = 8
 )
 
 const (
@@ -170,6 +174,7 @@ func LoadChatIndex(dir string) *ChatIndex {
 			if readDB, rerr := openChatIndexReadDB(dir); rerr == nil {
 				idx.readDB = readDB
 			}
+			go idx.maintainIfNeeded()
 			return idx
 		}
 		_ = db.Close()
@@ -186,6 +191,7 @@ func openChatIndexDB(dir string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	for _, pragma := range []string{
+		"PRAGMA auto_vacuum=INCREMENTAL",
 		"PRAGMA busy_timeout=5000",
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA synchronous=NORMAL",
@@ -1065,6 +1071,14 @@ func (idx *ChatIndex) StoreChatItems(chatID string, items []core.ChatItem, vv do
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var storedVV string
+	if err := tx.QueryRow(`SELECT vv FROM chat_item_meta WHERE chat_id = ?`, chatID).Scan(&storedVV); err == nil {
+		if storedVV == string(rawVV) {
+			return nil
+		}
+	} else if err != sql.ErrNoRows {
+		return err
+	}
 	for _, table := range []string{"chat_items", "chat_text", "chat_fields", "chat_item_meta"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE chat_id = ?`, chatID); err != nil {
 			return err
@@ -1384,6 +1398,72 @@ func (idx *ChatIndex) clearChatItems(chatID string) error {
 		delete(idx.invalidated, chatID)
 	}
 	idx.mu.Unlock()
+	return nil
+}
+
+func (idx *ChatIndex) needsMaintenance() bool {
+	if idx == nil {
+		return false
+	}
+	db := idx.dbHandle()
+	if db == nil {
+		return false
+	}
+	var freelist, pages int64
+	if err := db.QueryRow(`PRAGMA freelist_count`).Scan(&freelist); err == nil {
+		if err := db.QueryRow(`PRAGMA page_count`).Scan(&pages); err == nil && freelist > maintenanceMinFreelistPages && pages > 0 && freelist*4 > pages {
+			return true
+		}
+	}
+	var ftsDataBytes, ftsTextBytes int64
+	row := db.QueryRow(`SELECT coalesce((SELECT sum(pgsize) FROM dbstat WHERE name='chat_fts_data'), 0), coalesce((SELECT sum(length(c2)) FROM chat_fts_content), 0)`)
+	if err := row.Scan(&ftsDataBytes, &ftsTextBytes); err == nil && ftsTextBytes > 0 && ftsDataBytes > maintenanceMinFTSDataBytes && ftsDataBytes > maintenanceFTSBloatRatio*ftsTextBytes {
+		return true
+	}
+	return false
+}
+
+func (idx *ChatIndex) maintainIfNeeded() {
+	if idx == nil {
+		return
+	}
+	idx.writeMu.Lock()
+	defer idx.writeMu.Unlock()
+	if idx.needsMaintenance() {
+		_ = idx.maintenanceLocked()
+	}
+}
+
+func (idx *ChatIndex) Maintenance() error {
+	if idx == nil {
+		return nil
+	}
+	idx.writeMu.Lock()
+	defer idx.writeMu.Unlock()
+	return idx.maintenanceLocked()
+}
+
+func (idx *ChatIndex) maintenanceLocked() error {
+	db := idx.dbHandle()
+	if db == nil {
+		return nil
+	}
+	var ftsTables int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='chat_fts'`).Scan(&ftsTables); err != nil {
+		return err
+	}
+	if ftsTables > 0 {
+		if _, err := db.Exec(`INSERT INTO chat_fts(chat_fts, rank) VALUES('optimize', 1)`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`PRAGMA auto_vacuum=INCREMENTAL`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`VACUUM`); err != nil {
+		return err
+	}
+	_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return nil
 }
 
