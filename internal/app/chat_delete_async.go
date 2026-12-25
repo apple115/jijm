@@ -44,70 +44,52 @@ func (a *App) beginDeleteChat(id string) {
 
 	if a.activeChatID == id {
 		next := a.liveChatNeighbour(id)
-		created := false
 		if next == nil {
-
-			next = a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
-			a.bindNewChatHost(next, next.meta.ProjectID, "")
-			a.chats = append(a.chats, next)
-			created = true
-		}
-		a.activeChatID = ""
-		a.loadActiveMirror(next)
-		nextID := next.meta.ID
-		queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
-		a.persistActiveProject()
-		a.syncHostPanelsForActive()
-		if created {
-
-			a.saveChats()
+			a.clearActiveChat()
+		} else {
+			a.activeChatID = ""
+			a.loadActiveMirror(next)
+			nextID := next.meta.ID
+			queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
+			a.persistActiveProject()
+			a.syncHostPanelsForActive()
 		}
 	}
 	a.scheduleChatDeleteTick(id, st)
 }
 
 func (a *App) liveChatNeighbour(id string) *chatState {
-	for _, group := range a.sidebarProjectGroups() {
-		idx := -1
-		for i, c := range group.chats {
-			if c.meta.ID == id {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			continue
-		}
-		for i := idx + 1; i < len(group.chats); i++ {
-			if !a.chatDeleting(group.chats[i].meta.ID) {
-				return group.chats[i]
-			}
-		}
-		for i := idx - 1; i >= 0; i-- {
-			if !a.chatDeleting(group.chats[i].meta.ID) {
-				return group.chats[i]
-			}
-		}
-		return nil
+	usable := func(c *chatState) bool {
+		return c != nil && c.meta.ID != id && !chatArchived(c) && !a.chatDeleting(c.meta.ID)
 	}
+	order := a.sidebarVisibleChatOrder()
 	idx := -1
-	for i, c := range a.chats {
+	for i, c := range order {
 		if c.meta.ID == id {
 			idx = i
 			break
 		}
 	}
-	if idx < 0 {
-		return nil
-	}
-	for i := idx + 1; i < len(a.chats); i++ {
-		if !a.chatDeleting(a.chats[i].meta.ID) {
-			return a.chats[i]
+	if idx >= 0 {
+		for i := idx + 1; i < len(order); i++ {
+			if usable(order[i]) {
+				return order[i]
+			}
+		}
+		for i := idx - 1; i >= 0; i-- {
+			if usable(order[i]) {
+				return order[i]
+			}
 		}
 	}
-	for i := idx - 1; i >= 0; i-- {
-		if !a.chatDeleting(a.chats[i].meta.ID) {
-			return a.chats[i]
+	for _, c := range order {
+		if usable(c) {
+			return c
+		}
+	}
+	for _, c := range a.chats {
+		if usable(c) {
+			return c
 		}
 	}
 	return nil

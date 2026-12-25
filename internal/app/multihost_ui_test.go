@@ -233,31 +233,31 @@ func TestChatDocWriteWritesHostBindingFirst(t *testing.T) {
 	}
 }
 
-func TestAsyncDeleteBindsDefaultToProjectHost(t *testing.T) {
+func TestAsyncDeleteOfOnlyProjectChatLeavesNoReplacement(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
 	writeTestProjects(t, svc, []Project{{
 		ID: "12345678", Name: "proj", Machine: "VPS", Path: "/srv/proj",
 	}})
-	wantHost := "a1ac23ba1975e44f"
 
 	a := New("")
 	a.localDocs = svc
-	a.localHostEndpoint = &remote.LocalEndpoint{HostID: wantHost}
+	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "a1ac23ba1975e44f"}
 	a.selectedProjectID = "12345678"
 	a.deleteDwell = 0
 	c := a.freshChatState("chat 1", "12345678")
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
 
 	a.beginDeleteChat(c.meta.ID)
+	finishPendingChatDeletes(a)
 
-	next := a.active()
-	if next == nil {
-		t.Fatal("async delete left no active chat")
+	if len(a.chats) != 0 {
+		t.Fatalf("async delete of the only project chat spawned a replacement: %+v", a.ChatMetas())
 	}
-	if next.meta.HostID != wantHost {
-		t.Fatalf("default chat HostID = %q, want the project host %q", next.meta.HostID, wantHost)
+	if a.active() != nil || a.activeChatID != "" {
+		t.Fatalf("active after async delete = %+v (%q), want none", a.active(), a.activeChatID)
 	}
 }
 

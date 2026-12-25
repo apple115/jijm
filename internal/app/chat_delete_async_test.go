@@ -124,7 +124,7 @@ func TestFinishingADeletedElsewhereChatOnlyClearsState(t *testing.T) {
 	}
 }
 
-func TestDeletingGeneralChatStaysInGeneralGroup(t *testing.T) {
+func TestDeletingChatPrefersSameGroupNeighbourThenNextVisible(t *testing.T) {
 	settingsFile(t)
 	a := New("")
 	a.deleteDwell = time.Hour
@@ -163,14 +163,66 @@ func TestDeletingGeneralChatStaysInGeneralGroup(t *testing.T) {
 
 	a.deleteChat(generalOld.meta.ID)
 	active := a.active()
-	if active == nil || active == projNew || active == projOld {
-		t.Fatalf("deleting the last general chat landed on %+v, want a fresh general chat", active.meta)
+	if active != projNew {
+		t.Fatalf("deleting the last general chat landed on %+v, want the next visible chat", active)
 	}
-	if active.meta.ProjectID != "" || !isDefaultChatTitle(active.meta.Title) {
-		t.Fatalf("fresh chat after last general delete = %+v", active.meta)
+	if len(a.chats) != 2 {
+		t.Fatalf("deleting the last general chat changed the chat count: %+v", a.ChatMetas())
 	}
 	if a.chatByID(projNew.meta.ID) == nil || a.chatByID(projOld.meta.ID) == nil {
 		t.Fatal("the project chats were disturbed")
+	}
+}
+
+func TestDeletingSoleChatInProjectDoesNotCreateReplacement(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.deleteDwell = time.Hour
+	t.Cleanup(func() {
+		for _, st := range a.deleting {
+			stopChatDeleteTimer(st)
+		}
+	})
+	const projID = "juzi-proj"
+	a.projects = []Project{{ID: projID, Name: "juzi", Path: "/srv/juzi"}}
+	sole := newChatState("chat 1", projID)
+	other := newChatState("other", "")
+	a.chats = []*chatState{sole, other}
+	a.selectChat(sole.meta.ID)
+
+	a.beginDeleteChat(sole.meta.ID)
+	finishPendingChatDeletes(a)
+	if a.chatByID(sole.meta.ID) != nil {
+		t.Fatalf("deleted sole project chat is still present: %+v", a.chats)
+	}
+	if len(a.chats) != 1 || a.chats[0] != other {
+		t.Fatalf("deleting the sole project chat spawned a replacement: %+v", a.ChatMetas())
+	}
+	if a.active() != other {
+		t.Fatalf("active after deleting the sole project chat = %+v, want the other chat", a.active())
+	}
+}
+
+func TestDeletingTheOnlyChatLeavesNoActiveChat(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.deleteDwell = time.Hour
+	t.Cleanup(func() {
+		for _, st := range a.deleting {
+			stopChatDeleteTimer(st)
+		}
+	})
+	sole := newChatState("chat 1", "")
+	a.chats = []*chatState{sole}
+	a.selectChat(sole.meta.ID)
+
+	a.beginDeleteChat(sole.meta.ID)
+	finishPendingChatDeletes(a)
+	if len(a.chats) != 0 {
+		t.Fatalf("deleting the only chat spawned a replacement: %+v", a.ChatMetas())
+	}
+	if a.active() != nil || a.activeChatID != "" {
+		t.Fatalf("active after deleting the only chat = %+v (%q), want none", a.active(), a.activeChatID)
 	}
 }
 

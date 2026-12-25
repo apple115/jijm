@@ -250,7 +250,7 @@ func TestActiveFallsBackWhenTheSavedChatIsGone(t *testing.T) {
 	}
 }
 
-func TestDeleteChatSelectsANeighbourThenGrowsADefault(t *testing.T) {
+func TestDeleteChatSelectsANeighbourThenLeavesNone(t *testing.T) {
 	a := New("")
 	first := newChatState("chat 1", "")
 	second := newChatState("chat 2", "")
@@ -275,11 +275,11 @@ func TestDeleteChatSelectsANeighbourThenGrowsADefault(t *testing.T) {
 	}
 
 	a.deleteChat(first.meta.ID)
-	if len(a.chats) != 1 || !isDefaultChatTitle(a.chats[0].meta.Title) {
-		t.Fatalf("auto chat %+v", a.chats)
+	if len(a.chats) != 0 {
+		t.Fatalf("deleting the last chat spawned a replacement: %+v", a.ChatMetas())
 	}
-	if a.activeChatID != a.chats[0].meta.ID {
-		t.Fatalf("active %q", a.activeChatID)
+	if a.active() != nil || a.activeChatID != "" {
+		t.Fatalf("active after deleting the last chat = %+v (%q), want none", a.active(), a.activeChatID)
 	}
 }
 

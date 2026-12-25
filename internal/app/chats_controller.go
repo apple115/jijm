@@ -941,19 +941,16 @@ func (a *App) deleteChat(id string) {
 
 	wasActive := a.activeChatID == id
 	if wasActive || len(a.chats) == 0 {
-		nextChat := neighbour
-		if nextChat == nil {
-
-			nextChat = a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
-			a.bindNewChatHost(nextChat, nextChat.meta.ProjectID, "")
-			a.chats = append(a.chats, nextChat)
+		if neighbour == nil {
+			a.clearActiveChat()
+		} else {
+			a.activeChatID = ""
+			nextID := neighbour.meta.ID
+			a.loadActiveMirror(neighbour)
+			queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
+			a.persistActiveProject()
+			a.syncHostPanelsForActive()
 		}
-		a.activeChatID = ""
-		nextID := nextChat.meta.ID
-		a.loadActiveMirror(nextChat)
-		queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
-		a.persistActiveProject()
-		a.syncHostPanelsForActive()
 	} else {
 		a.mirrorActive(a.active())
 	}
