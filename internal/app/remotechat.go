@@ -333,7 +333,7 @@ func (l *remoteChatLink) SubscribeFrames(fn func(name string, data []byte)) (sto
 }
 
 func (l *remoteChatLink) deliverFrames(ev remote.Event) {
-	if l == nil || (ev.Name != "shell.frame" && ev.Name != "terminal.frame") {
+	if ev.Name != "shell.frame" && ev.Name != "terminal.frame" {
 		return
 	}
 	l.frameMu.Lock()
@@ -639,7 +639,7 @@ func (l *remoteChatLink) resumeHaveVersion(chatID string) uint64 {
 }
 
 func (l *remoteChatLink) noteChatRows(chatID string, loaded bool) {
-	if l == nil || chatID == "" {
+	if chatID == "" {
 		return
 	}
 	l.loadedMu.Lock()
@@ -651,7 +651,7 @@ func (l *remoteChatLink) noteChatRows(chatID string, loaded bool) {
 }
 
 func (l *remoteChatLink) chatRowsLoaded(chatID string) bool {
-	if l == nil || chatID == "" {
+	if chatID == "" {
 		return false
 	}
 	l.loadedMu.Lock()
@@ -673,7 +673,7 @@ func (a *App) chatHasProjectionRows(chatID string) bool {
 }
 
 func (l *remoteChatLink) resumeVersion(chatID string) uint64 {
-	if l == nil || chatID == "" {
+	if chatID == "" {
 		return 0
 	}
 	l.appliedMu.Lock()
@@ -683,7 +683,7 @@ func (l *remoteChatLink) resumeVersion(chatID string) uint64 {
 }
 
 func (l *remoteChatLink) recordAppliedVersion(chatID string, version uint64) {
-	if l == nil || chatID == "" || version == 0 {
+	if chatID == "" || version == 0 {
 		return
 	}
 	l.appliedMu.Lock()
@@ -695,7 +695,7 @@ func (l *remoteChatLink) recordAppliedVersion(chatID string, version uint64) {
 }
 
 func (l *remoteChatLink) acknowledgeChat(chatID string, version uint64) {
-	if l == nil || l.closed || chatID == "" || l.state != remoteChatOnline || l.ackUnsupported.Load() {
+	if l.closed || chatID == "" || l.state != remoteChatOnline || l.ackUnsupported.Load() {
 		return
 	}
 	client := l.storedClient()
@@ -788,7 +788,7 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 }
 
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
-	if l == nil || l.closed || gen != l.gen {
+	if l.closed || gen != l.gen {
 		return
 	}
 	if apply := l.parseEvent(ev); apply != nil {
@@ -797,9 +797,6 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 }
 
 func (l *remoteChatLink) parseEvent(ev remote.Event) func() {
-	if l == nil {
-		return nil
-	}
 	if ev.Name == "hello" {
 		var payload struct {
 			HostAPI         int    `json:"host_api"`
@@ -1250,9 +1247,6 @@ func applyRemoteChatCommands(l *remoteChatLink, chatID string, result remote.Cha
 }
 
 func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
-	if l == nil {
-		return
-	}
 	l.app.refreshChats()
 	live := l.hostChats != nil && l.State() == remoteChatOnline
 	next := make(map[string]remote.ChatSummary, len(chats))
@@ -1381,7 +1375,7 @@ func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSu
 }
 
 func (l *remoteChatLink) dispatchEvent(ev remote.Event) {
-	if l == nil || len(l.subs) == 0 {
+	if len(l.subs) == 0 {
 		return
 	}
 	subs := make([]func(remote.Event), 0, len(l.subs))
@@ -1394,7 +1388,7 @@ func (l *remoteChatLink) dispatchEvent(ev remote.Event) {
 }
 
 func (l *remoteChatLink) applyObserved(chatID, repo, worktree string, rev uint64) {
-	if l == nil || chatID == "" || chatID != l.chatID {
+	if chatID == "" || chatID != l.chatID {
 		return
 	}
 	if rev < l.snapshot.ObservedRev {
@@ -1404,7 +1398,7 @@ func (l *remoteChatLink) applyObserved(chatID, repo, worktree string, rev uint64
 }
 
 func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []remote.ChatItem, truncated bool) {
-	if l == nil || chatID == "" || chatID != l.chatID {
+	if chatID == "" || chatID != l.chatID {
 		return
 	}
 	if l.hasVersion && version <= l.version {
@@ -1557,7 +1551,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 }
 
 func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version uint64, upsert []remote.ChatItem, remove []string, reset bool) {
-	if l == nil || chatID == "" || chatID != l.chatID {
+	if chatID == "" || chatID != l.chatID {
 		return
 	}
 	if l.hasVersion && version <= l.version {

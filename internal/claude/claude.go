@@ -671,7 +671,6 @@ func (s *ClaudeModel) noteModel(model string) {
 }
 
 func (s *ClaudeModel) emit(m Message) {
-	defer func() { _ = recover() }()
 	s.events <- m
 }
 

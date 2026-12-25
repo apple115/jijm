@@ -300,11 +300,6 @@ func (o *MessageSession) handleTurnEnd(event Event) {
 	}
 }
 
-func (o *MessageSession) emit(m model.ClaudeMessage) {
-	defer func() { _ = recover() }()
-	o.events <- m
-}
-
 func (o *MessageSession) dispatchQueuedTurn(next TurnInput, queuedAfter int) {
 	sendCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	err := o.session.Send(sendCtx, next)

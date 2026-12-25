@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -219,11 +220,19 @@ func marshalLocalHostDocValue(name string, value any) (json.RawMessage, error) {
 	}
 }
 
+func (s *localHostDocStore) logReadError(method string, err error) {
+	if err == nil || errors.Is(err, errRemoteChatOffline) || errors.Is(err, context.Canceled) {
+		return
+	}
+	log.Printf("localhostdoc: %s: %v", method, err)
+}
+
 func (s *localHostDocStore) ChatList() []core.Chat {
 	var result struct {
 		Chats []core.Chat `json:"chats"`
 	}
 	if err := s.call("chat.doc_list", map[string]any{}, &result); err != nil {
+		s.logReadError("chat.doc_list", err)
 		return nil
 	}
 	return result.Chats
@@ -234,6 +243,7 @@ func (s *localHostDocStore) ProjectList() []core.Project {
 		Projects []core.ProjectWire `json:"projects"`
 	}
 	if err := s.call("project.doc_list", map[string]any{}, &result); err != nil {
+		s.logReadError("project.doc_list", err)
 		return nil
 	}
 	out := make([]core.Project, 0, len(result.Projects))
@@ -252,6 +262,7 @@ func (s *localHostDocStore) ChatMeta(chatID string) (core.Chat, bool) {
 		Found bool      `json:"found"`
 	}
 	if err := s.call("chat.doc_meta", map[string]any{"chat_id": chatID}, &result); err != nil {
+		s.logReadError("chat.doc_meta", err)
 		return core.Chat{}, false
 	}
 	return result.Chat, result.OK || result.Found
@@ -264,6 +275,7 @@ func (s *localHostDocStore) ChatTitle(chatID string) (string, bool) {
 		Found bool   `json:"found"`
 	}
 	if err := s.call("chat.doc_title", map[string]any{"chat_id": chatID}, &result); err != nil {
+		s.logReadError("chat.doc_title", err)
 		return "", false
 	}
 	return result.Title, result.OK || result.Found
@@ -302,6 +314,7 @@ func (s *localHostDocStore) ChatHostBinding(projectID string) (string, string) {
 		Name   string `json:"name"`
 	}
 	if err := s.call("chat.doc_host_binding", map[string]any{"project_id": projectID}, &result); err != nil {
+		s.logReadError("chat.doc_host_binding", err)
 		return "", ""
 	}
 	s.mu.Lock()
@@ -324,6 +337,7 @@ func (s *localHostDocStore) ProjectHostBinding(projectID string) string {
 		HostID string `json:"host_id"`
 	}
 	if err := s.call("project.doc_host_binding", map[string]any{"project_id": projectID}, &result); err != nil {
+		s.logReadError("project.doc_host_binding", err)
 		return ""
 	}
 	s.mu.Lock()
@@ -346,6 +360,7 @@ func (s *localHostDocStore) ProjectDeleted(projectID string) bool {
 		Deleted bool `json:"deleted"`
 	}
 	if err := s.call("project.doc_deleted", map[string]any{"project_id": projectID}, &result); err != nil {
+		s.logReadError("project.doc_deleted", err)
 		return false
 	}
 	s.mu.Lock()
@@ -371,6 +386,7 @@ func (s *localHostDocStore) HostName(hostID string) string {
 		Name string `json:"name"`
 	}
 	if err := s.call("host.doc_name", map[string]any{"host_id": hostID}, &result); err != nil {
+		s.logReadError("host.doc_name", err)
 		return ""
 	}
 	s.mu.Lock()

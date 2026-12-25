@@ -16,14 +16,16 @@ import (
 const botToolCallTimeout = 30 * time.Second
 
 type BotRunner struct {
-	opts       Options
-	claudeBin  string
-	botTempDir string
-	botArgs    []string
-	botEnv     []string
-	events     chan Message
-	doneCh     chan struct{}
-	turns      chan botQueuedTurn
+	opts         Options
+	claudeBin    string
+	botTempDir   string
+	botArgs      []string
+	botEnv       []string
+	events       chan Message
+	eventsMu     sync.RWMutex
+	eventsClosed bool
+	doneCh       chan struct{}
+	turns        chan botQueuedTurn
 
 	stdinMu sync.Mutex
 	stdin   io.WriteCloser
@@ -206,14 +208,26 @@ func (r *BotRunner) isClosed() bool {
 }
 
 func (r *BotRunner) emit(m Message) {
-	defer func() { _ = recover() }()
-	r.events <- m
+	r.eventsMu.RLock()
+	defer r.eventsMu.RUnlock()
+	if r.eventsClosed {
+		return
+	}
+	select {
+	case r.events <- m:
+	case <-r.doneCh:
+	}
 }
 
 func (r *BotRunner) runLoop() {
-	defer close(r.events)
-	defer close(r.doneCh)
 	defer cleanupDir(r.botTempDir)
+	defer func() {
+		close(r.doneCh)
+		r.eventsMu.Lock()
+		r.eventsClosed = true
+		close(r.events)
+		r.eventsMu.Unlock()
+	}()
 
 	for turn := range r.turns {
 		if !r.executeTurn(turn) {
