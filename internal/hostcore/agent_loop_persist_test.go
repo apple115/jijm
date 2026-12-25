@@ -21,7 +21,7 @@ type fakeLoopRuntimeChat struct {
 
 func (f *fakeLoopRuntimeChat) RefreshCommands() error {
 	f.refreshCalls.Add(1)
-	f.events <- engine.Event{Kind: engine.Commands}
+	f.sendEvent(engine.Event{Kind: engine.Commands})
 	return nil
 }
 

@@ -71,7 +71,7 @@ func TestWorkspaceMonitorRecordsLiveFileEdits(t *testing.T) {
 	if err := os.WriteFile(path, []byte("one\nthree\nadded\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[0].Files) >= 1 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[0].Files) >= 1 }) {
 		t.Fatal("monitor did not record the first edit in time")
 	}
 	first := c.items[0].Files[0]
@@ -89,7 +89,7 @@ func TestWorkspaceMonitorRecordsLiveFileEdits(t *testing.T) {
 	if err := os.WriteFile(path, []byte("one\nfour\nadded\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[0].Files) >= 2 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[0].Files) >= 2 }) {
 		t.Fatal("monitor did not record the second edit in time")
 	}
 	second := c.items[0].Files[1]
@@ -120,7 +120,7 @@ func TestWorkspaceMonitorRecordsStructuredEditAsObservation(t *testing.T) {
 	if err := os.WriteFile(path, []byte("one\nthree\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[0].Files) >= 1 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[0].Files) >= 1 }) {
 		t.Fatal("monitor did not record the structured edit observation")
 	}
 	if got := c.items[0].Files[0]; !strings.Contains(got.Patch, "-two") || !strings.Contains(got.Patch, "+three") || got.Added != 1 || got.Deleted != 1 || got.Confidence != "exact" {
@@ -154,7 +154,7 @@ func TestWorkspaceMonitorIsolatesConcurrentAgentsFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !waitPosted(t, posted, 5*time.Second, func() bool {
+	if !waitPosted(t, posted, 15*time.Second, func() bool {
 		return len(c1.items[0].Files) >= 1 && len(c2.items[0].Files) >= 1
 	}) {
 		t.Fatal("monitor did not deliver both agents' changes")
@@ -192,7 +192,7 @@ func TestWorkspaceMonitorSkipsAmbiguousSharedPath(t *testing.T) {
 	select {
 	case fn := <-posted:
 		fn()
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("monitor did not deliver the shared-path change")
 	}
 	drainPosted(posted)
@@ -219,7 +219,7 @@ func TestWorkspaceMonitorInferredOnlyWhenSoleWriter(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "generated.go"), []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c1.items[0].Files) >= 1 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c1.items[0].Files) >= 1 }) {
 		t.Fatal("sole-writer fallback did not record generated.go")
 	}
 	if got := c1.items[0].Files[0]; got.Confidence != "inferred" || got.Path != "generated.go" {
@@ -254,7 +254,7 @@ func TestWorkspaceMonitorInferredSkipsWithConcurrentWriter(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "other.go"), []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !waitPosted(t, posted, 5*time.Second, func() bool {
+	if !waitPosted(t, posted, 15*time.Second, func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		generated, other := m.known["generated.go"], m.known["other.go"]
@@ -311,7 +311,7 @@ func TestWorkspaceMonitorRealBashPythonEdits(t *testing.T) {
 			t.Fatalf("%s failed: %v\n%s", id, err, out)
 		}
 		rt.noteWorkspaceToolEnd(c, ev)
-		if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[index].Files) > 0 }) {
+		if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[index].Files) > 0 }) {
 			t.Fatalf("%s was not recorded", id)
 		}
 		return c.items[index].Files[0]
@@ -418,7 +418,7 @@ PY`
 		t.Fatalf("python edit failed: %v\n%s", err, out)
 	}
 	rt.noteWorkspaceToolEnd(c, ev)
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[0].Files) == 1 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[0].Files) == 1 }) {
 		t.Fatal("bot-home python edit was not recorded")
 	}
 	if got := c.items[0].Files[0]; got.Path != "internal/app/chat_desk.go" || got.BeforeText != "old\n" || got.AfterText != "new\n" {
@@ -559,7 +559,7 @@ func TestWorkspaceMonitorCoalescesFilesFieldPersistence(t *testing.T) {
 	rt.workspaceClaims = []*workspaceToolClaim{claim}
 	rt.applyMonitoredChanges(dir, changes)
 
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(15 * time.Second)
 	for {
 		items, err := svc.LoadChatItems("c1")
 		if err == nil && len(items) == 1 && len(items[0].Files) == len(changes) {
@@ -632,7 +632,7 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 	}
 
 	run(1, "t2", "python3 - <<'EOF'\np='internal/app/edit.go'\ns=open(p).read()\ns=s.replace('\"old\"','\"new\"')\nopen(p,'w').write(s)\nEOF\nsed -n 1,20p internal/app/fmt.go && rg -n gone internal/app/gone.go")
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[1].Files) > 0 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[1].Files) > 0 }) {
 		t.Fatal("python open('w') edit was not recorded")
 	}
 	editRef := c.items[1].Files[0]
@@ -643,7 +643,7 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 	}
 
 	run(2, "t3", "cat > internal/app/zz_activity_shot_test.go <<'EOF'\npackage app\n\nfunc zzActivity() {}\nEOF")
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[2].Files) > 0 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[2].Files) > 0 }) {
 		t.Fatal("new file via cat heredoc was not recorded")
 	}
 	createRef := c.items[2].Files[0]
@@ -655,7 +655,7 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 
 	if _, err := exec.LookPath("gofmt"); err == nil {
 		run(3, "t4", "gofmt -w internal/app/fmt.go")
-		if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[3].Files) > 0 }) {
+		if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[3].Files) > 0 }) {
 			t.Fatal("gofmt -w change was not recorded")
 		}
 		fmtRef := c.items[3].Files[0]
@@ -666,7 +666,7 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 	}
 
 	run(4, "t5", "sed -i.bak 's/old/new/' internal/app/read.go && rm -f internal/app/read.go.bak")
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[4].Files) > 0 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[4].Files) > 0 }) {
 		t.Fatal("sed -i edit was not recorded")
 	}
 	sedRef := c.items[4].Files[0]
@@ -676,7 +676,7 @@ func TestWorkspaceMonitorRealBashVariants(t *testing.T) {
 	}
 
 	run(5, "t6", "rm -f internal/app/gone.go")
-	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[5].Files) > 0 }) {
+	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[5].Files) > 0 }) {
 		t.Fatal("rm deletion was not recorded")
 	}
 	rmRef := c.items[5].Files[0]

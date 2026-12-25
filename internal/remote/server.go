@@ -618,6 +618,7 @@ type Server struct {
 	tunnelStreamLimit    int
 	tunnelHandshakeLimit int
 	incomingStreamLimit  int
+	handshakeTimeout     time.Duration
 	previewProxies       *previewProxyManager
 	previewBindIP        string
 	devices              []Device
@@ -758,7 +759,7 @@ func (s *Server) Start() error {
 		streamLimit = maxIncomingStreams
 	}
 	ln, err := quic.ListenAddr(addr, tlsConfig, &quic.Config{
-		HandshakeIdleTimeout: handshakeTimeout,
+		HandshakeIdleTimeout: s.handshakeWindow(),
 		MaxIdleTimeout:       120 * time.Second,
 		KeepAlivePeriod:      10 * time.Second,
 		MaxIncomingStreams:   int64(streamLimit),
@@ -1452,6 +1453,13 @@ func (s *Server) acceptLoop(ln *quic.Listener) {
 	}
 }
 
+func (s *Server) handshakeWindow() time.Duration {
+	if s != nil && s.handshakeTimeout > 0 {
+		return s.handshakeTimeout
+	}
+	return handshakeTimeout
+}
+
 func (s *Server) serveQUICConn(qconn *quic.Conn) {
 	ip := connIPPString(qconn)
 
@@ -1466,7 +1474,7 @@ func (s *Server) serveQUICConn(qconn *quic.Conn) {
 	s.trackQUICConn(qconn)
 	defer s.untrackQUICConn(qconn)
 
-	deadline := time.Now().Add(handshakeTimeout)
+	deadline := time.Now().Add(s.handshakeWindow())
 	ctx, cancel := context.WithDeadline(qconn.Context(), deadline)
 	stream, err := qconn.AcceptStream(ctx)
 	cancel()

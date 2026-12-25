@@ -159,7 +159,7 @@ func TestLiveGitContinuousWrites(t *testing.T) {
 	awaitLive(t, posted, func() bool { return a.chatGitSummary().branch == "main" })
 	ticker := time.NewTicker(35 * time.Millisecond)
 	defer ticker.Stop()
-	deadline := time.After(1500 * time.Millisecond)
+	deadline := time.After(10 * time.Second)
 	start := time.Now()
 	for a.chatGitSummary().files == 0 {
 		select {

@@ -12,6 +12,13 @@ func TestRemoteChatRestartCrossesTheHost(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
+	waitFor(t, "the host to advertise remote restart", 10*time.Second, func() bool {
+		var ready bool
+		f.ui.do(t, func() {
+			ready = f.app.remoteChatRestartTarget(f.app.chatByID(f.chatID)).state == remoteChatRestartReady
+		})
+		return ready
+	})
 
 	f.ui.do(t, func() { f.app.restartRemoteChatOrchestrator(f.app.active()) })
 	waitFor(t, "the host to be asked to restart its chat", 10*time.Second, func() bool {

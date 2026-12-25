@@ -23,10 +23,15 @@ func TestRemoteChatModelPaletteOpenWarmsHostModels(t *testing.T) {
 		t.Fatalf("fresh remote chat = modelsLoaded %v, want lazy discovery", loaded)
 	}
 
-	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
-	tt.Frame()
-	if err := tt.Click("chat model"); err != nil {
-		t.Fatalf("opening the model palette: %v", err)
+	var tt *ui.Tester
+	var clickErr error
+	f.ui.do(t, func() {
+		tt = ui.NewTester(f.app.View, float32(1100), float32(720))
+		tt.Frame()
+		clickErr = tt.Click("chat model")
+	})
+	if clickErr != nil {
+		t.Fatalf("opening the model palette: %v", clickErr)
 	}
 	waitFor(t, "the host to be asked for its models", 10*time.Second, func() bool {
 		return len(f.backend.commandRefreshCalls()) == 1
@@ -47,8 +52,12 @@ func TestRemoteChatModelPaletteOpenWarmsHostModels(t *testing.T) {
 		return loaded
 	})
 	waitFor(t, "the palette to list the host's models", 10*time.Second, func() bool {
-		tt.Frame()
-		return tt.HasText("Sonnet 4.5") && tt.HasText("Opus 4.5")
+		var ok bool
+		f.ui.do(t, func() {
+			tt.Frame()
+			ok = tt.HasText("Sonnet 4.5") && tt.HasText("Opus 4.5")
+		})
+		return ok
 	})
 }
 

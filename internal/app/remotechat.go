@@ -542,8 +542,13 @@ func (l *remoteChatLink) serve(ctx context.Context, client core.PairedClient, ge
 			}
 
 			l.deliverFrames(ev)
-			if apply := l.parseEvent(gen, ev); apply != nil {
-				l.app.submit(apply)
+			if apply := l.parseEvent(ev); apply != nil {
+				l.app.submit(func() {
+					if l.closed || gen != l.gen {
+						return
+					}
+					apply()
+				})
 			}
 		}
 	}
@@ -782,13 +787,16 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 }
 
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
-	if apply := l.parseEvent(gen, ev); apply != nil {
+	if l == nil || l.closed || gen != l.gen {
+		return
+	}
+	if apply := l.parseEvent(ev); apply != nil {
 		apply()
 	}
 }
 
-func (l *remoteChatLink) parseEvent(gen int, ev remote.Event) func() {
-	if l == nil || l.closed || gen != l.gen {
+func (l *remoteChatLink) parseEvent(ev remote.Event) func() {
+	if l == nil {
 		return nil
 	}
 	if ev.Name == "hello" {
@@ -798,12 +806,16 @@ func (l *remoteChatLink) parseEvent(gen int, ev remote.Event) func() {
 			ChatBlobImages  *bool  `json:"chat_blob_images"`
 			ChatAttachments *bool  `json:"chat_attachments"`
 		}
-		if err := json.Unmarshal(ev.Data, &payload); err == nil {
-			l.hostAPI.Store(int64(payload.HostAPI))
-			l.hostDomains.Store(payload.Domains)
-			l.chatBlobImages.Store(payload.ChatBlobImages != nil && *payload.ChatBlobImages)
-			l.chatAttachments.Store(payload.ChatAttachments != nil && *payload.ChatAttachments)
-			l.hostHello.Store(true)
+		err := json.Unmarshal(ev.Data, &payload)
+		return func() {
+			if err == nil {
+				l.hostAPI.Store(int64(payload.HostAPI))
+				l.hostDomains.Store(payload.Domains)
+				l.chatBlobImages.Store(payload.ChatBlobImages != nil && *payload.ChatBlobImages)
+				l.chatAttachments.Store(payload.ChatAttachments != nil && *payload.ChatAttachments)
+				l.hostHello.Store(true)
+			}
+			l.dispatchEvent(ev)
 		}
 	}
 	switch ev.Name {

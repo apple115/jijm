@@ -2,6 +2,7 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -19,14 +20,27 @@ func TestComposerChipNamesTheModelTheEngineRuns(t *testing.T) {
 	})
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
+	waitFor(t, "the chat to take the host's settings", 10*time.Second, func() bool {
+		var loaded bool
+		f.ui.do(t, func() { loaded = f.app.chatByID(f.chatID).modelsLoaded })
+		return loaded
+	})
 
-	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
-	tt.Frame()
-	if !tt.HasText("Run Model") {
-		t.Fatalf("the chip does not name the model the engine runs: %q", tt.Texts())
+	var tt *ui.Tester
+	var texts []string
+	var hasRun, hasDefault bool
+	f.ui.do(t, func() {
+		tt = ui.NewTester(f.app.View, float32(1100), float32(720))
+		tt.Frame()
+		texts = tt.Texts()
+		hasRun = tt.HasText("Run Model")
+		hasDefault = tt.HasText("Default")
+	})
+	if !hasRun {
+		t.Fatalf("the chip does not name the model the engine runs: %q", texts)
 	}
-	if tt.HasText("Default") {
-		t.Fatalf("a named model still reads as Default: %q", tt.Texts())
+	if hasDefault {
+		t.Fatalf("a named model still reads as Default: %q", texts)
 	}
 }
 
@@ -40,11 +54,23 @@ func TestComposerChipKeepsDefaultWhenTheHostNamesNothing(t *testing.T) {
 	})
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
+	waitFor(t, "the chat to take the host's settings", 10*time.Second, func() bool {
+		var loaded bool
+		f.ui.do(t, func() { loaded = f.app.chatByID(f.chatID).modelsLoaded })
+		return loaded
+	})
 
-	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
-	tt.Frame()
-	if !tt.HasText("Default") {
-		t.Fatalf("an unreported model = %q, want Default", tt.Texts())
+	var tt *ui.Tester
+	var texts []string
+	var hasDefault bool
+	f.ui.do(t, func() {
+		tt = ui.NewTester(f.app.View, float32(1100), float32(720))
+		tt.Frame()
+		texts = tt.Texts()
+		hasDefault = tt.HasText("Default")
+	})
+	if !hasDefault {
+		t.Fatalf("an unreported model = %q, want Default", texts)
 	}
 }
 
@@ -61,10 +87,12 @@ func TestNewChatNamesTheModelFromTheCatalogItsHostAlreadyReported(t *testing.T) 
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
 
+	waitFor(t, "the watched chat to take the host's catalog", 10*time.Second, func() bool {
+		var loaded bool
+		f.ui.do(t, func() { loaded = f.app.chatByID(f.chatID).modelsLoaded })
+		return loaded
+	})
 	f.ui.do(t, func() {
-		if !f.app.chatByID(f.chatID).modelsLoaded {
-			t.Fatal("the watched chat never took the host's catalog")
-		}
 		draft := &chatState{meta: Chat{ID: "draft001", Title: "New chat", Engine: "pi", HostID: f.app.chatByID(f.chatID).meta.HostID}}
 		f.app.chats = append(f.app.chats, draft)
 		f.app.activeChatID = draft.meta.ID
@@ -72,9 +100,16 @@ func TestNewChatNamesTheModelFromTheCatalogItsHostAlreadyReported(t *testing.T) 
 		f.app.adoptEngineCatalog(draft)
 	})
 
-	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
-	tt.Frame()
-	if !tt.HasText("Run Model") {
-		t.Fatalf("a chat the host has not been asked about reads as Default: %q", tt.Texts())
+	var tt *ui.Tester
+	var texts []string
+	var hasRun bool
+	f.ui.do(t, func() {
+		tt = ui.NewTester(f.app.View, float32(1100), float32(720))
+		tt.Frame()
+		texts = tt.Texts()
+		hasRun = tt.HasText("Run Model")
+	})
+	if !hasRun {
+		t.Fatalf("a chat the host has not been asked about reads as Default: %q", texts)
 	}
 }

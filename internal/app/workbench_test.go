@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -958,10 +959,19 @@ func TestWorkbenchComposerDrawsStopWhileRunning(t *testing.T) {
 	})
 	f.waitOnline()
 
-	tt := ui.NewTester(f.app.View, float32(1512), float32(960))
-	tt.Frame()
-	if _, ok := tt.Find("stop"); ok {
-		t.Fatalf("an idle workbench chat drew a stop control: %q", tt.Texts())
+	var tt *ui.Tester
+	f.ui.do(t, func() {
+		tt = ui.NewTester(f.app.View, float32(1512), float32(960))
+		tt.Frame()
+	})
+	var idleStop bool
+	var idleTexts []string
+	f.ui.do(t, func() {
+		_, idleStop = tt.Find("stop")
+		idleTexts = tt.Texts()
+	})
+	if idleStop {
+		t.Fatalf("an idle workbench chat drew a stop control: %q", idleTexts)
 	}
 
 	f.backend.setSnapshot(remote.Snapshot{
@@ -980,23 +990,35 @@ func TestWorkbenchComposerDrawsStopWhileRunning(t *testing.T) {
 		return working
 	})
 
-	tt.Frame()
-	stop, ok := tt.Find("stop")
-	if !ok {
-		t.Fatalf("a running workbench chat has no stop control: %q", tt.Texts())
+	var fail string
+	var clickErr error
+	f.ui.do(t, func() {
+		tt.Frame()
+		stop, ok := tt.Find("stop")
+		if !ok {
+			fail = fmt.Sprintf("a running workbench chat has no stop control: %q", tt.Texts())
+			return
+		}
+		send, ok := tt.Find("send")
+		if !ok {
+			fail = fmt.Sprintf("the workbench composer has no send control: %q", tt.Texts())
+			return
+		}
+		if stop.X+stop.W > send.X+1 {
+			fail = fmt.Sprintf("stop %+v is not left of send %+v", stop, send)
+			return
+		}
+		if math.Abs(float64(stop.Y+stop.H/2-(send.Y+send.H/2))) > 1 {
+			fail = fmt.Sprintf("stop centres at %.2f, send at %.2f", stop.Y+stop.H/2, send.Y+send.H/2)
+			return
+		}
+		clickErr = tt.Click("stop")
+	})
+	if fail != "" {
+		t.Fatal(fail)
 	}
-	send, ok := tt.Find("send")
-	if !ok {
-		t.Fatalf("the workbench composer has no send control: %q", tt.Texts())
-	}
-	if stop.X+stop.W > send.X+1 {
-		t.Fatalf("stop %+v is not left of send %+v", stop, send)
-	}
-	if math.Abs(float64(stop.Y+stop.H/2-(send.Y+send.H/2))) > 1 {
-		t.Fatalf("stop centres at %.2f, send at %.2f", stop.Y+stop.H/2, send.Y+send.H/2)
-	}
-	if err := tt.Click("stop"); err != nil {
-		t.Fatalf("clicking the workbench stop control: %v", err)
+	if clickErr != nil {
+		t.Fatalf("clicking the workbench stop control: %v", clickErr)
 	}
 	waitFor(t, "the host to receive chat.interrupt", 10*time.Second, func() bool {
 		return len(f.backend.chatInterruptCalls()) == 1

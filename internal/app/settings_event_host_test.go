@@ -47,10 +47,17 @@ func TestSettingsEventReachesAChatWithoutAHostID(t *testing.T) {
 		})
 	})
 
-	tt := ui.NewTester(f.app.View, float32(1100), float32(720))
-	tt.Frame()
-	if !tt.HasText("Run Model") {
-		t.Fatalf("the pushed settings never reached the new chat: %q", tt.Texts())
+	var tt *ui.Tester
+	var texts []string
+	var hasRun bool
+	f.ui.do(t, func() {
+		tt = ui.NewTester(f.app.View, float32(1100), float32(720))
+		tt.Frame()
+		texts = tt.Texts()
+		hasRun = tt.HasText("Run Model")
+	})
+	if !hasRun {
+		t.Fatalf("the pushed settings never reached the new chat: %q", texts)
 	}
 
 	f.ui.do(t, func() {
@@ -70,8 +77,13 @@ func TestSettingsEventReachesAChatWithoutAHostID(t *testing.T) {
 			ModelName:      "Stale",
 		})
 	})
-	tt.Frame()
-	if tt.HasText("Stale") {
-		t.Fatalf("a settings event for another host was applied: %q", tt.Texts())
+	var hasStale bool
+	f.ui.do(t, func() {
+		tt.Frame()
+		texts = tt.Texts()
+		hasStale = tt.HasText("Stale")
+	})
+	if hasStale {
+		t.Fatalf("a settings event for another host was applied: %q", texts)
 	}
 }

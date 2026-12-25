@@ -189,6 +189,15 @@ func (f *fakeRuntimeChat) Close() error {
 	return nil
 }
 
+func (f *fakeRuntimeChat) sendEvent(ev engine.Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return
+	}
+	f.events <- ev
+}
+
 func (f *fakeRuntimeChat) Events() <-chan engine.Event { return f.events }
 
 func (f *fakeRuntimeChat) textsSnapshot() []string {
@@ -801,10 +810,10 @@ func (f *idleCommandRefresherChat) RefreshCommands() error {
 	f.mu.Lock()
 	f.refreshCalls++
 	f.mu.Unlock()
-	f.events <- engine.Event{
+	f.sendEvent(engine.Event{
 		Kind:     engine.Commands,
 		Commands: []engine.Command{{Name: "review", Description: "review changes"}},
-	}
+	})
 	return nil
 }
 
@@ -1754,10 +1763,10 @@ func (f *fakeCommandRefresherChat) RefreshCommands() error {
 	f.mu.Lock()
 	f.refreshCalls++
 	f.mu.Unlock()
-	f.events <- engine.Event{
+	f.sendEvent(engine.Event{
 		Kind:     engine.Commands,
 		Commands: []engine.Command{{Name: "lead", Description: "Lead agents"}},
-	}
+	})
 	return nil
 }
 

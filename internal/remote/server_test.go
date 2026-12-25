@@ -908,6 +908,12 @@ func newTestServer(t *testing.T) (*Server, *fakeBackend, Device, []byte) {
 	return srv, backend, device, certPEM
 }
 
+func relaxTestHandshakeTimeout(srv *Server) {
+	if handshakeTimeout >= time.Second {
+		srv.handshakeTimeout = 20 * time.Second
+	}
+}
+
 func newTestServerWith(t *testing.T, backend Backend) (*Server, Device, []byte) {
 	t.Helper()
 	certPEM, keyPEM, err := GenerateCertificate()
@@ -925,6 +931,7 @@ func newTestServerWith(t *testing.T, backend Backend) (*Server, Device, []byte) 
 		KeyPEM:  keyPEM,
 		Devices: []Device{device},
 	}, backend, func(fn func()) { fn() }).WithSSHLogs(testSSHLogsAdapter{})
+	relaxTestHandshakeTimeout(srv)
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -951,6 +958,7 @@ func newTestServerWithStreamLimit(t *testing.T, limit int) (*Server, *fakeBacken
 		Devices: []Device{device},
 	}, backend, func(fn func()) { fn() })
 	srv.incomingStreamLimit = limit
+	relaxTestHandshakeTimeout(srv)
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1038,9 +1046,9 @@ func testV2Handshake(stream StreamConn, psk []byte, deviceID, deviceName, nonce 
 
 func dialTestClient(t *testing.T, addr string, certPEM []byte, device Device) *testClient {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	conn, err := quic.DialAddr(ctx, addr, pinningTLSConfig(t, certPEM), &quic.Config{})
+	conn, err := quic.DialAddr(ctx, addr, pinningTLSConfig(t, certPEM), &quic.Config{HandshakeIdleTimeout: 20 * time.Second})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

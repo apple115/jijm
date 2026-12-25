@@ -27,7 +27,7 @@ test:
 	go test -count=1 -timeout=10m ./...
 
 test-race:
-	go test -race -count=1 -timeout=20m ./internal/doc ./internal/localsync ./internal/localstore ./internal/blobstore ./internal/cron ./internal/remote ./internal/hostcore ./internal/app ./internal/model ./internal/core ./internal/schedule
+	go test -race -p 2 -count=1 -timeout=20m ./internal/doc ./internal/localsync ./internal/localstore ./internal/blobstore ./internal/cron ./internal/remote ./internal/hostcore ./internal/app ./internal/model ./internal/core ./internal/schedule
 
 FUZZ_TIME ?= 30s
 
