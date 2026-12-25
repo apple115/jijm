@@ -836,7 +836,11 @@ func (a *App) startGitDiffLoad() {
 			unsupported := remoteUnsupported(err)
 			var fullTexts map[string]gitSectionFullText
 			if !unsupported && msg == "" {
-				fullTexts = loadGitFullSectionTexts(ctx, repoDir, req, git.FileDiff{}, d)
+				if gitDiffUsesHostFullText(req) {
+					fullTexts = loadHostGitFullSectionTexts(ctx, gitHost, ref, req, git.FileDiff{}, d)
+				} else {
+					fullTexts = loadGitFullSectionTexts(ctx, repoDir, req, git.FileDiff{}, d)
+				}
 			}
 			a.submit(func() {
 				a.git.diffBusy = false
@@ -869,7 +873,11 @@ func (a *App) startGitDiffLoad() {
 		}
 		var fullTexts map[string]gitSectionFullText
 		if msg == "" {
-			fullTexts = loadGitFullSectionTexts(ctx, repoDir, req, fd, git.Diff{})
+			if gitDiffUsesHostFullText(req) {
+				fullTexts = loadHostGitFullSectionTexts(ctx, gitHost, ref, req, fd, git.Diff{})
+			} else {
+				fullTexts = loadGitFullSectionTexts(ctx, repoDir, req, fd, git.Diff{})
+			}
 		}
 		a.submit(func() {
 			a.git.diffBusy = false

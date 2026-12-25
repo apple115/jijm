@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -434,5 +435,66 @@ func TestRemoteGitPanelDropsReplyFromAnotherChat(t *testing.T) {
 			t.Fatalf("branch = %q, want the other chat's reply dropped", got)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRemoteGitPanelLoadsFullContextForUnmodifiedLines(t *testing.T) {
+	var oldLines, newLines []string
+	for i := 0; i < 40; i++ {
+		line := "line"
+		oldLines = append(oldLines, line)
+		if i == 20 {
+			newLines = append(newLines, "changed")
+		} else {
+			newLines = append(newLines, line)
+		}
+	}
+	oldText := strings.Join(oldLines, "\n") + "\n"
+	newText := strings.Join(newLines, "\n") + "\n"
+	patch := "diff --git a/src/app.go b/src/app.go\n" +
+		"--- a/src/app.go\n" +
+		"+++ b/src/app.go\n" +
+		"@@ -18,5 +18,5 @@\n" +
+		" line\n" +
+		" line\n" +
+		"-line\n" +
+		"+changed\n" +
+		" line\n"
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitStatus(remote.GitStatusResult{
+		Branch:  "main",
+		Entries: []remote.GitEntry{{X: " ", Y: "M", Path: "src/app.go"}},
+	})
+	f.backend.setGitDiff("src/app.go", remote.GitFileDiffResult{
+		Path: "src/app.go",
+		Work: remote.GitText{Text: patch},
+	})
+	f.backend.setGitFullText(remote.GitFullTextResult{Sections: []remote.GitSectionFullText{{
+		Label: "working tree: src/app.go", Path: "src/app.go",
+		OldText: oldText, NewText: newText,
+	}}})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.git.open, f.app.inspector.tab = true, inspectorGit
+		f.app.loadGit()
+	})
+	f.waitGit("the host's status", func(a *App) bool {
+		return len(a.git.data.Status.Entries) == 1
+	})
+	f.ui.do(t, func() { f.app.selectGitEntry("src/app.go") })
+	f.waitGit("the host's full context", func(a *App) bool {
+		return !a.git.diffLoading && len(a.git.sections) == 1 && a.git.sections[0].state != nil &&
+			a.git.sections[0].state.Old.String() == oldText
+	})
+	f.ui.do(t, func() {
+		st := f.app.git.sections[0].state
+		if st == nil || st.Old.String() != oldText || st.New.String() != newText {
+			t.Fatalf("remote full context mismatch: old=%d new=%d", len(st.Old.String()), len(st.New.String()))
+		}
+	})
+	calls := f.backend.fullTextRequests()
+	if len(calls) != 1 || calls[0].Commit != "" || len(calls[0].Sections) != 1 ||
+		calls[0].Sections[0].Label != "working tree: src/app.go" || calls[0].Sections[0].Path != "src/app.go" {
+		t.Fatalf("git.fulltext calls = %+v", calls)
 	}
 }

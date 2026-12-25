@@ -1331,6 +1331,10 @@ func (g fixtureGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string,
 	return host.FileDiffResult{}, remote.ErrUnsupported
 }
 
+func (g fixtureGit) FullTexts(_ context.Context, _ host.ProjectRef, _ string, _ host.GitFullTextRequest) (host.GitFullTextResult, error) {
+	return host.GitFullTextResult{Sections: []host.GitSectionFullText{}}, nil
+}
+
 func (g fixtureGit) Write(_ context.Context, _ host.ProjectRef, _ string, _ host.WriteOp) (host.WriteResult, error) {
 	return host.WriteResult{}, remote.ErrUnsupported
 }

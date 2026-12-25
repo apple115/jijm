@@ -40,6 +40,10 @@ type remoteGitFilesTestBackend struct {
 	commitCalls []remoteGitFilesCommitCall
 	holdCommit  chan struct{}
 
+	gitFullText      remote.GitFullTextResult
+	gitFullTextErr   error
+	gitFullTextCalls []remote.GitFullTextRequest
+
 	snapshots     map[string]remote.GitHubSnapshotResult
 	snapshotErr   map[string]error
 	snapshotCalls []remoteGitFilesSnapshotCall
@@ -427,6 +431,32 @@ func (g remoteGitFilesGit) CommitDiff(_ context.Context, project host.ProjectRef
 
 func (g remoteGitFilesGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.FileDiffResult, error) {
 	return host.FileDiffResult{}, remote.ErrUnsupported
+}
+
+func (g remoteGitFilesGit) FullTexts(_ context.Context, _ host.ProjectRef, _ string, req host.GitFullTextRequest) (host.GitFullTextResult, error) {
+	return g.b.GitFullText(req)
+}
+
+func (b *remoteGitFilesTestBackend) GitFullText(req remote.GitFullTextRequest) (remote.GitFullTextResult, error) {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	b.gitFullTextCalls = append(b.gitFullTextCalls, req)
+	if b.gitFullTextErr != nil {
+		return remote.GitFullTextResult{}, b.gitFullTextErr
+	}
+	return b.gitFullText, nil
+}
+
+func (b *remoteGitFilesTestBackend) fullTextRequests() []remote.GitFullTextRequest {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remote.GitFullTextRequest(nil), b.gitFullTextCalls...)
+}
+
+func (b *remoteGitFilesTestBackend) setGitFullText(result remote.GitFullTextResult) {
+	b.panelMu.Lock()
+	b.gitFullText = result
+	b.panelMu.Unlock()
 }
 
 func (g remoteGitFilesGit) Write(_ context.Context, project host.ProjectRef, repo string, op host.WriteOp) (host.WriteResult, error) {

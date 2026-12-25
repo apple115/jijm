@@ -262,6 +262,9 @@ func (g remotePanelTestGit) CommitDiff(_ context.Context, _ host.ProjectRef, _, 
 func (g remotePanelTestGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.FileDiffResult, error) {
 	return host.FileDiffResult{}, remote.ErrUnsupported
 }
+func (g remotePanelTestGit) FullTexts(_ context.Context, _ host.ProjectRef, _ string, _ host.GitFullTextRequest) (host.GitFullTextResult, error) {
+	return host.GitFullTextResult{}, remote.ErrUnsupported
+}
 func (g remotePanelTestGit) Write(_ context.Context, _ host.ProjectRef, _ string, _ host.WriteOp) (host.WriteResult, error) {
 
 	return host.WriteResult{}, nil

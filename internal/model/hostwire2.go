@@ -176,6 +176,27 @@ type DiffResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
+type GitFullTextSection struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+}
+
+type GitFullTextRequest struct {
+	Commit   string               `json:"commit,omitempty"`
+	Sections []GitFullTextSection `json:"sections"`
+}
+
+type GitSectionFullText struct {
+	Label   string `json:"label"`
+	Path    string `json:"path"`
+	OldText string `json:"old_text,omitempty"`
+	NewText string `json:"new_text,omitempty"`
+}
+
+type GitFullTextResult struct {
+	Sections []GitSectionFullText `json:"sections"`
+}
+
 type CommitResult struct {
 	ProjectID string `json:"project_id"`
 	Hash      string `json:"hash"`

@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,8 +15,8 @@ import (
 )
 
 const (
-	gitFullTextMaxBytes = 512 << 10
-	gitFullTextBudget   = 16 << 20
+	gitFullTextMaxBytes = host.GitFullTextMaxBytes
+	gitFullTextBudget   = host.GitFullTextBudget
 )
 
 type gitSectionFullText struct {
@@ -116,22 +115,11 @@ func readGitObjectText(ctx context.Context, repoDir, spec string) (string, gitTe
 	if size, ok := gitObjectSize(ctx, repoDir, spec); ok && size > gitFullTextMaxBytes {
 		return "", gitTextTooLarge
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "show", spec)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", gitTextFailed
-	}
-	if err := cmd.Start(); err != nil {
-		return "", gitTextFailed
-	}
-	data, readErr := io.ReadAll(io.LimitReader(stdout, gitFullTextMaxBytes+1))
-	if len(data) > gitFullTextMaxBytes {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+	data, tooLarge, err := platform.RunCommandOutputLimited(ctx, "git", gitFullTextMaxBytes, "-C", repoDir, "show", spec)
+	if tooLarge {
 		return "", gitTextTooLarge
 	}
-	waitErr := cmd.Wait()
-	if readErr != nil || waitErr != nil {
+	if err != nil {
 		if ctx.Err() != nil {
 			return "", gitTextFailed
 		}
@@ -303,6 +291,41 @@ func loadGitFullSectionTexts(ctx context.Context, repoDir string, req gitDiffReq
 		if oldText != newText {
 			out[c.key] = gitSectionFullText{oldText: oldText, newText: newText}
 		}
+	}
+	return out
+}
+
+func gitDiffUsesHostFullText(req gitDiffRequest) bool {
+	on := strings.TrimSpace(req.on)
+	return strings.HasPrefix(req.runID, "remote:") || (on != "" && on != "local")
+}
+
+func loadHostGitFullSectionTexts(ctx context.Context, gitHost host.Git, ref host.ProjectRef, req gitDiffRequest, fd git.FileDiff, d git.Diff) map[string]gitSectionFullText {
+	sections, ok := gitFullTextSections(req, fd, d)
+	if !ok {
+		return nil
+	}
+	reqSections := make([]host.GitFullTextSection, 0, len(sections))
+	for i := range sections {
+		sec := &sections[i]
+		if sec.state == nil || sec.path == "" {
+			continue
+		}
+		reqSections = append(reqSections, host.GitFullTextSection{Label: sec.label, Path: sec.path})
+	}
+	if len(reqSections) == 0 {
+		return nil
+	}
+	res, err := gitHost.FullTexts(ctx, ref, req.repo, host.GitFullTextRequest{Commit: req.commit, Sections: reqSections})
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]gitSectionFullText, len(res.Sections))
+	for _, sec := range res.Sections {
+		if sec.OldText == sec.NewText {
+			continue
+		}
+		out[sec.Label+"\x00"+sec.Path] = gitSectionFullText{oldText: sec.OldText, newText: sec.NewText}
 	}
 	return out
 }

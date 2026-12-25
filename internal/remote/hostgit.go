@@ -19,6 +19,7 @@ var hostMethods = map[string]hostMethod{
 	"git.diff":                hostGitDiff,
 	"git.commit":              hostGitCommit,
 	"git.worktree":            hostGitWorktree,
+	"git.fulltext":            hostGitFullText,
 	"git.worktrees":           hostGitWorktrees,
 	"git.branches":            hostGitBranches,
 	"git.stashes":             hostGitStashes,
@@ -192,6 +193,35 @@ func hostGitWorktree(c *conn, h core.HostPort, req request) {
 			return
 		}
 		c.respond(req.ID, clampGitDiffResult(result))
+	}()
+}
+
+func hostGitFullText(c *conn, h core.HostPort, req request) {
+	var params struct {
+		ProjectID string               `json:"project_id"`
+		Repo      string               `json:"repo"`
+		Commit    string               `json:"commit"`
+		Sections  []GitFullTextSection `json:"sections"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
+	if params.Commit != "" && !gitCommitHashOK(params.Commit) {
+		c.respondError(req.ID, "bad_request", "commit must be a commit id")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
+		defer cancel()
+		result, err := h.Git().FullTexts(ctx, model.ProjectRef{ProjectID: params.ProjectID}, params.Repo, GitFullTextRequest{
+			Commit: params.Commit, Sections: params.Sections,
+		})
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
+		}
+		c.respond(req.ID, clampGitFullTextResult(result))
 	}()
 }
 

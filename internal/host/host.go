@@ -78,6 +78,14 @@ type UntrackedEntry = model.UntrackedEntry
 
 type DiffResult = model.DiffResult
 
+type GitFullTextSection = model.GitFullTextSection
+
+type GitFullTextRequest = model.GitFullTextRequest
+
+type GitSectionFullText = model.GitSectionFullText
+
+type GitFullTextResult = model.GitFullTextResult
+
 type CommitResult = model.CommitResult
 
 type ReposResult = model.ReposResult

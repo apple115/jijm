@@ -1,14 +1,20 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"jijm/internal/git"
 	"jijm/internal/host"
+	"jijm/internal/model"
 )
 
 type hostGitRunner struct {
@@ -339,5 +345,95 @@ func TestClampGitDiffResultCutsOversizeSections(t *testing.T) {
 	if !clamped.Truncated || !clamped.Work.Truncated || !clamped.Staged.Truncated {
 		t.Fatalf("truncation flags = result:%v work:%v staged:%v, want all true",
 			clamped.Truncated, clamped.Work.Truncated, clamped.Staged.Truncated)
+	}
+}
+
+type realHostGitRunner struct{}
+
+func (realHostGitRunner) Exec(ctx context.Context, on, cwd string, argv []string) (model.GitResult, error) {
+	if len(argv) == 0 {
+		return model.GitResult{}, errors.New("empty argv")
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = cwd
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+			err = nil
+		}
+	}
+	return model.GitResult{Stdout: stdout.String(), Stderr: stderr.String(), Code: code}, err
+}
+
+func runRemoteHostTestGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+type realHostGitBackend struct {
+	*fakeBackend
+	local *host.LocalHost
+}
+
+func (b *realHostGitBackend) Host() host.Host { return b.local }
+
+func TestServerGitFullTextWithRealHostRepo(t *testing.T) {
+	dir := t.TempDir()
+	runRemoteHostTestGit(t, dir, "init", "-q")
+	var oldLines, newLines []string
+	for i := 0; i < 40; i++ {
+		line := "line"
+		oldLines = append(oldLines, line)
+		if i == 20 {
+			newLines = append(newLines, "changed")
+		} else {
+			newLines = append(newLines, line)
+		}
+	}
+	path := filepath.Join(dir, "long.go")
+	if err := os.WriteFile(path, []byte(strings.Join(oldLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runRemoteHostTestGit(t, dir, "add", "long.go")
+	runRemoteHostTestGit(t, dir, "commit", "-q", "-m", "init")
+	if err := os.WriteFile(path, []byte(strings.Join(newLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := realHostGitRunner{}
+	local := host.NewLocalHost("test", runner, func(context.Context, host.ProjectRef) (host.Target, error) {
+		return host.Target{Cwd: dir, Runner: runner}, nil
+	}, host.Caps{}).WithGitRepoFactory(testGitRepoFactory)
+	backend := &realHostGitBackend{fakeBackend: newFakeBackend(), local: local}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "git.fulltext", map[string]any{
+		"project_id": "proj-1",
+		"sections": []map[string]any{
+			{"label": "working tree: long.go", "path": "long.go"},
+		},
+	})
+	if !resp.OK {
+		t.Fatalf("git.fulltext failed: %+v", resp.Error)
+	}
+	var result GitFullTextResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Sections) != 1 || result.Sections[0].OldText != strings.Join(oldLines, "\n")+"\n" ||
+		result.Sections[0].NewText != strings.Join(newLines, "\n")+"\n" {
+		t.Fatalf("full text sections = %+v", result.Sections)
 	}
 }

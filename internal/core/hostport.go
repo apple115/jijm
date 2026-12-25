@@ -26,6 +26,7 @@ type GitPort interface {
 	FileDiff(ctx context.Context, project model.ProjectRef, repo string, entry model.Entry, contextLines int) (model.FileDiffResult, error)
 	CommitDiff(ctx context.Context, project model.ProjectRef, repo, hash string, contextLines int) (model.DiffResult, error)
 	WorktreeDiff(ctx context.Context, project model.ProjectRef, repo string, contextLines int) (model.FileDiffResult, error)
+	FullTexts(ctx context.Context, project model.ProjectRef, repo string, req model.GitFullTextRequest) (model.GitFullTextResult, error)
 	Write(ctx context.Context, project model.ProjectRef, repo string, op model.WriteOp) (model.WriteResult, error)
 	CanWrite() bool
 }

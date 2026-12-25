@@ -159,6 +159,14 @@ type GitStatusResult = model.StatusResult
 
 type GitFileDiffResult = model.FileDiffResult
 
+type GitFullTextSection = model.GitFullTextSection
+
+type GitFullTextRequest = model.GitFullTextRequest
+
+type GitSectionFullText = model.GitSectionFullText
+
+type GitFullTextResult = model.GitFullTextResult
+
 type GitUntrackedEntry = model.UntrackedEntry
 
 type GitReposResult = model.ReposResult

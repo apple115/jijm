@@ -96,6 +96,18 @@ func cutGitTextAt(text string, size int) string {
 	return text[:size]
 }
 
+func clampGitFullTextResult(result GitFullTextResult) GitFullTextResult {
+	out := GitFullTextResult{Sections: []GitSectionFullText{}}
+	for _, sec := range result.Sections {
+		out.Sections = append(out.Sections, sec)
+		raw, err := json.Marshal(out)
+		if err != nil || len(raw) > maxFilesResultBytes {
+			out.Sections = out.Sections[:len(out.Sections)-1]
+		}
+	}
+	return out
+}
+
 func clampGitCommitResult(result GitCommitResult) GitCommitResult {
 	result.Patch = clampGitText(result.Patch)
 	return result

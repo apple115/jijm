@@ -446,3 +446,73 @@ func TestServerGitCommitCapsText(t *testing.T) {
 		t.Fatalf("patch text ended at %d, want the rune boundary at %d", len(commit.Patch.Text), maxGitTextBytes-1)
 	}
 }
+
+func TestServerGitFullText(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	backend.mu.Lock()
+	backend.gitFullText = GitFullTextResult{Sections: []GitSectionFullText{{
+		Label: "working tree: app.go", Path: "app.go",
+		OldText: "old\n", NewText: "new\n",
+	}}}
+	backend.mu.Unlock()
+
+	resp := client.request(t, "git.fulltext", map[string]any{
+		"project_id": "proj-1",
+		"commit":     "abc1234",
+		"sections": []map[string]any{
+			{"label": "working tree: app.go", "path": "app.go"},
+		},
+	})
+	if !resp.OK {
+		t.Fatalf("git.fulltext failed: %+v", resp.Error)
+	}
+	var result GitFullTextResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Sections) != 1 || result.Sections[0].OldText != "old\n" || result.Sections[0].NewText != "new\n" {
+		t.Fatalf("full text result = %+v", result)
+	}
+	backend.mu.Lock()
+	calls := append([]GitFullTextRequest(nil), backend.gitFullTextCalls...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0].Commit != "abc1234" || len(calls[0].Sections) != 1 ||
+		calls[0].Sections[0].Path != "app.go" {
+		t.Fatalf("git.fulltext calls = %+v", calls)
+	}
+
+	resp = client.request(t, "git.fulltext", map[string]any{"project_id": "proj-1", "commit": "not-a-hash"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("bad commit response = %+v", resp)
+	}
+	resp = client.request(t, "git.fulltext", map[string]any{})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("missing project response = %+v", resp)
+	}
+}
+
+func TestClampGitFullTextResultDropsSectionsOverFrame(t *testing.T) {
+	text := strings.Repeat("a", 512<<10)
+	result := GitFullTextResult{Sections: []GitSectionFullText{
+		{Label: "a", Path: "a.go", OldText: text, NewText: text},
+		{Label: "b", Path: "b.go", OldText: "old\n", NewText: "new\n"},
+	}}
+	clamped := clampGitFullTextResult(result)
+	for _, sec := range clamped.Sections {
+		if sec.Path == "a.go" {
+			t.Fatalf("oversized section should not fit the frame: %s", sec.Path)
+		}
+	}
+	if len(clamped.Sections) != 1 || clamped.Sections[0].Path != "b.go" {
+		t.Fatalf("clamped sections = %+v", clamped.Sections)
+	}
+	raw, err := json.Marshal(clamped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > maxFilesResultBytes {
+		t.Fatalf("clamped result = %d bytes, max %d", len(raw), maxFilesResultBytes)
+	}
+}

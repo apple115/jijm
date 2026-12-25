@@ -121,6 +121,10 @@ type fakeBackend struct {
 	gitCommitErr   error
 	gitCommitCalls []gitCommitCall
 
+	gitFullText      GitFullTextResult
+	gitFullTextErr   error
+	gitFullTextCalls []GitFullTextRequest
+
 	githubSnapshot      GitHubSnapshotResult
 	githubSnapshotErr   error
 	githubSnapshotCalls []githubSnapshotCall
@@ -570,6 +574,20 @@ func (g fakeBackendGit) CommitDiff(_ context.Context, project host.ProjectRef, r
 
 func (g fakeBackendGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.FileDiffResult, error) {
 	return host.FileDiffResult{}, ErrUnsupported
+}
+
+func (g fakeBackendGit) FullTexts(_ context.Context, project host.ProjectRef, _ string, req host.GitFullTextRequest) (host.GitFullTextResult, error) {
+	return g.b.GitFullText(project.ProjectID, req)
+}
+
+func (b *fakeBackend) GitFullText(projectID string, req GitFullTextRequest) (GitFullTextResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gitFullTextCalls = append(b.gitFullTextCalls, req)
+	if b.gitFullTextErr != nil {
+		return GitFullTextResult{}, b.gitFullTextErr
+	}
+	return b.gitFullText, nil
 }
 
 func (g fakeBackendGit) Write(_ context.Context, _ host.ProjectRef, _ string, _ host.WriteOp) (host.WriteResult, error) {

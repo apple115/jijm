@@ -394,6 +394,27 @@ func (g remoteGit) WorktreeDiff(ctx context.Context, project ProjectRef, repo st
 	return result, err
 }
 
+func (g remoteGit) FullTexts(ctx context.Context, project ProjectRef, repo string, req GitFullTextRequest) (GitFullTextResult, error) {
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"sections":   req.Sections,
+	}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	if req.Commit != "" {
+		params["commit"] = req.Commit
+	}
+	var result GitFullTextResult
+	if err := g.call(ctx, "git.fulltext", params, &result); err != nil {
+		return GitFullTextResult{}, err
+	}
+	if result.Sections == nil {
+		result.Sections = []GitSectionFullText{}
+	}
+	return result, nil
+}
+
 func (h *RemoteHost) ChatControl() ChatControl { return remoteChatControl{host: h} }
 
 func (h *RemoteHost) Search() FileSearch { return remoteFileSearch{host: h} }
