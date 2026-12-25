@@ -248,6 +248,42 @@ func TestNotificationRemoteAttentionSeedsAndAnnouncesLiveChanges(t *testing.T) {
 	}
 }
 
+func TestNotificationRemoteReconnectSeedsStoredAttentionWithoutReplaying(t *testing.T) {
+	a, fake, posted := notificationHarness(t)
+	c := a.active()
+	c.meta.HostID = "remote-host"
+	// Reconnect race: the link is already online with an empty (but non-nil)
+	// summary cache, so the first full frame after reconnect has no previous
+	// summary for any chat. Its stored attention must seed silently instead
+	// of replaying every historical completion as a fresh notification.
+	l := &remoteChatLink{app: a, state: remoteChatOnline, hostChats: map[string]remote.ChatSummary{}}
+	chat := remote.ChatSummary{
+		ID:              c.meta.ID,
+		CompletedTurnID: "old-turn",
+		ReplyAttention:  &remote.ChatReplyAttention{ItemID: "old", Kind: core.ChatReplyReview, Summary: "旧交付"},
+		Prompts:         []remote.ChatPrompt{{ItemID: "prompt", Tool: "Bash"}},
+	}
+	l.applyHostChats([]remote.ChatSummary{chat})
+	noNotificationPost(t, posted)
+	if fake.sounds != 0 {
+		t.Fatalf("replayed stored completion %d times", fake.sounds)
+	}
+	if _, shown := fake.snapshot(); len(shown) != 0 {
+		t.Fatalf("replayed stored notifications: %+v", shown)
+	}
+
+	// A genuinely new reply after seeding still announces exactly once.
+	chat.ReplyAttention = &remote.ChatReplyAttention{ItemID: "review", Kind: core.ChatReplyReview, Summary: "已修复登录，请重试。"}
+	l.applyHostChats([]remote.ChatSummary{chat})
+	notificationPost(t, posted)
+	l.applyHostChats([]remote.ChatSummary{chat})
+	noNotificationPost(t, posted)
+	_, shown := fake.snapshot()
+	if len(shown) != 1 || shown[0].Body != "已修复登录，请重试。" {
+		t.Fatalf("live change after seeding: %+v", shown)
+	}
+}
+
 func TestNotificationSettingsEnableTestAndRefresh(t *testing.T) {
 	a, fake, posted := notificationHarness(t)
 	fake.access, fake.granted = notificationNotDetermined, notificationAuthorized

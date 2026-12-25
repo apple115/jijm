@@ -735,6 +735,7 @@ func (l *remoteChatLink) postOpen(client core.PairedClient, gen int) {
 		}
 		l.gen = gen
 		l.state = remoteChatOnline
+		l.hostChats = nil
 		l.restartUnsupported = false
 		l.chatBlobImages.Store(false)
 		l.chatAttachments.Store(false)
@@ -1336,6 +1337,11 @@ func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSu
 	if c == nil || !l.app.chatIsRemote(c) || chatArchived(c) {
 		return
 	}
+	if previous.ID == "" {
+		// No baseline summary (first sync after a (re)connect): seed
+		// silently instead of replaying stored attention as fresh.
+		return
+	}
 	reply := current.ReplyAttention
 	newReply := reply != nil && reply.ItemID != "" && reply.Summary != "" &&
 		(previous.ReplyAttention == nil || previous.ReplyAttention.ItemID != reply.ItemID)
@@ -1345,7 +1351,7 @@ func (l *remoteChatLink) notifyHostChatAttention(previous, current remote.ChatSu
 		completed = newReply && reply.Kind == core.ChatReplyReview
 	}
 	silentReview := false
-	if previous.ID != "" && completed {
+	if completed {
 		silentReview = l.app.cfg.MuteCompletionSound || l.app.playCompletionSound()
 	}
 	if newReply {
