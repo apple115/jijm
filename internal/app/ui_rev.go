@@ -106,4 +106,19 @@ func (a *App) publishChatRows() {
 		listRows = append(listRows, chatListRow{key: row.key(), row: row})
 	}
 	a.chatListRows.Set(listRows)
+	if c := a.active(); c != nil && sameChatItems(a.chat, c.items) && chatDiagDocMismatch(c) {
+		first, last := chatItemBounds(c.items)
+		logChatDiagWarn("chat.list_rows_mismatch", map[string]any{
+			"chat_id":      c.meta.ID,
+			"items_len":    len(c.items),
+			"rows_len":     len(rows),
+			"list_rows":    len(listRows),
+			"doc_total":    c.docTotal,
+			"loaded_start": c.docLoadedStart,
+			"has_more":     c.docHasMoreBefore,
+			"follow_end":   a.chatFollowEnd,
+			"first":        first,
+			"last":         last,
+		})
+	}
 }

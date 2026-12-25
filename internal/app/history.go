@@ -232,7 +232,21 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	for i := range items {
 		items[i].FileOrigin = origin
 	}
+	prevLen := len(c.items)
 	c.items = mergeHistoryRows(items, withoutHistoryNotice(c.items))
+	if len(c.items) < prevLen {
+		first, last := chatItemBounds(c.items)
+		logChatDiagWarn("chat.history_merge_shrink", map[string]any{
+			"chat_id":      req.chatID,
+			"prev_len":     prevLen,
+			"replay_len":   len(items),
+			"next_len":     len(c.items),
+			"loaded_start": c.docLoadedStart,
+			"doc_total":    c.docTotal,
+			"next_first":   first,
+			"next_last":    last,
+		})
+	}
 	c.touchItems()
 	a.syncChats()
 

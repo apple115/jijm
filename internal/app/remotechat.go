@@ -1434,6 +1434,8 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		}
 		return
 	}
+	prevLen := len(c.items)
+	prevFirst, prevLast := chatItemBounds(c.items)
 	kept := make([]ChatItem, 0, len(c.items))
 	var retiredStreamAssistants []ChatItem
 	for _, row := range c.items {
@@ -1525,6 +1527,29 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		out = core.InsertTurnOrderedItem(out, row)
 	}
 	c.items = out
+	if truncated || len(out) < prevLen || chatDiagDocMismatch(c) {
+		first, last := chatItemBounds(out)
+		fn := logChatDiag
+		if len(out) < prevLen || chatDiagDocMismatch(c) {
+			fn = logChatDiagWarn
+		}
+		fn("chat.remote_snapshot", map[string]any{
+			"chat_id":      chatID,
+			"version":      version,
+			"truncated":    truncated,
+			"prev_len":     prevLen,
+			"incoming_len": len(items),
+			"next_len":     len(out),
+			"dropped_len":  prevLen - len(kept),
+			"loaded_start": c.docLoadedStart,
+			"has_more":     c.docHasMoreBefore,
+			"doc_total":    c.docTotal,
+			"prev_first":   prevFirst,
+			"prev_last":    prevLast,
+			"next_first":   first,
+			"next_last":    last,
+		})
+	}
 	if truncated {
 		if rows == nil {
 			rows = make(map[string]bool)
@@ -1661,6 +1686,8 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 		}
 	}
 	if !inPlace {
+		prevLen := len(c.items)
+		prevFirst, prevLast := chatItemBounds(c.items)
 		applied = make(map[string]bool, len(incomingIndex))
 		out := make([]ChatItem, 0, len(c.items)+len(incomingRows))
 		for _, row := range c.items {
@@ -1697,6 +1724,24 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 			}
 		}
 		c.items = out
+		if len(out) < prevLen || chatDiagDocMismatch(c) {
+			first, last := chatItemBounds(out)
+			logChatDiagWarn("chat.remote_delta_shrink", map[string]any{
+				"chat_id":      chatID,
+				"version":      version,
+				"prev_len":     prevLen,
+				"incoming_len": len(incomingRows),
+				"removed_len":  len(removed),
+				"next_len":     len(out),
+				"loaded_start": c.docLoadedStart,
+				"has_more":     c.docHasMoreBefore,
+				"doc_total":    c.docTotal,
+				"prev_first":   prevFirst,
+				"prev_last":    prevLast,
+				"next_first":   first,
+				"next_last":    last,
+			})
+		}
 	}
 	for _, row := range incomingRows {
 		if row.Kind != ChatPermission {

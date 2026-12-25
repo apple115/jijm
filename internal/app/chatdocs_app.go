@@ -112,6 +112,10 @@ func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err erro
 
 func (a *App) applyChatDocPageRefresh(req chatDocRefresh, page core.ChatItemsPage, err error) {
 	if err != nil {
+		logChatDiagWarn("chat.doc_page_refresh.err", map[string]any{
+			"chat_id": req.chatID,
+			"err":     err,
+		})
 		return
 	}
 	c := a.chatByID(req.chatID)
@@ -123,6 +127,10 @@ func (a *App) applyChatDocPageRefresh(req chatDocRefresh, page core.ChatItemsPag
 
 		return
 	}
+	prevLen := len(c.items)
+	prevFirst, prevLast := chatItemBounds(c.items)
+	prevLoadedStart := c.docLoadedStart
+	prevHasMore := c.docHasMoreBefore
 	live := c.items
 	if len(page.Items) > 0 {
 		live = withoutHistoryNotice(live)
@@ -138,6 +146,32 @@ func (a *App) applyChatDocPageRefresh(req chatDocRefresh, page core.ChatItemsPag
 		c.docLoadedStart = page.StartIndex
 	}
 	c.docHasMoreBefore = c.docLoadedStart > 0
+	if len(c.items) != prevLen || c.docHasMoreBefore != prevHasMore || c.docLoadedStart != prevLoadedStart || chatDiagDocMismatch(c) {
+		first, last := chatItemBounds(c.items)
+		pageFirst, pageLast := chatItemBounds(page.Items)
+		fn := logChatDiag
+		if len(c.items) < prevLen || chatDiagDocMismatch(c) {
+			fn = logChatDiagWarn
+		}
+		fn("chat.doc_page_refresh", map[string]any{
+			"chat_id":      req.chatID,
+			"prev_len":     prevLen,
+			"next_len":     len(c.items),
+			"page_len":     len(page.Items),
+			"page_start":   page.StartIndex,
+			"page_total":   page.Total,
+			"kept_older":   keptOlder,
+			"prev_start":   prevLoadedStart,
+			"loaded_start": c.docLoadedStart,
+			"has_more":     c.docHasMoreBefore,
+			"prev_first":   prevFirst,
+			"prev_last":    prevLast,
+			"page_first":   pageFirst,
+			"page_last":    pageLast,
+			"next_first":   first,
+			"next_last":    last,
+		})
+	}
 
 	c.touchItems()
 	a.mirrorActive(c)
@@ -291,6 +325,10 @@ func (a *App) applyChatHistoryPage(req *historyItem, page core.ChatItemsPage, er
 		return
 	}
 	c := a.chatByID(req.chatID)
+	prevLen := 0
+	if c != nil {
+		prevLen = len(c.items)
+	}
 	if err == nil && c != nil && c.generation == req.generation &&
 		c.meta.SessionID == req.sessionID && c.meta.ProjectID == req.projectID {
 		c.docTotal = page.Total
@@ -306,6 +344,23 @@ func (a *App) applyChatHistoryPage(req *historyItem, page core.ChatItemsPage, er
 				page.Items[i].FileOrigin = origin
 			}
 			c.items = mergeDocRefreshRows(page.Items, withoutHistoryNotice(c.items))
+			first, last := chatItemBounds(c.items)
+			fn := logChatDiag
+			if len(c.items) < prevLen || chatDiagDocMismatch(c) {
+				fn = logChatDiagWarn
+			}
+			fn("chat.history_page", map[string]any{
+				"chat_id":       req.chatID,
+				"branch":        "merge_over_live",
+				"prev_len":      prevLen,
+				"next_len":      len(c.items),
+				"page_len":      len(page.Items),
+				"page_start":    page.StartIndex,
+				"page_total":    page.Total,
+				"page_has_more": page.HasMoreBefore,
+				"next_first":    first,
+				"next_last":     last,
+			})
 			c.touchItems()
 			a.mirrorActive(c)
 			a.syncChats()
@@ -318,6 +373,28 @@ func (a *App) applyChatHistoryPage(req *historyItem, page core.ChatItemsPage, er
 		}
 	}
 	a.applyChatHistory(req, page.Items, err)
+	if c != nil {
+		first, last := chatItemBounds(c.items)
+		fn := logChatDiag
+		if err != nil || len(c.items) < prevLen || chatDiagDocMismatch(c) {
+			fn = logChatDiagWarn
+		}
+		fn("chat.history_page", map[string]any{
+			"chat_id":       req.chatID,
+			"branch":        "apply_history",
+			"prev_len":      prevLen,
+			"next_len":      len(c.items),
+			"page_len":      len(page.Items),
+			"page_start":    page.StartIndex,
+			"page_total":    page.Total,
+			"page_has_more": page.HasMoreBefore,
+			"loaded_start":  c.docLoadedStart,
+			"has_more":      c.docHasMoreBefore,
+			"next_first":    first,
+			"next_last":     last,
+			"err":           err,
+		})
+	}
 	if err == nil && req.chatID == a.activeChatID {
 		a.refreshChatAuxiliaryDocs(req.chatID)
 	}
@@ -345,15 +422,28 @@ func (a *App) loadOlderChatPage(chatID string) {
 		a.submit(func() {
 			cur := a.chatByID(chatID)
 			if cur == nil || cur.generation != gen || cur.docPageSeq != pageSeq {
+				logChatDiag("chat.load_older.stale", map[string]any{
+					"chat_id":  chatID,
+					"before":   before,
+					"page_len": len(page.Items),
+					"err":      err,
+				})
 				return
 			}
 			cur.docLoadingOlder = false
 			if err != nil {
+				logChatDiagWarn("chat.load_older.err", map[string]any{
+					"chat_id": chatID,
+					"before":  before,
+					"err":     err,
+				})
 				if chatID == a.activeChatID {
 					a.publishUI()
 				}
 				return
 			}
+			prevLen := len(cur.items)
+			prevStart := cur.docLoadedStart
 			origin := a.chatFileOriginFor(cur)
 			for i := range page.Items {
 				page.Items[i].FileOrigin = origin
@@ -366,6 +456,26 @@ func (a *App) loadOlderChatPage(chatID string) {
 				cur.docLoadedStart = page.StartIndex
 			}
 			cur.docHasMoreBefore = page.HasMoreBefore && cur.docLoadedStart > 0 && len(page.Items) > 0
+			first, last := chatItemBounds(cur.items)
+			fn := logChatDiag
+			if len(cur.items) < prevLen || chatDiagDocMismatch(cur) {
+				fn = logChatDiagWarn
+			}
+			fn("chat.load_older", map[string]any{
+				"chat_id":       chatID,
+				"before":        before,
+				"prev_len":      prevLen,
+				"next_len":      len(cur.items),
+				"page_len":      len(page.Items),
+				"page_start":    page.StartIndex,
+				"page_total":    page.Total,
+				"page_has_more": page.HasMoreBefore,
+				"prev_start":    prevStart,
+				"loaded_start":  cur.docLoadedStart,
+				"has_more":      cur.docHasMoreBefore,
+				"next_first":    first,
+				"next_last":     last,
+			})
 			cur.touchItems()
 			a.mirrorActive(cur)
 			a.pruneChatRowState()
@@ -432,9 +542,17 @@ func (a *App) loadChatThroughIndex(chatID string, targetIndex int, onReady func(
 		a.submit(func() {
 			cur := a.chatByID(chatID)
 			if cur == nil || cur.generation != gen || cur.docPageSeq != pageSeq {
+				logChatDiag("chat.load_through.stale", map[string]any{
+					"chat_id":      chatID,
+					"target_index": targetIndex,
+					"before":       before,
+					"combined_len": len(combined),
+					"err":          lastErr,
+				})
 				return
 			}
 			cur.docLoadingOlder = false
+			prevLen := len(cur.items)
 			if lastErr == nil && len(combined) > 0 {
 				origin := a.chatFileOriginFor(cur)
 				for i := range combined {
@@ -452,6 +570,25 @@ func (a *App) loadChatThroughIndex(chatID string, targetIndex int, onReady func(
 				a.mirrorActive(cur)
 				a.pruneChatRowState()
 			}
+			first, last := chatItemBounds(cur.items)
+			fn := logChatDiag
+			if lastErr != nil || len(cur.items) < prevLen || chatDiagDocMismatch(cur) {
+				fn = logChatDiagWarn
+			}
+			fn("chat.load_through", map[string]any{
+				"chat_id":      chatID,
+				"target_index": targetIndex,
+				"before":       before,
+				"prev_len":     prevLen,
+				"next_len":     len(cur.items),
+				"combined_len": len(combined),
+				"loaded_start": cur.docLoadedStart,
+				"has_more":     cur.docHasMoreBefore,
+				"total":        cur.docTotal,
+				"next_first":   first,
+				"next_last":    last,
+				"err":          lastErr,
+			})
 			if chatID == a.activeChatID {
 				a.publishUI()
 			}

@@ -119,6 +119,14 @@ func (a *App) canEvictChatItems(c *chatState) bool {
 }
 
 func (a *App) evictChatItems(c *chatState) {
+	if c != nil && c.meta.ID == a.activeChatID && len(c.items) > 0 {
+		logChatDiagWarn("chat.evict_active", map[string]any{
+			"chat_id":      c.meta.ID,
+			"prev_len":     len(c.items),
+			"loaded_start": c.docLoadedStart,
+			"doc_total":    c.docTotal,
+		})
+	}
 	c.items = nil
 	c.rowsMemo = chatRowsMemo{}
 	c.facts = chatFacts{}
