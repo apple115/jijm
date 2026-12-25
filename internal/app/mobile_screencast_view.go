@@ -92,9 +92,7 @@ func (a *App) mobileScreenCastBody() {
 	keySig := a.bindString(&st.keyInput)
 	searchSig := a.bindString(&st.appsQuery)
 
-	ptrRev := ui.NewSignal(0)
 	camRev := ui.NewSignal(0)
-	bumpPtr := func() { ptrRev.Update(func(v int) int { return v + 1 }) }
 	bumpCam := func() { camRev.Update(func(v int) int { return v + 1 }) }
 
 	canControl := func() bool { return !st.locked && st.phase == castPlaying }
@@ -147,7 +145,6 @@ func (a *App) mobileScreenCastBody() {
 		}
 		st.pointerX = px
 		st.pointerY = py
-		bumpPtr()
 	}
 
 	renderStage := func(split bool) {
@@ -252,7 +249,6 @@ func (a *App) mobileScreenCastBody() {
 					if !split && canControl() {
 						nx, ny := directPoint(tp.x, tp.y)
 						st.pointerX, st.pointerY = nx, ny
-						bumpPtr()
 						if now := time.Now(); now.Sub(stagePad.lastSendAt) >= 13*time.Millisecond {
 							stagePad.lastSendAt = now
 							a.castMove(nx, ny)
@@ -276,7 +272,6 @@ func (a *App) mobileScreenCastBody() {
 					if !split && canControl() && !stagePad.moved {
 						nx, ny := directPoint(tp.x, tp.y)
 						st.pointerX, st.pointerY = nx, ny
-						bumpPtr()
 						now := time.Now()
 						isDouble := stagePad.pendingTap && now.Sub(stagePad.lastTapAt) <= 380*time.Millisecond &&
 							math.Hypot(tp.x-stagePad.lastTapX, tp.y-stagePad.lastTapY) <= 32
@@ -322,7 +317,6 @@ func (a *App) mobileScreenCastBody() {
 					if !split && canControl() && ev.Button == 1 {
 						nx, ny := directPoint(lx, ly)
 						st.pointerX, st.pointerY = nx, ny
-						bumpPtr()
 						a.castRightClick(nx, ny)
 						return
 					}
@@ -343,7 +337,6 @@ func (a *App) mobileScreenCastBody() {
 					if !split && canControl() {
 						nx, ny := directPoint(lx, ly)
 						st.pointerX, st.pointerY = nx, ny
-						bumpPtr()
 						a.castMove(nx, ny)
 					} else if st.camera.zoom > 1 {
 						st.camera.pan(dx, dy, st.sourceAspect, sw, sh)
@@ -362,35 +355,11 @@ func (a *App) mobileScreenCastBody() {
 					if !split && canControl() && !stagePad.moved {
 						nx, ny := directPoint(lx, ly)
 						st.pointerX, st.pointerY = nx, ny
-						bumpPtr()
 						a.castClick(nx, ny, ev.Clicks >= 2)
 					}
 				case ui.PointerCancel:
 					stagePad.dragging = false
 				}
-			})
-
-			ui.Show(sel(a, func() bool { return phase.Get() == castPlaying && !lockedSig.Get() }), func() {
-				ui.Box().Label("cast.cursor").Style(
-					s.Position(s.Absolute),
-					s.Left(func() float32 {
-						ptrRev.Get()
-						camRev.Get()
-						sw, sh := computeStageSize(split)
-						pic := st.camera.image(st.sourceAspect, sw, sh)
-						return float32(pic.X + st.pointerX*pic.W - 5)
-					}),
-					s.Top(func() float32 {
-						ptrRev.Get()
-						camRev.Get()
-						sw, sh := computeStageSize(split)
-						pic := st.camera.image(st.sourceAspect, sw, sh)
-						return float32(pic.Y + st.pointerY*pic.H - 5)
-					}),
-					s.Width(10), s.Height(10), s.Radius(jui.RadiusXS),
-					s.Background(s.Hex("#ffffff")),
-					s.BorderWidth(1.5), s.BorderColor(s.Hex("#111110")),
-				)
 			})
 
 			ui.Show(sel(a, func() bool { return phase.Get() != castPlaying }), func() {
