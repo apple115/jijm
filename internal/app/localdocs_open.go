@@ -118,7 +118,6 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 		a.notify(n.text, n.isErr)
 	}
 	if opened.err != nil {
-		a.localDocsFailed = true
 		return opened.err
 	}
 	service := opened.service
@@ -126,7 +125,6 @@ func (a *App) installLocalDocuments(opened localDocumentsOpen) error {
 		return nil
 	}
 	a.localDocs = service
-	a.localDocsFailed = false
 
 	a.startLocalWriteQueueReplay()
 	if opened.endpoint != nil {

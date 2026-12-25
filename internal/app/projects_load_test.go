@@ -1,70 +1,29 @@
 package app
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"io"
-	"net"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 )
 
-type failingDocTransport struct{}
+type failingDocStore struct{}
 
-func (failingDocTransport) Connect(context.Context) (io.ReadWriteCloser, error) {
-	client, server := net.Pipe()
-	go serveFailingDocs(server)
-	return client, nil
+func (failingDocStore) DocGet(context.Context, string) (json.RawMessage, uint64, error) {
+	return nil, 0, errors.New("boom")
 }
 
-func serveFailingDocs(conn net.Conn) {
-	defer conn.Close()
-	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 4096), 1<<20)
-	for scanner.Scan() {
-		var req struct {
-			ID     uint64          `json:"id"`
-			Method string          `json:"method"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
-			return
-		}
-		switch req.Method {
-		case "events.subscribe", "terminal.list":
-			writeDocResult(conn, req.ID, map[string]any{"seq": 1, "terminals": []any{}})
-		case "doc.get":
-			writeDocError(conn, req.ID, "boom")
-		default:
-			writeDocError(conn, req.ID, "unexpected")
-		}
-	}
-}
-
-func writeDocResult(conn net.Conn, id uint64, result any) {
-	raw, _ := json.Marshal(result)
-	line, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": id, "result": json.RawMessage(raw),
-	})
-	_, _ = conn.Write(append(line, '\n'))
-}
-
-func writeDocError(conn net.Conn, id uint64, message string) {
-	line, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": id,
-		"error": map[string]any{"code": -32000, "message": message},
-	})
-	_, _ = conn.Write(append(line, '\n'))
+func (failingDocStore) DocSet(context.Context, string, any, uint64) (uint64, error) {
+	return 0, errors.New("boom")
 }
 
 func TestProjectListFailureToastsOnceAndStaysRetryable(t *testing.T) {
-	client := startFakeHC(t, failingDocTransport{})
 	a := New("")
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
-	a.hc = client
+	a.docsOverride = failingDocStore{}
 
 	wait := func() {
 		t.Helper()

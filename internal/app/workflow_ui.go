@@ -62,17 +62,7 @@ func (a *App) docStore() DocStore {
 	if a.docsOverride != nil {
 		return a.docsOverride
 	}
-	if a.localDocs != nil {
-		return a.localDocs
-	}
-	if a.localDocsFailed {
-
-		return nil
-	}
-	if a.hc == nil {
-		return nil
-	}
-	return a.hc
+	return a.localDocs
 }
 
 func cleanName(name string) string {

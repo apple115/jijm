@@ -289,8 +289,6 @@ type App struct {
 	engineCatalogs map[string]engineCatalog
 	previewTunnels previewTunnelsState
 
-	localDocsFailed bool
-
 	docsOverride DocStore
 
 	execOverride execCaller
