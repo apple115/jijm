@@ -48,9 +48,18 @@ func (a *App) chatEffectiveWorkspace(c *chatState) (repo, worktree string) {
 	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
 		return "", ""
 	}
-	repo, worktree = chatWorkspaceRepoWorktree(c)
 	if c.meta.ID == a.activeChatID {
 		a.syncObservedWorkspace()
+	}
+	return a.chatEffectiveWorkspaceSnapshot(c)
+}
+
+func (a *App) chatEffectiveWorkspaceSnapshot(c *chatState) (repo, worktree string) {
+	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
+		return "", ""
+	}
+	repo, worktree = chatWorkspaceRepoWorktree(c)
+	if c.meta.ID == a.activeChatID {
 		st := &a.workspace.observed
 		if st.chatID == c.meta.ID && st.found && st.repo != "" && st.dismissed[c.meta.ID] != st.sig {
 			return st.repo, st.worktree

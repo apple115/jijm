@@ -143,7 +143,7 @@ func TestChatWorkspaceCwdChangesTargetsForFilesAndTerminals(t *testing.T) {
 	if target, ok := a.filesTarget(); !ok || target.Root != "/code/jijm/repo-a-wt" {
 		t.Fatalf("files target = %+v ok=%v", target, ok)
 	}
-	if got := chatWorkspaceDir(chat, project); got != "/code/jijm/repo-a-wt" {
+	if got := a.chatWorkspaceDir(chat, project); got != "/code/jijm/repo-a-wt" {
 		t.Fatalf("terminal cwd = %q", got)
 	}
 	if got := chatWorkspaceCwdFor(project, chat.meta); got != "/code/jijm/repo-a-wt" {
@@ -428,5 +428,21 @@ func TestChatWorkspaceObservedWorktreeFollowsNewestWriteAndManualPick(t *testing
 	setHostObserved(t, a, chat, repo, wt, 4)
 	if _, wtLabel := a.chatWorkspaceCrumbs(); wtLabel != "feat" {
 		t.Fatalf("newer worktree edit after manual pick = %q, want feat", wtLabel)
+	}
+}
+
+func TestChatTerminalDirFollowsSelectedWorkspace(t *testing.T) {
+	a, chat, repo, wt := observedWorkspaceFixture(t)
+	project := a.projects[0]
+	if got := a.chatWorkspaceDir(chat, project); got != repo {
+		t.Fatalf("terminal dir = %q, want bound repo %q", got, repo)
+	}
+	setHostObserved(t, a, chat, repo, wt, 1)
+	if got := a.chatWorkspaceDir(chat, project); got != wt {
+		t.Fatalf("terminal dir = %q, want observed worktree %q", got, wt)
+	}
+	a.setActiveChatWorkspace(repo, "")
+	if got := a.chatWorkspaceDir(chat, project); got != repo {
+		t.Fatalf("terminal dir = %q, want manually picked repo %q", got, repo)
 	}
 }

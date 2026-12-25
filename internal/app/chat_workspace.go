@@ -207,11 +207,25 @@ func chatWorkspaceCwdFor(project Project, meta Chat) string {
 	return core.ChatWorkspaceCwd(&project, meta)
 }
 
-func chatWorkspaceDir(c *chatState, project Project) string {
+func (a *App) chatWorkspaceDir(c *chatState, project Project) string {
 	if c == nil {
 		return project.Path
 	}
-	return chatWorkspaceCwdFor(project, c.meta)
+	repo, worktree := a.chatEffectiveWorkspace(c)
+	return chatWorkspaceDirFor(project, c.meta, repo, worktree, a.observedWorkspaceActive())
+}
+
+func chatWorkspaceDirFor(project Project, meta Chat, repo, worktree string, observedActive bool) string {
+	if repo != "" {
+		cwd := repo
+		if worktree != "" {
+			cwd = worktree
+		}
+		if pathWithin(project.Path, cwd) || observedActive {
+			return filepath.Clean(cwd)
+		}
+	}
+	return chatWorkspaceCwdFor(project, meta)
 }
 
 func containsSamePath(paths []string, target string) bool {

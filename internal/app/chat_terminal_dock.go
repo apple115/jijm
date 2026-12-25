@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -201,11 +202,17 @@ func (a *App) hostChatTerminals() host.ChatTerminalsBackend {
 				if p, ok := a.projectByID(projectID); ok {
 					cwd := p.Path
 					if c != nil {
-						if ws := chatWorkspaceCwdFor(p, c.meta); ws != "" {
-							cwd = ws
-						}
+						repo, worktree := a.chatEffectiveWorkspaceSnapshot(c)
+						cwd = chatWorkspaceDirFor(p, c.meta, repo, worktree, false)
 					}
 					return host.ChatTerminalTarget{On: p.Machine, Cwd: cwd}, nil
+				}
+			}
+			if c != nil {
+				if repo, worktree := a.chatEffectiveWorkspaceSnapshot(c); worktree != "" {
+					return host.ChatTerminalTarget{Cwd: filepath.Clean(worktree)}, nil
+				} else if repo != "" {
+					return host.ChatTerminalTarget{Cwd: filepath.Clean(repo)}, nil
 				}
 			}
 			return host.ChatTerminalTarget{Cwd: a.cwd}, nil
@@ -460,7 +467,11 @@ func (a *App) createChatTerminal(chat *chatState) {
 	b.err = ""
 	cwd := ""
 	if p, ok := a.projectByID(projectID); ok {
-		cwd = chatWorkspaceDir(chat, p)
+		cwd = a.chatWorkspaceDir(chat, p)
+	} else if repo, worktree := a.chatEffectiveWorkspace(chat); worktree != "" {
+		cwd = filepath.Clean(worktree)
+	} else if repo != "" {
+		cwd = filepath.Clean(repo)
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), chatTerminalRPCTimeout)
