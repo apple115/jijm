@@ -1,0 +1,5 @@
+internal/localsync handlePull
+internal/localsync OpsSince
+internal/hostcore exchangeDocument
+internal/hostcore SyncSession
+internal/doc Covers

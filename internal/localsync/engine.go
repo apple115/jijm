@@ -419,7 +419,7 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 			return nil, err
 		}
 		senderComplete = complete
-		if localVV.Covers(pull.VV) && complete {
+		if complete {
 			response, err := NewMessage(TypeOps, Ops{Doc: pull.Doc, Ops: normalizeOps(ops)})
 			if err != nil {
 				return nil, err

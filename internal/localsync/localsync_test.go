@@ -236,17 +236,14 @@ func TestSnapshotRejectedWhenItDoesNotCoverLocalVV(t *testing.T) {
 		"id": "h1", "name": "box", "kind": "mac",
 	}))
 
-	a := newEngine(aStore, "dev-a")
 	b := newEngine(bStore, "dev-b")
 
-	out := handle(t, a, message(t, localsync.TypePull, localsync.Pull{
-		Doc: "workspace",
-		VV:  bStore.vv("workspace"),
-	}))
-	if len(out) != 1 || out[0].Type != localsync.TypeSnapshot {
-		t.Fatalf("pull response = %v, want one snapshot", messageTypes(out))
+	snapData, snapVV, err := aStore.Snapshot("workspace")
+	if err != nil {
+		t.Fatalf("snapshot a: %v", err)
 	}
-	snap := decode[localsync.Snapshot](t, out[0])
+	snap := localsync.Snapshot{Doc: "workspace", VV: snapVV, Data: snapData, DeviceID: "dev-a"}
+	out := []localsync.Message{message(t, localsync.TypeSnapshot, snap)}
 
 	acks := handle(t, b, out[0])
 	if len(acks) != 1 || acks[0].Type != localsync.TypeAck {
@@ -268,6 +265,46 @@ func TestSnapshotRejectedWhenItDoesNotCoverLocalVV(t *testing.T) {
 	}
 	if bStore.workspace().Hosts["h1"] == nil {
 		t.Fatal("rejected snapshot lost local host state")
+	}
+}
+
+func TestPullReturnsOpsWhenLogCompleteDespiteDivergence(t *testing.T) {
+	aStore := newFakeStore()
+	aStore.apply(t, workspaceOp(t, "dev-a", 1, 1000, "project.upsert", map[string]any{
+		"id": "p1", "name": "alpha", "created_at": int64(1),
+	}))
+	bStore := newFakeStore()
+	bStore.apply(t, workspaceOp(t, "dev-b", 1, 2000, "host.upsert", map[string]any{
+		"id": "h1", "name": "box", "kind": "mac",
+	}))
+
+	a := newEngine(aStore, "dev-a")
+	b := newEngine(bStore, "dev-b")
+
+	out := handle(t, a, message(t, localsync.TypePull, localsync.Pull{
+		Doc: "workspace",
+		VV:  bStore.vv("workspace"),
+	}))
+	if len(out) != 1 || out[0].Type != localsync.TypeOps {
+		t.Fatalf("pull response = %v, want one ops", messageTypes(out))
+	}
+	ops := decode[localsync.Ops](t, out[0])
+	if len(ops.Ops) != 1 || ops.Ops[0].Device != "dev-a" || ops.Ops[0].Seq != 1 {
+		t.Fatalf("pull ops = %+v, want dev-a seq 1 only", ops.Ops)
+	}
+
+	acks := handle(t, b, out[0])
+	if len(acks) != 1 || acks[0].Type != localsync.TypeAck {
+		t.Fatalf("ops response = %v, want one ack", messageTypes(acks))
+	}
+	if !sameVV(bStore.vv("workspace"), doc.VV{"dev-a": 1, "dev-b": 1}) {
+		t.Fatalf("after ops pull vv = %v, want dev-a:1 dev-b:1", bStore.vv("workspace"))
+	}
+	if bStore.workspace().Projects["p1"] == nil {
+		t.Fatal("pulled op did not apply project state")
+	}
+	if bStore.workspace().Hosts["h1"] == nil {
+		t.Fatal("pulled op lost local host state")
 	}
 }
 

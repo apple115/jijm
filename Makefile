@@ -48,5 +48,6 @@ formal: formal-anchors
 	bash docs/formal/local-first-offline/run.sh
 	bash docs/formal/transport-sharing/run.sh
 	bash docs/formal/merge-algebra/run.sh
+	bash docs/formal/sync-divergence/run.sh
 
 verify: check formal
