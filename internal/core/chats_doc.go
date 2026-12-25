@@ -2,15 +2,12 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 )
 
 const (
 	ChatsDoc = "jijm.chats"
-
-	ChatsDocLimit = 1 << 20
 
 	ChatTitleRunes = 24
 )
@@ -38,45 +35,11 @@ func NormalizeChatRole(role string) string {
 	}
 }
 
-type ChatsDocValue struct {
-	Chats []Chat `json:"chats"`
-}
-
-func LoadChats(ctx context.Context, docs DocStore) ([]Chat, uint64, error) {
-	raw, version, err := docs.DocGet(ctx, ChatsDoc)
-	if err != nil {
-		if IsNotFound(err) {
-			return nil, 0, nil
-		}
-		return nil, 0, err
-	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, version, nil
-	}
-	if len(raw) > ChatsDocLimit {
-		return nil, version, fmt.Errorf("chats document is %d bytes; limit is %d",
-			len(raw), ChatsDocLimit)
-	}
-
-	var doc struct {
-		Chats []json.RawMessage `json:"chats"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, version, fmt.Errorf("decode chats: %w", err)
-	}
-
-	seen := make(map[string]bool, len(doc.Chats))
-	chats := make([]Chat, 0, len(doc.Chats))
-	for _, entry := range doc.Chats {
-		var c Chat
-		if err := json.Unmarshal(entry, &c); err != nil {
-			return nil, version, fmt.Errorf("decode chat: %w", err)
-		}
-		var presence struct {
-			Updated *int64 `json:"updated"`
-		}
-		_ = json.Unmarshal(entry, &presence)
-		if presence.Updated == nil && c.Updated == 0 && c.Created > 0 {
+func NormalizeChats(in []Chat) []Chat {
+	seen := make(map[string]bool, len(in))
+	chats := make([]Chat, 0, len(in))
+	for _, c := range in {
+		if c.Updated == 0 && c.Created > 0 {
 			c.Updated = c.Created * 1000
 		}
 		c.ID = strings.ToLower(strings.TrimSpace(c.ID))
@@ -89,131 +52,32 @@ func LoadChats(ctx context.Context, docs DocStore) ([]Chat, uint64, error) {
 		c.ProjectID = strings.TrimSpace(c.ProjectID)
 		c.RepoPath = strings.TrimSpace(c.RepoPath)
 		c.WorktreePath = strings.TrimSpace(c.WorktreePath)
-
 		c.Role = NormalizeStoredChatRole(c.Role)
 		c.BotID = NormalizeChatRef(c.BotID)
 		c.ParentChat = NormalizeChatRef(c.ParentChat)
 		chats = append(chats, c)
 	}
-
 	for i := range chats {
 		if chats[i].Title == "" {
 			chats[i].Title = DefaultChatTitle(i + 1)
 		}
 	}
-	return chats, version, nil
+	return chats
 }
 
-func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64, baseline []Chat) (SaveResult[Chat], error) {
-	local := CloneChats(chats)
-	base := CloneChats(baseline)
-	conflicts := 0
-
-	for retry := 0; ; retry++ {
-		value := ChatsDocValue{Chats: local}
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return SaveResult[Chat]{Items: local}, err
+func LoadChats(ctx context.Context, docs DocStore) ([]Chat, error) {
+	chats, err := docs.LoadChats(ctx)
+	if err != nil {
+		if IsNotFound(err) {
+			return nil, nil
 		}
-		if len(raw) > ChatsDocLimit {
-			return SaveResult[Chat]{Items: local}, fmt.Errorf(
-				"chats document is %d bytes; limit is %d", len(raw), ChatsDocLimit)
-		}
-
-		newVersion, err := docs.DocSet(ctx, ChatsDoc, value, version)
-		if err == nil {
-			return SaveResult[Chat]{Version: newVersion, Items: local,
-				Conflicts: conflicts}, nil
-		}
-		if !IsVersionConflict(err) {
-			return SaveResult[Chat]{Items: local}, err
-		}
-		if retry >= DocSaveRetries {
-			return SaveResult[Chat]{Items: local, Conflicts: conflicts},
-				fmt.Errorf("chats document: %w after %d retries", err, DocSaveRetries)
-		}
-
-		remote, remoteVersion, readErr := LoadChats(ctx, docs)
-		if readErr != nil {
-			return SaveResult[Chat]{Items: local}, readErr
-		}
-		merged, mergedConflicts := MergeChats(base, local, remote)
-		local = merged
-		conflicts += mergedConflicts
-		if SameDocList(merged, remote, ChatID, SameChat) {
-			return SaveResult[Chat]{Version: remoteVersion, Items: remote,
-				Conflicts: conflicts}, nil
-		}
-		base = CloneChats(remote)
-		version = remoteVersion
+		return nil, err
 	}
+	if len(chats) == 0 {
+		return nil, nil
+	}
+	return NormalizeChats(chats), nil
 }
-
-func MergeChats(base, local, remote []Chat) ([]Chat, int) {
-	local = CloneChats(local)
-	remote = CloneChats(remote)
-	{
-		baseByID := make(map[string]Chat, len(base))
-		for _, chat := range base {
-			baseByID[chat.ID] = chat
-		}
-		remoteIdx := make(map[string]int, len(remote))
-		for i, chat := range remote {
-			remoteIdx[chat.ID] = i
-		}
-		for i, l := range local {
-			j, inRemote := remoteIdx[l.ID]
-			if !inRemote {
-				continue
-			}
-			b, inBase := baseByID[l.ID]
-			r := remote[j]
-			if sameChatValues(l, b) || sameChatValues(r, b) || sameChatValues(l, r) {
-				continue
-			}
-			var baseEff Chat
-			if inBase {
-				baseEff = b
-			}
-			if combined, conflict := mergeEntryFields(baseEff, l, r); !conflict {
-				local[i], remote[j] = combined, combined
-			}
-		}
-	}
-	localActivity := make(map[string]int64, len(local))
-	remoteActivity := make(map[string]int64, len(remote))
-	for _, chat := range local {
-		localActivity[chat.ID] = chat.Updated
-	}
-	for _, chat := range remote {
-		remoteActivity[chat.ID] = chat.Updated
-	}
-	merged, conflicts := MergeDocList(base, local, remote, ChatID, func(a, b Chat) bool {
-		_, inLocal := localActivity[a.ID]
-		_, inRemote := remoteActivity[a.ID]
-		if inLocal && inRemote {
-			a.Updated, b.Updated = 0, 0
-		}
-		return SameChat(a, b)
-	})
-	for i, chat := range merged {
-		localUpdated, inLocal := localActivity[chat.ID]
-		remoteUpdated, inRemote := remoteActivity[chat.ID]
-		if inLocal && inRemote {
-			merged[i].Updated = max(localUpdated, remoteUpdated)
-		}
-	}
-	return merged, conflicts
-}
-
-func ChatID(c Chat) string { return c.ID }
-
-func sameChatValues(a, b Chat) bool {
-	a.Updated, b.Updated = 0, 0
-	return SameChat(a, b)
-}
-
-func SameChat(a, b Chat) bool { return a == b }
 
 func CloneChats(chats []Chat) []Chat {
 	if chats == nil {

@@ -173,49 +173,47 @@ func (s *localHostDocStore) DocGet(ctx context.Context, name string) (json.RawMe
 	return result.Value, result.Version, nil
 }
 
-func (s *localHostDocStore) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
-	raw, err := marshalLocalHostDocValue(name, value)
-	if err != nil {
-		return 0, err
-	}
+func (s *localHostDocStore) LoadChats(ctx context.Context) ([]core.Chat, error) {
 	var result struct {
-		Version uint64 `json:"version"`
+		Chats []core.Chat `json:"chats"`
 	}
+	if err := s.callCtx(ctx, "chat.doc_list", map[string]any{}, &result); err != nil {
+		return nil, err
+	}
+	return result.Chats, nil
+}
 
-	if err := s.callCtx(ctx, "docs.set", map[string]any{"name": name, "value": raw, "version": version}, &result); err != nil {
-		return 0, err
+func (s *localHostDocStore) LoadProjects(ctx context.Context) ([]core.Project, error) {
+	var result struct {
+		Projects []core.ProjectWire `json:"projects"`
+	}
+	if err := s.callCtx(ctx, "project.doc_list", map[string]any{}, &result); err != nil {
+		return nil, err
+	}
+	out := make([]core.Project, 0, len(result.Projects))
+	for _, wire := range result.Projects {
+		project := wire.Project
+		project.HostID = wire.HostID
+		out = append(out, project)
+	}
+	return out, nil
+}
+
+func (s *localHostDocStore) UpdateChatFields(chat core.Chat) error {
+	if err := s.call("chat.doc_update_chat", map[string]any{"chat": chat}, nil); err != nil {
+		return err
+	}
+	s.notifyDocChanged(syncWorkspaceDoc)
+	return nil
+}
+
+func (s *localHostDocStore) RemoveProject(id string) error {
+	if err := s.call("chat.doc_delete_project", map[string]any{"project_id": id}, nil); err != nil {
+		return err
 	}
 	s.clearBindingCaches()
 	s.notifyDocChanged(syncWorkspaceDoc)
-	return result.Version, nil
-}
-
-func marshalLocalHostDocValue(name string, value any) (json.RawMessage, error) {
-	switch v := value.(type) {
-	case core.ChatsDocValue:
-		return json.Marshal(v)
-	case *core.ChatsDocValue:
-		if v == nil {
-			return nil, fmt.Errorf("localhostdoc: %s value is nil", name)
-		}
-		return json.Marshal(v)
-	case core.ProjectsDocValue:
-		return json.Marshal(v)
-	case *core.ProjectsDocValue:
-		if v == nil {
-			return nil, fmt.Errorf("localhostdoc: %s value is nil", name)
-		}
-		return json.Marshal(v)
-	case json.RawMessage:
-		return v, nil
-	case []byte:
-		return json.RawMessage(v), nil
-	default:
-		if name == core.ChatsDoc || name == core.ProjectsDoc {
-			return nil, fmt.Errorf("localhostdoc: %s value is %T", name, value)
-		}
-		return json.Marshal(value)
-	}
+	return nil
 }
 
 func (s *localHostDocStore) logReadError(method string, err error) {
@@ -226,31 +224,21 @@ func (s *localHostDocStore) logReadError(method string, err error) {
 }
 
 func (s *localHostDocStore) ChatList() []core.Chat {
-	var result struct {
-		Chats []core.Chat `json:"chats"`
-	}
-	if err := s.call("chat.doc_list", map[string]any{}, &result); err != nil {
+	chats, err := s.LoadChats(context.Background())
+	if err != nil {
 		s.logReadError("chat.doc_list", err)
 		return nil
 	}
-	return result.Chats
+	return chats
 }
 
 func (s *localHostDocStore) ProjectList() []core.Project {
-	var result struct {
-		Projects []core.ProjectWire `json:"projects"`
-	}
-	if err := s.call("project.doc_list", map[string]any{}, &result); err != nil {
+	projects, err := s.LoadProjects(context.Background())
+	if err != nil {
 		s.logReadError("project.doc_list", err)
 		return nil
 	}
-	out := make([]core.Project, 0, len(result.Projects))
-	for _, wire := range result.Projects {
-		project := wire.Project
-		project.HostID = wire.HostID
-		out = append(out, project)
-	}
-	return out
+	return projects
 }
 
 func (s *localHostDocStore) ChatMeta(chatID string) (core.Chat, bool) {

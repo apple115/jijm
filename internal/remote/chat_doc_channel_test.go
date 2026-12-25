@@ -14,9 +14,9 @@ import (
 type chatDocChannelFakeBackend struct {
 	Backend
 	mu       sync.Mutex
-	version  uint64
 	chats    []core.Chat
 	projects []core.Project
+	deleted  map[string]bool
 	meta     map[string]core.Chat
 	items    map[string][]core.ChatItem
 	hosts    map[string]string
@@ -51,6 +51,7 @@ func newChatDocChannelFakeBackend() *chatDocChannelFakeBackend {
 	return &chatDocChannelFakeBackend{
 		Backend: newFakeBackend(),
 		meta:    map[string]core.Chat{},
+		deleted: map[string]bool{},
 		items:   map[string][]core.ChatItem{},
 		hosts:   map[string]string{},
 	}
@@ -59,45 +60,37 @@ func newChatDocChannelFakeBackend() *chatDocChannelFakeBackend {
 func (b *chatDocChannelFakeBackend) DocGet(name string) (json.RawMessage, uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	switch name {
-	case core.ChatsDoc:
-		raw, err := json.Marshal(core.ChatsDocValue{Chats: b.chats})
-		return raw, b.version, err
-	case core.ProjectsDoc:
-		raw, err := json.Marshal(core.ProjectsDocValue{Projects: b.projects})
-		return raw, b.version, err
-	default:
-		if id, ok := strings.CutPrefix(name, "chat-"); ok {
-			return json.RawMessage(`{"schema":1,"chat_id":"` + id + `","items":{}}`), 3, nil
-		}
-		return nil, 0, core.ErrNotFound
+	if id, ok := strings.CutPrefix(name, "chat-"); ok {
+		return json.RawMessage(`{"schema":1,"chat_id":"` + id + `","items":{}}`), 3, nil
 	}
+	return nil, 0, core.ErrNotFound
 }
 
-func (b *chatDocChannelFakeBackend) DocSetRaw(name string, value json.RawMessage, version uint64) (uint64, error) {
+func (b *chatDocChannelFakeBackend) UpdateChatFields(chat core.Chat) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if version != b.version {
-		return 0, fmt.Errorf("version conflict: %s is at %d, write carried %d", name, b.version, version)
-	}
-	switch name {
-	case core.ChatsDoc:
-		var doc core.ChatsDocValue
-		if err := json.Unmarshal(value, &doc); err != nil {
-			return 0, err
+	for i := range b.chats {
+		if b.chats[i].ID == chat.ID {
+			b.chats[i] = chat
+			return nil
 		}
-		b.chats = doc.Chats
-	case core.ProjectsDoc:
-		var doc core.ProjectsDocValue
-		if err := json.Unmarshal(value, &doc); err != nil {
-			return 0, err
-		}
-		b.projects = doc.Projects
-	default:
-		return 0, core.ErrNotFound
 	}
-	b.version++
-	return b.version, nil
+	b.chats = append(b.chats, chat)
+	return nil
+}
+
+func (b *chatDocChannelFakeBackend) RemoveProject(projectID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := b.projects[:0]
+	for _, p := range b.projects {
+		if p.ID != projectID {
+			out = append(out, p)
+		}
+	}
+	b.projects = out
+	b.deleted[projectID] = true
+	return nil
 }
 
 func (b *chatDocChannelFakeBackend) AppendChatDocItem(chatID string, item core.ChatItem) (string, error) {
@@ -217,7 +210,11 @@ func (b *chatDocChannelFakeBackend) ProjectDocHostBinding(projectID string) stri
 	return b.hosts[projectID]
 }
 
-func (b *chatDocChannelFakeBackend) ProjectDocDeleted(projectID string) bool { return false }
+func (b *chatDocChannelFakeBackend) ProjectDocDeleted(projectID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.deleted[projectID]
+}
 
 func (b *chatDocChannelFakeBackend) HostDocName(hostID string) string {
 	return "name-of-" + hostID
@@ -260,44 +257,33 @@ func TestServerChatDocChannelDocsRoundtrip(t *testing.T) {
 		t.Fatalf("chat.doc_list chats = null, want []")
 	}
 
-	get := decodeDocResult[struct {
-		Value   json.RawMessage `json:"value"`
-		Version uint64          `json:"version"`
-	}](t, client.request(t, "docs.get", map[string]any{"name": core.ChatsDoc}))
-
-	value := core.ChatsDocValue{Chats: []core.Chat{{ID: "a1b2c3d4", Title: "wire chat"}}}
-	setResp := client.request(t, "docs.set", map[string]any{
-		"name":    core.ChatsDoc,
-		"value":   value,
-		"version": get.Version,
+	resp := client.request(t, "chat.doc_update_chat", map[string]any{
+		"chat": core.Chat{ID: "a1b2c3d4", Title: "wire chat"},
 	})
-	set := decodeDocResult[struct {
-		Version uint64 `json:"version"`
-	}](t, setResp)
-	if set.Version != get.Version+1 {
-		t.Fatalf("docs.set version = %d, want %d", set.Version, get.Version+1)
+	if !resp.OK {
+		t.Fatalf("chat.doc_update_chat: %+v", resp.Error)
 	}
-
-	resp := client.request(t, "docs.set", map[string]any{
-		"name": core.ChatsDoc, "value": value, "version": get.Version,
+	gotList := decodeDocResult[struct {
+		Chats []core.Chat `json:"chats"`
+	}](t, client.request(t, "chat.doc_list", nil))
+	if len(gotList.Chats) != 1 || gotList.Chats[0].ID != "a1b2c3d4" || gotList.Chats[0].Title != "wire chat" {
+		t.Fatalf("chat.doc_list = %+v, want updated chat", gotList.Chats)
+	}
+	projResp := client.request(t, "chat.doc_upsert_project", map[string]any{
+		"project": core.ProjectWire{Project: core.Project{ID: "p1p1p1p1", Name: "p"}},
 	})
-	if resp.OK {
-		t.Fatalf("docs.set with stale version succeeded: %s", resp.Result)
+	if !projResp.OK {
+		t.Fatalf("chat.doc_upsert_project: %+v", projResp.Error)
 	}
-
-	got := decodeDocResult[struct {
-		Value   json.RawMessage `json:"value"`
-		Version uint64          `json:"version"`
-	}](t, client.request(t, "docs.get", map[string]any{"name": core.ChatsDoc}))
-	if got.Version != set.Version {
-		t.Fatalf("docs.get version = %d, want %d", got.Version, set.Version)
+	delResp := client.request(t, "chat.doc_delete_project", map[string]any{"project_id": "p1p1p1p1"})
+	if !delResp.OK {
+		t.Fatalf("chat.doc_delete_project: %+v", delResp.Error)
 	}
-	var decoded core.ChatsDocValue
-	if err := json.Unmarshal(got.Value, &decoded); err != nil {
-		t.Fatalf("decode docs.get value: %v", err)
-	}
-	if len(decoded.Chats) != 1 || decoded.Chats[0].ID != "a1b2c3d4" {
-		t.Fatalf("docs.get chats = %+v, want the set chat", decoded.Chats)
+	deleted := decodeDocResult[struct {
+		Deleted bool `json:"deleted"`
+	}](t, client.request(t, "project.doc_deleted", map[string]any{"project_id": "p1p1p1p1"}))
+	if !deleted.Deleted {
+		t.Fatalf("project.doc_deleted = false, want true")
 	}
 }
 
@@ -434,9 +420,10 @@ func TestServerChatDocChannelBadRequest(t *testing.T) {
 		{"docs.get", map[string]any{}},
 		{"docs.get", map[string]any{"name": "jijm.unknown"}},
 		{"docs.get", nil},
-		{"docs.set", map[string]any{"name": core.ChatsDoc, "version": 0}},
-		{"docs.set", map[string]any{"name": core.ChatsDoc, "value": map[string]any{}}},
-		{"docs.set", map[string]any{"name": "jijm.unknown", "value": map[string]any{}, "version": 0}},
+		{"docs.get", map[string]any{"name": core.ChatsDoc}},
+		{"chat.doc_update_chat", map[string]any{}},
+		{"chat.doc_update_chat", map[string]any{"chat": map[string]any{"title": "no id"}}},
+		{"chat.doc_delete_project", map[string]any{}},
 		{"chat.doc_append", map[string]any{"chat_id": "a1b2c3d4"}},
 		{"chat.doc_append", map[string]any{"item": map[string]any{}}},
 		{"chat.doc_set_text", map[string]any{"chat_id": "a1b2c3d4", "item_id": "i1"}},
@@ -469,8 +456,9 @@ func TestServerChatDocChannelUnsupported(t *testing.T) {
 		method string
 		params any
 	}{
-		{"docs.get", map[string]any{"name": core.ChatsDoc}},
-		{"docs.set", map[string]any{"name": core.ChatsDoc, "value": map[string]any{}, "version": 0}},
+		{"docs.get", map[string]any{"name": "chat-a1b2c3d4"}},
+		{"chat.doc_update_chat", map[string]any{"chat": map[string]any{"id": "a1b2c3d4"}}},
+		{"chat.doc_delete_project", map[string]any{"project_id": "p1p1p1p1"}},
 		{"chat.doc_append", map[string]any{"chat_id": "a1b2c3d4", "item": map[string]any{}}},
 		{"chat.doc_meta", map[string]any{"chat_id": "a1b2c3d4"}},
 		{"chat.doc_list", nil},
@@ -529,14 +517,7 @@ func TestServerDocsGetChatDocument(t *testing.T) {
 		t.Fatalf("docs.get chat value = %s, want the chat document", get.Value)
 	}
 
-	resp := client.request(t, "docs.set", map[string]any{
-		"name": "chat-a1b2c3d4", "value": json.RawMessage(`{}`), "version": 0,
-	})
-	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
-		t.Fatalf("docs.set chat doc = %+v, want bad_request", resp.Error)
-	}
-
-	resp = client.request(t, "docs.get", map[string]any{"name": "chat-../etc"})
+	resp := client.request(t, "docs.get", map[string]any{"name": "chat-../etc"})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
 		t.Fatalf("docs.get malformed chat name = %+v, want bad_request", resp.Error)
 	}

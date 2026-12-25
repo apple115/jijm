@@ -275,8 +275,7 @@ func TestSaveProjectPathKeepsTheHostBinding(t *testing.T) {
 	})
 	a.projectHost = projectHostLink{hostID: remoteHostTestID, state: projectHostLinkOnline, rpc: caller}
 	a.projects = svc.ProjectList()
-	a.projectsVersion = localProjectsVersion(t, svc)
-	a.projectsBaseline = cloneProjects(a.projects)
+	a.projectsLoaded = true
 	a.projectsLoaded = true
 	posted := make(chan func(), 32)
 	a.post = func(fn func()) { posted <- fn }

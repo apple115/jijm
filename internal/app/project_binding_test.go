@@ -1,26 +1,23 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"testing"
-	"time"
 
 	"jijm/internal/doc"
 )
 
 func TestLoadProjectsReadsTheHostBinding(t *testing.T) {
-	store := &fakeDocStore{version: 7, value: json.RawMessage(`{"projects":[
-		{"id":"6af8fec1","name":"Work","path":"/home/u/Work","host_id":"` +
-		remoteHostTestID + `","created":5}]}`)}
+	store := &fakeDocStore{
+		projects: []Project{{
+			ID: "6af8fec1", Name: "Work", Path: "/home/u/Work",
+			HostID: remoteHostTestID, Created: 5,
+		}},
+	}
 
-	projects, version, err := LoadProjects(context.Background(), store)
+	projects, err := LoadProjects(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if version != 7 {
-		t.Fatalf("version = %d, want 7", version)
 	}
 	if len(projects) != 1 {
 		t.Fatalf("projects = %+v", projects)
@@ -40,32 +37,12 @@ func TestLoadProjectsReadsTheHostBinding(t *testing.T) {
 	}
 }
 
-func TestSaveProjectsKeepsHostBindingOutOfTheWrite(t *testing.T) {
-	store := &fakeDocStore{version: 1}
-	projects := []Project{{
-		ID: "6af8fec2", Name: "Work", HostID: remoteHostTestID, Path: "/home/u/Work",
-	}}
-	if _, err := SaveProjects(context.Background(), store, projects, 1, nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(store.sets) != 1 {
-		t.Fatalf("sets = %+v", store.sets)
-	}
-	if bytes.Contains(store.value, []byte("host_id")) {
-		t.Fatalf("the projects document gained a binding: %s", store.value)
-	}
-	body, ok := store.sets[0].value.(projectsDoc)
-	if !ok || len(body.Projects) != 1 || body.Projects[0].HostID != remoteHostTestID {
-		t.Fatalf("the in-process write lost the binding: %+v", store.sets[0].value)
-	}
-}
-
 func TestLocalDocsProjectBindingSurvivesTheDocStoreSeam(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
 	const projectID = "6af8fec1"
 	writeTestHost(t, svc, remoteHostTestID, "workspace")
-	hlc := doc.HLC{MS: time.Now().Add(-time.Minute).UnixMilli()}
+	hlc := doc.HLC{MS: 1762764000000}
 	op, err := doc.NewOp("workspace", "dddddddddddddddd", 1, hlc, "project.upsert", map[string]any{
 		"id": projectID, "name": "Work", "path": "/home/u/Work",
 		"host_id": remoteHostTestID, "created_at": int64(1762764000000),
@@ -77,7 +54,7 @@ func TestLocalDocsProjectBindingSurvivesTheDocStoreSeam(t *testing.T) {
 		t.Fatalf("ImportWorkspaceOps: %v", err)
 	}
 
-	projects, version, err := LoadProjects(context.Background(), svc)
+	projects, err := LoadProjects(context.Background(), svc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +69,8 @@ func TestLocalDocsProjectBindingSurvivesTheDocStoreSeam(t *testing.T) {
 	edited.Name = "Work renamed"
 	edited.Machine = "studio"
 	edited.Path = "/home/u/Work2"
-	if _, err := SaveProjects(context.Background(), svc, []Project{edited}, version, projects); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	if err := svc.UpsertProject(edited); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
 
 	if row := projectRowHostID(t, svc, projectID); row != remoteHostTestID {
@@ -103,7 +80,7 @@ func TestLocalDocsProjectBindingSurvivesTheDocStoreSeam(t *testing.T) {
 	if !ok || written.HostID != nil {
 		t.Fatalf("the edit op wrote host_id: %+v", written)
 	}
-	again, _, err := LoadProjects(context.Background(), svc)
+	again, err := LoadProjects(context.Background(), svc)
 	if err != nil {
 		t.Fatal(err)
 	}

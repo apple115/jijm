@@ -2,75 +2,136 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/hc"
 )
 
 type workflowDocStore struct {
 	mu       sync.Mutex
-	values   map[string]json.RawMessage
-	versions map[string]uint64
-	sets     chan docSetCall
+	chats    []Chat
+	projects []Project
+	writes   chan string
 }
 
 func newWorkflowDocStore() *workflowDocStore {
 	return &workflowDocStore{
-		values:   make(map[string]json.RawMessage),
-		versions: make(map[string]uint64),
-		sets:     make(chan docSetCall, 8),
+		writes: make(chan string, 16),
 	}
 }
 
-func (s *workflowDocStore) DocGet(_ context.Context, name string) (json.RawMessage, uint64, error) {
+func (s *workflowDocStore) LoadChats(_ context.Context) ([]Chat, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, ok := s.values[name]
-	if !ok {
-		return nil, 0, &hc.RPCError{Code: -32000, Message: "not_found"}
-	}
-	return raw, s.versions[name], nil
+	return cloneChats(s.chats), nil
 }
 
-func (s *workflowDocStore) DocSet(_ context.Context, name string, value any, version uint64) (uint64, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return 0, err
-	}
+func (s *workflowDocStore) UpdateChatFields(chat Chat) error {
 	s.mu.Lock()
-	s.versions[name]++
-	newVersion := s.versions[name]
-	s.values[name] = raw
+	found := false
+	for i := range s.chats {
+		if s.chats[i].ID == chat.ID {
+			s.chats[i] = chat
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.chats = append(s.chats, chat)
+	}
 	s.mu.Unlock()
 	select {
-	case s.sets <- docSetCall{name: name, value: value, version: version}:
+	case s.writes <- "chat":
 	default:
 	}
-	return newVersion, nil
+	return nil
 }
 
-func (s *workflowDocStore) value(t *testing.T, name string) json.RawMessage {
-	t.Helper()
+func (s *workflowDocStore) RemoveChat(id string) error {
+	s.mu.Lock()
+	out := s.chats[:0]
+	for _, c := range s.chats {
+		if c.ID != id {
+			out = append(out, c)
+		}
+	}
+	s.chats = out
+	s.mu.Unlock()
+	select {
+	case s.writes <- "chat.delete":
+	default:
+	}
+	return nil
+}
+
+func (s *workflowDocStore) LoadProjects(_ context.Context) ([]Project, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append(json.RawMessage(nil), s.values[name]...)
+	return cloneProjects(s.projects), nil
 }
 
-func (s *workflowDocStore) waitSet(t *testing.T) docSetCall {
+func (s *workflowDocStore) UpsertProject(p Project) error {
+	s.mu.Lock()
+	found := false
+	for i := range s.projects {
+		if s.projects[i].ID == p.ID {
+			s.projects[i] = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.projects = append(s.projects, p)
+	}
+	s.mu.Unlock()
+	select {
+	case s.writes <- "project":
+	default:
+	}
+	return nil
+}
+
+func (s *workflowDocStore) RemoveProject(id string) error {
+	s.mu.Lock()
+	out := s.projects[:0]
+	for _, p := range s.projects {
+		if p.ID != id {
+			out = append(out, p)
+		}
+	}
+	s.projects = out
+	s.mu.Unlock()
+	select {
+	case s.writes <- "project.delete":
+	default:
+	}
+	return nil
+}
+
+func (s *workflowDocStore) waitWrite(t *testing.T) string {
 	t.Helper()
 	select {
-	case call := <-s.sets:
-		return call
+	case kind := <-s.writes:
+		return kind
 	case <-time.After(2 * time.Second):
 		t.Fatal("the document was never written")
-		return docSetCall{}
+		return ""
 	}
+}
+
+func (s *workflowDocStore) storedChats() []Chat {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneChats(s.chats)
+}
+
+func (s *workflowDocStore) storedProjects() []Project {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneProjects(s.projects)
 }
 
 func postedCallbacks(a *App) chan func() {
@@ -140,7 +201,6 @@ func TestRenameChatPersistsToTheChatsDocument(t *testing.T) {
 	posted := postedCallbacks(a)
 	c := activeChat(t, a)
 	a.chatsLoaded = true
-	a.chatsVersion = 3
 
 	if !a.renameChat(c.meta.ID, "  fixed   login ") {
 		t.Fatal("rename refused")
@@ -150,19 +210,12 @@ func TestRenameChatPersistsToTheChatsDocument(t *testing.T) {
 	}
 
 	runPosted(t, posted)
-	call := store.waitSet(t)
-	if call.name != ChatsDoc {
-		t.Fatalf("wrote %q", call.name)
+	if kind := store.waitWrite(t); kind != "chat" {
+		t.Fatalf("wrote %q", kind)
 	}
-	var doc chatsDoc
-	if err := json.Unmarshal(store.value(t, ChatsDoc), &doc); err != nil {
-		t.Fatal(err)
-	}
-	if len(doc.Chats) != 1 || doc.Chats[0].Title != "fixed login" {
-		t.Fatalf("document %+v", doc)
-	}
-	if call.version != 3 {
-		t.Fatalf("wrote version %d, want 3", call.version)
+	chats := store.storedChats()
+	if len(chats) != 1 || chats[0].Title != "fixed login" {
+		t.Fatalf("chats %+v", chats)
 	}
 }
 
@@ -185,21 +238,18 @@ func TestRenameProjectPersistsToTheProjectsDocument(t *testing.T) {
 	a.docsOverride = store
 	posted := postedCallbacks(a)
 	a.projects = testProjects()
+	store.projects = cloneProjects(a.projects)
 	a.projectsLoaded = true
-	a.projectsVersion = 5
 
 	if !a.renameProject("abcdef01", "  review  box ") {
 		t.Fatal("rename refused")
 	}
 	runPosted(t, posted)
 
-	store.waitSet(t)
-	var doc projectsDoc
-	if err := json.Unmarshal(store.value(t, ProjectsDoc), &doc); err != nil {
-		t.Fatal(err)
-	}
-	if len(doc.Projects) != 2 || doc.Projects[0].Name != "review box" {
-		t.Fatalf("document %+v", doc)
+	store.waitWrite(t)
+	projects := store.storedProjects()
+	if len(projects) != 2 || projects[0].Name != "review box" {
+		t.Fatalf("projects %+v", projects)
 	}
 	if a.projects[0].Name != "review box" {
 		t.Fatalf("in-memory project %+v", a.projects[0])
@@ -344,6 +394,7 @@ func TestDeleteProjectAsksFirstAndNamesItsWorkers(t *testing.T) {
 	a.docsOverride = store
 	posted := postedCallbacks(a)
 	a.projects = testProjects()
+	store.projects = cloneProjects(a.projects)
 	a.projectsLoaded = true
 	a.runs = []Run{{ID: "r1", State: "live", Host: "box", Cwd: "/srv/app/sub"}}
 
@@ -363,7 +414,7 @@ func TestDeleteProjectAsksFirstAndNamesItsWorkers(t *testing.T) {
 	a.requestDeleteProject("abcdef01")
 	a.confirmDelete()
 	runPosted(t, posted)
-	store.waitSet(t)
+	store.waitWrite(t)
 
 	if len(a.projects) != 1 || a.projects[0].ID != "abcdef02" {
 		t.Fatalf("projects after delete %+v", a.projects)
@@ -395,6 +446,7 @@ func TestProjectRenameButtonWritesTheDocument(t *testing.T) {
 	a.docsOverride = store
 	posted := postedCallbacks(a)
 	a.projects = testProjects()
+	store.projects = cloneProjects(a.projects)
 	a.projectsLoaded = true
 	openProjectSettingsForTest(a)
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
@@ -416,13 +468,10 @@ func TestProjectRenameButtonWritesTheDocument(t *testing.T) {
 	}
 
 	runPosted(t, posted)
-	store.waitSet(t)
-	var doc projectsDoc
-	if err := json.Unmarshal(store.value(t, ProjectsDoc), &doc); err != nil {
-		t.Fatal(err)
-	}
-	if len(doc.Projects) != 2 || doc.Projects[1].Name != "documentation" {
-		t.Fatalf("rename not persisted: %+v", doc)
+	store.waitWrite(t)
+	projects := store.storedProjects()
+	if len(projects) != 2 || projects[1].Name != "documentation" {
+		t.Fatalf("rename not persisted: %+v", projects)
 	}
 	tt.Frame()
 	if !tt.HasText("project row documentation") {
@@ -436,6 +485,7 @@ func TestProjectDeleteButtonConfirmsBeforeDeleting(t *testing.T) {
 	a.docsOverride = store
 	posted := postedCallbacks(a)
 	a.projects = testProjects()
+	store.projects = cloneProjects(a.projects)
 	a.projectsLoaded = true
 	openProjectSettingsForTest(a)
 	a.runs = []Run{{ID: "r1", State: "live", Host: "box", Cwd: "/srv/app/sub"}}
@@ -458,7 +508,7 @@ func TestProjectDeleteButtonConfirmsBeforeDeleting(t *testing.T) {
 		t.Fatal(err)
 	}
 	runPosted(t, posted)
-	store.waitSet(t)
+	store.waitWrite(t)
 	if len(a.projects) != 1 || a.projects[0].ID != "abcdef02" {
 		t.Fatalf("projects after delete %+v", a.projects)
 	}

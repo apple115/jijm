@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"testing"
 
 	"jijm/internal/doc"
@@ -9,7 +8,6 @@ import (
 
 func TestRepairLostBotNames(t *testing.T) {
 	dir := t.TempDir()
-	ctx := context.Background()
 	svc := mustOpenLocalDocs(t, dir)
 
 	reset := func(projectID string) Project {
@@ -39,8 +37,10 @@ func TestRepairLostBotNames(t *testing.T) {
 			Created: lostBotDefaultCreated,
 		}},
 	}
-	if _, err := SaveProjects(ctx, svc, []Project{reset("1862dd32"), reset("6af8fec1"), reset("dc723f0d"), kept, named}, 0, nil); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	for _, p := range []Project{reset("1862dd32"), reset("6af8fec1"), reset("dc723f0d"), kept, named} {
+		if err := svc.UpsertProject(p); err != nil {
+			t.Fatalf("UpsertProject: %v", err)
+		}
 	}
 
 	before := countProjectUpserts(readWorkspaceOpsFile(t, dir))

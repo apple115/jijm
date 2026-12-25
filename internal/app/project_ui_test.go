@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -37,15 +36,12 @@ func (g *gatedExec) Exec(ctx context.Context, _ hc.ExecSpec) (hc.ExecResult, err
 }
 
 func TestCreateProjectKeepsProjectsAddedWhileTheCheckRuns(t *testing.T) {
-	store := &fakeDocStore{version: 2, value: json.RawMessage(`{"projects":[
-		{"id":"aaaaaaaa","name":"one","path":"/srv/one"}]}`)}
+	store := &fakeDocStore{projects: []Project{{ID: "aaaaaaaa", Name: "one", Path: "/srv/one"}}}
 	exec := &gatedExec{started: make(chan struct{}), release: make(chan struct{})}
 	a := New("")
 	a.docsOverride = store
 	a.execOverride = exec
 	a.projects = []Project{{ID: "aaaaaaaa", Name: "one", Path: "/srv/one"}}
-	a.projectsVersion = 2
-	a.projectsBaseline = cloneProjects(a.projects)
 	a.projectsLoaded = true
 	a.projectForm = projectForm{Machine: "local", Name: "new", Path: "/srv/new"}
 	posted := make(chan func(), 8)
@@ -58,12 +54,10 @@ func TestCreateProjectKeepsProjectsAddedWhileTheCheckRuns(t *testing.T) {
 		t.Fatal("the path check never ran")
 	}
 
-	remote := append(cloneProjects(a.projects),
-		Project{ID: "bbbbbbbb", Name: "two", Path: "/srv/two"})
-	a.applyReloadedProjects(remote, 3)
-	if len(store.sets) != 0 {
-		t.Fatalf("the reconcile itself wrote the list: %+v", store.sets)
+	if err := store.UpsertProject(Project{ID: "bbbbbbbb", Name: "two", Path: "/srv/two"}); err != nil {
+		t.Fatal(err)
 	}
+	store.upserts = nil
 
 	close(exec.release)
 	waitPosted(t, posted, func() bool { return !a.projectSaving })
@@ -85,8 +79,8 @@ func TestCreateProjectKeepsProjectsAddedWhileTheCheckRuns(t *testing.T) {
 	if !created || len(a.projects) != 3 {
 		t.Fatalf("projects = %+v", a.projects)
 	}
-	if len(store.sets) != 1 || store.sets[0].version != 3 {
-		t.Fatalf("the write must carry the reconciled version: %+v", store.sets)
+	if len(store.upserts) != 1 {
+		t.Fatalf("upserts = %+v, want 1", store.upserts)
 	}
 }
 
@@ -115,13 +109,10 @@ func TestApplyProjectsClearsASelectionThatIsGone(t *testing.T) {
 	a := New("")
 	a.selectedProjectID = "deadbeef"
 
-	a.applyProjects(testProjects(), 3)
+	a.applyProjects(testProjects())
 
 	if a.selectedProjectID != "" {
 		t.Fatalf("selection = %q", a.selectedProjectID)
-	}
-	if a.projectsVersion != 3 {
-		t.Fatalf("version = %d", a.projectsVersion)
 	}
 	waitSettings()
 	if got := loadSettings().SelectedProject; got != "" {
@@ -134,7 +125,7 @@ func TestApplyProjectsKeepsAKnownSelection(t *testing.T) {
 	a := New("")
 	a.selectedProjectID = "abcdef01"
 
-	a.applyProjects(testProjects(), 3)
+	a.applyProjects(testProjects())
 
 	if a.selectedProjectID != "abcdef01" {
 		t.Fatalf("selection = %q", a.selectedProjectID)
@@ -488,9 +479,9 @@ func TestProjectPathSaveRequiresAnAbsolutePath(t *testing.T) {
 	if a.projectPathEdit.err != "Project path must be absolute" {
 		t.Fatalf("err = %q", a.projectPathEdit.err)
 	}
-	if exec.calls != 0 || len(store.sets) != 0 {
-		t.Fatalf("a relative path must not be checked or saved: calls=%d sets=%d",
-			exec.calls, len(store.sets))
+	if exec.calls != 0 || len(store.upserts) != 0 {
+		t.Fatalf("a relative path must not be checked or saved: calls=%d upserts=%d",
+			exec.calls, len(store.upserts))
 	}
 }
 
@@ -499,14 +490,11 @@ func TestProjectPathSaveRefusedWhenThePathIsNotADirectory(t *testing.T) {
 	exec := &fakeExecClient{res: hc.ExecResult{
 		Code: &code, Stderr: "No such file or directory",
 	}}
-	store := &fakeDocStore{version: 3, value: json.RawMessage(`{"projects":[
-		{"id":"abcdef01","name":"jijm","machine":"box","path":"/srv/app"}]}`)}
+	store := &fakeDocStore{projects: testProjects()}
 	a := New("")
 	a.docsOverride = store
 	a.execOverride = exec
 	a.projects = testProjects()
-	a.projectsVersion = 3
-	a.projectsBaseline = cloneProjects(a.projects)
 	a.projectsLoaded = true
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
@@ -533,31 +521,28 @@ func TestProjectPathSaveRefusedWhenThePathIsNotADirectory(t *testing.T) {
 	if !strings.Contains(a.projectPathEdit.err, "Path validation failed") {
 		t.Fatalf("err = %q", a.projectPathEdit.err)
 	}
-	if len(store.sets) != 0 {
-		t.Fatalf("a failed check wrote the list: %+v", store.sets)
+	if len(store.upserts) != 0 {
+		t.Fatalf("a failed check wrote the list: %+v", store.upserts)
 	}
 	if a.projectForm.Path != "/srv/gone" {
 		t.Fatalf("path lost: %q", a.projectForm.Path)
 	}
 }
 
-func TestProjectPathSaveUsesTheBaselineAndMerges(t *testing.T) {
+func TestProjectPathSavePreservesConcurrentAddition(t *testing.T) {
 	code := int32(0)
 	exec := &fakeExecClient{res: hc.ExecResult{Code: &code}}
 	store := &fakeDocStore{
-		version: 8,
-		value: json.RawMessage(`{"projects":[
-			{"id":"abcdef01","name":"jijm","machine":"box","path":"/srv/app"},
-			{"id":"abcdef02","name":"docs","path":"/home/me/docs"},
-			{"id":"abcdef03","name":"other","path":"/srv/other"}]}`),
-		setErrs: []error{&hc.RPCError{Code: -32000, Message: "version conflict"}},
+		projects: []Project{
+			{ID: "abcdef01", Name: "jijm", Machine: "box", Path: "/srv/app"},
+			{ID: "abcdef02", Name: "docs", Path: "/home/me/docs"},
+			{ID: "abcdef03", Name: "other", Path: "/srv/other"},
+		},
 	}
 	a := New("")
 	a.docsOverride = store
 	a.execOverride = exec
 	a.projects = testProjects()
-	a.projectsVersion = 7
-	a.projectsBaseline = testProjects()
 	a.projectsLoaded = true
 	a.projectForm = projectForm{Name: "draft", Path: "/draft/path"}
 	posted := make(chan func(), 8)
@@ -570,11 +555,8 @@ func TestProjectPathSaveUsesTheBaselineAndMerges(t *testing.T) {
 		return !a.projectSaving && !a.projectPathEdit.open
 	})
 
-	if len(store.sets) != 2 {
-		t.Fatalf("writes = %d, want the conflicted write and the retry", len(store.sets))
-	}
-	if store.sets[0].version != 7 || store.sets[1].version != 8 {
-		t.Fatalf("versions = %d, %d", store.sets[0].version, store.sets[1].version)
+	if len(store.upserts) != 1 {
+		t.Fatalf("upserts = %d, want 1", len(store.upserts))
 	}
 	got := make(map[string]Project)
 	for _, p := range a.projects {
@@ -604,11 +586,8 @@ func TestProjectPathSaveWarnsThatRunningWorkersKeepTheOldDirectory(t *testing.T)
 	code := int32(0)
 	a := New("")
 	a.execOverride = &fakeExecClient{res: hc.ExecResult{Code: &code}}
-	a.docsOverride = &fakeDocStore{version: 1, value: json.RawMessage(`{"projects":[
-		{"id":"abcdef01","name":"jijm","path":"/srv/app"}]}`)}
+	a.docsOverride = &fakeDocStore{projects: []Project{{ID: "abcdef01", Name: "jijm", Path: "/srv/app"}}}
 	a.projects = []Project{{ID: "abcdef01", Name: "jijm", Path: "/srv/app"}}
-	a.projectsVersion = 1
-	a.projectsBaseline = cloneProjects(a.projects)
 	a.projectsLoaded = true
 	a.runs = []Run{{ID: "run1", Cwd: "/srv/app/sub", State: "live"}}
 	posted := make(chan func(), 8)
@@ -674,10 +653,8 @@ func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 }
 
 func TestProjectsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
-	ctx := context.Background()
 	oldStore := newMemDocStore()
-	if _, err := SaveProjects(ctx, oldStore,
-		[]Project{{ID: "aaaaaaaa", Name: "old", Path: "/old"}}, 0, nil); err != nil {
+	if err := oldStore.UpsertProject(Project{ID: "aaaaaaaa", Name: "old", Path: "/old"}); err != nil {
 		t.Fatal(err)
 	}
 	gate := make(chan struct{})
@@ -687,25 +664,22 @@ func TestProjectsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	a.reloadProjects()
 
 	newStore := newMemDocStore()
-	newStore.setRaw(ProjectsDoc,
-		`{"projects":[{"id":"bbbbbbbb","name":"fresh","path":"/new"}]}`, 7)
+	newStore.seedProjects([]Project{{ID: "bbbbbbbb", Name: "fresh", Path: "/new"}})
 	a.docsOverride = newStore
 	a.resetProjectDocuments()
 
 	close(gate)
 	waitPost(t, posted)
 
-	if a.projectsLoaded || a.projectsVersion != 0 || a.projectsBaseline != nil {
-		t.Fatalf("the old server's document was installed: loaded %v version %d baseline %v",
-			a.projectsLoaded, a.projectsVersion, a.projectsBaseline)
+	if a.projectsLoaded {
+		t.Fatalf("the old server's document was installed")
 	}
 
 	a.loadProjects()
 	drainPosts(t, posted)
 
-	if !a.projectsLoaded || a.projectsVersion != 7 {
-		t.Fatalf("the new document did not load: loaded %v version %d",
-			a.projectsLoaded, a.projectsVersion)
+	if !a.projectsLoaded {
+		t.Fatalf("the new document did not load")
 	}
 	if len(a.projects) != 1 || a.projects[0].ID != "bbbbbbbb" {
 		t.Fatalf("new server projects %+v", a.projects)
@@ -715,89 +689,70 @@ func TestProjectsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 func TestProjectsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	ctx := context.Background()
 	oldStore := newMemDocStore()
-	if _, err := SaveProjects(ctx, oldStore,
-		[]Project{{ID: "aaaaaaaa", Name: "old", Path: "/old"}}, 0, nil); err != nil {
+	if err := oldStore.UpsertProject(Project{ID: "aaaaaaaa", Name: "old", Path: "/old"}); err != nil {
 		t.Fatal(err)
 	}
 	a, posted := appWithDocs(oldStore)
-	projects, version, err := LoadProjects(ctx, oldStore)
+	projects, err := LoadProjects(ctx, oldStore)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.projects = projects
-	a.projectsVersion = version
-	a.projectsBaseline = cloneProjects(projects)
 	a.projectsLoaded = true
 
 	gate := make(chan struct{})
 	gated := &gatedDocStore{DocStore: oldStore, setGate: gate}
 	a.docsOverride = gated
 	a.projects[0].Name = "local edit"
-	a.saveProjectsList(a.projects, nil)
+	a.upsertProjectAsync(a.projects[0], nil)
 
 	newStore := newMemDocStore()
-	newStore.setRaw(ProjectsDoc,
-		`{"projects":[{"id":"bbbbbbbb","name":"fresh","path":"/new"}]}`, 7)
+	newStore.seedProjects([]Project{{ID: "bbbbbbbb", Name: "fresh", Path: "/new"}})
 	a.docsOverride = newStore
 	a.resetProjectDocuments()
 
 	close(gate)
 	waitPost(t, posted)
 
-	if a.projectsLoaded || a.projectsVersion != 0 || a.projectsBaseline != nil {
-		t.Fatalf("the old server's result was adopted: loaded %v version %d baseline %v",
-			a.projectsLoaded, a.projectsVersion, a.projectsBaseline)
+	if a.projectsLoaded {
+		t.Fatalf("the old server's result was adopted")
 	}
 }
 
-func TestProjectsSaveAfterReconnectUsesTheNewBaseline(t *testing.T) {
+func TestProjectsSaveAfterReconnectUsesNewStore(t *testing.T) {
 	ctx := context.Background()
 	oldStore := newMemDocStore()
-	if _, err := SaveProjects(ctx, oldStore,
-		[]Project{{ID: "aaaaaaaa", Name: "old", Path: "/old"}}, 0, nil); err != nil {
+	if err := oldStore.UpsertProject(Project{ID: "aaaaaaaa", Name: "old", Path: "/old"}); err != nil {
 		t.Fatal(err)
 	}
 	a, posted := appWithDocs(oldStore)
-	projects, version, err := LoadProjects(ctx, oldStore)
+	projects, err := LoadProjects(ctx, oldStore)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.projects = projects
-	a.projectsVersion = version
-	a.projectsBaseline = cloneProjects(projects)
 	a.projectsLoaded = true
 
 	a.resetProjectDocuments()
 
 	newStore := newMemDocStore()
-	newStore.setRaw(ProjectsDoc,
-		`{"projects":[{"id":"bbbbbbbb","name":"fresh","path":"/new"}]}`, 7)
+	newStore.seedProjects([]Project{{ID: "bbbbbbbb", Name: "fresh", Path: "/new"}})
 	rec := &gatedDocStore{DocStore: newStore}
 	a.docsOverride = rec
 	a.loadProjects()
 	drainPosts(t, posted)
 
-	if !a.projectsLoaded || a.projectsVersion != 7 {
-		t.Fatalf("the new document did not load: loaded %v version %d",
-			a.projectsLoaded, a.projectsVersion)
+	if !a.projectsLoaded {
+		t.Fatalf("the new document did not load")
 	}
 
-	next := append(cloneProjects(a.projects),
-		Project{ID: "cccccccc", Name: "extra", Path: "/extra"})
-	a.saveProjectsList(next, nil)
+	a.upsertProjectAsync(Project{ID: "cccccccc", Name: "extra", Path: "/extra"}, nil)
 	drainPosts(t, posted)
 
-	written, ok := rec.firstSetVersion()
-	if !ok {
-		t.Fatal("the save never reached the new server")
+	if rec.sets != 1 {
+		t.Fatalf("sets = %d, want 1", rec.sets)
 	}
-	if written != 7 {
-		t.Fatalf("write used version %d, want the new document's 7", written)
-	}
-	if a.projectsVersion != 8 {
-		t.Fatalf("version after the write %d, want 8", a.projectsVersion)
-	}
-	if len(a.projectsBaseline) != 2 {
-		t.Fatalf("baseline after the write %+v", a.projectsBaseline)
+	if len(a.projects) != 2 {
+		t.Fatalf("projects after save %+v", a.projects)
 	}
 }

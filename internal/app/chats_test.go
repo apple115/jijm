@@ -2,82 +2,99 @@ package app
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
-
-	"jijm/internal/hc"
 )
 
 type chatDocStore struct {
-	value   json.RawMessage
-	version uint64
+	chats   []Chat
 	getErr  error
 	setErrs []error
-	sets    []docSetCall
+	writes  int
 }
 
-func (f *chatDocStore) DocGet(_ context.Context, name string) (json.RawMessage, uint64, error) {
-	if name != ChatsDoc {
-		return nil, 0, &hc.RPCError{Code: -32000, Message: "not_found"}
-	}
+func (f *chatDocStore) LoadChats(_ context.Context) ([]Chat, error) {
 	if f.getErr != nil {
-		return nil, 0, f.getErr
+		return nil, f.getErr
 	}
-	return f.value, f.version, nil
+	return cloneChats(f.chats), nil
 }
 
-func (f *chatDocStore) DocSet(_ context.Context, name string, value any, version uint64) (uint64, error) {
-	f.sets = append(f.sets, docSetCall{name: name, value: value, version: version})
+func (f *chatDocStore) UpdateChatFields(chat Chat) error {
+	f.writes++
 	if len(f.setErrs) > 0 {
 		err := f.setErrs[0]
 		f.setErrs = f.setErrs[1:]
-		return 0, err
+		return err
 	}
-	f.version = version + 1
-	f.value, _ = json.Marshal(value)
-	return f.version, nil
+	for i := range f.chats {
+		if f.chats[i].ID == chat.ID {
+			f.chats[i] = chat
+			return nil
+		}
+	}
+	f.chats = append(f.chats, chat)
+	return nil
 }
 
+func (f *chatDocStore) RemoveChat(id string) error {
+	f.writes++
+	if len(f.setErrs) > 0 {
+		err := f.setErrs[0]
+		f.setErrs = f.setErrs[1:]
+		return err
+	}
+	out := f.chats[:0]
+	for _, c := range f.chats {
+		if c.ID != id {
+			out = append(out, c)
+		}
+	}
+	f.chats = out
+	return nil
+}
+
+func (f *chatDocStore) LoadProjects(context.Context) ([]Project, error) { return nil, nil }
+func (f *chatDocStore) UpsertProject(Project) error                     { return nil }
+func (f *chatDocStore) RemoveProject(string) error                      { return nil }
+
 func TestChatsDocRoundTrip(t *testing.T) {
-	store := &chatDocStore{version: 4}
+	store := &chatDocStore{}
 	want := []Chat{
 		{ID: "abcdef01", Title: "chat 1", SessionID: "sess-1", ProjectID: "12345678", Created: 5},
 		{ID: "abcdef02", Title: "fix login", Created: 6},
 	}
-	result, err := SaveChats(context.Background(), store, want, 4, nil)
+	for _, c := range want {
+		if err := store.UpdateChatFields(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := LoadChats(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Version != 5 {
-		t.Fatalf("version %d", result.Version)
+	if len(got) != 2 {
+		t.Fatalf("chats %+v", got)
 	}
-
-	got, gotVersion, err := LoadChats(context.Background(), store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotVersion != 5 || len(got) != 2 {
-		t.Fatalf("version %d chats %+v", gotVersion, got)
-	}
-	if got[0] != want[0] || got[1] != want[1] {
+	if got[0].ID != want[0].ID || got[0].Title != want[0].Title || got[0].SessionID != want[0].SessionID ||
+		got[1].ID != want[1].ID || got[1].Title != want[1].Title {
 		t.Fatalf("chats %+v", got)
 	}
 }
 
 func TestChatsDocRoundTripsAutoTitle(t *testing.T) {
-	store := &chatDocStore{version: 1}
+	store := &chatDocStore{}
 	want := []Chat{
 		{ID: "abcdef01", Title: "chat 1", AutoTitle: true, Created: 5},
 		{ID: "abcdef02", Title: "legacy", Created: 6},
 	}
-	if _, err := SaveChats(context.Background(), store, want, 1, nil); err != nil {
-		t.Fatal(err)
+	for _, c := range want {
+		if err := store.UpdateChatFields(c); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if !strings.Contains(string(store.value), `"auto_title":true`) {
-		t.Fatalf("document lost auto_title: %s", store.value)
-	}
-	got, _, err := LoadChats(context.Background(), store)
+	got, err := LoadChats(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,10 +105,9 @@ func TestChatsDocRoundTripsAutoTitle(t *testing.T) {
 
 func TestLegacyBackfillKeepsAutoTitleOff(t *testing.T) {
 	store := &chatDocStore{
-		version: 3,
-		value:   json.RawMessage(`{"chats":[{"id":"1234abcd"}]}`),
+		chats: []Chat{{ID: "1234abcd"}},
 	}
-	chats, _, err := LoadChats(context.Background(), store)
+	chats, err := LoadChats(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,23 +135,22 @@ func TestNewChatsAreNotAutoTitleEligible(t *testing.T) {
 
 func TestLoadChatsFiltersInvalidIDsAndFillsTitles(t *testing.T) {
 	store := &chatDocStore{
-		version: 3,
-		value: json.RawMessage(`{"chats":[
-			{"id":"1234abcd","title":"keep"},
-			{"id":"","title":"no id"},
-			{"id":"1234abcd","title":"duplicate"},
-			{"id":"ABCDEF12"},
-			{"id":"not-hex!","title":"bad"},
-			{"id":"1234567","title":"short"},
-			{"id":"123456789abcdef0","title":"long"}
-		]}`),
+		chats: []Chat{
+			{ID: "1234abcd", Title: "keep"},
+			{ID: "", Title: "no id"},
+			{ID: "1234abcd", Title: "duplicate"},
+			{ID: "ABCDEF12"},
+			{ID: "not-hex!", Title: "bad"},
+			{ID: "1234567", Title: "short"},
+			{ID: "123456789abcdef0", Title: "long"},
+		},
 	}
-	chats, version, err := LoadChats(context.Background(), store)
+	chats, err := LoadChats(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 || len(chats) != 2 {
-		t.Fatalf("version %d chats %+v", version, chats)
+	if len(chats) != 2 {
+		t.Fatalf("chats %+v", chats)
 	}
 	if chats[0].ID != "1234abcd" || chats[0].Title != "keep" {
 		t.Fatalf("first %+v", chats[0])
@@ -163,47 +178,23 @@ func TestEmptyTitleTakesTheFirstMessage(t *testing.T) {
 	}
 }
 
-func TestLoadChatsMissingAndNullAreEmpty(t *testing.T) {
+func TestLoadChatsMissingAndEmptyAreEmpty(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		store *chatDocStore
 	}{
-		{"missing", &chatDocStore{getErr: &hc.RPCError{Message: "not_found"}}},
-		{"null", &chatDocStore{value: json.RawMessage("null"), version: 2}},
-		{"empty", &chatDocStore{value: nil}},
+		{"missing", &chatDocStore{getErr: errors.New("not_found")}},
+		{"empty", &chatDocStore{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			chats, version, err := LoadChats(context.Background(), tc.store)
+			chats, err := LoadChats(context.Background(), tc.store)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(chats) != 0 {
 				t.Fatalf("chats %+v", chats)
 			}
-			if tc.name == "null" && version != 2 {
-				t.Fatalf("version %d", version)
-			}
 		})
-	}
-}
-
-func TestSaveChatsRetriesOneVersionConflict(t *testing.T) {
-	store := &chatDocStore{
-		version: 9,
-		setErrs: []error{&hc.RPCError{Message: "version_conflict"}},
-	}
-	_, err := SaveChats(context.Background(), store, []Chat{{ID: "abcdef01"}}, 3, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(store.sets) != 2 {
-		t.Fatalf("sets %d", len(store.sets))
-	}
-	if store.sets[0].version != 3 || store.sets[1].version != 9 {
-		t.Fatalf("versions %d then %d", store.sets[0].version, store.sets[1].version)
-	}
-	if store.sets[1].name != ChatsDoc {
-		t.Fatalf("doc %q", store.sets[1].name)
 	}
 }
 
@@ -223,7 +214,7 @@ func TestNewStartsWithOneDefaultChat(t *testing.T) {
 
 func TestApplyLoadedChatsCreatesTheDefaultWhenTheDocumentIsEmpty(t *testing.T) {
 	a := New("")
-	a.applyLoadedChats(nil, 0)
+	a.applyLoadedChats(nil)
 
 	if !a.chatsLoaded || len(a.chats) != 1 {
 		t.Fatalf("loaded %v chats %d", a.chatsLoaded, len(a.chats))

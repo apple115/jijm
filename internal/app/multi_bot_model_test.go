@@ -8,25 +8,24 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/doc"
 )
 
-const legacyBotProjectDoc = `{"projects":[{"id":"1a2b3c4d","name":"jijm",` +
-	`"path":"/tmp/jijm","created":1762764000,` +
-	`"bot":{"project_id":"1a2b3c4d","name":"PM","instructions":"only dispatch",` +
-	`"created":1762764000}}]}`
-
 func TestLoadProjectsSynthesizesBotsFromLegacyBot(t *testing.T) {
 	store := newMemDocStore()
-	store.setRaw(ProjectsDoc, legacyBotProjectDoc, 3)
+	store.seedProjects([]Project{{
+		ID: "1a2b3c4d", Name: "jijm", Path: "/tmp/jijm", Created: 1762764000,
+		Bot: &Bot{ProjectID: "1a2b3c4d", Name: "PM", Instructions: "only dispatch", Created: 1762764000},
+	}})
 	ctx := context.Background()
 
-	projects, version, err := LoadProjects(ctx, store)
+	projects, err := LoadProjects(ctx, store)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
-	if version != 3 || len(projects) != 1 {
-		t.Fatalf("version %d projects %+v", version, projects)
+	if len(projects) != 1 {
+		t.Fatalf("projects %+v", projects)
 	}
 	project := projects[0]
 	if len(project.Bots) != 1 {
@@ -49,23 +48,17 @@ func TestLoadProjectsSynthesizesBotsFromLegacyBot(t *testing.T) {
 	if bots, err := ListBots(ctx, store, project.ID); err != nil || len(bots) != 1 {
 		t.Fatalf("ListBots = %+v, %v", bots, err)
 	}
-
-	stored, _, err := store.DocGet(ctx, ProjectsDoc)
-	if err != nil {
-		t.Fatalf("DocGet: %v", err)
-	}
-	if string(stored) != legacyBotProjectDoc {
-		t.Fatalf("read rewrote the document:\n%s\nwant\n%s", stored, legacyBotProjectDoc)
-	}
 }
 
 func TestLoadProjectsPrefersBotsOverLegacyBot(t *testing.T) {
 	store := newMemDocStore()
-	store.setRaw(ProjectsDoc, `{"projects":[{"id":"p1","name":"jijm","path":"/tmp/jijm",`+
-		`"created":1,"bots":[{"id":"p1","project_id":"p1","name":"new","created":2}],`+
-		`"bot":{"project_id":"p1","name":"old","created":1}}]}`, 1)
+	store.seedProjects([]Project{{
+		ID: "p1", Name: "jijm", Path: "/tmp/jijm", Created: 1,
+		Bots: []Bot{{ID: "p1", ProjectID: "p1", Name: "new", Created: 2}},
+		Bot:  &Bot{ProjectID: "p1", Name: "old", Created: 1},
+	}})
 
-	projects, _, err := LoadProjects(context.Background(), store)
+	projects, err := LoadProjects(context.Background(), store)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
@@ -89,7 +82,6 @@ func TestLoadProjectsPrefersBotsOverLegacyBot(t *testing.T) {
 
 func TestLoadProjectsNormalizesBotList(t *testing.T) {
 	var records []string
-
 	records = append(records, `{"project_id":"p1","name":"Bot","created":5}`)
 	records = append(records, `{"id":"bbbbbbbb","project_id":"p1","name":"Bot 3","created":9}`)
 	records = append(records, `{"id":"cccccccc","name":"Bot 2","created":7}`)
@@ -97,12 +89,14 @@ func TestLoadProjectsNormalizesBotList(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		records = append(records, fmt.Sprintf(`{"id":"d%07d","name":"Bot %d","created":%d}`, i, i+4, 20+i))
 	}
-	raw := `{"projects":[{"id":"p1","name":"jijm","path":"/tmp/jijm","created":1,"bots":[` +
-		strings.Join(records, ",") + `]}]}`
+	var rawBots []Bot
+	if err := json.Unmarshal([]byte("["+strings.Join(records, ",")+"]"), &rawBots); err != nil {
+		t.Fatal(err)
+	}
 	store := newMemDocStore()
-	store.setRaw(ProjectsDoc, raw, 1)
+	store.seedProjects([]Project{{ID: "p1", Name: "jijm", Path: "/tmp/jijm", Created: 1, Bots: rawBots}})
 
-	projects, _, err := LoadProjects(context.Background(), store)
+	projects, err := LoadProjects(context.Background(), store)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
@@ -125,20 +119,13 @@ func TestLoadProjectsNormalizesBotList(t *testing.T) {
 			t.Fatalf("duplicate bot key %q in %+v", bot.Key(), bots)
 		}
 		seen[bot.Key()] = true
-		if i == 0 {
-			continue
-		}
-		if bots[i-1].Created > bot.Created {
+		if i > 0 && bots[i-1].Created > bot.Created {
 			t.Fatalf("bots are not ordered by Created: %+v", bots)
 		}
 	}
 
 	if _, diags := normalizeProjectBots("p1", nil, nil); len(diags) != 0 {
 		t.Fatalf("an empty row reported diagnostics: %+v", diags)
-	}
-	var rawBots []Bot
-	if err := json.Unmarshal([]byte("["+strings.Join(records, ",")+"]"), &rawBots); err != nil {
-		t.Fatal(err)
 	}
 	normalized, diags := normalizeProjectBots("p1", rawBots, nil)
 	if len(normalized) != projectBotsMax {
@@ -147,46 +134,7 @@ func TestLoadProjectsNormalizesBotList(t *testing.T) {
 	if len(diags) == 0 {
 		t.Fatal("a capped and deduplicated list must be diagnosed")
 	}
-}
-
-func TestSaveProjectsWritesOnlyBots(t *testing.T) {
-	store := newMemDocStore()
-	store.setRaw(ProjectsDoc, legacyBotProjectDoc, 3)
-	ctx := context.Background()
-	projects, version, err := LoadProjects(ctx, store)
-	if err != nil {
-		t.Fatalf("LoadProjects: %v", err)
-	}
-	projects[0].Name = "renamed"
-	if _, err := SaveProjects(ctx, store, projects, version, projects); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
-	}
-	raw, _, err := store.DocGet(ctx, ProjectsDoc)
-	if err != nil {
-		t.Fatalf("DocGet: %v", err)
-	}
-	if strings.Contains(string(raw), `"bot":`) {
-		t.Fatalf("the legacy bot field was written back: %s", raw)
-	}
-	if !strings.Contains(string(raw), `"bots":[`) {
-		t.Fatalf("the bots list was not written: %s", raw)
-	}
-	var decoded struct {
-		Projects []struct {
-			Bots []Bot `json:"bots"`
-			Bot  *Bot  `json:"bot"`
-		} `json:"projects"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(decoded.Projects) != 1 || len(decoded.Projects[0].Bots) != 1 ||
-		decoded.Projects[0].Bot != nil {
-		t.Fatalf("written row = %+v", decoded.Projects)
-	}
-	if got := decoded.Projects[0].Bots[0]; got.ID != "1a2b3c4d" {
-		t.Fatalf("the primary was written without an explicit id: %+v", got)
-	}
+	_ = core.ProjectsDoc
 }
 
 func TestLocalDocsLegacyBotRowWritesBotsOnly(t *testing.T) {
@@ -207,7 +155,7 @@ func TestLocalDocsLegacyBotRowWritesBotsOnly(t *testing.T) {
 	}
 
 	before := len(readWorkspaceOpsFile(t, dir))
-	projects, version, err := LoadProjects(ctx, svc)
+	projects, err := LoadProjects(ctx, svc)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
@@ -224,8 +172,8 @@ func TestLocalDocsLegacyBotRowWritesBotsOnly(t *testing.T) {
 	}
 
 	projects[0].Name = "renamed"
-	if _, err := SaveProjects(ctx, svc, projects, version, projects); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	if err := svc.UpsertProject(projects[0]); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
 	ops := readWorkspaceOpsFile(t, dir)
 	if len(ops) != before+1 {
@@ -259,7 +207,7 @@ func TestLocalDocsProjectUpsertReplacesWholeBotsList(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertProject: %v", err)
 	}
-	projects, _, err := LoadProjects(ctx, svc)
+	projects, err := LoadProjects(ctx, svc)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
@@ -270,7 +218,7 @@ func TestLocalDocsProjectUpsertReplacesWholeBotsList(t *testing.T) {
 	if err := svc.UpsertProject(Project{ID: "p1", Name: "renamed", Path: "/tmp/one"}); err != nil {
 		t.Fatalf("UpsertProject rename: %v", err)
 	}
-	projects, _, err = LoadProjects(ctx, svc)
+	projects, err = LoadProjects(ctx, svc)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
@@ -281,86 +229,12 @@ func TestLocalDocsProjectUpsertReplacesWholeBotsList(t *testing.T) {
 	if err := svc.UpsertProject(Project{ID: "p1", Name: "renamed", Path: "/tmp/one", Bots: []Bot{}}); err != nil {
 		t.Fatalf("UpsertProject empty: %v", err)
 	}
-	projects, _, err = LoadProjects(ctx, svc)
+	projects, err = LoadProjects(ctx, svc)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
 	if len(projects[0].Bots) != 0 {
 		t.Fatalf("an empty bots list did not clear the row: %+v", projects[0].Bots)
-	}
-}
-
-func TestMergeProjectsBotLists(t *testing.T) {
-	primary := Bot{ID: "p1", ProjectID: "p1", Name: "Bot", Created: 1}
-	bot2 := Bot{ID: "b2b2b2b2", ProjectID: "p1", Name: "Bot 2", Created: 2}
-	bot3 := Bot{ID: "c3c3c3c3", ProjectID: "p1", Name: "Bot 3", Created: 3}
-	project := func(name string, bots ...Bot) Project {
-		return Project{ID: "p1", Name: name, Path: "/tmp/p1", Created: 1, Bots: bots}
-	}
-
-	merged, conflicts := mergeProjects(
-		[]Project{project("one", primary, bot2)},
-		[]Project{project("one", bot2, primary)},
-		[]Project{project("one", primary, bot2)})
-	if conflicts != 0 {
-		t.Fatalf("a bot reorder counted %d conflict(s)", conflicts)
-	}
-	if len(merged) != 1 || !sameBotList(merged[0].Bots, []Bot{primary, bot2}) {
-		t.Fatalf("merged bots = %+v", merged)
-	}
-
-	merged, conflicts = mergeProjects(
-		[]Project{project("one", primary)},
-		[]Project{project("one", primary, bot2)},
-		[]Project{project("one", primary, bot3)})
-	if conflicts != 0 {
-		t.Fatalf("one addition per side counted %d conflict(s)", conflicts)
-	}
-	if len(merged) != 1 {
-		t.Fatalf("merged = %+v", merged)
-	}
-	keys := make(map[string]bool, len(merged[0].Bots))
-	for _, bot := range merged[0].Bots {
-		keys[bot.Key()] = true
-	}
-	for _, want := range []string{"p1", "b2b2b2b2", "c3c3c3c3"} {
-		if !keys[want] {
-			t.Fatalf("bot %q was dropped from %+v", want, merged[0].Bots)
-		}
-	}
-
-	remoteEdit := bot2
-	remoteEdit.Name = "remote"
-	localEdit := bot2
-	localEdit.Name = "local"
-	merged, conflicts = mergeProjects(
-		[]Project{project("one", primary, bot2)},
-		[]Project{project("one", primary, localEdit)},
-		[]Project{project("one", primary, remoteEdit)})
-	if conflicts != 1 {
-		t.Fatalf("both-sided bot edit counted %d conflict(s)", conflicts)
-	}
-	if len(merged) != 1 || !sameBotList(merged[0].Bots, []Bot{primary, remoteEdit}) {
-		t.Fatalf("merged bots = %+v, want the remote copy", merged)
-	}
-
-	merged, conflicts = mergeProjects(
-		[]Project{project("one", primary, bot2)},
-		[]Project{project("one", primary)},
-		[]Project{project("one", primary, remoteEdit)})
-	if conflicts != 1 {
-		t.Fatalf("delete-vs-edit counted %d conflict(s)", conflicts)
-	}
-	if len(merged) != 1 || !sameBotList(merged[0].Bots, []Bot{primary, remoteEdit}) {
-		t.Fatalf("merged bots = %+v, want the remote edit", merged)
-	}
-
-	merged, conflicts = mergeProjects(
-		[]Project{project("one", primary)},
-		[]Project{project("local", primary)},
-		[]Project{project("remote", primary)})
-	if conflicts != 1 || merged[0].Name != "remote" {
-		t.Fatalf("merged = %+v conflicts %d", merged, conflicts)
 	}
 }
 

@@ -61,7 +61,7 @@ func ListBots(ctx context.Context, docs DocStore, projectID string) ([]Bot, erro
 		}
 		return bs.ProjectBots(projectID)
 	}
-	projects, _, err := LoadProjects(ctx, docs)
+	projects, err := LoadProjects(ctx, docs)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func EnsureProjectBot(ctx context.Context, docs DocStore, projectID string, now 
 		}
 		return bs.EnsureProjectBot(projectID, now)
 	}
-	projects, version, err := LoadProjects(ctx, docs)
+	projects, err := LoadProjects(ctx, docs)
 	if err != nil {
 		return Bot{}, false, err
 	}
@@ -123,7 +123,7 @@ func EnsureProjectBot(ctx context.Context, docs DocStore, projectID string, now 
 		bots := append([]Bot{bot.Clone()}, ProjectBots(projects[i])...)
 		projects[i].Bots = bots
 		projects[i].Bot = nil
-		if _, err := SaveProjects(ctx, docs, projects, version, projects); err != nil {
+		if err := docs.UpsertProject(projects[i]); err != nil {
 			return Bot{}, false, err
 		}
 		return bot, true, nil
@@ -142,7 +142,7 @@ func UpdateBot(ctx context.Context, docs DocStore, bot Bot) (Bot, error) {
 		}
 		return bs.UpdateProjectBot(bot)
 	}
-	projects, version, err := LoadProjects(ctx, docs)
+	projects, err := LoadProjects(ctx, docs)
 	if err != nil {
 		return Bot{}, err
 	}
@@ -174,7 +174,7 @@ func UpdateBot(ctx context.Context, docs DocStore, bot Bot) (Bot, error) {
 		bots[index] = bot.Clone()
 		projects[i].Bots = bots
 		projects[i].Bot = nil
-		if _, err := SaveProjects(ctx, docs, projects, version, projects); err != nil {
+		if err := docs.UpsertProject(projects[i]); err != nil {
 			return Bot{}, err
 		}
 		return bot, nil

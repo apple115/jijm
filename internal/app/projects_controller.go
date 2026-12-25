@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"jijm/internal/core"
-
 	"jijm/internal/i18n"
 )
 
@@ -312,7 +311,7 @@ func (a *App) fetchProjects(mode docLoadMode) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
-		projects, version, err := LoadProjects(ctx, client)
+		projects, err := LoadProjects(ctx, client)
 		a.submit(func() {
 			if a.projectsEpoch != epoch {
 
@@ -333,13 +332,10 @@ func (a *App) fetchProjects(mode docLoadMode) {
 				return
 			}
 			a.projectsLoadErrShown = false
-			switch {
-			case !a.projectsLoaded:
-				a.projectsLoaded = true
-				a.projectsBaseline = cloneProjects(projects)
-				a.applyProjects(projects, version)
-			case mode == loadAlways || version != a.projectsVersion:
-				a.applyReloadedProjects(projects, version)
+			wasLoaded := a.projectsLoaded
+			a.projectsLoaded = true
+			if !wasLoaded || mode == loadAlways || !sameProjectList(a.projects, projects) {
+				a.applyProjects(projects)
 			}
 		})
 	}()
@@ -355,8 +351,6 @@ func (a *App) finishProjectsLoad() {
 
 func (a *App) resetProjectDocuments() {
 	a.projectsLoaded = false
-	a.projectsVersion = 0
-	a.projectsBaseline = nil
 	a.projectsLoading = false
 	a.projectsLoadAgain = false
 	a.projectSaving = false
@@ -366,21 +360,16 @@ func (a *App) resetProjectDocuments() {
 	a.projectSaveSeq++
 }
 
-func (a *App) applyReloadedProjects(remote []Project, version uint64) {
-	merged, conflicts := mergeProjects(a.projectsBaseline, a.projects, remote)
-	a.projectsBaseline = cloneProjects(remote)
-	a.applyProjects(merged, version)
-	if conflicts > 0 {
-		a.notify(i18n.T("Project list merged with remote; conflicts take the remote version", "项目列表已与远端合并，冲突项以远端为准"), false)
-	}
-	if !core.SameDocList(merged, remote, projectID, sameProject) {
-		a.saveProjectsList(merged, nil)
-	}
+func (a *App) upsertProjectAsync(project Project, onSaved func()) {
+	a.mutateProjectAsync(func(store DocStore) error { return store.UpsertProject(project) }, onSaved)
 }
 
-func (a *App) saveProjectsList(next []Project, onSaved func()) {
-	if a.projectSaving {
+func (a *App) removeProjectAsync(id string, onSaved func()) {
+	a.mutateProjectAsync(func(store DocStore) error { return store.RemoveProject(id) }, onSaved)
+}
 
+func (a *App) mutateProjectAsync(op func(DocStore) error, onSaved func()) {
+	if a.projectSaving {
 		return
 	}
 	store := a.docStore()
@@ -388,8 +377,6 @@ func (a *App) saveProjectsList(next []Project, onSaved func()) {
 		a.notify(i18n.T("hc not connected", "hc 未连接"), true)
 		return
 	}
-	version := a.projectsVersion
-	baseline := cloneProjects(a.projectsBaseline)
 	a.projectSaving = true
 	seq := a.projectSaveSeq + 1
 	a.projectSaveSeq = seq
@@ -398,31 +385,27 @@ func (a *App) saveProjectsList(next []Project, onSaved func()) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
-		result, err := SaveProjects(ctx, store, next, version, baseline)
+		err := op(store)
+		var loaded []Project
+		if err == nil {
+			loaded, err = LoadProjects(ctx, store)
+		}
 		a.submit(func() {
 			if a.projectSaveSeq != seq {
-
 				return
 			}
-
 			a.projectSaving = false
 			if a.projectsEpoch != epoch {
-
 				return
 			}
 			if a.docStore() != store {
-
 				return
 			}
 			if err != nil {
 				a.notify(i18n.T("Failed to save project: ", "保存项目失败：")+err.Error(), true)
 				return
 			}
-			a.projectsBaseline = cloneProjects(result.Items)
-			a.applyProjects(result.Items, result.Version)
-			if result.Conflicts > 0 {
-				a.notify(i18n.T("Project list merged with remote; conflicts take the remote version", "项目列表已与远端合并，冲突项以远端为准"), false)
-			}
+			a.applyProjects(loaded)
 			if onSaved != nil {
 				onSaved()
 			}
@@ -430,9 +413,20 @@ func (a *App) saveProjectsList(next []Project, onSaved func()) {
 	}()
 }
 
-func (a *App) applyProjects(projects []Project, version uint64) {
+func sameProjectList(a, b []Project) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !sameProjectFields(a[i], b[i]) || a[i].HostID != b[i].HostID || !core.SameBotList(a[i].Bots, b[i].Bots) || !core.SameBotRecord(a[i].Bot, b[i].Bot) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) applyProjects(projects []Project) {
 	a.projects = projects
-	a.projectsVersion = version
 	if a.selectedProjectID != "" {
 		if _, ok := a.projectByID(a.selectedProjectID); !ok {
 			a.selectedProjectID = ""
@@ -586,10 +580,10 @@ func (a *App) saveProjectRename() {
 		return
 	}
 	id := st.renameID
-	next := append([]Project(nil), a.projects...)
-	next[index].Name = name
+	updated := a.projects[index]
+	updated.Name = name
 	st.renameErr = ""
-	a.saveProjectsList(next, func() {
+	a.upsertProjectAsync(updated, func() {
 		if cur := &a.projectPathEdit; cur.renameOpen && cur.renameID == id {
 			a.closeProjectRename()
 		}
@@ -728,9 +722,9 @@ func (a *App) commitProjectPath(id, path string, workers int) {
 		}
 		return
 	}
-	next := append([]Project(nil), a.projects...)
-	next[index].Path = path
-	a.saveProjectsList(next, func() {
+	updated := a.projects[index]
+	updated.Path = path
+	a.upsertProjectAsync(updated, func() {
 		a.closeProjectPathEdit()
 		a.notify(i18n.T("Project path updated", "项目路径已更新"), false)
 		if workers > 0 {
@@ -758,16 +752,6 @@ func (a *App) selectProject(id string) {
 	a.syncProjectMemoryPanel()
 }
 
-func projectsWithout(projects []Project, id string) []Project {
-	out := make([]Project, 0, len(projects))
-	for _, p := range projects {
-		if p.ID != id {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 func (a *App) deleteProject(id string) {
 	if a.projectSaving {
 		return
@@ -790,9 +774,7 @@ func (a *App) deleteProject(id string) {
 		return
 	}
 
-	next := projectsWithout(a.projects, id)
-
-	a.saveProjectsList(next, nil)
+	a.removeProjectAsync(id, nil)
 }
 
 func (a *App) createProject() {
@@ -911,8 +893,7 @@ func (a *App) createProject() {
 				return
 			}
 
-			next := append(append([]Project{}, a.projects...), p)
-			a.saveProjectsList(next, func() {
+			a.upsertProjectAsync(p, func() {
 				a.projectForm = projectForm{Machine: "local"}
 				a.projectPathEdit.createErr = ""
 				a.projectPathEdit.createNameErr = ""

@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -11,12 +10,28 @@ import (
 
 type failingDocStore struct{}
 
-func (failingDocStore) DocGet(context.Context, string) (json.RawMessage, uint64, error) {
-	return nil, 0, errors.New("boom")
+func (failingDocStore) LoadChats(context.Context) ([]Chat, error) {
+	return nil, errors.New("boom")
 }
 
-func (failingDocStore) DocSet(context.Context, string, any, uint64) (uint64, error) {
-	return 0, errors.New("boom")
+func (failingDocStore) UpdateChatFields(Chat) error {
+	return errors.New("boom")
+}
+
+func (failingDocStore) RemoveChat(string) error {
+	return errors.New("boom")
+}
+
+func (failingDocStore) LoadProjects(context.Context) ([]Project, error) {
+	return nil, errors.New("boom")
+}
+
+func (failingDocStore) UpsertProject(Project) error {
+	return errors.New("boom")
+}
+
+func (failingDocStore) RemoveProject(string) error {
+	return errors.New("boom")
 }
 
 func TestProjectListFailureToastsOnceAndStaysRetryable(t *testing.T) {

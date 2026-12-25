@@ -2177,9 +2177,9 @@ func (c *conn) handleRequest(req request) {
 	case "docs.get", "chat.doc_meta", "chat.doc_list", "project.doc_list":
 		go s.handleChatDocChannel(c, req)
 
-	case "docs.set",
-		"chat.doc_append", "chat.doc_set_text", "chat.doc_set_fields", "chat.doc_retry",
-		"chat.doc_create_row", "chat.doc_upsert_project", "chat.doc_rebind_chat",
+	case "chat.doc_append", "chat.doc_set_text", "chat.doc_set_fields", "chat.doc_retry",
+		"chat.doc_create_row", "chat.doc_update_chat", "chat.doc_upsert_project",
+		"chat.doc_delete_project", "chat.doc_rebind_chat",
 		"chat.doc_rebind_project", "chat.doc_host_binding", "project.doc_host_binding",
 		"project.doc_deleted", "host.doc_name", "chat.doc_title":
 		go func() {

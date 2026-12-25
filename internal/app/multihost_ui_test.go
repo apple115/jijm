@@ -13,10 +13,10 @@ const remoteHostTestID = "aaaaaaaaaaaaaaaa"
 
 func writeTestProjects(t *testing.T, svc *localDocsService, projects []Project) {
 	t.Helper()
-	_, err := svc.DocSet(context.Background(), ProjectsDoc,
-		projectsDoc{Projects: projects}, localProjectsVersion(t, svc))
-	if err != nil {
-		t.Fatalf("DocSet(%s): %v", ProjectsDoc, err)
+	for _, p := range projects {
+		if err := svc.UpsertProject(p); err != nil {
+			t.Fatalf("UpsertProject(%s): %v", p.ID, err)
+		}
 	}
 }
 

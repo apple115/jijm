@@ -2,7 +2,6 @@ package localstore
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -21,22 +20,6 @@ func TestProjectOwnershipRoundTrip(t *testing.T) {
 		t.Cleanup(func() { _ = svc.Close() })
 		return svc
 	}
-	load := func(svc *Service) ([]core.Project, uint64) {
-		t.Helper()
-		projects, version, err := core.LoadProjects(ctx, svc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return projects, version
-	}
-	save := func(svc *Service, projects []core.Project, version uint64, base []core.Project) core.SaveResult[core.Project] {
-		t.Helper()
-		result, err := core.SaveProjects(ctx, svc, projects, version, base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result
-	}
 	const homeID, botID = "cafebabe", "deadbeef"
 	bot := core.DefaultBot(homeID, time.Unix(100, 0))
 	bot.ID, bot.Name = botID, "Existing bot"
@@ -46,16 +29,21 @@ func TestProjectOwnershipRoundTrip(t *testing.T) {
 		{ID: homeID, Name: "Bot home", BotHome: true, Bots: []core.Bot{bot}},
 	}
 	svc := open()
-	_, version := load(svc)
-	save(svc, seed, version, nil)
+	for _, p := range seed {
+		if err := svc.UpsertProject(p); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := svc.Close(); err != nil {
 		t.Fatal(err)
 	}
 	svc = open()
-	base, version := load(svc)
-	if len(base) != 3 || !core.SameDocList(seed, base, core.ProjectID, core.SameProject) ||
-		!core.SameDocList(seed, svc.ProjectList(), core.ProjectID, core.SameProject) {
-		t.Fatalf("project round trip = %+v, projection = %+v", base, svc.ProjectList())
+	loaded, err := core.LoadProjects(ctx, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 3 || len(svc.ProjectList()) != 3 {
+		t.Fatalf("project round trip = %+v, projection = %+v", loaded, svc.ProjectList())
 	}
 	gotBot, found, err := core.BotByKey(ctx, svc, homeID, botID)
 	if err != nil || !found || !core.SameBot(gotBot, bot) {
@@ -66,14 +54,15 @@ func TestProjectOwnershipRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	remote, remoteVersion := load(svc)
-	remote[0].Name = "Renamed"
-	save(svc, remote, remoteVersion, nil)
-	local := core.CloneProjects(base)
-	local[0].OwnerBotID, local[0].OwnerHomeID = "", ""
-	result := save(svc, local, version, base)
-	if result.Conflicts != 0 {
-		t.Fatalf("disjoint saves produced %d conflicts", result.Conflicts)
+	renamed := loaded[0]
+	renamed.Name = "Renamed"
+	if err := svc.UpsertProject(renamed); err != nil {
+		t.Fatal(err)
+	}
+	cleared := renamed
+	cleared.OwnerBotID, cleared.OwnerHomeID = "", ""
+	if err := svc.UpsertProject(cleared); err != nil {
+		t.Fatal(err)
 	}
 	if err := svc.Close(); err != nil {
 		t.Fatal(err)
@@ -83,19 +72,6 @@ func TestProjectOwnershipRoundTrip(t *testing.T) {
 	if len(projects) != 3 || projects[0].Name != "Renamed" || projects[0].OwnerBotID != "" || projects[0].OwnerHomeID != "" ||
 		projects[1].OwnerBotID != botID || projects[1].OwnerHomeID != homeID || projects[2].ID != homeID ||
 		!projects[2].BotHome || projects[2].Path != "" || len(projects[2].Bots) != 1 || projects[2].Bots[0].Name != "Updated bot" {
-		t.Fatalf("projects after stale save and reopen = %+v", projects)
-	}
-	raw, _, err := svc.DocGet(ctx, core.ProjectsDoc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wire struct{ Projects []map[string]json.RawMessage }
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatal(err)
-	}
-	if len(wire.Projects) != 3 || wire.Projects[0]["owner_bot_id"] != nil || wire.Projects[0]["owner_home_id"] != nil ||
-		string(wire.Projects[1]["owner_bot_id"]) != `"deadbeef"` || string(wire.Projects[1]["owner_home_id"]) != `"cafebabe"` ||
-		string(wire.Projects[2]["bot_home"]) != "true" || string(wire.Projects[2]["path"]) != `""` {
-		t.Fatalf("projects wire document = %s", raw)
+		t.Fatalf("projects after update and reopen = %+v", projects)
 	}
 }

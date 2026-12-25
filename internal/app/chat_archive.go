@@ -290,17 +290,22 @@ func restoreChatArchives(chats []*chatState) {
 	}
 }
 
-func (a *App) persistChatsNow(ctx context.Context) error {
+func (a *App) persistChatsNow(ctx context.Context, chats []*chatState) error {
 	client := a.docStore()
 	if !a.chatsLoaded || client == nil {
 		return errors.New("app: the chats document is not open")
 	}
-	chats := a.ChatMetas()
-	result, err := SaveChats(ctx, client, chats, a.chatsVersion, cloneChats(a.chatsBaseline))
-	if err != nil {
-		return err
+	for _, c := range chats {
+		if c == nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := client.UpdateChatFields(c.meta); err != nil {
+			return err
+		}
+		a.setSavedChat(c.meta)
 	}
-	a.chatsVersion = result.Version
-	a.chatsBaseline = cloneChats(result.Items)
 	return nil
 }

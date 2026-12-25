@@ -113,10 +113,8 @@ func TestUxProject2RenameValidationIsInline(t *testing.T) {
 	}
 
 	a.projectPathEdit.renameName = "renamed"
-	store := &fakeDocStore{version: 1, value: []byte(`{"projects":[]}`)}
+	store := &fakeDocStore{projects: cloneProjects(a.projects)}
 	a.docsOverride = store
-	a.projectsVersion = 1
-	a.projectsBaseline = cloneProjects(a.projects)
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
 	a.saveProjectRename()

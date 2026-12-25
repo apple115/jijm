@@ -16,13 +16,10 @@ const (
 	botSkillMaxRunes       = core.BotSkillMaxRunes
 	botSkillsMax           = core.BotSkillsMax
 
-	ChatsDoc         = core.ChatsDoc
-	chatsDocLimit    = core.ChatsDocLimit
-	chatTitleRunes   = core.ChatTitleRunes
-	ProjectsDoc      = core.ProjectsDoc
-	projectsDocLimit = core.ProjectsDocLimit
-	docSaveRetries   = core.DocSaveRetries
-	projectBotsMax   = core.ProjectBotsMax
+	ChatsDoc       = core.ChatsDoc
+	chatTitleRunes = core.ChatTitleRunes
+	ProjectsDoc    = core.ProjectsDoc
+	projectBotsMax = core.ProjectBotsMax
 
 	ChatRoleUser = core.ChatRoleUser
 	ChatRoleBot  = core.ChatRoleBot
@@ -95,11 +92,8 @@ type (
 	botHistoryHit        = core.BotHistoryHit
 	botHistoryQueryToken = core.BotHistoryQueryToken
 
-	DocStore        = core.DocStore
-	chatsDoc        = core.ChatsDocValue
-	projectsDoc     = core.ProjectsDocValue
-	projectsWireDoc = core.ProjectsWireDoc
-	projectWire     = core.ProjectWire
+	DocStore    = core.DocStore
+	projectWire = core.ProjectWire
 )
 
 var (
@@ -128,11 +122,9 @@ var (
 	ErrBotProjectMissing    = core.ErrBotProjectMissing
 
 	LoadChats  = core.LoadChats
-	SaveChats  = core.SaveChats
 	ChatPrompt = core.ChatPrompt
 
 	LoadProjects    = core.LoadProjects
-	SaveProjects    = core.SaveProjects
 	ProjectPrompt   = core.ProjectPrompt
 	projectWireList = core.ProjectWireList
 
@@ -155,18 +147,11 @@ var (
 	isDefaultChatTitle = core.IsDefaultChatTitle
 	sidebarChatTitle   = core.SidebarChatTitle
 	shortChatTitle     = core.ShortChatTitle
-	chatID             = core.ChatID
-	sameChat           = core.SameChat
 	cloneChats         = core.CloneChats
 	newProjectID       = core.NewProjectID
 	cloneProjects      = core.CloneProjects
 	projectsWriteList  = core.ProjectsWriteList
-	projectID          = core.ProjectID
-	botKey             = core.BotKey
 	sameProjectFields  = core.SameProjectFields
-	sameProject        = core.SameProject
-	mergeProjects      = core.MergeProjects
-	isVersionConflict  = core.IsVersionConflict
 
 	BotSettingsPaths  = core.BotSettingsPaths
 	BotMemoryRoot     = core.BotMemoryRoot

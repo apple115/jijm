@@ -467,7 +467,7 @@ func TestPendingReplayRetriedWhenProjectsArrive(t *testing.T) {
 	a.appendUserFor(c, "typed while waiting", nil)
 
 	a.projectsLoaded = true
-	a.applyProjects([]Project{{ID: "p1", Name: "app", Path: fixtureCWD}}, 1)
+	a.applyProjects([]Project{{ID: "p1", Name: "app", Path: fixtureCWD}})
 	if !a.historyTried[c.meta.ID] {
 		t.Fatal("the arriving project did not retry the replay")
 	}

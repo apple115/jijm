@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"jijm/internal/core"
 	"jijm/internal/model"
 	"sort"
 	"strings"
@@ -282,9 +281,6 @@ func (s *Service) syncApplyWorkspaceLocked(ops []doc.Op) ([]string, error) {
 		return nil, nil
 	}
 
-	s.revisions[core.ProjectsDoc]++
-	s.revisions[core.ChatsDoc]++
-
 	pending := make(map[syncOpKey]bool)
 	for _, op := range s.workspace.PendingOps() {
 		pending[syncOpKey{device: op.Device, seq: op.Seq}] = true
@@ -507,8 +503,6 @@ func (s *Service) syncImportWorkspaceLocked(data json.RawMessage, merge bool) ([
 	pending := snapshot.PendingOps()
 	s.workspaceOps = len(pending)
 	s.workspaceBytes = localOpsBytes(pending)
-	s.revisions[core.ProjectsDoc]++
-	s.revisions[core.ChatsDoc]++
 
 	s.lastHostTouchMS = 0
 

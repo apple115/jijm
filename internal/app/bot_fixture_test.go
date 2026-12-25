@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 )
@@ -18,7 +17,7 @@ func newBotChatsFixture(t *testing.T) *botChatsFixture {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "conf", "settings.json"))
 	t.Setenv("JIJM_DOCS", "")
 
-	store := &chatDocStore{version: 1}
+	store := newMemDocStore()
 	a, posted := appWithDocs(store)
 	t.Cleanup(func() { drainPosts(t, posted) })
 	a.projects = []Project{
@@ -46,11 +45,13 @@ func newBotChatsFixture(t *testing.T) *botChatsFixture {
 	a.chats = []*chatState{bot, work}
 	a.activeChatID = bot.meta.ID
 	metas := a.ChatMetas()
-	if _, err := SaveChats(context.Background(), store, metas, 1, nil); err != nil {
-		t.Fatal(err)
+	a.lastSavedChats = make(map[string]Chat, len(metas))
+	for _, meta := range metas {
+		if err := store.UpdateChatFields(meta); err != nil {
+			t.Fatal(err)
+		}
+		a.lastSavedChats[meta.ID] = meta
 	}
 	a.chatsLoaded = true
-	a.chatsVersion = 2
-	a.chatsBaseline = cloneChats(metas)
 	return &botChatsFixture{app: a, bot: bot, work: work}
 }

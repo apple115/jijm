@@ -65,8 +65,6 @@ type Service struct {
 
 	BlobPruneLogf func(format string, args ...any)
 
-	revisions map[string]uint64
-
 	hlc doc.HLC
 
 	workspaceOps   int
@@ -145,7 +143,6 @@ func openService(dir string, replica bool) (*Service, error) {
 		docUse:      make(map[string]uint64),
 		blobWaiters: make(map[string]map[string]bool),
 		blobWrites:  make(map[string]int),
-		revisions:   map[string]uint64{core.ProjectsDoc: 1, core.ChatsDoc: 1},
 		chatOps:     make(map[string]int),
 		chatBytes:   make(map[string]int64),
 		lock:        lock,
@@ -679,6 +676,30 @@ func (s *Service) Close() error {
 	return firstErr
 }
 
+func (s *Service) LoadChats(ctx context.Context) ([]core.Chat, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	return s.chatListLocked(), nil
+}
+
+func (s *Service) LoadProjects(ctx context.Context) ([]core.Project, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	return s.projectListLocked(), nil
+}
+
 func (s *Service) DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
@@ -688,116 +709,27 @@ func (s *Service) DocGet(ctx context.Context, name string) (json.RawMessage, uin
 	if s.closed {
 		return nil, 0, ErrClosed
 	}
-	var value any
-	switch name {
-	case core.ProjectsDoc:
-
-		value = core.ProjectsWireDoc{Projects: core.ProjectWireList(s.projectListLocked())}
-	case core.ChatsDoc:
-		value = core.ChatsDocValue{Chats: s.chatListLocked()}
-	default:
-		chatID, ok := SyncChatID(name)
-		if !ok {
-			return nil, 0, localNotFound(name)
-		}
-		if err := s.syncChatMetaLocked(chatID); err != nil {
-			return nil, 0, localNotFound(name)
-		}
-		chat, err := s.chatDocLocked(chatID)
-		if err != nil {
-			return nil, 0, err
-		}
-		snapshot := chat.Snapshot()
-		raw, err := json.Marshal(snapshot)
-		if err != nil {
-			return nil, 0, fmt.Errorf("app: marshal chat %s snapshot: %w", chatID, err)
-		}
-		var version uint64
-		for _, n := range snapshot.VV {
-			version += n
-		}
-		return raw, version, nil
+	chatID, ok := SyncChatID(name)
+	if !ok {
+		return nil, 0, localNotFound(name)
 	}
-	raw, err := json.Marshal(value)
+	if err := s.syncChatMetaLocked(chatID); err != nil {
+		return nil, 0, localNotFound(name)
+	}
+	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
-		return nil, 0, fmt.Errorf("app: marshal %s: %w", name, err)
+		return nil, 0, err
 	}
-	return raw, s.revisions[name], nil
-}
-
-func (s *Service) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return 0, ErrClosed
-	}
-	switch name {
-	case core.ProjectsDoc, core.ChatsDoc:
-	default:
-		s.mu.Unlock()
-		return 0, localNotFound(name)
-	}
-	if s.revisions[name] != version {
-		cur := s.revisions[name]
-		s.mu.Unlock()
-		return 0, &model.RPCError{
-			Code: -32000,
-			Message: fmt.Sprintf("version conflict: %s is at %d, write carried %d",
-				name, cur, version),
-		}
-	}
-
-	var err error
-	switch name {
-	case core.ProjectsDoc:
-		var projects []core.Project
-		switch v := value.(type) {
-		case core.ProjectsDocValue:
-			projects = v.Projects
-		case *core.ProjectsDocValue:
-			if v != nil {
-				projects = v.Projects
-			}
-		default:
-			s.mu.Unlock()
-			return 0, fmt.Errorf("app: %s value is %T, want projectsDoc", name, value)
-		}
-		err = s.setProjectsLocked(projects)
-	case core.ChatsDoc:
-		var chats []core.Chat
-		switch v := value.(type) {
-		case core.ChatsDocValue:
-			chats = v.Chats
-		case *core.ChatsDocValue:
-			if v != nil {
-				chats = v.Chats
-			}
-		default:
-			s.mu.Unlock()
-			return 0, fmt.Errorf("app: %s value is %T, want chatsDoc", name, value)
-		}
-		err = s.setChatsLocked(chats)
-		if err == nil {
-			s.pruneDeletedChatsLocked()
-		}
-	default:
-		s.mu.Unlock()
-		return 0, localNotFound(name)
-	}
+	snapshot := chat.Snapshot()
+	raw, err := json.Marshal(snapshot)
 	if err != nil {
-		s.mu.Unlock()
-		return 0, err
+		return nil, 0, fmt.Errorf("app: marshal chat %s snapshot: %w", chatID, err)
 	}
-	s.revisions[name]++
-	nextRev := s.revisions[name]
-	s.mu.Unlock()
-	if err := s.Flush(ctx); err != nil {
-		return 0, err
+	var version uint64
+	for _, n := range snapshot.VV {
+		version += n
 	}
-	return nextRev, nil
+	return raw, version, nil
 }
 
 func (s *Service) WorkspaceID() string {
@@ -877,8 +809,6 @@ func (s *Service) ImportWorkspaceOps(ops []doc.Op) error {
 		s.mu.Unlock()
 		return ErrClosed
 	}
-	s.revisions[core.ProjectsDoc]++
-	s.revisions[core.ChatsDoc]++
 	applied := make([]doc.Op, 0, len(ops))
 	for _, op := range ops {
 		op.Seq = s.workspace.VV[op.Device] + 1
@@ -1273,9 +1203,6 @@ func (s *Service) UpsertProject(project core.Project) error {
 		return ErrClosed
 	}
 	wrote, err := s.upsertProjectLocked(project)
-	if err == nil && wrote {
-		s.revisions[core.ProjectsDoc]++
-	}
 	s.mu.Unlock()
 	if err == nil && wrote {
 		if ferr := s.Flush(context.Background()); ferr != nil {
@@ -1297,9 +1224,6 @@ func (s *Service) RemoveProject(id string) error {
 		return ErrClosed
 	}
 	wrote, err := s.removeProjectLocked(id)
-	if err == nil && wrote {
-		s.revisions[core.ProjectsDoc]++
-	}
 	s.mu.Unlock()
 	if err == nil && wrote {
 		if ferr := s.Flush(context.Background()); ferr != nil {
@@ -1379,9 +1303,6 @@ func (s *Service) EnsureProjectBot(projectID string, now time.Time) (core.Bot, b
 		ID:   projectID,
 		Bots: botDocRecords(bots),
 	})
-	if err == nil {
-		s.revisions[core.ProjectsDoc]++
-	}
 	s.mu.Unlock()
 	if err != nil {
 		return core.Bot{}, false, err
@@ -1442,7 +1363,6 @@ func (s *Service) UpdateProjectBot(bot core.Bot) (core.Bot, error) {
 		})
 		if err == nil {
 			wrote = true
-			s.revisions[core.ProjectsDoc]++
 		}
 	}
 	s.mu.Unlock()
@@ -1568,38 +1488,6 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 	return true, nil
 }
 
-func (s *Service) setProjectsLocked(projects []core.Project) error {
-	for _, project := range projects {
-		if project.ID == "" {
-			return errors.New("app: project has an empty id")
-		}
-	}
-
-	incoming := make(map[string]bool, len(projects))
-	for _, project := range projects {
-		incoming[project.ID] = true
-	}
-	var deletes []string
-	for id, project := range s.workspace.Projects {
-		if !project.Deleted && !incoming[id] {
-			deletes = append(deletes, id)
-		}
-	}
-	sort.Strings(deletes)
-	for _, id := range deletes {
-		if _, err := s.removeProjectLocked(id); err != nil {
-			return err
-		}
-	}
-
-	for _, project := range projects {
-		if _, err := s.upsertProjectLocked(project); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Service) UpdateChatFields(chat core.Chat) error {
 	s.mu.Lock()
 	if s.closed {
@@ -1607,11 +1495,11 @@ func (s *Service) UpdateChatFields(chat core.Chat) error {
 		return ErrClosed
 	}
 	wrote, err := s.updateChatFieldsLocked(chat)
-	if err == nil && wrote {
-		s.revisions[core.ChatsDoc]++
-	}
 	s.mu.Unlock()
 	if err == nil && wrote {
+		if ferr := s.Flush(context.Background()); ferr != nil {
+			return ferr
+		}
 		s.docChanged("workspace")
 	}
 	return err
@@ -1630,10 +1518,12 @@ func (s *Service) RemoveChat(id string) error {
 	wrote, err := s.removeChatLocked(id)
 	if err == nil && wrote {
 		s.pruneDeletedChatsLocked()
-		s.revisions[core.ChatsDoc]++
 	}
 	s.mu.Unlock()
 	if err == nil && wrote {
+		if ferr := s.Flush(context.Background()); ferr != nil {
+			return ferr
+		}
 		s.docChanged("workspace")
 	}
 	return err
@@ -1760,38 +1650,6 @@ func (s *Service) updateChatFieldsLocked(chat core.Chat) (bool, error) {
 		wrote = true
 	}
 	return wrote, nil
-}
-
-func (s *Service) setChatsLocked(chats []core.Chat) error {
-	for _, chat := range chats {
-		if chat.ID == "" {
-			return errors.New("app: chat has an empty id")
-		}
-	}
-
-	incoming := make(map[string]bool, len(chats))
-	for _, chat := range chats {
-		incoming[chat.ID] = true
-	}
-	var deletes []string
-	for id, chat := range s.workspace.Chats {
-		if !chat.Deleted && !incoming[id] {
-			deletes = append(deletes, id)
-		}
-	}
-	sort.Strings(deletes)
-	for _, id := range deletes {
-		if _, err := s.removeChatLocked(id); err != nil {
-			return err
-		}
-	}
-
-	for _, chat := range chats {
-		if _, err := s.updateChatFieldsLocked(chat); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (s *Service) insertChatRowLocked(chat core.Chat) error {

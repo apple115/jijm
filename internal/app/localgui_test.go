@@ -184,7 +184,7 @@ func TestGUIEmptyDocsDoesNotPersistStartupChatUntilItIsUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	chat := a.active()
-	a.applyLoadedChats(nil, 1)
+	a.applyLoadedChats(nil)
 	if a.chatsSaving {
 		t.Fatal("loading empty documents started saving a placeholder chat")
 	}

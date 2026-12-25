@@ -10,7 +10,7 @@ func TestSupersededProjectWriteClearsProjectSaving(t *testing.T) {
 
 	gate := make(chan struct{})
 	a.docsOverride = &gatedDocStore{DocStore: store, setGate: gate}
-	a.saveProjectsList(a.projects, nil)
+	a.upsertProjectAsync(a.projects[0], nil)
 	if !a.projectSaving {
 		t.Fatal("the write did not mark the project list busy")
 	}
@@ -58,13 +58,13 @@ func TestSupersededProjectWriteKeepsTheNewerRoundsSaving(t *testing.T) {
 
 	firstGate := make(chan struct{})
 	a.docsOverride = &gatedDocStore{DocStore: store, setGate: firstGate}
-	a.saveProjectsList(a.projects, nil)
+	a.upsertProjectAsync(a.projects[0], nil)
 
 	a.resetProjectDocuments()
 	a.projectsLoaded = true
 	secondGate := make(chan struct{})
 	a.docsOverride = &gatedDocStore{DocStore: store, setGate: secondGate}
-	a.saveProjectsList(a.projects, nil)
+	a.upsertProjectAsync(a.projects[0], nil)
 
 	close(firstGate)
 	waitPost(t, posted)

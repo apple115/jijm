@@ -205,10 +205,6 @@ func (s *Server) BroadcastDocsChanged(docID string) {
 	}
 }
 
-func validDocName(name string) bool {
-	return name == core.ChatsDoc || name == core.ProjectsDoc
-}
-
 func validChatDocName(name string) bool {
 	id, ok := strings.CutPrefix(name, "chat-")
 	return ok && id != "" && id != "." && id != ".." &&
@@ -235,7 +231,7 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 		var params struct {
 			Name string `json:"name"`
 		}
-		if err := decodeParams(req.Params, &params); err != nil || !(validDocName(params.Name) || validChatDocName(params.Name)) {
+		if err := decodeParams(req.Params, &params); err != nil || !validChatDocName(params.Name) {
 			badRequest("unknown document name")
 			return
 		}
@@ -259,31 +255,6 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 			Value   json.RawMessage `json:"value"`
 			Version uint64          `json:"version"`
 		}{Value: value, Version: version})
-
-	case "docs.set":
-		var params struct {
-			Name    string          `json:"name"`
-			Value   json.RawMessage `json:"value"`
-			Version *uint64         `json:"version"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil || !validDocName(params.Name) ||
-			len(params.Value) == 0 || string(params.Value) == "null" || params.Version == nil ||
-			!json.Valid(params.Value) {
-			badRequest("name, value and version required")
-			return
-		}
-		b, ok := backend()
-		if !ok {
-			return
-		}
-		version, err := b.DocSetRaw(params.Name, params.Value, *params.Version)
-		if err != nil {
-			fail(err)
-			return
-		}
-		c.respond(req.ID, struct {
-			Version uint64 `json:"version"`
-		}{Version: version})
 
 	case "chat.doc_append":
 		var params struct {
@@ -401,6 +372,30 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 		}
 		c.respond(req.ID, map[string]any{})
 
+	case "chat.doc_update_chat":
+		var params struct {
+			Chat json.RawMessage `json:"chat"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil ||
+			len(params.Chat) == 0 || string(params.Chat) == "null" {
+			badRequest("chat required")
+			return
+		}
+		var chat core.Chat
+		if err := json.Unmarshal(params.Chat, &chat); err != nil || chat.ID == "" {
+			badRequest("invalid chat")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		if err := b.UpdateChatFields(chat); err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
 	case "chat.doc_upsert_project":
 		var params struct {
 			Project json.RawMessage `json:"project"`
@@ -423,6 +418,24 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 			return
 		}
 		if err := b.UpsertProject(project); err != nil {
+			fail(err)
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.doc_delete_project":
+		var params struct {
+			ProjectID string `json:"project_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			badRequest("project_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		if err := b.RemoveProject(params.ProjectID); err != nil {
 			fail(err)
 			return
 		}

@@ -15,10 +15,10 @@ func TestBotNameSurvivesCloseCompactAndReopen(t *testing.T) {
 	const projectID = "1862dd32"
 
 	svc := mustOpenLocalDocs(t, dir)
-	if _, err := SaveProjects(ctx, svc, []Project{{
+	if err := svc.UpsertProject(Project{
 		ID: projectID, Name: "jijm", Path: dir, Created: 1762764000,
-	}}, 0, nil); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
 	bot, created, err := EnsureProjectBot(ctx, svc, projectID, time.Unix(1762764100, 0))
 	if err != nil || !created {
@@ -76,10 +76,10 @@ func TestSyncImportKeepsBotsFromOlderPeer(t *testing.T) {
 	mustSyncApply(t, a, "workspace", bOps)
 
 	const projectID = "1862dd32"
-	if _, err := SaveProjects(ctx, a, []Project{{
+	if err := a.UpsertProject(Project{
 		ID: projectID, Name: "jijm", Path: "/tmp/jijm", Created: 1762764000,
-	}}, 0, nil); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
 	bot, created, err := EnsureProjectBot(ctx, a, projectID, time.Unix(1762764100, 0))
 	if err != nil || !created {
@@ -116,10 +116,10 @@ func TestEnsureProjectBotKeepsStoredName(t *testing.T) {
 	const projectID = "6af8fec1"
 
 	svc := mustOpenLocalDocs(t, dir)
-	if _, err := SaveProjects(ctx, svc, []Project{{
+	if err := svc.UpsertProject(Project{
 		ID: projectID, Name: "Work", Path: dir, Created: 1762764000,
-	}}, 0, nil); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
 	bot, created, err := EnsureProjectBot(ctx, svc, projectID, time.Unix(1762764100, 0))
 	if err != nil || !created {

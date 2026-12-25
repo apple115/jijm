@@ -41,7 +41,7 @@ func botRoundTripChats() []Chat {
 
 func checkBotChatsAndRecord(t *testing.T, ctx context.Context, svc *localDocsService, phase string) {
 	t.Helper()
-	projects, _, err := LoadProjects(ctx, svc)
+	projects, err := LoadProjects(ctx, svc)
 	if err != nil {
 		t.Fatalf("%s: LoadProjects: %v", phase, err)
 	}
@@ -56,7 +56,7 @@ func checkBotChatsAndRecord(t *testing.T, ctx context.Context, svc *localDocsSer
 		t.Fatalf("%s: bot record = %+v, want %+v", phase, bot, *botRoundTripProject().Bot)
 	}
 
-	chats, _, err := LoadChats(ctx, svc)
+	chats, err := LoadChats(ctx, svc)
 	if err != nil {
 		t.Fatalf("%s: LoadChats: %v", phase, err)
 	}
@@ -83,15 +83,10 @@ func checkBotChatsAndRecord(t *testing.T, ctx context.Context, svc *localDocsSer
 func TestUpdateProjectBotAfterCompactedSnapshotRenames(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
-	ctx := context.Background()
 
 	project := botRoundTripProject()
-	projects, version, err := LoadProjects(ctx, svc)
-	if err != nil {
-		t.Fatalf("LoadProjects: %v", err)
-	}
-	if _, err := SaveProjects(ctx, svc, []Project{project}, version, projects); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	if err := svc.UpsertProject(project); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
 
 	compactLocalDocForTest(t, svc, "workspace")
@@ -134,19 +129,13 @@ func TestLocalDocsBotChatAndRecordRoundTrip(t *testing.T) {
 	svc := mustOpenLocalDocs(t, dir)
 	ctx := context.Background()
 
-	projects, version, err := LoadProjects(ctx, svc)
-	if err != nil {
-		t.Fatalf("LoadProjects: %v", err)
+	if err := svc.UpsertProject(botRoundTripProject()); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
-	if _, err := SaveProjects(ctx, svc, []Project{botRoundTripProject()}, version, projects); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
-	}
-	chats, chatVersion, err := LoadChats(ctx, svc)
-	if err != nil {
-		t.Fatalf("LoadChats: %v", err)
-	}
-	if _, err := SaveChats(ctx, svc, botRoundTripChats(), chatVersion, chats); err != nil {
-		t.Fatalf("SaveChats: %v", err)
+	for _, c := range botRoundTripChats() {
+		if err := svc.UpdateChatFields(c); err != nil {
+			t.Fatalf("UpdateChatFields: %v", err)
+		}
 	}
 	checkBotChatsAndRecord(t, ctx, svc, "live")
 
@@ -182,7 +171,7 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 		t.Fatalf("ImportWorkspaceOps: %v", err)
 	}
 
-	chats, chatVersion, err := LoadChats(ctx, svc)
+	chats, err := LoadChats(ctx, svc)
 	if err != nil {
 		t.Fatalf("LoadChats: %v", err)
 	}
@@ -195,7 +184,7 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 	if role := ChatRoleOf(chats[0]); role != ChatRoleUser {
 		t.Fatalf("legacy chat role = %q, want %q", role, ChatRoleUser)
 	}
-	projects, projectVersion, err := LoadProjects(ctx, svc)
+	projects, err := LoadProjects(ctx, svc)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
@@ -204,11 +193,15 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 	}
 
 	before := len(readWorkspaceOpsFile(t, dir))
-	if _, err := SaveChats(ctx, svc, chats, chatVersion, chats); err != nil {
-		t.Fatalf("SaveChats: %v", err)
+	for _, c := range chats {
+		if err := svc.UpdateChatFields(c); err != nil {
+			t.Fatalf("UpdateChatFields: %v", err)
+		}
 	}
-	if _, err := SaveProjects(ctx, svc, projects, projectVersion, projects); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	for _, p := range projects {
+		if err := svc.UpsertProject(p); err != nil {
+			t.Fatalf("UpsertProject: %v", err)
+		}
 	}
 	if after := len(readWorkspaceOpsFile(t, dir)); after != before {
 		t.Fatalf("rewriting a legacy list appended %d op(s)", after-before)
@@ -218,14 +211,14 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	reopened := mustOpenLocalDocs(t, dir)
-	chats, _, err = LoadChats(ctx, reopened)
+	chats, err = LoadChats(ctx, reopened)
 	if err != nil {
 		t.Fatalf("LoadChats after reopen: %v", err)
 	}
 	if len(chats) != 1 || ChatRoleOf(chats[0]) != ChatRoleUser || chats[0].BotID != "" {
 		t.Fatalf("chats after reopen = %+v", chats)
 	}
-	projects, _, err = LoadProjects(ctx, reopened)
+	projects, err = LoadProjects(ctx, reopened)
 	if err != nil {
 		t.Fatalf("LoadProjects after reopen: %v", err)
 	}
@@ -239,21 +232,19 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 	ctx := context.Background()
 	store := newMemDocStore()
 	const projectID = "1a2b3c4d"
-	if _, err := SaveProjects(ctx, store, []Project{{
+	if err := store.UpsertProject(Project{
 		ID: projectID, Name: "One", Path: dir, Created: 1762764000,
-	}}, 0, nil); err != nil {
-		t.Fatalf("SaveProjects: %v", err)
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
 
 	a, posted := appWithDocs(store)
 	t.Cleanup(func() { drainPosts(t, posted) })
-	projects, version, err := LoadProjects(ctx, store)
+	projects, err := LoadProjects(ctx, store)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
 	a.projects = projects
-	a.projectsBaseline = cloneProjects(projects)
-	a.projectsVersion = version
 	a.projectsLoaded = true
 	a.chatsLoaded = true
 	a.chats = nil
@@ -272,7 +263,7 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 	}
 	drainPosts(t, posted)
 
-	storedProjects, projectVersion, err := LoadProjects(ctx, store)
+	storedProjects, err := LoadProjects(ctx, store)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
@@ -285,7 +276,7 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 		bot.ProactiveLevel != BotProactiveQuiet || bot.Created == 0 {
 		t.Fatalf("stored bot record = %+v", bot)
 	}
-	chats, _, err := LoadChats(ctx, store)
+	chats, err := LoadChats(ctx, store)
 	if err != nil {
 		t.Fatalf("LoadChats: %v", err)
 	}
@@ -305,12 +296,7 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 	if n := len(a.chats); n != 1 {
 		t.Fatalf("chats = %d, want 1", n)
 	}
-	if _, version, err := LoadProjects(ctx, store); err != nil {
-		t.Fatalf("LoadProjects: %v", err)
-	} else if version != projectVersion {
-		t.Fatalf("second call rewrote the projects document: version %d -> %d", projectVersion, version)
-	}
-	storedProjects, _, err = LoadProjects(ctx, store)
+	storedProjects, err = LoadProjects(ctx, store)
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}

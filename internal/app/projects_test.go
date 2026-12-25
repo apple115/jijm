@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -11,55 +10,68 @@ import (
 )
 
 type fakeDocStore struct {
-	value   json.RawMessage
-	version uint64
-	getErr  error
-	setErrs []error
-	sets    []docSetCall
+	projects []Project
+	getErr   error
+	setErrs  []error
+	upserts  []Project
+	removes  []string
 }
 
-type docSetCall struct {
-	name    string
-	value   any
-	version uint64
-}
+func (f *fakeDocStore) LoadChats(context.Context) ([]Chat, error) { return nil, nil }
+func (f *fakeDocStore) UpdateChatFields(Chat) error               { return nil }
+func (f *fakeDocStore) RemoveChat(string) error                   { return nil }
 
-func (f *fakeDocStore) DocGet(_ context.Context, name string) (json.RawMessage, uint64, error) {
+func (f *fakeDocStore) LoadProjects(_ context.Context) ([]Project, error) {
 	if f.getErr != nil {
-		return nil, 0, f.getErr
+		return nil, f.getErr
 	}
-	if name != ProjectsDoc {
-		return nil, 0, &hc.RPCError{Code: -32000, Message: "not_found"}
-	}
-	return f.value, f.version, nil
+	return cloneProjects(f.projects), nil
 }
 
-func (f *fakeDocStore) DocSet(_ context.Context, name string, value any, version uint64) (uint64, error) {
-	f.sets = append(f.sets, docSetCall{name: name, value: value, version: version})
+func (f *fakeDocStore) UpsertProject(p Project) error {
+	f.upserts = append(f.upserts, p)
 	if len(f.setErrs) > 0 {
 		err := f.setErrs[0]
 		f.setErrs = f.setErrs[1:]
-		return 0, err
+		return err
 	}
-	f.version = version + 1
-	f.value, _ = json.Marshal(value)
-	return f.version, nil
+	for i := range f.projects {
+		if f.projects[i].ID == p.ID {
+			f.projects[i] = p
+			return nil
+		}
+	}
+	f.projects = append(f.projects, p)
+	return nil
 }
 
-func TestLoadProjectsDefaultsNameAndKeepsVersion(t *testing.T) {
-	store := &fakeDocStore{
-		version: 4,
-		value: json.RawMessage(`{"projects":[
-			{"id":"abcdef01","machine":"box","path":"/srv/app","created":5},
-			{"id":"abcdef02","name":" docs ","path":"/srv/docs"}
-		]}`),
+func (f *fakeDocStore) RemoveProject(id string) error {
+	f.removes = append(f.removes, id)
+	if len(f.setErrs) > 0 {
+		err := f.setErrs[0]
+		f.setErrs = f.setErrs[1:]
+		return err
 	}
-	projects, version, err := LoadProjects(context.Background(), store)
+	out := f.projects[:0]
+	for _, p := range f.projects {
+		if p.ID != id {
+			out = append(out, p)
+		}
+	}
+	f.projects = out
+	return nil
+}
+
+func TestLoadProjectsDefaultsName(t *testing.T) {
+	store := &fakeDocStore{
+		projects: []Project{
+			{ID: "abcdef01", Machine: "box", Path: "/srv/app", Created: 5},
+			{ID: "abcdef02", Name: " docs ", Path: "/srv/docs"},
+		},
+	}
+	projects, err := LoadProjects(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if version != 4 {
-		t.Errorf("version = %d", version)
 	}
 	if len(projects) != 2 {
 		t.Fatalf("projects = %+v", projects)
@@ -79,126 +91,29 @@ func TestLoadProjectsMissingAndEmptyDocuments(t *testing.T) {
 		store *fakeDocStore
 	}{
 		{"missing", &fakeDocStore{getErr: &hc.RPCError{Message: "not_found"}}},
-		{"null", &fakeDocStore{value: json.RawMessage("null"), version: 2}},
-		{"empty", &fakeDocStore{value: nil}},
+		{"empty", &fakeDocStore{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			projects, version, err := LoadProjects(context.Background(), tc.store)
+			projects, err := LoadProjects(context.Background(), tc.store)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(projects) != 0 {
 				t.Errorf("projects = %+v", projects)
 			}
-			if tc.name != "null" && version != 0 {
-				t.Errorf("version = %d", version)
-			}
-			if tc.name == "null" && version != 2 {
-				t.Errorf("null version = %d, want the document's version", version)
-			}
 		})
 	}
 }
 
-func TestLoadProjectsRejectsMalformedAndOversized(t *testing.T) {
-	malformed := &fakeDocStore{value: json.RawMessage(`{"projects":`)}
-	if _, _, err := LoadProjects(context.Background(), malformed); err == nil {
-		t.Fatal("malformed JSON must fail")
-	}
-
-	oversized := &fakeDocStore{value: json.RawMessage(
-		`{"projects":["` + strings.Repeat("x", projectsDocLimit) + `"]}`)}
-	if _, _, err := LoadProjects(context.Background(), oversized); err == nil ||
-		!strings.Contains(err.Error(), "limit") {
-		t.Fatalf("oversized err = %v", err)
-	}
-}
-
-func TestSaveProjectsWritesVersionAndValue(t *testing.T) {
-	store := &fakeDocStore{version: 3}
-	projects := []Project{{ID: "abcdef01", Name: "app", Path: "/srv/app"}}
-	result, err := SaveProjects(context.Background(), store, projects, 3, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Version != 4 {
-		t.Errorf("version = %d", result.Version)
-	}
-	if len(store.sets) != 1 {
-		t.Fatalf("sets = %+v", store.sets)
-	}
-	if store.sets[0].name != ProjectsDoc || store.sets[0].version != 3 {
-		t.Errorf("set = %+v", store.sets[0])
-	}
-	body, ok := store.sets[0].value.(projectsDoc)
-	if !ok || len(body.Projects) != 1 || body.Projects[0].ID != "abcdef01" {
-		t.Errorf("value = %+v", store.sets[0].value)
-	}
-}
-
-func TestSaveProjectsRetriesAVersionConflictOnce(t *testing.T) {
-	conflict := &hc.RPCError{Code: -32000, Message: "doc version conflict"}
-	store := &fakeDocStore{version: 9, setErrs: []error{conflict}}
-	projects := []Project{{ID: "abcdef01", Path: "/srv/app"}}
-
-	result, err := SaveProjects(context.Background(), store, projects, 3, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(store.sets) != 2 {
-		t.Fatalf("sets = %+v", store.sets)
-	}
-	if store.sets[0].version != 3 {
-		t.Errorf("first version = %d", store.sets[0].version)
-	}
-	if store.sets[1].version != 9 {
-		t.Errorf("retry must use the version read again: %d", store.sets[1].version)
-	}
-	if result.Version != 10 {
-		t.Errorf("version = %d", result.Version)
-	}
-}
-
-func TestSaveProjectsGivesUpAfterThreeConflictRetries(t *testing.T) {
-	conflict := &hc.RPCError{Code: -32000, Message: "version_conflict"}
-
-	store := &fakeDocStore{version: 9, setErrs: []error{conflict, conflict, conflict, conflict}}
-	projects := []Project{{ID: "abcdef01", Path: "/srv/app"}}
-	result, err := SaveProjects(context.Background(), store, projects, 3, nil)
-	if err == nil {
-		t.Fatal("a conflict past the retry limit must be reported")
-	}
-	if len(store.sets) != docSaveRetries+1 {
-		t.Fatalf("sets = %d, want %d", len(store.sets), docSaveRetries+1)
-	}
-
-	if len(result.Items) != 1 || result.Items[0].ID != "abcdef01" {
-		t.Fatalf("the unsaved local list must be kept: %+v", result.Items)
-	}
-}
-
-func TestSaveProjectsKeepsANonConflictError(t *testing.T) {
+func TestFakeDocStoreKeepsError(t *testing.T) {
 	boom := errors.New("connection lost")
 	store := &fakeDocStore{setErrs: []error{boom}}
-	_, err := SaveProjects(context.Background(), store,
-		[]Project{{ID: "abcdef01", Path: "/srv/app"}}, 1, nil)
+	err := store.UpsertProject(Project{ID: "abcdef01", Path: "/srv/app"})
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
-	if len(store.sets) != 1 {
-		t.Fatalf("a transport error must not retry: %+v", store.sets)
-	}
-}
-
-func TestSaveProjectsEnforcesTheDocumentLimit(t *testing.T) {
-	store := &fakeDocStore{}
-	projects := []Project{{ID: "abcdef01", Name: strings.Repeat("x", projectsDocLimit)}}
-	if _, err := SaveProjects(context.Background(), store, projects, 0, nil); err == nil ||
-		!strings.Contains(err.Error(), "limit") {
-		t.Fatalf("err = %v", err)
-	}
-	if len(store.sets) != 0 {
-		t.Fatal("an oversized document must not reach doc.set")
+	if len(store.upserts) != 1 {
+		t.Fatalf("upserts = %+v", store.upserts)
 	}
 }
 
@@ -412,17 +327,6 @@ func TestNewProjectIDIsEightLowercaseHex(t *testing.T) {
 			t.Fatalf("duplicate id %q", id)
 		}
 		seen[id] = true
-	}
-}
-
-func TestProjectsWithoutCopies(t *testing.T) {
-	projects := []Project{{ID: "a"}, {ID: "b"}, {ID: "c"}}
-	got := projectsWithout(projects, "b")
-	if len(got) != 2 || got[0].ID != "a" || got[1].ID != "c" {
-		t.Fatalf("got %+v", got)
-	}
-	if len(projects) != 3 {
-		t.Fatal("projectsWithout must not modify its input")
 	}
 }
 

@@ -411,9 +411,9 @@ func (a *App) renameProject(id, name string) bool {
 		return false
 	}
 
-	next := append([]Project(nil), a.projects...)
-	next[index].Name = name
-	a.saveProjectsList(next, nil)
+	updated := a.projects[index]
+	updated.Name = name
+	a.upsertProjectAsync(updated, nil)
 	return true
 }
 

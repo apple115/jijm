@@ -113,34 +113,22 @@ func (a *App) writeProjectBots(ctx context.Context, projectID string, bots []Bot
 	if store == nil {
 		return nil, fmt.Errorf("%w: the workspace document is not open", remote.ErrNotReady)
 	}
-	projects, version, err := LoadProjects(ctx, store)
+	projects, err := LoadProjects(ctx, store)
 	if err != nil {
 		return nil, err
 	}
-	local := cloneProjects(projects)
-	found := false
-	for i := range local {
-		if local[i].ID != projectID {
+	for _, project := range projects {
+		if project.ID != projectID {
 			continue
 		}
-		local[i].Bots = cloneBotList(normalized)
-		local[i].Bot = nil
-		found = true
-	}
-	if !found {
-		return nil, fmt.Errorf("%w: %q", ErrBotProjectMissing, projectID)
-	}
-	result, err := SaveProjects(ctx, store, local, version, projects)
-	if err != nil {
-		return nil, err
-	}
-	written := normalized
-	for _, project := range result.Items {
-		if project.ID == projectID {
-			written = ProjectBots(project)
+		project.Bots = cloneBotList(normalized)
+		project.Bot = nil
+		if err := store.UpsertProject(project); err != nil {
+			return nil, err
 		}
+		return normalized, nil
 	}
-	return written, nil
+	return nil, fmt.Errorf("%w: %q", ErrBotProjectMissing, projectID)
 }
 
 func validateBotName(name string) (string, error) {
@@ -355,7 +343,7 @@ func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 	}
 	if len(changed) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-		err := a.persistChatsNow(ctx)
+		err := a.persistChatsNow(ctx, changed)
 		cancel()
 		if err != nil {
 			restoreChatArchives(changed)
@@ -377,26 +365,10 @@ func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 		restoreChatArchives(changed)
 		if len(changed) > 0 {
 			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), readTimeout)
-			_ = a.persistChatsNow(restoreCtx)
+			_ = a.persistChatsNow(restoreCtx, changed)
 			restoreCancel()
 		}
 		return nil, err
-	}
-
-	for _, bot := range written {
-		if normalizeChatRef(bot.Key()) != botID {
-			continue
-		}
-		restoreChatArchives(changed)
-		if len(changed) > 0 {
-			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), readTimeout)
-			restoreErr := a.persistChatsNow(restoreCtx)
-			restoreCancel()
-			if restoreErr != nil {
-				return nil, fmt.Errorf("app: bot %q was kept by a concurrent edit and its chats could not be restored: %w", botID, restoreErr)
-			}
-		}
-		return nil, fmt.Errorf("app: bot %q was kept by a concurrent edit; the delete did not apply", botID)
 	}
 	a.adoptProjectBots(projectID, written)
 	return ids, nil

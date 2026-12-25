@@ -22,14 +22,12 @@ type localDocsAPI interface {
 	ChatList() []core.Chat
 	ChatMeta(string) (core.Chat, bool)
 	ProjectList() []core.Project
-	UpsertProject(core.Project) error
 	ChatTitle(string) (string, bool)
 	ChatHostBinding(string) (string, string)
 	ProjectHostBinding(string) string
 	HostName(string) string
 	ProjectDeleted(string) bool
 	CreateChatRow(core.Chat) error
-	RemoveChat(id string) error
 	RebindChatHost(string, string) error
 	RebindProjectHost(string, string) ([]string, error)
 	AppendChatItem(string, core.ChatItem) (string, error)

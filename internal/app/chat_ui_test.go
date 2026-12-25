@@ -114,7 +114,7 @@ func TestApplyLoadedChatsDropsTheUntouchedStartupChat(t *testing.T) {
 	a := New("")
 	placeholderID := a.chats[0].meta.ID
 
-	a.applyLoadedChats([]Chat{{ID: "abcdef01", Title: "loaded"}}, 1)
+	a.applyLoadedChats([]Chat{{ID: "abcdef01", Title: "loaded"}})
 
 	if len(a.chats) != 1 || a.chats[0].meta.ID != "abcdef01" {
 		t.Fatalf("chats %+v", a.chats)
@@ -158,7 +158,7 @@ func TestLegacyProjectDoesNotBackfillLoadedChats(t *testing.T) {
 	a.projectsLoaded = true
 	a.restoreSettings(settingsState{SelectedProject: "p1"})
 
-	a.applyLoadedChats([]Chat{{ID: "abcdef01", Title: "chat 1"}}, 2)
+	a.applyLoadedChats([]Chat{{ID: "abcdef01", Title: "chat 1"}})
 
 	c := a.chats[0]
 	if c.meta.ProjectID != "" {
@@ -180,7 +180,7 @@ func TestLegacyProjectSeedsOnlyTheDefaultChat(t *testing.T) {
 	a.projectsLoaded = true
 	a.restoreSettings(settingsState{SelectedProject: "p1"})
 
-	a.applyLoadedChats(nil, 0)
+	a.applyLoadedChats(nil)
 
 	if got := a.chats[0].meta.ProjectID; got != "p1" {
 		t.Fatalf("default chat project %q", got)
@@ -232,16 +232,15 @@ func TestHCReconnectForgetsTheOldChatDocument(t *testing.T) {
 	t.Cleanup(waitSettings)
 	ctx := context.Background()
 	oldStore := newMemDocStore()
-	if _, err := SaveChats(ctx, oldStore,
-		[]Chat{{ID: "aaaaaaaa", Title: "old"}}, 0, nil); err != nil {
+	if err := oldStore.UpdateChatFields(Chat{ID: "aaaaaaaa", Title: "old"}); err != nil {
 		t.Fatal(err)
 	}
 	a, posted := appWithDocs(oldStore)
-	oldChats, oldVersion, err := LoadChats(ctx, oldStore)
+	oldChats, err := LoadChats(ctx, oldStore)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.applyLoadedChats(oldChats, oldVersion)
+	a.applyLoadedChats(oldChats)
 
 	waitSettings()
 	a.historyTried["aaaaaaaa"] = true
@@ -250,9 +249,9 @@ func TestHCReconnectForgetsTheOldChatDocument(t *testing.T) {
 
 	a.resetChatDocuments()
 
-	if a.chatsLoaded || a.chatsVersion != 0 || a.chatsBaseline != nil {
-		t.Fatalf("old document state survived: loaded %v version %d baseline %v",
-			a.chatsLoaded, a.chatsVersion, a.chatsBaseline)
+	if a.chatsLoaded || a.lastSavedChats != nil {
+		t.Fatalf("old document state survived: loaded %v saved %v",
+			a.chatsLoaded, a.lastSavedChats)
 	}
 	if a.chatsLoading || a.chatsSaving {
 		t.Fatal("the old server's busy flags survived the reconnect")
@@ -262,22 +261,14 @@ func TestHCReconnectForgetsTheOldChatDocument(t *testing.T) {
 	}
 
 	newStore := newMemDocStore()
-	newStore.setRaw(ChatsDoc,
-		`{"chats":[{"id":"bbbbbbbb","title":"fresh","created":2}]}`, 7)
+	newStore.seedChats([]Chat{{ID: "bbbbbbbb", Title: "fresh", Created: 2}})
 	rec := &gatedDocStore{DocStore: newStore}
 	a.docsOverride = rec
 	a.loadChats()
 	drainPosts(t, posted)
 
-	version, ok := rec.firstSetVersion()
-	if !ok {
-		t.Fatal("the merged list was never written to the new server")
-	}
-	if version != 7 {
-		t.Fatalf("write used version %d, want the new document's 7", version)
-	}
-	if a.chatsVersion != 8 {
-		t.Fatalf("version after the write %d, want 8", a.chatsVersion)
+	if rec.sets == 0 {
+		t.Fatal("the local chat was never written to the new server")
 	}
 }
 
@@ -285,16 +276,15 @@ func TestChatsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	t.Cleanup(waitSettings)
 	ctx := context.Background()
 	oldStore := newMemDocStore()
-	if _, err := SaveChats(ctx, oldStore,
-		[]Chat{{ID: "aaaaaaaa", Title: "old"}}, 0, nil); err != nil {
+	if err := oldStore.UpdateChatFields(Chat{ID: "aaaaaaaa", Title: "old"}); err != nil {
 		t.Fatal(err)
 	}
 	a, posted := appWithDocs(oldStore)
-	chats, version, err := LoadChats(ctx, oldStore)
+	chats, err := LoadChats(ctx, oldStore)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.applyLoadedChats(chats, version)
+	a.applyLoadedChats(chats)
 
 	gate := make(chan struct{})
 	gated := &gatedDocStore{DocStore: oldStore, setGate: gate}
@@ -303,26 +293,23 @@ func TestChatsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	a.saveChats()
 
 	newStore := newMemDocStore()
-	newStore.setRaw(ChatsDoc,
-		`{"chats":[{"id":"bbbbbbbb","title":"fresh","created":2}]}`, 7)
+	newStore.seedChats([]Chat{{ID: "bbbbbbbb", Title: "fresh", Created: 2}})
 	a.docsOverride = newStore
 	a.resetChatDocuments()
 
 	close(gate)
 	waitPost(t, posted)
 
-	if a.chatsLoaded || a.chatsVersion != 0 || a.chatsBaseline != nil {
-		t.Fatalf("the old server's result was adopted: loaded %v version %d baseline %v",
-			a.chatsLoaded, a.chatsVersion, a.chatsBaseline)
+	if a.chatsLoaded || a.lastSavedChats != nil {
+		t.Fatalf("the old server's result was adopted: loaded %v saved %v",
+			a.chatsLoaded, a.lastSavedChats)
 	}
 }
 
 func TestChatsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	t.Cleanup(waitSettings)
-	ctx := context.Background()
 	oldStore := newMemDocStore()
-	if _, err := SaveChats(ctx, oldStore,
-		[]Chat{{ID: "aaaaaaaa", Title: "old"}}, 0, nil); err != nil {
+	if err := oldStore.UpdateChatFields(Chat{ID: "aaaaaaaa", Title: "old"}); err != nil {
 		t.Fatal(err)
 	}
 	gate := make(chan struct{})
@@ -332,16 +319,15 @@ func TestChatsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
 	a.reloadChats()
 
 	newStore := newMemDocStore()
-	newStore.setRaw(ChatsDoc,
-		`{"chats":[{"id":"bbbbbbbb","title":"fresh","created":2}]}`, 7)
+	newStore.seedChats([]Chat{{ID: "bbbbbbbb", Title: "fresh", Created: 2}})
 	a.docsOverride = newStore
 	a.resetChatDocuments()
 
 	close(gate)
 	waitPost(t, posted)
 
-	if a.chatsLoaded || a.chatsVersion != 0 || a.chatsBaseline != nil {
-		t.Fatalf("the old server's document was installed: loaded %v version %d baseline %v",
-			a.chatsLoaded, a.chatsVersion, a.chatsBaseline)
+	if a.chatsLoaded || a.lastSavedChats != nil {
+		t.Fatalf("the old server's document was installed: loaded %v saved %v",
+			a.chatsLoaded, a.lastSavedChats)
 	}
 }

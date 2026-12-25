@@ -48,8 +48,9 @@ type DocService interface {
 	CompareAndSetBotMemory(id string, data []byte, deleted bool, expected doc.Stamp) (doc.BotMemoryRecord, error)
 	CreateChatRow(chat Chat) error
 	DeviceID() string
+	LoadChats(ctx context.Context) ([]Chat, error)
+	LoadProjects(ctx context.Context) ([]Project, error)
 	DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error)
-	DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error)
 	Dir() string
 	EnsureProjectBot(projectID string, now time.Time) (Bot, bool, error)
 	ExecChatIDs() []string

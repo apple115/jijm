@@ -3,7 +3,6 @@ package hostcore
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	"jijm/internal/core"
 	"jijm/internal/model"
@@ -47,28 +46,12 @@ func (r *ChatRuntime) DocGet(name string) (json.RawMessage, uint64, error) {
 	return svc.DocGet(context.Background(), name)
 }
 
-func (r *ChatRuntime) DocSetRaw(name string, value json.RawMessage, version uint64) (uint64, error) {
+func (r *ChatRuntime) UpdateChatFields(chat core.Chat) error {
 	svc, err := r.docService()
 	if err != nil {
-		return 0, err
+		return err
 	}
-	ctx := context.Background()
-	switch name {
-	case core.ChatsDoc:
-		var doc core.ChatsDocValue
-		if err := json.Unmarshal(value, &doc); err != nil {
-			return 0, fmt.Errorf("hostcore: decode %s: %w", name, err)
-		}
-		return svc.DocSet(ctx, name, doc, version)
-	case core.ProjectsDoc:
-		var doc core.ProjectsDocValue
-		if err := json.Unmarshal(value, &doc); err != nil {
-			return 0, fmt.Errorf("hostcore: decode %s: %w", name, err)
-		}
-		return svc.DocSet(ctx, name, doc, version)
-	default:
-		return 0, fmt.Errorf("hostcore: unknown document %q", name)
-	}
+	return svc.UpdateChatFields(chat)
 }
 
 func (r *ChatRuntime) AppendChatDocItem(chatID string, item core.ChatItem) (string, error) {
@@ -120,6 +103,14 @@ func (r *ChatRuntime) UpsertProject(project core.Project) error {
 		return err
 	}
 	return svc.UpsertProject(project)
+}
+
+func (r *ChatRuntime) RemoveProject(projectID string) error {
+	svc, err := r.docService()
+	if err != nil {
+		return err
+	}
+	return svc.RemoveProject(projectID)
 }
 
 func (r *ChatRuntime) RebindChatHost(chatID, hostID string) error {

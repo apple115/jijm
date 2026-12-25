@@ -17,13 +17,17 @@ func (a *App) createStandaloneBot(name, instructions, model string) (Bot, Chat, 
 	if err != nil {
 		return Bot{}, Chat{}, err
 	}
-	written, err := a.writeProjectList(func(projects []Project) ([]Project, error) {
+	written, err := a.writeProjectOp(func(ctx context.Context, store DocStore) error {
+		projects, err := LoadProjects(ctx, store)
+		if err != nil {
+			return err
+		}
 		for _, project := range projects {
 			if project.ID == home.ID {
-				return nil, fmt.Errorf("app: project id %q is already used", home.ID)
+				return fmt.Errorf("app: project id %q is already used", home.ID)
 			}
 		}
-		return append(projects, home), nil
+		return store.UpsertProject(home)
 	})
 	if err != nil {
 		return Bot{}, Chat{}, err
@@ -98,7 +102,7 @@ func (a *App) deleteStandaloneBotLocal(homeID, botID string) (remote.BotDeleteRe
 	}
 	if len(toArchive) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-		err := a.persistChatsNow(ctx)
+		err := a.persistChatsNow(ctx, toArchive)
 		cancel()
 		if err != nil {
 			restoreChatArchives(toArchive)
@@ -107,8 +111,11 @@ func (a *App) deleteStandaloneBotLocal(homeID, botID string) (remote.BotDeleteRe
 	}
 
 	var unassigned []string
-	_, err := a.writeProjectList(func(projects []Project) ([]Project, error) {
-		out := make([]Project, 0, len(projects))
+	_, err := a.writeProjectOp(func(ctx context.Context, store DocStore) error {
+		projects, err := LoadProjects(ctx, store)
+		if err != nil {
+			return err
+		}
 		for _, project := range projects {
 			if strings.TrimSpace(project.ID) == homeID {
 				continue
@@ -116,17 +123,19 @@ func (a *App) deleteStandaloneBotLocal(homeID, botID string) (remote.BotDeleteRe
 			if !project.BotHome && strings.TrimSpace(project.OwnerHomeID) == homeID &&
 				normalizeChatRef(project.OwnerBotID) == key {
 				project.OwnerHomeID, project.OwnerBotID = "", ""
+				if err := store.UpsertProject(project); err != nil {
+					return err
+				}
 				unassigned = append(unassigned, project.ID)
 			}
-			out = append(out, project)
 		}
-		return out, nil
+		return store.RemoveProject(homeID)
 	})
 	if err != nil {
 		restoreChatArchives(toArchive)
 		if len(toArchive) > 0 {
 			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), readTimeout)
-			_ = a.persistChatsNow(restoreCtx)
+			_ = a.persistChatsNow(restoreCtx, toArchive)
 			restoreCancel()
 		}
 		return remote.BotDeleteResult{}, err
@@ -142,14 +151,8 @@ func (a *App) deleteStandaloneBotLocal(homeID, botID string) (remote.BotDeleteRe
 }
 
 func (a *App) removeProjectRow(projectID string) {
-	_, _ = a.writeProjectList(func(projects []Project) ([]Project, error) {
-		out := make([]Project, 0, len(projects))
-		for _, project := range projects {
-			if project.ID != projectID {
-				out = append(out, project)
-			}
-		}
-		return out, nil
+	_, _ = a.writeProjectOp(func(_ context.Context, store DocStore) error {
+		return store.RemoveProject(projectID)
 	})
 }
 
@@ -157,7 +160,11 @@ func (a *App) assignBotOwner(projectID, homeID, botID string) error {
 	projectID = strings.TrimSpace(projectID)
 	homeID = strings.TrimSpace(homeID)
 	botID = normalizeChatRef(botID)
-	_, err := a.writeProjectList(func(projects []Project) ([]Project, error) {
+	_, err := a.writeProjectOp(func(ctx context.Context, store DocStore) error {
+		projects, err := LoadProjects(ctx, store)
+		if err != nil {
+			return err
+		}
 		target, home := -1, -1
 		for i := range projects {
 			switch projects[i].ID {
@@ -168,24 +175,24 @@ func (a *App) assignBotOwner(projectID, homeID, botID string) error {
 			}
 		}
 		if target < 0 {
-			return nil, fmt.Errorf("%w: %q", ErrBotProjectMissing, projectID)
+			return fmt.Errorf("%w: %q", ErrBotProjectMissing, projectID)
 		}
 		var homeProject *Project
 		if homeID != "" {
 			if home < 0 {
-				return nil, fmt.Errorf("%w: %q", ErrBotProjectMissing, homeID)
+				return fmt.Errorf("%w: %q", ErrBotProjectMissing, homeID)
 			}
 			homeProject = &projects[home]
 		}
 		if err := core.SetProjectOwner(&projects[target], homeProject, botID); err != nil {
-			return nil, err
+			return err
 		}
-		return projects, nil
+		return store.UpsertProject(projects[target])
 	})
 	return err
 }
 
-func (a *App) writeProjectList(change func([]Project) ([]Project, error)) ([]Project, error) {
+func (a *App) writeProjectOp(change func(context.Context, DocStore) error) ([]Project, error) {
 	if a.projectSaving {
 		return nil, fmt.Errorf("app: a project save is already running")
 	}
@@ -195,25 +202,16 @@ func (a *App) writeProjectList(change func([]Project) ([]Project, error)) ([]Pro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	defer cancel()
-	projects, version, err := LoadProjects(ctx, store)
+	if err := change(ctx, store); err != nil {
+		return nil, err
+	}
+	loaded, err := LoadProjects(ctx, store)
 	if err != nil {
 		return nil, err
 	}
-	next, err := change(cloneProjects(projects))
-	if err != nil {
-		return nil, err
-	}
-	result, err := SaveProjects(ctx, store, next, version, projects)
-	if err != nil {
-		return nil, err
-	}
-	a.projectsBaseline = cloneProjects(result.Items)
-	a.applyProjects(result.Items, result.Version)
+	a.applyProjects(loaded)
 	a.projectsLoaded = true
-	if result.Conflicts > 0 {
-		a.notify("项目列表已与远端合并，冲突项以远端为准", false)
-	}
-	return result.Items, nil
+	return loaded, nil
 }
 
 func projectInList(projects []Project, id string) (Project, bool) {

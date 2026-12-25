@@ -31,40 +31,42 @@ func flushLocalDocs(t *testing.T, svc *localDocsService) {
 	}
 }
 
-func localProjectsVersion(t *testing.T, svc *localDocsService) uint64 {
+func writeLocalProjects(t *testing.T, svc *localDocsService, projects []Project) {
 	t.Helper()
-	_, version, err := svc.DocGet(context.Background(), ProjectsDoc)
-	if err != nil {
-		t.Fatalf("DocGet(%s): %v", ProjectsDoc, err)
+	want := make(map[string]bool, len(projects))
+	for _, p := range projects {
+		want[p.ID] = true
+		if err := svc.UpsertProject(p); err != nil {
+			t.Fatalf("UpsertProject(%s): %v", p.ID, err)
+		}
 	}
-	return version
+	for _, existing := range svc.ProjectList() {
+		if want[existing.ID] {
+			continue
+		}
+		if err := svc.RemoveProject(existing.ID); err != nil {
+			t.Fatalf("RemoveProject(%s): %v", existing.ID, err)
+		}
+	}
 }
 
-func localChatsVersion(t *testing.T, svc *localDocsService) uint64 {
+func writeLocalChats(t *testing.T, svc *localDocsService, chats []Chat) {
 	t.Helper()
-	_, version, err := svc.DocGet(context.Background(), ChatsDoc)
-	if err != nil {
-		t.Fatalf("DocGet(%s): %v", ChatsDoc, err)
+	want := make(map[string]bool, len(chats))
+	for _, c := range chats {
+		want[c.ID] = true
+		if err := svc.UpdateChatFields(c); err != nil {
+			t.Fatalf("UpdateChatFields(%s): %v", c.ID, err)
+		}
 	}
-	return version
-}
-
-func writeLocalProjects(t *testing.T, svc *localDocsService, projects []Project) uint64 {
-	t.Helper()
-	version, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{Projects: projects}, localProjectsVersion(t, svc))
-	if err != nil {
-		t.Fatalf("DocSet(%s): %v", ProjectsDoc, err)
+	for _, existing := range svc.ChatList() {
+		if want[existing.ID] {
+			continue
+		}
+		if err := svc.RemoveChat(existing.ID); err != nil {
+			t.Fatalf("RemoveChat(%s): %v", existing.ID, err)
+		}
 	}
-	return version
-}
-
-func writeLocalChats(t *testing.T, svc *localDocsService, chats []Chat) uint64 {
-	t.Helper()
-	version, err := svc.DocSet(context.Background(), ChatsDoc, chatsDoc{Chats: chats}, localChatsVersion(t, svc))
-	if err != nil {
-		t.Fatalf("DocSet(%s): %v", ChatsDoc, err)
-	}
-	return version
 }
 
 func readWorkspaceOpsFile(t *testing.T, dir string) []doc.Op {
@@ -676,37 +678,6 @@ func TestLocalDocsDeleteChatRemovesDocument(t *testing.T) {
 	}
 }
 
-func TestLocalDocsVersionConflict(t *testing.T) {
-	dir := t.TempDir()
-	svc := mustOpenLocalDocs(t, dir)
-
-	version := localProjectsVersion(t, svc)
-	project := Project{ID: "1a2b3c4d", Name: "one", Path: "/p", Created: 1762764000}
-	next, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{Projects: []Project{project}}, version)
-	if err != nil {
-		t.Fatalf("first DocSet: %v", err)
-	}
-	if next == version {
-		t.Fatalf("version did not advance from %d", version)
-	}
-
-	if _, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{}, version); err == nil {
-		t.Fatal("a stale write was accepted")
-	} else if !isVersionConflict(err) {
-		t.Fatalf("stale write error %v is not a version conflict", err)
-	}
-	if got := svc.ProjectList(); len(got) != 1 || got[0].ID != project.ID {
-		t.Fatalf("stale write changed the list: %+v", got)
-	}
-
-	if _, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{}, next); err != nil {
-		t.Fatalf("write with the current version: %v", err)
-	}
-	if got := svc.ProjectList(); len(got) != 0 {
-		t.Fatalf("projects after delete = %+v", got)
-	}
-}
-
 func TestLocalDocsClockRollback(t *testing.T) {
 	dir := t.TempDir()
 
@@ -849,10 +820,9 @@ func TestLocalDocsImportsOps(t *testing.T) {
 	}
 }
 
-func TestLocalDocsPartialImportMovesCAS(t *testing.T) {
+func TestLocalDocsPartialImportKeepsValidOp(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
-	version := localProjectsVersion(t, svc)
 	legacy := "aaaaaaaaaaaaaaaa"
 	hlc := doc.HLC{MS: time.Now().Add(-time.Minute).UnixMilli()}
 
@@ -870,12 +840,8 @@ func TestLocalDocsPartialImportMovesCAS(t *testing.T) {
 	if err := svc.ImportWorkspaceOps([]doc.Op{projectOp, badOp}); err == nil {
 		t.Fatal("ImportWorkspaceOps accepted an unsupported op")
 	}
-
-	if _, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{}, version); !isVersionConflict(err) {
-		t.Fatalf("DocSet after a partial import = %v, want a version conflict", err)
-	}
 	if got := svc.ProjectList(); len(got) != 1 || got[0].ID != "1a2b3c4d" {
-		t.Fatalf("the stale list write changed the imported projects: %+v", got)
+		t.Fatalf("the imported project was lost: %+v", got)
 	}
 }
 
@@ -1041,9 +1007,8 @@ func TestLocalDocsChatAutoTitleRoundTrip(t *testing.T) {
 	}
 
 	legacy.AutoTitle = true
-	version := localChatsVersion(t, svc)
-	if _, err := svc.DocSet(context.Background(), ChatsDoc, chatsDoc{Chats: []Chat{eligible, legacy}}, version); err != nil {
-		t.Fatalf("DocSet(%s): %v", ChatsDoc, err)
+	if err := svc.UpdateChatFields(legacy); err != nil {
+		t.Fatalf("UpdateChatFields: %v", err)
 	}
 	if !byID(svc.ChatList())[legacy.ID].AutoTitle {
 		t.Fatal("the diff write did not apply auto_title")

@@ -13,8 +13,10 @@ func TestStandaloneBotAssignmentKeepsOneConversation(t *testing.T) {
 	a.projectsLoaded = true
 	a.chatsLoaded = true
 	projects := []Project{{ID: "p1", Name: "Client", Path: t.TempDir(), Bot: &Bot{ProjectID: "p1", Name: "Old"}}, {ID: "p2", Name: "API", Path: t.TempDir()}}
-	if _, err := SaveProjects(context.Background(), store, projects, 0, nil); err != nil {
-		t.Fatal(err)
+	for _, p := range projects {
+		if err := store.UpsertProject(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	b, main, err := a.createStandaloneBot("Lead", "coordinate", "model")
 	if err != nil {
@@ -28,7 +30,7 @@ func TestStandaloneBotAssignmentKeepsOneConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	loaded, _, err := LoadProjects(context.Background(), store)
+	loaded, err := LoadProjects(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -48,10 +48,12 @@ func TestSetChatModelWithoutSidecarPersistsForNextStart(t *testing.T) {
 	c := a.active()
 	a.setChatModel(c, "opus")
 	store := &chatDocStore{}
-	if _, err := SaveChats(context.Background(), store, a.ChatMetas(), 0, nil); err != nil {
-		t.Fatal(err)
+	for _, m := range a.ChatMetas() {
+		if err := store.UpdateChatFields(m); err != nil {
+			t.Fatal(err)
+		}
 	}
-	chats, _, err := LoadChats(context.Background(), store)
+	chats, err := LoadChats(context.Background(), store)
 	if err != nil || len(chats) != 1 || chats[0].Model != "opus" {
 		t.Fatalf("persisted %+v err %v", chats, err)
 	}

@@ -54,7 +54,7 @@ func TestGUIDraftEngineSwitchRidesChatNew(t *testing.T) {
 
 	var chatID string
 	loop.do(t, func() {
-		a.applyLoadedChats(nil, 1)
+		a.applyLoadedChats(nil)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		chatID = a.active().meta.ID
 		a.syncRemoteChatLink()
@@ -167,7 +167,7 @@ func TestGUIFirstSendAfterOfflineModelChoiceCarriesSettings(t *testing.T) {
 
 	var chatID string
 	loop.do(t, func() {
-		a.applyLoadedChats(nil, 1)
+		a.applyLoadedChats(nil)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		chatID = a.active().meta.ID
 
@@ -265,7 +265,7 @@ func TestGUIDraftEngineSwitchStaysLocalUntilFirstSend(t *testing.T) {
 
 	var chatID string
 	loop.do(t, func() {
-		a.applyLoadedChats(nil, 1)
+		a.applyLoadedChats(nil)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		chatID = a.active().meta.ID
 		a.syncRemoteChatLink()

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"jijm/internal/core"
 	"jijm/internal/core/bottools"
 	"jijm/internal/hc"
 	"path/filepath"
@@ -24,7 +23,7 @@ type archiveFixture struct {
 
 func newArchiveFixture(t *testing.T) *archiveFixture {
 	t.Helper()
-	return newArchiveFixtureOn(t, &chatDocStore{version: 1})
+	return newArchiveFixtureOn(t, &chatDocStore{})
 }
 
 func newArchiveFixtureOn(t *testing.T, store DocStore) *archiveFixture {
@@ -54,17 +53,14 @@ func newArchiveFixtureOn(t *testing.T, store DocStore) *archiveFixture {
 	a.chats = []*chatState{done, running, bot}
 	a.activeChatID = done.meta.ID
 	metas := a.ChatMetas()
-	_, version, err := LoadChats(context.Background(), store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := SaveChats(context.Background(), store, metas, version, nil)
-	if err != nil {
-		t.Fatal(err)
+	a.lastSavedChats = make(map[string]Chat, len(metas))
+	for _, meta := range metas {
+		if err := store.UpdateChatFields(meta); err != nil {
+			t.Fatal(err)
+		}
+		a.lastSavedChats[meta.ID] = meta
 	}
 	a.chatsLoaded = true
-	a.chatsVersion = result.Version
-	a.chatsBaseline = cloneChats(result.Items)
 	return &archiveFixture{app: a, posted: posted, store: store, done: done, running: running, bot: bot}
 }
 
@@ -202,7 +198,7 @@ func TestArchiveStateSurvivesReload(t *testing.T) {
 	}
 	drainPosts(t, f.posted)
 
-	chats, _, err := LoadChats(context.Background(), f.store)
+	chats, err := LoadChats(context.Background(), f.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,10 +250,10 @@ func TestArchiveSurvivesRealDocumentRestart(t *testing.T) {
 	if _, err := f.app.applyChatArchive(f.done, true, archiveTestTime); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.app.persistChatsNow(ctx); err != nil {
+	if err := f.app.persistChatsNow(ctx, []*chatState{f.done}); err != nil {
 		t.Fatal(err)
 	}
-	metas, _, err := LoadChats(ctx, svc)
+	metas, err := LoadChats(ctx, svc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,12 +271,12 @@ func TestArchiveSurvivesRealDocumentRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := mustOpenLocalDocs(t, dir)
-	chats, version, err := LoadChats(ctx, reopened)
+	chats, err := LoadChats(ctx, reopened)
 	if err != nil {
 		t.Fatal(err)
 	}
 	restarted, posted := appWithDocs(reopened)
-	restarted.applyLoadedChats(chats, version)
+	restarted.applyLoadedChats(chats)
 	drainPosts(t, posted)
 
 	c := restarted.chatByID(f.done.meta.ID)
@@ -302,17 +298,15 @@ func TestArchiveSurvivesRemoteChatAdoption(t *testing.T) {
 	if _, err := f.app.applyChatArchive(f.done, true, archiveTestTime); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.app.persistChatsNow(ctx); err != nil {
+	if err := f.app.persistChatsNow(ctx, []*chatState{f.done}); err != nil {
 		t.Fatal(err)
 	}
 
-	remote, _, err := LoadChats(ctx, svc)
+	remote, err := LoadChats(ctx, svc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	local := f.app.ChatMetas()
-	merged, _ := core.MergeDocList(f.app.chatsBaseline, local, remote, chatID, sameChat)
-	f.app.adoptChatMetas(merged, local)
+	f.app.adoptRemoteChats(remote)
 
 	if c := f.app.chatByID(f.done.meta.ID); c == nil || !chatArchived(c) {
 		t.Fatal("a remote chat-list adoption cleared the archive")
@@ -329,20 +323,20 @@ func TestTurnStartKeepsChatArchived(t *testing.T) {
 	if _, err := f.app.applyChatArchive(f.done, true, archiveTestTime); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.app.persistChatsNow(ctx); err != nil {
+	if err := f.app.persistChatsNow(ctx, []*chatState{f.done}); err != nil {
 		t.Fatal(err)
 	}
 
 	f.done.meta.HostID = "host-turn-test"
 	f.app.sendRemoteTurn(f.done, "回合开始的新消息", nil, nil)
 	drainPosts(t, f.posted)
-	if err := f.app.persistChatsNow(ctx); err != nil {
+	if err := f.app.persistChatsNow(ctx, []*chatState{f.done}); err != nil {
 		t.Fatal(err)
 	}
 	if !chatArchived(f.done) || f.done.meta.ArchivedAt != archiveTestTime.UnixMilli() {
 		t.Fatalf("the turn moved the archive stamp: %+v", f.done.meta)
 	}
-	metas, _, err := LoadChats(ctx, svc)
+	metas, err := LoadChats(ctx, svc)
 	if err != nil {
 		t.Fatal(err)
 	}

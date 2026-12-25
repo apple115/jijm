@@ -66,7 +66,7 @@ func TestEnsureProjectBotChatIdempotent(t *testing.T) {
 	}
 	drainPosts(t, posted)
 
-	chats, _, err := LoadChats(context.Background(), store)
+	chats, err := LoadChats(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,37 +202,35 @@ func newBotLifecycleFixture(t *testing.T, bots []Bot, chats []Chat) *botLifecycl
 	t.Setenv("JIJM_DOCS", "")
 	ctx := context.Background()
 	store := newMemDocStore()
-	if _, err := SaveProjects(ctx, store, []Project{{
+	if err := store.UpsertProject(Project{
 		ID: "p1", Name: "One", Path: dir, Created: 1, Bots: bots,
-	}}, 0, nil); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if chats != nil {
-		if _, err := SaveChats(ctx, store, chats, 0, nil); err != nil {
+	for _, c := range chats {
+		if err := store.UpdateChatFields(c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	projects, projectVersion, err := LoadProjects(ctx, store)
+	projects, err := LoadProjects(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loadedChats, chatVersion, err := LoadChats(ctx, store)
+	loadedChats, err := LoadChats(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a, posted := appWithDocs(store)
 	t.Cleanup(func() { drainPosts(t, posted) })
 	a.projects = projects
-	a.projectsVersion = projectVersion
-	a.projectsBaseline = cloneProjects(projects)
 	a.projectsLoaded = true
 	a.chats = nil
+	a.lastSavedChats = make(map[string]Chat, len(loadedChats))
 	for _, meta := range loadedChats {
 		a.chats = append(a.chats, &chatState{meta: meta})
+		a.lastSavedChats[meta.ID] = meta
 	}
 	a.chatsLoaded = true
-	a.chatsVersion = chatVersion
-	a.chatsBaseline = cloneChats(loadedChats)
 	return &botLifecycleFixture{app: a, store: store, posted: posted, project: "p1"}
 }
 
@@ -331,7 +329,7 @@ func TestEnsureBotChatMigratesDontAskAndLeavesAuto(t *testing.T) {
 		t.Fatalf("auto chat = %+v created=%v", secondChat, created)
 	}
 	drainPosts(t, f.posted)
-	stored, _, err := LoadChats(f.ctx(), f.store)
+	stored, err := LoadChats(f.ctx(), f.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +442,7 @@ func TestCreateBotDefaultsChatAndRecord(t *testing.T) {
 		}
 	}
 
-	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	storedChats, err := LoadChats(f.ctx(), f.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,7 +591,7 @@ func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
 	if names["p1"] != "PM" || names[second.Key()] != "阿二" {
 		t.Fatalf("persisted names = %+v", names)
 	}
-	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	storedChats, err := LoadChats(f.ctx(), f.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -707,7 +705,7 @@ func TestDeleteBotArchivesItsChatsAndKeepsFiles(t *testing.T) {
 	}
 
 	drainPosts(t, f.posted)
-	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	storedChats, err := LoadChats(f.ctx(), f.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -736,14 +734,18 @@ type failingBotStore struct {
 	failChats    bool
 }
 
-func (s *failingBotStore) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
-	if s.failProjects && name == ProjectsDoc {
-		return 0, errors.New("projects write failed")
+func (s *failingBotStore) UpdateChatFields(chat Chat) error {
+	if s.failChats {
+		return errors.New("chats write failed")
 	}
-	if s.failChats && name == ChatsDoc {
-		return 0, errors.New("chats write failed")
+	return s.DocStore.UpdateChatFields(chat)
+}
+
+func (s *failingBotStore) UpsertProject(project Project) error {
+	if s.failProjects {
+		return errors.New("projects write failed")
 	}
-	return s.DocStore.DocSet(ctx, name, value, version)
+	return s.DocStore.UpsertProject(project)
 }
 
 func TestDeleteBotRollsBackArchiveWhenRecordSaveFails(t *testing.T) {
@@ -773,89 +775,12 @@ func TestDeleteBotRollsBackArchiveWhenRecordSaveFails(t *testing.T) {
 	if len(bots) != 2 {
 		t.Fatalf("the record was removed despite the failed write: %+v", bots)
 	}
-	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	storedChats, err := LoadChats(f.ctx(), f.store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, meta := range storedChats {
 		if meta.ID == "bbbb0002" && meta.ArchivedAt != 0 {
-			t.Fatalf("the restored archive state was not persisted: %+v", meta)
-		}
-	}
-}
-
-type mergedBotStore struct {
-	DocStore
-	projects *memDocStore
-	remote   []Project
-	wrote    bool
-}
-
-func (s *mergedBotStore) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
-	if name == ProjectsDoc && !s.wrote {
-		s.wrote = true
-		stored, current, err := LoadProjects(ctx, s.projects)
-		if err != nil {
-			return 0, err
-		}
-		if _, err := SaveProjects(ctx, s.projects, s.remote, current, stored); err != nil {
-			return 0, err
-		}
-	}
-	return s.DocStore.DocSet(ctx, name, value, version)
-}
-
-func TestDeleteBotFailsWhenMergeKeepsTheBot(t *testing.T) {
-	primary := DefaultBot("p1", time.Unix(100, 0))
-	second := secondBotRecord()
-	chats := []Chat{
-		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot, BotID: "p1"},
-		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot, BotID: second.Key()},
-		{ID: "cccc0002", Title: "second work", ProjectID: "p1", Role: ChatRoleWork,
-			BotID: second.Key(), ParentChat: "bbbb0002"},
-	}
-	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
-
-	stored, _, err := LoadProjects(f.ctx(), f.store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote := cloneProjects(stored)
-	edited := false
-	for i := range remote {
-		for j := range remote[i].Bots {
-			if normalizeChatRef(remote[i].Bots[j].Key()) == second.Key() {
-				remote[i].Bots[j].Name = "Renamed elsewhere"
-				edited = true
-			}
-		}
-	}
-	if !edited {
-		t.Fatal("the fixture project has no second bot to edit remotely")
-	}
-	f.app.docsOverride = &mergedBotStore{DocStore: f.store, projects: f.store, remote: remote}
-
-	if _, err := f.app.DeleteBot("p1", second.Key()); err == nil {
-		t.Fatal("DeleteBot reported success although the merged list kept the bot")
-	}
-	bots, err := ListBots(f.ctx(), f.store, "p1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(bots) != 2 {
-		t.Fatalf("the record was removed although the merge kept it: %+v", bots)
-	}
-	for _, id := range []string{"bbbb0002", "cccc0002"} {
-		if c := f.app.chatByID(id); c == nil || chatArchived(c) {
-			t.Fatalf("chat %q stayed archived after the failed delete: %+v", id, c)
-		}
-	}
-	storedChats, _, err := LoadChats(f.ctx(), f.store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, meta := range storedChats {
-		if (meta.ID == "bbbb0002" || meta.ID == "cccc0002") && meta.ArchivedAt != 0 {
 			t.Fatalf("the restored archive state was not persisted: %+v", meta)
 		}
 	}

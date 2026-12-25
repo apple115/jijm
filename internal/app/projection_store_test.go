@@ -53,7 +53,7 @@ func TestGUINewChatFirstSendKeepsIDNoConflictAndStreams(t *testing.T) {
 
 	var createdID, createdTitle string
 	loop.do(t, func() {
-		a.applyLoadedChats(nil, 1)
+		a.applyLoadedChats(nil)
 		a.newChatWithHost("", hostSvc.DeviceID())
 		createdID = a.active().meta.ID
 		createdTitle = a.active().meta.Title
@@ -233,7 +233,7 @@ func TestTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 	})
 
 	loop.do(t, func() {
-		a.applyLoadedChats([]Chat{{ID: chatID, Title: "truncated stream", HostID: hostSvc.DeviceID()}}, 1)
+		a.applyLoadedChats([]Chat{{ID: chatID, Title: "truncated stream", HostID: hostSvc.DeviceID()}})
 		a.selectChat(chatID)
 		a.syncRemoteChatLink()
 	})

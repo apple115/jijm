@@ -47,9 +47,8 @@ func TestReconcileTickRefreshesProjectsAndChats(t *testing.T) {
 	tr := &listTransport{}
 	client := startFakeHC(t, tr)
 	store := newMemDocStore()
-	store.setRaw(ProjectsDoc, `{"projects":[{"id":"p1","name":"Work","path":"/w","host_id":"`+
-		remoteHostTestID+`"}]}`, 1)
-	store.setRaw(ChatsDoc, `{"chats":[{"id":"01234567","title":"chat 1","project_id":"p1"}]}`, 1)
+	store.seedProjects([]Project{{ID: "p1", Name: "Work", Path: "/w", HostID: remoteHostTestID}})
+	store.seedChats([]Chat{{ID: "01234567", Title: "chat 1", ProjectID: "p1"}})
 
 	a := New("")
 	posted := make(chan func(), 16)

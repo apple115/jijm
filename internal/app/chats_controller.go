@@ -168,7 +168,7 @@ func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
-		chats, version, err := LoadChats(ctx, client)
+		chats, err := LoadChats(ctx, client)
 		a.submit(func() {
 			if a.chatsLoadSeq != seq {
 
@@ -190,11 +190,10 @@ func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 				return
 			}
 			a.chatsLoadErrShown = false
-			switch {
-			case !a.chatsLoaded:
-				a.applyLoadedChats(chats, version)
-			case mode == loadAlways || version != a.chatsVersion:
-				a.applyReloadedChats(chats, version)
+			if !a.chatsLoaded {
+				a.applyLoadedChats(chats)
+			} else if mode == loadAlways || !sameChatList(a.chats, chats) {
+				a.applyReloadedChats(chats)
 			}
 			a.finishChatsLoad(after)
 		})
@@ -226,8 +225,8 @@ func (a *App) finishChatsLoad(after func()) {
 
 func (a *App) resetChatDocuments() {
 	a.chatsLoaded = false
-	a.chatsVersion = 0
-	a.chatsBaseline = nil
+	a.lastSavedChats = nil
+	a.savingChatIDs = nil
 	a.chatsLoading = false
 	a.chatsLoadAgain = loadOnce
 	a.chatsLoadAfter = nil
@@ -244,20 +243,37 @@ func (a *App) resetChatDocuments() {
 	a.historyTried = make(map[string]bool)
 }
 
-func (a *App) applyReloadedChats(remote []Chat, version uint64) {
+func (a *App) setSavedChat(meta Chat) {
+	if a.lastSavedChats == nil {
+		a.lastSavedChats = make(map[string]Chat)
+	}
+	a.lastSavedChats[meta.ID] = meta
+}
+
+func sameChatList(states []*chatState, remote []Chat) bool {
+	j := 0
+	for _, c := range states {
+		if c.placeholder {
+			continue
+		}
+		if j >= len(remote) || c.meta != remote[j] {
+			return false
+		}
+		j++
+	}
+	return j == len(remote)
+}
+
+func (a *App) applyReloadedChats(remote []Chat) {
 	a.stashActiveMirror()
-	local := a.ChatMetas()
-	merged, conflicts := core.MergeChats(a.chatsBaseline, local, remote)
-	added := a.adoptChatMetas(merged, local)
-	a.chatsVersion = version
-	a.chatsBaseline = cloneChats(remote)
+	added := a.adoptRemoteChats(remote)
 
 	for _, id := range added {
 		if c := a.chatByID(id); c != nil {
 			a.replayChatHistory(c)
 		}
 	}
-	changed := !core.SameDocList(merged, remote, chatID, sameChat)
+	changed := false
 	if len(a.chats) == 0 {
 		keep := a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
 		a.bindNewChatHost(keep, keep.meta.ProjectID, "")
@@ -273,36 +289,28 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	}
 	a.syncChats()
 	a.syncGitPanel()
-	if conflicts > 0 {
-		a.notify("聊天列表已与远端合并，冲突项以远端为准", false)
-	}
 	if changed {
 		a.saveChats()
 	}
 }
 
-func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
-	sentByID := make(map[string]Chat, len(sent))
-	for _, m := range sent {
-		sentByID[m.ID] = m
-	}
+func (a *App) adoptRemoteChats(remote []Chat) (added []string) {
 	previous := make(map[string]*chatState, len(a.chats))
 	for _, c := range a.chats {
 		previous[c.meta.ID] = c
 	}
 
-	states := make([]*chatState, 0, len(merged)+1)
-	seen := make(map[string]bool, len(merged))
-
+	states := make([]*chatState, 0, len(remote)+1)
+	seen := make(map[string]bool, len(remote))
 	var modeChanged []*chatState
-
 	var hostMoved []*chatState
 	workspaceMoved := map[string]bool{}
-	for _, meta := range merged {
-		seen[meta.ID] = true
-		if c := previous[meta.ID]; c != nil {
 
-			if sentMeta, ok := sentByID[meta.ID]; ok && c.meta != sentMeta {
+	for _, meta := range remote {
+		seen[meta.ID] = true
+		a.setSavedChat(meta)
+		if c := previous[meta.ID]; c != nil {
+			if a.savingChatIDs[meta.ID] {
 				states = append(states, c)
 				continue
 			}
@@ -331,15 +339,15 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 		if seen[c.meta.ID] {
 			continue
 		}
-		if _, wasSent := sentByID[c.meta.ID]; wasSent {
-
-			a.stopChat(c)
-			a.forgetChatPanels(c)
-			delete(a.historyTried, c.meta.ID)
+		if c.placeholder || a.savingChatIDs[c.meta.ID] {
+			states = append(states, c)
+			seen[c.meta.ID] = true
 			continue
 		}
-		states = append(states, c)
-		seen[c.meta.ID] = true
+		a.stopChat(c)
+		a.forgetChatPanels(c)
+		delete(a.historyTried, c.meta.ID)
+		delete(a.lastSavedChats, c.meta.ID)
 	}
 	a.chats = states
 	for _, c := range modeChanged {
@@ -347,14 +355,11 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	}
 	if len(hostMoved) > 0 {
 		for _, c := range hostMoved {
-
 			a.stopChat(c)
 		}
-
 		a.syncRemoteChatLink()
 	}
 	if active := a.active(); active != nil && workspaceMoved[active.meta.ID] {
-
 		a.applyChatWorkspace(active)
 		if a.gitReadsActive() {
 			a.loadGit()
@@ -365,11 +370,12 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	return added
 }
 
-func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
+func (a *App) applyLoadedChats(loaded []Chat) {
 	a.chatsLoaded = true
-	a.chatsVersion = version
-
-	a.chatsBaseline = cloneChats(loaded)
+	a.lastSavedChats = make(map[string]Chat, len(loaded))
+	for _, meta := range loaded {
+		a.lastSavedChats[meta.ID] = meta
+	}
 
 	a.stashActiveMirror()
 
@@ -479,75 +485,49 @@ func (a *App) saveChats() {
 		a.chatsDirty = true
 		return
 	}
-	chats := a.ChatMetas()
-
-	held := false
-	kept := chats[:0]
-	for _, meta := range chats {
-		if c := a.chatByID(meta.ID); c != nil && c.placeholder {
-			held = true
+	var changed []Chat
+	for _, c := range a.chats {
+		if c == nil || c.placeholder {
 			continue
 		}
-		kept = append(kept, meta)
+		if saved, ok := a.lastSavedChats[c.meta.ID]; !ok || saved != c.meta {
+			changed = append(changed, c.meta)
+		}
 	}
-	chats = kept
-	if held && len(chats) == 0 && len(a.chatsBaseline) == 0 {
+	if len(changed) == 0 {
+		a.chatsDirty = false
 		return
 	}
-	version := a.chatsVersion
-	baseline := cloneChats(a.chatsBaseline)
+	savingIDs := make(map[string]bool, len(changed))
+	for _, meta := range changed {
+		savingIDs[meta.ID] = true
+	}
+	a.savingChatIDs = savingIDs
 	a.chatsSaving = true
 	a.chatsDirty = false
 	seq := a.chatsSaveSeq + 1
 	a.chatsSaveSeq = seq
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-		defer cancel()
-		result, err := SaveChats(ctx, client, chats, version, baseline)
+		var err error
+		for _, meta := range changed {
+			if err = client.UpdateChatFields(meta); err != nil {
+				break
+			}
+		}
 		a.submit(func() {
 			if a.chatsSaveSeq != seq {
-
 				return
 			}
 			a.chatsSaving = false
+			a.savingChatIDs = nil
 			if a.docStore() != client {
-
 				a.chatsDirty = true
 				return
 			}
 			if err == nil {
-				a.chatsVersion = result.Version
-				a.chatsBaseline = cloneChats(result.Items)
-				if !core.SameDocList(result.Items, chats, chatID, sameChat) {
-					activeID := a.activeChatID
-					added := a.adoptChatMetas(result.Items, chats)
-					for _, id := range added {
-						if c := a.chatByID(id); c != nil {
-							a.replayChatHistory(c)
-						}
-					}
-					if c := a.active(); c != nil {
-						if activeID == c.meta.ID {
-
-							a.mirrorActive(c)
-						} else {
-							a.loadActiveMirror(c)
-						}
-						activeID := c.meta.ID
-						queueSettings(func(s *settingsState) {
-							s.ActiveChat = activeID
-						})
-						a.persistActiveProject()
-					}
-					a.syncChats()
-					a.syncOrchestratorProject()
-					if !a.chatIsRemote(a.active()) {
-						a.syncGitPanel()
-					}
-				}
-				if result.Conflicts > 0 {
-					a.notify("聊天列表已与远端合并，冲突项以远端为准", false)
+				for _, meta := range changed {
+					a.setSavedChat(meta)
 				}
 				a.chatsSaveRetried = false
 				if a.chatsDirty {
@@ -570,7 +550,6 @@ func (a *App) saveChats() {
 			var timer *time.Timer
 			timer = time.AfterFunc(2*time.Second, func() {
 				a.submit(func() {
-
 					if a.chatsSaveTimer == timer {
 						a.chatsSaveTimer = nil
 					}
@@ -733,16 +712,6 @@ func (a *App) newChatWithHost(projectID, hostID string) {
 	a.openNewChat(c)
 }
 
-func (a *App) recordChatBaseline(meta Chat) {
-	for i := range a.chatsBaseline {
-		if a.chatsBaseline[i].ID == meta.ID {
-			a.chatsBaseline[i] = meta
-			return
-		}
-	}
-	a.chatsBaseline = append(a.chatsBaseline, meta)
-}
-
 func (a *App) openNewChat(c *chatState) {
 	if c.meta.ProjectID == "" {
 		a.lastNewChatHostID = c.meta.HostID
@@ -757,7 +726,7 @@ func (a *App) openNewChat(c *chatState) {
 		if err := a.localDocs.CreateChatRow(c.meta); err != nil {
 			a.notify("创建会话失败："+err.Error(), true)
 		} else {
-			a.recordChatBaseline(c.meta)
+			a.setSavedChat(c.meta)
 		}
 	}
 	panelOpen, panelTab := a.git.open, a.inspector.tab
@@ -984,12 +953,14 @@ func (a *App) deleteChat(id string) {
 	}
 
 	a.pruneChatRowState()
-	a.saveChats()
+	delete(a.lastSavedChats, id)
 
 	if a.localDocs != nil {
 		if err := a.localDocs.RemoveChat(id); err != nil {
 			a.enqueueLocalWriteOp(localWriteQueueEntry{Op: localWriteOpRemoveChat, ChatID: id})
 		}
+	} else if store := a.docStore(); store != nil {
+		_ = store.RemoveChat(id)
 	}
 }
 
@@ -1091,20 +1062,6 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 		return ""
 	}
 
-	if a.chatsLoaded {
-		inBaseline := false
-		for _, base := range a.chatsBaseline {
-			if base.ID == c.meta.ID {
-				inBaseline = true
-				break
-			}
-		}
-		if !inBaseline {
-			if meta, ok := a.localDocs.ChatMeta(c.meta.ID); ok {
-				a.chatsBaseline = append(cloneChats(a.chatsBaseline), meta)
-			}
-		}
-	}
 	docID, err := a.localDocs.AppendChatItem(c.meta.ID, item)
 	if err != nil {
 		if a.enqueueFailedChatWrites(c, item, false) {

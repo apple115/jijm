@@ -149,23 +149,21 @@ func (a *App) adoptProjectBot(projectID string, bot Bot) {
 }
 
 func (a *App) mutateProjectBots(projectID string, mutate func([]Bot) []Bot) {
-	for _, list := range [][]Project{a.projects, a.projectsBaseline} {
-		for i := range list {
-			if strings.TrimSpace(list[i].ID) != projectID {
-				continue
-			}
-			next := mutate(list[i].Bots)
-			list[i].Bots = next
-			var alias *Bot
-			for _, bot := range next {
-				if normalizeChatRef(bot.Key()) == normalizeChatRef(projectID) {
-					stored := bot.Clone()
-					alias = &stored
-					break
-				}
-			}
-			list[i].Bot = alias
+	for i := range a.projects {
+		if strings.TrimSpace(a.projects[i].ID) != projectID {
+			continue
 		}
+		next := mutate(a.projects[i].Bots)
+		a.projects[i].Bots = next
+		var alias *Bot
+		for _, bot := range next {
+			if normalizeChatRef(bot.Key()) == normalizeChatRef(projectID) {
+				stored := bot.Clone()
+				alias = &stored
+				break
+			}
+		}
+		a.projects[i].Bot = alias
 	}
 }
 

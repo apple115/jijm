@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -13,20 +12,19 @@ import (
 
 func TestLoadChatsDefaultsLegacyRole(t *testing.T) {
 	store := &chatDocStore{
-		version: 2,
-		value: json.RawMessage(`{"chats":[
-			{"id":"abcdef01","title":"legacy"},
-			{"id":"abcdef02","title":"pm","role":"bot","bot_id":"12345678"},
-			{"id":"abcdef03","title":"work","role":"work","parent_chat":"ABCDEF02"},
-			{"id":"abcdef04","title":"odd","role":"hacker"}
-		]}`),
+		chats: []Chat{
+			{ID: "abcdef01", Title: "legacy"},
+			{ID: "abcdef02", Title: "pm", Role: "bot", BotID: "12345678"},
+			{ID: "abcdef03", Title: "work", Role: "work", ParentChat: "ABCDEF02"},
+			{ID: "abcdef04", Title: "odd", Role: "hacker"},
+		},
 	}
-	chats, version, err := LoadChats(context.Background(), store)
+	chats, err := LoadChats(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 || len(chats) != 4 {
-		t.Fatalf("version %d chats %+v", version, chats)
+	if len(chats) != 4 {
+		t.Fatalf("chats %+v", chats)
 	}
 	if chats[0].Role != "" {
 		t.Fatalf("legacy row was rewritten to role %q", chats[0].Role)
@@ -43,29 +41,23 @@ func TestLoadChatsDefaultsLegacyRole(t *testing.T) {
 	if ChatRoleOf(chats[3]) != ChatRoleUser {
 		t.Fatalf("unknown role reads as %q, want %q", ChatRoleOf(chats[3]), ChatRoleUser)
 	}
-
-	if !strings.Contains(string(store.value), `"title":"legacy"`) {
-		t.Fatalf("read rewrote the document: %s", store.value)
-	}
 }
 
 func TestSaveChatsRoundTripsBotFields(t *testing.T) {
-	store := &chatDocStore{version: 1}
+	store := &chatDocStore{}
 	want := []Chat{
 		{ID: "abcdef01", Title: "pm", Role: ChatRoleBot, BotID: "12345678", Created: 5},
 		{ID: "abcdef02", Title: "task", Role: ChatRoleWork, BotID: "12345678",
 			ParentChat: "abcdef01", Created: 6},
 		{ID: "abcdef03", Title: "legacy", Created: 7},
 	}
-	if _, err := SaveChats(context.Background(), store, want, 1, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(store.value), `"bot_id":"12345678"`) ||
-		!strings.Contains(string(store.value), `"parent_chat":"abcdef01"`) {
-		t.Fatalf("document lost the bot fields: %s", store.value)
+	for _, c := range want {
+		if err := store.UpdateChatFields(c); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	got, _, err := LoadChats(context.Background(), store)
+	got, err := LoadChats(context.Background(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +89,7 @@ func TestNewChatsAreUserChats(t *testing.T) {
 func botTestStore(t *testing.T, projectID string) *memDocStore {
 	t.Helper()
 	store := newMemDocStore()
-	projects := []Project{{ID: projectID, Name: "jijm", Path: "/tmp/jijm", Created: 1}}
-	if _, err := SaveProjects(context.Background(), store, projects, 0, nil); err != nil {
+	if err := store.UpsertProject(Project{ID: projectID, Name: "jijm", Path: "/tmp/jijm", Created: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return store
@@ -123,9 +114,8 @@ func TestEnsureProjectBotCreatesOnce(t *testing.T) {
 	if err := bot.Validate(); err != nil {
 		t.Fatalf("the default record must validate: %v", err)
 	}
-	if store.docs[ProjectsDoc].value == nil ||
-		!strings.Contains(string(store.docs[ProjectsDoc].value), `"bots"`) {
-		t.Fatalf("bot was not stored with the project: %s", store.docs[ProjectsDoc].value)
+	if len(store.projects) != 1 || len(store.projects[0].Bots) != 1 {
+		t.Fatalf("bot was not stored with the project: %+v", store.projects)
 	}
 
 	again, created, err := EnsureProjectBot(context.Background(), store, "12345678", now.Add(time.Hour))
@@ -194,7 +184,7 @@ func TestBotPersistenceRoundTrip(t *testing.T) {
 		t.Fatalf("skills round trip %+v, want %+v", got.Skills, updated.Skills)
 	}
 
-	projects, version, err := LoadProjects(ctx, store)
+	projects, err := LoadProjects(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +194,7 @@ func TestBotPersistenceRoundTrip(t *testing.T) {
 	if got, ok := projectBot(projects[0]); !ok || got.Name != "阿吉" {
 		t.Fatalf("projects after update %+v", projects)
 	}
-	if _, err := SaveProjects(ctx, store, projects, version, projects); err != nil {
+	if err := store.UpsertProject(projects[0]); err != nil {
 		t.Fatal(err)
 	}
 	if after, ok, err := LoadBot(ctx, store, "12345678"); err != nil || !ok || after.Name != "阿吉" {
@@ -274,9 +264,10 @@ func TestUpdateBotValidates(t *testing.T) {
 
 func TestLoadBotAppliesDefaultsOnRead(t *testing.T) {
 	store := newMemDocStore()
-	raw := `{"projects":[{"id":"12345678","name":"jijm","path":"/tmp/jijm","created":1,
-		"bot":{"name":"pm","created":7}}]}`
-	store.setRaw(ProjectsDoc, raw, 3)
+	store.seedProjects([]Project{{
+		ID: "12345678", Name: "jijm", Path: "/tmp/jijm", Created: 1,
+		Bot: &Bot{Name: "pm", Created: 7},
+	}})
 
 	bot, ok, err := LoadBot(context.Background(), store, "12345678")
 	if err != nil || !ok {

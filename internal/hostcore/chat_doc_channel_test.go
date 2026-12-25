@@ -2,7 +2,6 @@ package hostcore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -23,53 +22,35 @@ func newMirrorRuntime(t *testing.T, docs core.DocService) *ChatRuntime {
 	})
 }
 
-func TestChatDocChannelDocGetSetRoundtrip(t *testing.T) {
+func TestChatDocChannelChatAndProjectMutations(t *testing.T) {
 	svc := openRuntimeService(t)
 	r := newMirrorRuntime(t, svc)
 
-	chat := core.Chat{ID: "a1b2c3d4", Title: "roundtrip", Created: 1700000000, Updated: 1700000000000}
-	raw, err := json.Marshal(core.ChatsDocValue{Chats: []core.Chat{chat}})
-	if err != nil {
-		t.Fatal(err)
+	chat := core.Chat{ID: "a1b2c3d4", Title: "initial", Created: 1700000000, Updated: 1700000000000}
+	if err := r.CreateChatRow(chat); err != nil {
+		t.Fatalf("CreateChatRow: %v", err)
 	}
-	_, baseVersion, err := r.DocGet(core.ChatsDoc)
-	if err != nil {
-		t.Fatalf("DocGet (base): %v", err)
+	chat.Title = "updated"
+	if err := r.UpdateChatFields(chat); err != nil {
+		t.Fatalf("UpdateChatFields: %v", err)
 	}
-	version, err := r.DocSetRaw(core.ChatsDoc, raw, baseVersion)
-	if err != nil {
-		t.Fatalf("DocSetRaw: %v", err)
-	}
-	if version != baseVersion+1 {
-		t.Fatalf("DocSetRaw version = %d, want %d", version, baseVersion+1)
+	got, ok := r.ChatDocMeta(chat.ID)
+	if !ok || got.Title != "updated" {
+		t.Fatalf("ChatDocMeta = %+v, %t; want title updated", got, ok)
 	}
 
-	got, gotVersion, err := r.DocGet(core.ChatsDoc)
-	if err != nil {
-		t.Fatalf("DocGet: %v", err)
+	project := core.Project{ID: "p1p1p1p1", Name: "proj", Path: t.TempDir(), Created: 1700000000}
+	if err := r.UpsertProject(project); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
 	}
-	if gotVersion != version {
-		t.Fatalf("DocGet version = %d, want %d", gotVersion, version)
+	if err := r.RemoveProject(project.ID); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
 	}
-	var decoded core.ChatsDocValue
-	if err := json.Unmarshal(got, &decoded); err != nil {
-		t.Fatalf("decode DocGet value: %v", err)
+	if !r.ProjectDocDeleted(project.ID) {
+		t.Fatalf("ProjectDocDeleted reported false after RemoveProject")
 	}
-	found := false
-	for _, c := range decoded.Chats {
-		if c.ID == chat.ID && c.Title == chat.Title {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("DocGet chats = %+v, want chat %s present", decoded.Chats, chat.ID)
-	}
-
-	if _, err := r.DocSetRaw(core.ChatsDoc, raw, baseVersion); err == nil {
-		t.Fatalf("DocSetRaw with stale version succeeded, want conflict")
-	}
-	if _, err := r.DocSetRaw("jijm.unknown", raw, 0); err == nil {
-		t.Fatalf("DocSetRaw with unknown name succeeded, want error")
+	if _, _, err := r.DocGet(core.ChatsDoc); err == nil {
+		t.Fatalf("DocGet(%s) succeeded, want not_found", core.ChatsDoc)
 	}
 }
 
@@ -207,11 +188,14 @@ func TestChatDocChannelRebind(t *testing.T) {
 
 func TestChatDocChannelDocsNotReady(t *testing.T) {
 	r := newMirrorRuntime(t, nil)
-	if _, _, err := r.DocGet(core.ChatsDoc); !errors.Is(err, model.ErrNotReady) {
+	if _, _, err := r.DocGet("chat-a1b2c3d4"); !errors.Is(err, model.ErrNotReady) {
 		t.Fatalf("DocGet with nil Docs = %v, want ErrNotReady", err)
 	}
-	if _, err := r.DocSetRaw(core.ChatsDoc, []byte("{}"), 0); !errors.Is(err, model.ErrNotReady) {
-		t.Fatalf("DocSetRaw with nil Docs = %v, want ErrNotReady", err)
+	if err := r.UpdateChatFields(core.Chat{ID: "a1b2c3d4"}); !errors.Is(err, model.ErrNotReady) {
+		t.Fatalf("UpdateChatFields with nil Docs = %v, want ErrNotReady", err)
+	}
+	if err := r.RemoveProject("p1p1p1p1"); !errors.Is(err, model.ErrNotReady) {
+		t.Fatalf("RemoveProject with nil Docs = %v, want ErrNotReady", err)
 	}
 	if _, err := r.AppendChatDocItem("a1b2c3d4", core.ChatItem{}); !errors.Is(err, model.ErrNotReady) {
 		t.Fatalf("AppendChatDocItem with nil Docs = %v, want ErrNotReady", err)

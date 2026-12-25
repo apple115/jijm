@@ -366,7 +366,7 @@ func TestAdoptChatMetasStopsSidecarWhenRowMovesRemote(t *testing.T) {
 	moved := sent
 	moved.HostID = remoteHostTestID
 	moved.Host = "VPS"
-	a.adoptChatMetas([]Chat{moved}, []Chat{sent})
+	a.adoptRemoteChats([]Chat{moved})
 
 	if c.meta.HostID != remoteHostTestID {
 		t.Fatalf("chat host after the sync = %q, want %q", c.meta.HostID, remoteHostTestID)

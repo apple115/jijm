@@ -91,13 +91,14 @@ type ChatDocDeleteBackend interface {
 
 type ChatDocBackend interface {
 	DocGet(name string) (json.RawMessage, uint64, error)
-	DocSetRaw(name string, value json.RawMessage, version uint64) (uint64, error)
 	AppendChatDocItem(chatID string, item ChatItem) (string, error)
 	SetChatDocItemText(chatID, itemID, text string) error
 	SetChatDocItemFields(chatID, itemID string, fields map[string]any) error
 	RetryChatDocItem(chatID, itemID string) (int, error)
 	CreateChatRow(chat Chat) error
+	UpdateChatFields(chat Chat) error
 	UpsertProject(project Project) error
+	RemoveProject(projectID string) error
 	RebindChatHost(chatID, hostID string) error
 	RebindProjectHost(projectID, hostID string) ([]string, error)
 	ChatDocMeta(chatID string) (Chat, bool)

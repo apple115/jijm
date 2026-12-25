@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -227,7 +226,6 @@ func nestedMap(t *testing.T, m map[string]any, key string) map[string]any {
 func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 	fake := &fakeDocCaller{moved: []string{"91dd6eaf", "abcdef01"}}
 	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
-	ctx := context.Background()
 
 	docID, err := store.AppendChatItem("chat1", core.ChatItem{
 		ID: "msg:1", Kind: core.ChatUser, Text: "hello",
@@ -310,46 +308,44 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 		t.Fatalf("rebind_project params = %+v", call.Params)
 	}
 
-	version, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{Chats: []core.Chat{{ID: "91dd6eaf"}}}, 7)
-	if err != nil || version != 8 {
-		t.Fatalf("DocSet = %d, %v", version, err)
+	if err := store.UpdateChatFields(core.Chat{ID: "91dd6eaf", Title: "Updated"}); err != nil {
+		t.Fatal(err)
 	}
-	call = oneCall(t, fake, "docs.set")
-	if call.Params["name"] != core.ChatsDoc || docNumber(call.Params["version"]) != 7 {
-		t.Fatalf("docs.set params = %+v", call.Params)
+	call = oneCall(t, fake, "chat.doc_update_chat")
+	if chat := nestedMap(t, call.Params, "chat"); chat["id"] != "91dd6eaf" || chat["title"] != "Updated" {
+		t.Fatalf("update_chat chat = %+v", chat)
 	}
-	rawValue, _ := call.Params["value"].(map[string]any)
-	if rawValue == nil || rawValue["chats"] == nil {
-		t.Fatalf("docs.set value = %+v", call.Params["value"])
+
+	if err := store.RemoveProject("1a2b3c4d"); err != nil {
+		t.Fatal(err)
+	}
+	call = oneCall(t, fake, "chat.doc_delete_project")
+	if call.Params["project_id"] != "1a2b3c4d" {
+		t.Fatalf("delete_project params = %+v", call.Params)
 	}
 }
 
-func TestLocalHostDocStoreDocGetSetPassthrough(t *testing.T) {
+func TestLocalHostDocStoreLoadChatsAndProjects(t *testing.T) {
 	fake := &fakeDocCaller{}
 	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
 	ctx := context.Background()
 
-	raw, version, err := store.DocGet(ctx, core.ChatsDoc)
-	if err != nil || version != 7 || string(raw) != `{"chats":[]}` {
-		t.Fatalf("DocGet = %s, %d, %v", raw, version, err)
+	chats, err := store.LoadChats(ctx)
+	if err != nil || len(chats) != 1 || chats[0].ID != "91dd6eaf" {
+		t.Fatalf("LoadChats = %+v, %v", chats, err)
 	}
-	oneCall(t, fake, "docs.get")
+	oneCall(t, fake, "chat.doc_list")
 
-	conflict := fmt.Errorf("%w: jijm.chats is at 9, write carried 7", core.ErrVersionConflict)
-	fake.errByMethod = map[string]error{"docs.set": conflict}
-	if _, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{}, 7); !errors.Is(err, core.ErrVersionConflict) || !core.IsVersionConflict(err) {
-		t.Fatalf("DocSet sentinel conflict = %v", err)
+	projects, err := store.LoadProjects(ctx)
+	if err != nil || len(projects) != 1 || projects[0].HostID != "0123456789abcdef" {
+		t.Fatalf("LoadProjects = %+v, %v", projects, err)
 	}
-
-	fake.errByMethod = map[string]error{"docs.set": &remote.ProtocolError{Code: "version_conflict", Message: "stale write"}}
-	if _, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{}, 7); !core.IsVersionConflict(err) {
-		t.Fatalf("DocSet protocol conflict = %v, want IsVersionConflict", err)
-	}
+	oneCall(t, fake, "project.doc_list")
 
 	boom := errors.New("link down")
-	fake.errByMethod = map[string]error{"docs.set": boom}
-	if _, err := store.DocSet(ctx, core.ChatsDoc, core.ChatsDocValue{}, 7); !errors.Is(err, boom) {
-		t.Fatalf("DocSet boom = %v", err)
+	fake.errByMethod = map[string]error{"chat.doc_update_chat": boom}
+	if err := store.UpdateChatFields(core.Chat{ID: "91dd6eaf"}); !errors.Is(err, boom) {
+		t.Fatalf("UpdateChatFields boom = %v", err)
 	}
 }
 
@@ -602,23 +598,14 @@ func TestLoadLocalHostDocsOnOpenTrigger(t *testing.T) {
 
 	ui.do(t, func() { a.loadLocalHostDocsOnOpen("fedcba9876543210") })
 	time.Sleep(50 * time.Millisecond)
-	if fake.count("docs.get") != 0 {
-		t.Fatalf("foreign host triggered %d docs.get", fake.count("docs.get"))
+	if fake.count("chat.doc_list") != 0 || fake.count("project.doc_list") != 0 {
+		t.Fatalf("foreign host triggered chat.doc_list=%d project.doc_list=%d", fake.count("chat.doc_list"), fake.count("project.doc_list"))
 	}
 
 	ui.do(t, func() { a.loadLocalHostDocsOnOpen(testLocalEndpoint().HostID) })
-	waitFor(t, "docs.get for chats+projects after open", 5*time.Second, func() bool {
-		return fake.count("docs.get") >= 2
+	waitFor(t, "chat.doc_list+project.doc_list after open", 5*time.Second, func() bool {
+		return fake.count("chat.doc_list") >= 1 && fake.count("project.doc_list") >= 1
 	})
-	names := map[string]bool{}
-	for _, c := range fake.callsFor("docs.get") {
-		if n, _ := c.Params["name"].(string); n != "" {
-			names[n] = true
-		}
-	}
-	if !names[core.ChatsDoc] || !names[core.ProjectsDoc] {
-		t.Fatalf("docs.get names = %v, want chats+projects", names)
-	}
 }
 
 func TestLocalHostDocStoreLazyCallerOffline(t *testing.T) {

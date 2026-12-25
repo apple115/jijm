@@ -226,10 +226,7 @@ type App struct {
 
 	imagePreview imagePreviewState
 
-	projects        []Project
-	projectsVersion uint64
-
-	projectsBaseline  []Project
+	projects          []Project
 	selectedProjectID string
 	projectCreating   bool
 	projectForm       projectForm
@@ -260,8 +257,8 @@ type App struct {
 
 	botsPicker bool
 
-	chatsBaseline     []Chat
-	chatsVersion      uint64
+	lastSavedChats    map[string]Chat
+	savingChatIDs     map[string]bool
 	chatsLoading      bool
 	chatsLoadAgain    docLoadMode
 	chatsLoadAfter    []func()

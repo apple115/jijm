@@ -64,7 +64,7 @@ func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 	a.applyLoadedChats([]Chat{{
 		ID: "abcdef01", Title: "Bot", ProjectID: "p1", BotID: "p1",
 		Role: ChatRoleBot, Updated: 2,
-	}}, 1)
+	}})
 	bot := a.active()
 	if bot == nil || bot.meta.ID != "abcdef01" {
 		t.Fatalf("the restored bot chat is not active: %+v", bot)
@@ -76,7 +76,7 @@ func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 
 	other := New("")
 	other.restoreChatID = "bbbb0001"
-	other.applyLoadedChats([]Chat{{ID: "bbbb0001", Title: "work", Role: ChatRoleWork}}, 1)
+	other.applyLoadedChats([]Chat{{ID: "bbbb0001", Title: "work", Role: ChatRoleWork}})
 	if other.active() == nil || other.active().meta.ID != "bbbb0001" {
 		t.Fatalf("the restored work chat is not active: %+v", other.active())
 	}

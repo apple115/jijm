@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"image"
 	"os"
 	"path/filepath"
@@ -141,8 +140,10 @@ func TestStandaloneBotsTrayAndDelete(t *testing.T) {
 		{ID: "api", Name: "api", Path: "/code/api", OwnerHomeID: "lead-home", OwnerBotID: "lead-home"},
 		{ID: "jijm", Name: "jijm", Path: "/code/jijm", OwnerHomeID: "default-home", OwnerBotID: "default-home"},
 	}
-	if _, err := SaveProjects(context.Background(), store, a.projects, 0, nil); err != nil {
-		t.Fatal(err)
+	for _, p := range a.projects {
+		if err := store.UpsertProject(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	a.projectsLoaded, a.chatsLoaded = true, true
 	chats := map[string]*chatState{}

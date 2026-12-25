@@ -139,9 +139,8 @@ func TestManagementProjectCreateSaveAndValidation(t *testing.T) {
 				code = 1
 			}
 			a.execOverride = &fakeExecClient{res: hc.ExecResult{Code: &code, Stderr: "permission denied"}}
-			store := &fakeDocStore{}
+			store := &fakeDocStore{projects: cloneProjects(a.projects)}
 			a.docsOverride = store
-			a.projectsBaseline = cloneProjects(a.projects)
 			posted := make(chan func(), 8)
 			a.post = func(fn func()) { posted <- fn }
 			tt := ui.NewTester(a.View, float32(600), float32(520))
@@ -153,13 +152,13 @@ func TestManagementProjectCreateSaveAndValidation(t *testing.T) {
 			tt.Frame()
 			_, formVisible := tt.Find("project name")
 			if valid {
-				if formVisible || a.projectForm.Path != "" || len(store.sets) != 1 || len(a.projects) != 4 {
-					t.Fatalf("save did not return to list: visible=%v form=%+v writes=%d projects=%d", formVisible, a.projectForm, len(store.sets), len(a.projects))
+				if formVisible || a.projectForm.Path != "" || len(store.upserts) != 1 || len(a.projects) != 4 {
+					t.Fatalf("save did not return to list: visible=%v form=%+v writes=%d projects=%d", formVisible, a.projectForm, len(store.upserts), len(a.projects))
 				}
 				if a.projects[3].Name != "new" {
 					t.Fatal("empty name must still default to the directory name")
 				}
-			} else if !formVisible || a.projectForm.Path != "/srv/new" || len(store.sets) != 0 || !tt.HasText("permission denied") {
+			} else if !formVisible || a.projectForm.Path != "/srv/new" || len(store.upserts) != 0 || !tt.HasText("permission denied") {
 				t.Fatal("validation failure lost the form, error or wrote a project")
 			}
 			if a.selectedProjectID != "" || a.activeChatID != activeID {
