@@ -132,3 +132,111 @@ func TestChatGitChangesUpdateDoesNotAnimate(t *testing.T) {
 		t.Fatalf("status update kept animating: %d pixels changed in sidebar after settling", diff)
 	}
 }
+
+func TestChatGitHistoryRefreshKeepsSelectedCommitDiff(t *testing.T) {
+	a, tt := chatGitFixture(t, true)
+	commit := a.git.data.Log.Commits[0]
+	a.git.selectedCommit = commit
+	a.git.diffSeq = 3
+	a.git.diffReq = gitDiffRequest{
+		seq: 3, runID: a.git.req.runID, on: a.git.req.on, cwd: a.git.req.cwd, repo: a.git.req.repo,
+		commit: commit.Hash, context: a.git.contextLines,
+	}
+	sections, err := buildGitCommitSections(git.Diff{Text: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) == 0 || sections[0].state == nil {
+		t.Fatal("fixture commit diff has no state")
+	}
+	a.git.sections = sections
+	a.git.diffLoaded = true
+	a.publishUI()
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	rect := chatToolsRect(t, tt)
+	before := cloneRGBA(tt.Image())
+	mark := len(tt.Remakes())
+
+	next := a.git.data
+	next.Status.Entries = append(next.Status.Entries, model.Entry{X: " ", Y: "A", Path: "other.go"})
+	a.applyGitResult(a.git.seq, next)
+	a.publishUI()
+	tt.Frame()
+
+	if len(a.git.sections) == 0 || a.git.sections[0].state != sections[0].state {
+		t.Fatalf("selected commit diff was cleared or rebuilt: sections=%d", len(a.git.sections))
+	}
+	if a.git.diffLoading {
+		t.Fatal("commit diff reloaded into a loading state")
+	}
+	if diff := diffRGBARect(before, tt.Image(), rect); diff != 0 {
+		t.Fatalf("selected commit diff changed visually after status refresh: %d pixels", diff)
+	}
+	for _, r := range tt.Remakes()[mark:] {
+		if r.Remade() && (strings.Contains(r.At, "chat_tools_view.go") || strings.Contains(r.At, "git_panel_view.go")) {
+			t.Fatalf("status refresh remade commit diff: %+v", r)
+		}
+	}
+}
+
+func TestChatGitChangesRefreshKeepsSelectedFileDiff(t *testing.T) {
+	a, tt := chatGitFixture(t, false)
+	entry := a.git.data.Status.Entries[0]
+	a.git.selectedPath = entry.Path
+	a.git.diffSeq = 4
+	a.git.diffReq = gitDiffRequest{
+		seq: 4, runID: a.git.req.runID, on: a.git.req.on, cwd: a.git.req.cwd, repo: a.git.req.repo,
+		entry: entry, context: a.git.contextLines,
+	}
+	fd := git.FileDiff{Path: entry.Path, Work: git.Diff{Text: "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n"}}
+	sections, err := buildGitDiffSections(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) == 0 || sections[0].state == nil {
+		t.Fatal("fixture file diff has no state")
+	}
+	a.git.sections = sections
+	a.git.diffLoaded = true
+	a.publishUI()
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	rect := chatToolsRect(t, tt)
+	before := cloneRGBA(tt.Image())
+	mark := len(tt.Remakes())
+
+	next := a.git.data
+	a.applyGitResult(a.git.seq, next)
+	a.publishUI()
+	tt.Frame()
+
+	if len(a.git.sections) == 0 || a.git.sections[0].state != sections[0].state {
+		t.Fatalf("selected file diff was cleared or rebuilt: sections=%d", len(a.git.sections))
+	}
+	if a.git.diffLoading {
+		t.Fatal("selected file diff reloaded into a loading state")
+	}
+	if diff := diffRGBARect(before, tt.Image(), rect); diff != 0 {
+		t.Fatalf("selected file diff changed visually after status refresh: %d pixels", diff)
+	}
+	for _, r := range tt.Remakes()[mark:] {
+		if r.Remade() && (strings.Contains(r.At, "chat_tools_view.go") || strings.Contains(r.At, "git_panel_view.go")) {
+			t.Fatalf("status refresh remade file diff: %+v", r)
+		}
+	}
+
+	// A quiet refresh that returns the same patch must keep the existing
+	// editor state instead of remounting the diff view.
+	a.applyGitDiffResult(a.git.diffSeq, fd, "")
+	a.publishUI()
+	tt.Frame()
+	if len(a.git.sections) == 0 || a.git.sections[0].state != sections[0].state {
+		t.Fatal("same diff result replaced the diff editor state")
+	}
+	if diff := diffRGBARect(before, tt.Image(), rect); diff != 0 {
+		t.Fatalf("same diff result changed pixels: %d", diff)
+	}
+}

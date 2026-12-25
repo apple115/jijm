@@ -132,6 +132,7 @@ type gitPanelState struct {
 	selectedCommitFile int
 
 	allChanges bool
+	diffLoaded bool
 
 	contextLines int
 
@@ -452,12 +453,12 @@ func (a *App) applyGitResult(seq int, data gitData) {
 		return
 	}
 	if a.git.selectedCommit.Hash != "" {
-
-		a.loadGitCommitDiff()
+		if !a.gitSelectedCommitDiffLoaded() {
+			a.loadGitCommitDiff()
+		}
 		return
 	}
 	if a.git.allChanges {
-
 		a.loadGitDiff()
 		return
 	}
@@ -651,6 +652,87 @@ func (a *App) openGitFileInFiles(e git.Entry) {
 	a.beginFilesNavigation(filesRequest{target: binding.filesTarget(), file: path, git: binding})
 }
 
+func (a *App) gitSelectedCommitDiffLoaded() bool {
+	if a.git.selectedCommit.Hash == "" {
+		return false
+	}
+	if a.git.diffReq.commit != "" && a.git.diffReq.commit != a.git.selectedCommit.Hash {
+		return false
+	}
+	if a.git.diffLoading {
+		return true
+	}
+	if a.git.diffErr != "" {
+		return false
+	}
+	if a.git.diffLoaded {
+		return true
+	}
+	return len(a.git.sections) > 0 || strings.TrimSpace(a.git.commitDiff.Text) != ""
+}
+
+func sameGitDiffTarget(x, y gitDiffRequest) bool {
+	return x.runID == y.runID && x.on == y.on && x.cwd == y.cwd && x.repo == y.repo &&
+		x.entry == y.entry && x.commit == y.commit && x.context == y.context && x.allChanges == y.allChanges
+}
+
+// reuseGitDiffSections keeps the previously built sections (and their editor
+// states) when a refreshed diff has the same content, so a background git
+// refresh does not remount the diff view or reset its scroll/expansion state.
+func reuseGitDiffSections(old, next []gitDiffSection) []gitDiffSection {
+	if len(old) != len(next) {
+		return next
+	}
+	out := make([]gitDiffSection, len(next))
+	for i := range next {
+		if old[i].label == next[i].label && old[i].path == next[i].path &&
+			old[i].fold == next[i].fold && old[i].note == next[i].note &&
+			old[i].raw == next[i].raw && old[i].hunks == next[i].hunks &&
+			old[i].truncated == next[i].truncated {
+			out[i] = old[i]
+			continue
+		}
+		out[i] = next[i]
+	}
+	return out
+}
+
+func (a *App) beginGitDiffLoad(req gitDiffRequest) {
+	same := sameGitDiffTarget(a.git.diffReq, req)
+	if same && a.git.diffBusy {
+		// A request for this exact target is already in flight; refresh once
+		// more after it settles instead of cancelling a visible diff.
+		a.git.diffPending = true
+		return
+	}
+	preserve := same && (a.git.diffLoading || a.git.diffErr == "" || len(a.git.sections) > 0)
+	a.git.diffSeq++
+	req.seq = a.git.diffSeq
+	if !preserve {
+		a.git.diff = git.FileDiff{}
+		a.git.commitDiff = git.Diff{}
+		a.git.diffErr = ""
+		a.git.sections = nil
+		a.git.diffLoading = true
+		a.git.diffLoaded = false
+	} else {
+		// Keep the currently displayed diff and its loading state intact while
+		// the refreshed snapshot is fetched; swap in place when it arrives.
+		a.git.diffLoading = false
+	}
+	a.git.diffReq = req
+	if _, _, ok := a.gitReadSource(req.runID, req.on, req.cwd, req.repo); !ok || req.runID == "" {
+		a.git.diffPending = false
+		a.git.diffLoading = false
+		return
+	}
+	if a.git.diffBusy {
+		a.git.diffPending = true
+		return
+	}
+	a.startGitDiffLoad()
+}
+
 func (a *App) clearGitDiff() {
 	a.git.selectedCommitFile = 0
 	a.git.diffSeq++
@@ -660,6 +742,7 @@ func (a *App) clearGitDiff() {
 	a.git.diffErr = ""
 	a.git.diffLoading = false
 	a.git.diffPending = false
+	a.git.diffLoaded = false
 	a.git.sections = nil
 }
 
@@ -682,31 +765,14 @@ func (a *App) loadGitDiff() {
 		a.clearGitDiff()
 		return
 	}
-	a.git.diffSeq++
-	a.git.diff = git.FileDiff{}
-	a.git.commitDiff = git.Diff{}
-	a.git.diffErr = ""
-	a.git.sections = nil
-	a.git.diffLoading = true
-	a.git.diffReq = gitDiffRequest{
-		seq:     a.git.diffSeq,
+	a.beginGitDiffLoad(gitDiffRequest{
 		runID:   a.git.req.runID,
 		on:      a.git.req.on,
 		cwd:     a.git.req.cwd,
 		repo:    a.git.req.repo,
 		entry:   entry,
 		context: a.git.contextLines,
-	}
-	if _, _, ok := a.gitReadSource(a.git.diffReq.runID, a.git.diffReq.on, a.git.diffReq.cwd, a.git.diffReq.repo); !ok || a.git.diffReq.runID == "" {
-		a.git.diffPending = false
-		a.git.diffLoading = false
-		return
-	}
-	if a.git.diffBusy {
-		a.git.diffPending = true
-		return
-	}
-	a.startGitDiffLoad()
+	})
 }
 
 func (a *App) loadGitCommitDiff() {
@@ -714,62 +780,28 @@ func (a *App) loadGitCommitDiff() {
 	if !a.git.open || commit.Hash == "" {
 		return
 	}
-	a.git.diffSeq++
-	a.git.diff = git.FileDiff{}
-	a.git.commitDiff = git.Diff{}
-	a.git.diffErr = ""
-	a.git.sections = nil
-	a.git.diffLoading = true
-	a.git.diffReq = gitDiffRequest{
-		seq:     a.git.diffSeq,
+	a.beginGitDiffLoad(gitDiffRequest{
 		runID:   a.git.req.runID,
 		on:      a.git.req.on,
 		cwd:     a.git.req.cwd,
 		repo:    a.git.req.repo,
 		commit:  commit.Hash,
 		context: a.git.contextLines,
-	}
-	if _, _, ok := a.gitReadSource(a.git.diffReq.runID, a.git.diffReq.on, a.git.diffReq.cwd, a.git.diffReq.repo); !ok || a.git.diffReq.runID == "" {
-		a.git.diffPending = false
-		a.git.diffLoading = false
-		return
-	}
-	if a.git.diffBusy {
-		a.git.diffPending = true
-		return
-	}
-	a.startGitDiffLoad()
+	})
 }
 
 func (a *App) loadGitWorktreeDiff() {
 	if !a.git.open || !a.git.allChanges {
 		return
 	}
-	a.git.diffSeq++
-	a.git.diff = git.FileDiff{}
-	a.git.commitDiff = git.Diff{}
-	a.git.diffErr = ""
-	a.git.sections = nil
-	a.git.diffLoading = true
-	a.git.diffReq = gitDiffRequest{
-		seq:        a.git.diffSeq,
+	a.beginGitDiffLoad(gitDiffRequest{
 		runID:      a.git.req.runID,
 		on:         a.git.req.on,
 		cwd:        a.git.req.cwd,
 		repo:       a.git.req.repo,
 		allChanges: true,
 		context:    a.git.contextLines,
-	}
-	if _, _, ok := a.gitReadSource(a.git.diffReq.runID, a.git.diffReq.on, a.git.diffReq.cwd, a.git.diffReq.repo); !ok || a.git.diffReq.runID == "" {
-		a.git.diffPending = false
-		a.git.diffLoading = false
-		return
-	}
-	if a.git.diffBusy {
-		a.git.diffPending = true
-		return
-	}
-	a.startGitDiffLoad()
+	})
 }
 
 func (a *App) startGitDiffLoad() {
@@ -863,6 +895,7 @@ func (a *App) applyGitCommitUnsupported(seq int) {
 	a.git.commitDiff = git.Diff{}
 	a.git.diffErr = ""
 	a.git.diffLoading = false
+	a.git.diffLoaded = false
 	a.git.sections = nil
 	a.git.commitNote = remoteCommitUnsupportedNote(a.git.remote.target.host)
 }
@@ -875,31 +908,38 @@ func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
 	if a.git.allChanges && fd.Folds == nil {
 		fd.Folds = gitFoldMarks(a.git.data.Status.Entries)
 	}
+	old := a.git.sections
+	if errText != "" && len(old) > 0 {
+		// Keep the diff the user is reading when a background refresh fails.
+		a.git.diffLoading = false
+		return
+	}
 	a.git.diff = fd
 	a.git.commitDiff = git.Diff{}
 	a.git.diffErr = errText
 	a.git.diffLoading = false
-	a.git.sections = nil
 	sections, err := buildGitDiffSections(fd)
 	if err != nil && a.git.diffErr == "" {
 		a.git.diffErr = err.Error()
 	}
-	a.git.sections = sections
+	a.git.diffLoaded = a.git.diffErr == ""
+	a.git.sections = reuseGitDiffSections(old, sections)
 }
 
 func (a *App) applyGitCommitResult(seq int, d git.Diff, errText string) {
 	if seq != a.git.diffSeq || !a.gitTargetCurrent(a.git.diffReq.runID) {
 		return
 	}
+	old := a.git.sections
 	a.git.commitDiff = d
 	a.git.diffErr = errText
 	a.git.diffLoading = false
-	a.git.sections = nil
 	sections, err := buildGitCommitSections(d)
 	if err != nil && a.git.diffErr == "" {
 		a.git.diffErr = err.Error()
 	}
-	a.git.sections = sections
+	a.git.diffLoaded = a.git.diffErr == ""
+	a.git.sections = reuseGitDiffSections(old, sections)
 }
 
 func (a *App) currentLogLimit() int {
