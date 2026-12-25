@@ -339,19 +339,19 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 					if row.ring {
 						titleWeight = 600
 					}
-					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(titleWeight), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(titleWeight), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 					if row.botTag != "" && !row.deleting {
 						a.workbenchChatBotTag(chat, row.botTag)
 					}
 					ui.Box().Style(s.Grow(1))
 					if row.deleting {
-						ui.Text("Deleting…").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.
+						ui.Text("Deleting…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 							TextMuted), s.SingleLine(true), s.NoShrink(true))
 					} else if row.age != "" {
 						if row.ring {
-							ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(s.Palette.Text), s.FontWeight(600), s.SingleLine(true), s.NoShrink(true))
+							ui.Text(row.age).Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.FontWeight(600), s.SingleLine(true), s.NoShrink(true))
 						} else {
-							ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+							ui.Text(row.age).Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 						}
 					}
 					if row.dot != (s.Color{}) && !row.ring {
@@ -363,13 +363,13 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 				if row.subLabel != "" || row.subText != "" {
 					ui.Row().Label("chat subtitle "+chat.meta.ID).Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 						if row.subLabel != "" {
-							ui.Text(row.subLabel).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(600), s.TextColor(row.subColor), s.SingleLine(true), s.NoShrink(true))
+							ui.Text(row.subLabel).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(600), s.TextColor(row.subColor), s.SingleLine(true), s.NoShrink(true))
 						}
 						if row.subLabel != "" && row.subText != "" {
-							ui.Text("·").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+							ui.Text("·").Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 						}
 						if row.subText != "" {
-							ui.Text(row.subText).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(row.subText)
+							ui.Text(row.subText).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(row.subText)
 						}
 					})
 				}

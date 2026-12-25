@@ -37,6 +37,16 @@ func parseTextSizeInput(text string) (float32, bool) {
 	return float32(value), true
 }
 
+func (a *App) applySettingsTextScalePreset(preset textSizePreset) {
+	offset := textSizePresetOffset(preset)
+	if a.cfg.Sizes.Interface == offset && a.cfg.Sizes.Body == offset && a.cfg.Sizes.Code == offset {
+		return
+	}
+	a.cfg.Sizes.applyUnifiedOffset(offset)
+	queueSettings(func(s *settingsState) { s.Sizes.applyUnifiedOffset(offset) })
+	a.publishUI()
+}
+
 func (a *App) applySettingsTextSize(category textCategory, size float32) {
 	offset := size - textCategoryDefault(category)
 	if a.cfg.Sizes.offset(category) == offset {
@@ -61,12 +71,73 @@ func (a *App) commitTextSizeDraft(category textCategory) {
 	a.applySettingsTextSize(category, size)
 }
 
+type textSizePresetOption struct {
+	preset textSizePreset
+	key    string
+	label  string
+}
+
+func textSizePresetOptions() []textSizePresetOption {
+	return []textSizePresetOption{
+		{textPresetCompact, "compact", i18n.T("Compact", "紧凑")},
+		{textPresetStandard, "standard", i18n.T("Standard", "标准")},
+		{textPresetLarge, "large", i18n.T("Large", "偏大")},
+		{textPresetExtraLarge, "extra-large", i18n.T("Extra large", "特大")},
+	}
+}
+
 func (a *App) settingsTextSizes() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Label("text size settings").Children(func() {
-		a.settingsTextSizeRow(textInterface, i18n.T("Interface", "界面"), "interface")
-		a.settingsTextSizeRow(textBody, i18n.T("Body", "正文"), "body")
-		a.settingsTextSizeRow(textCode, i18n.T("Code", "代码"), "code")
+		a.settingsUnifiedTextSizeRow()
 		a.settingsTextSizeRow(textTerminal, i18n.T("Terminal", "终端"), "terminal")
+	})
+}
+
+func (a *App) settingsUnifiedTextSizeRow() {
+	selected := sel(a, func() textSizePreset { return activeTextSizePreset(a.cfg.Sizes) })
+	bodyFamily := sel(a, func() string { return textSizeSampleFamily(a, textBody) })
+	bodySize := sel(a, func() float32 { return textSizeWith(a.cfg.Sizes, textBody, 0) })
+	codeSize := sel(a, func() float32 { return bodySize.Get() * markdownInlineCodeSizeWith(a.cfg.Sizes, bodySize.Get()) })
+	t := ui.Current().Theme()
+
+	a.settingsFormRow("overall text size", i18n.T("Overall", "整体"), func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space4), style.Align(style.Center)).Children(func() {
+			for _, opt := range textSizePresetOptions() {
+				opt := opt
+				active := sel(a, func() bool { return selected.Get() == opt.preset })
+				b := ui.ButtonBase().Label("text size preset " + opt.key).Style(
+					style.Height(28), style.Padding(0, jui.Space12), style.Radius(jui.RadiusSM),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.When(active, style.Background(t.SurfacePressed)),
+					style.When(func() bool { return !active.Get() }, style.Hover(style.Background(t.SurfaceHover))),
+				)
+				b.Children(func() {
+					ui.Dynamic(func() {
+						color := settingsTextSecondary(t)
+						weight := style.Weight(400)
+						if active.Get() {
+							color = settingsTextPrimary(t)
+							weight = 500
+						}
+						ui.Text(opt.label).Style(style.FontSize(textSize(textInterface, 0)), style.FontWeight(weight), style.TextColor(color), style.SingleLine(true))
+					})
+				})
+				b.OnClick(func() {
+					a.applySettingsTextScalePreset(opt.preset)
+				})
+			}
+		})
+		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space8), style.Align(style.Baseline), style.Padding(jui.Space4, 0, 0, 0)).Children(func() {
+			ui.Text(textSizeSample(textBody)).Style(
+				style.Font(bodyFamily), style.FontSize(bodySize), style.TextColor(settingsTextSecondary(t)), style.SingleLine(true), style.Shrink(1), style.MinWidth(0),
+			).Label("body text size sample")
+			ui.Text(func() string {
+				return fmt.Sprintf("%gpx", bodySize.Get())
+			}).Style(
+				style.Font("monospace"), style.FontFeatures("tnum"), style.FontSize(codeSize),
+				style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true), style.NoShrink(true),
+			)
+		})
 	})
 }
 
@@ -101,7 +172,7 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 				})
 				in.Label(label + " text size value")
 				in.Tooltip(fmt.Sprintf("%g–%g px · %s %g", lo, hi, i18n.T("default", "默认"), textCategoryDefault(category)))
-				in.Style(style.Width(56), style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Height(28))
+				in.Style(style.Width(56), style.FontSize(textSize(textInterface, -0.5)), style.FontFeatures("tnum"), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Height(28))
 				ui.Text("px").Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextSecondary(t)))
 			})
 		})

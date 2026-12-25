@@ -15,7 +15,7 @@ import (
 const (
 	cardGap float32 = 5
 
-	historyWidth        float32 = 294
+	historyWidth        float32 = 316
 	historyScrollGutter float32 = 10
 	chatToolsWidth      float32 = 376
 	toolsMinWidth       float32 = 300
@@ -127,7 +127,8 @@ func (a *App) chatDesk(base *ui.Theme) {
 
 		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Padding(0, cardGap, cardGap, cardGap)).Children(func() {
 			ui.Show(func() bool { return !compact.Get() }, func() {
-				ui.Column().Label("workbench chat list").Style(s.Width(selWidth(a, workbenchRailWidth, historyWidth)), s.NoShrink(true), s.Margin(0, cardGap, cardGap, 0)).Children(func() {
+				railWidth := sel(a, func() float32 { return selWidth(a, workbenchRailWidth, historyWidth) })
+				ui.Column().Label("workbench chat list").Style(s.Width(railWidth.Get), s.NoShrink(true), s.Margin(0, cardGap, cardGap, 0)).Children(func() {
 					a.chatDeskBar(false)
 					a.deskRail()
 				})
@@ -442,13 +443,13 @@ func (a *App) chatHistory() {
 		chip.Children(func() {
 			ui.Icon(jui.IconActivity).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
 				s.When(activityOpen, s.TextColor(s.Palette.Text)))
-			ui.Text(i18n.T("Activity", "动态")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
+			ui.Text(i18n.T("Activity", "动态")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
 				s.When(activityOpen, s.TextColor(s.Palette.Text)))
 			ui.Show(sel(a, func() bool { return activityNeeds.Get() > 0 }), func() {
 				ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					ui.Box().Style(s.Width(4), s.Height(4), s.Radius(jui.RadiusXS), s.Background(s.Palette.Warning), s.NoShrink(true))
 					ui.Text(func() string { return strconv.Itoa(activityNeeds.Get()) }).
-						Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Warning), s.SingleLine(true)).
+						Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(s.Palette.Warning), s.SingleLine(true)).
 						Label(func() string { return "activity need count " + strconv.Itoa(activityNeeds.Get()) })
 				})
 			})
@@ -504,7 +505,7 @@ func (a *App) chatHistory() {
 			historyHighlight.setContainer(list)
 			list.Children(func() {
 				ui.For(groupIDs, func(projectID string) string { return projectID }, func(projectID string) {
-					a.historyGroupView(projectID, tr, historyHighlight)
+					a.historyGroupView(projectID, groupIDs, tr, historyHighlight)
 				})
 				historyHighlight.box()
 			})
@@ -512,7 +513,7 @@ func (a *App) chatHistory() {
 	})
 }
 
-func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *slidingListHighlight) {
+func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr s.Attr, historyHighlight *slidingListHighlight) {
 	t := ui.Current().Theme()
 	group := selFunc(a, func() historyGroup {
 		for _, g := range a.historyGroups() {
@@ -522,6 +523,10 @@ func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *sl
 		}
 		return historyGroup{projectID: projectID}
 	}, sameHistoryGroup)
+	isFirst := sel(a, func() bool {
+		ids := groupIDs.Get()
+		return len(ids) == 0 || ids[0] == projectID
+	})
 	collapsed := sel(a, func() bool { return a.sidebarView().collapsed[projectID] })
 	expanded := sel(a, func() bool {
 		if cleanName(a.sidebarFilter) != "" || cleanName(a.workbenchChatFilter) != "" {
@@ -538,7 +543,11 @@ func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *sl
 		g := group.Get()
 		isCollapsed := collapsed.Get()
 		open := expanded.Get()
-		ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(26), s.Gap(jui.SpaceTight), s.Padding(jui.SpaceTight, jui.Space4, 0, jui.Space4), s.Align(s.Center)).Children(func() {
+		topMargin := jui.Space12
+		if isFirst.Get() {
+			topMargin = 0
+		}
+		ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(26), s.Margin(topMargin, 0, 0, 0), s.Gap(jui.SpaceTight), s.Padding(jui.SpaceTight, jui.Space4, 0, jui.Space4), s.Align(s.Center)).Children(func() {
 			toggle := ui.ButtonBase().Label("project toggle "+g.projectID).
 				Tooltip(func() string {
 					if isCollapsed {
@@ -554,9 +563,9 @@ func (a *App) historyGroupView(projectID string, tr s.Attr, historyHighlight *sl
 					chevron = jui.IconChevronRight
 				}
 				ui.Icon(chevron).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-				ui.Text(g.name).Style(s.FontSize(11), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
+				ui.Text(g.name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
 				if len(g.chats) > 0 {
-					ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 				}
 			})
 			toggle.OnClick(func() {
@@ -596,15 +605,15 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 	t := ui.Current().Theme()
 	collapsed := sel(a, func() bool { return a.sidebarView().collapsedBots["_standalone"] })
 	highlight := newSlidingListHighlight("bots-tray", t, a.activeChatHighlightKey)
-	ui.Column().Label("bots tray").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(jui.SpaceTight, 0, jui.Space8, 0), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+	ui.Column().Label("bots tray").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(jui.SpaceTight, 0, jui.Space16, 0)).Children(func() {
 		ui.Dynamic(func() {
 			highlight.begin()
 			entries := standalone.Get()
 			isCollapsed := collapsed.Get()
 			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, jui.Space4, 0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).Label("bots section").Children(func() {
-				ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 				if len(entries) > 0 {
-					ui.Text(strconv.Itoa(len(entries))).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(jui.InkTertiaryColor(t)))
+					ui.Text(strconv.Itoa(len(entries))).Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)))
 				}
 				ui.Spacer()
 				if len(entries) > 0 {

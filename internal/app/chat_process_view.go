@@ -289,14 +289,14 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 					default:
 						return fmt.Sprintf(i18n.T("%d steps executed", "已执行 %d 个步骤"), st.count)
 					}
-				}).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				}).Style(s.FontSize(textSize(textInterface, 0)), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 				ui.Show(durationVisible, func() {
 					ui.Text(func() string {
 						if st := status.Get(); st.duration != "" {
 							return "· " + st.duration
 						}
 						return ""
-					}).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
+					}).Style(s.FontSize(textSize(textInterface, 0)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true))
 				})
 				ui.Icon(jui.IconDown).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true),
 					s.Rotate(func() float32 { return chatDisclosureAngle(open.Get() && !failures.Get()) }),
@@ -308,7 +308,7 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 				btn.Children(func() {
 					ui.Text(func() string {
 						return fmt.Sprintf(i18n.T("· %d failed", "· %d 项失败"), status.Get().failed)
-					}).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger), s.SingleLine(true))
+					}).Style(s.FontSize(textSize(textInterface, 0)), s.FontFeatures("tnum"), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 				})
 				btn.OnClick(func() { toggle(true) })
 			})
@@ -607,8 +607,9 @@ func chatProcessNarration(text string, line bool) {
 		ui.Text(text).Style(
 			s.Grow(1),
 			s.MinWidth(0),
-			s.Padding(0, 0, jui.Space12, jui.Space8),
-			s.FontSize(textSize(textInterface, 1)),
+			s.Padding(2, 0, jui.Space8, 6),
+			s.FontSize(textSize(textInterface, 0.5)),
+			s.LineHeight(1.5),
 			s.TextColor(s.Palette.TextMuted),
 		).Selectable()
 	})
@@ -644,7 +645,7 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 				}
 			})
 		})
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 0, jui.Space12, 0), s.Gap(jui.Space4)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 0, 6, 0), s.Gap(jui.Space4)).Children(func() {
 			btn := ui.ButtonBase().Key("process-step:"+item.ID).Style(
 				s.Width(s.Fill),
 				s.Gap(jui.Space8),
@@ -656,7 +657,7 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 			btn.Children(func() {
 				ui.Text(badge).Style(
 					s.Font("monospace"),
-					s.FontSize(textSize(textCode, -1.5)),
+					s.FontSize(textSize(textCode, -1)),
 					s.FontWeight(s.Medium),
 					s.TextColor(s.Palette.TextMuted),
 					s.Background(s.Palette.SurfaceHover),
@@ -670,7 +671,8 @@ func (a *App) chatProcessToolStep(item ChatItem, first, last bool) {
 					argColor = s.Palette.Danger
 				}
 				argText := ui.Text(arg).Style(
-					s.FontSize(textSize(textCode, -0.5)),
+					s.FontSize(textSize(textCode, 0)),
+					s.LineHeight(1.5),
 					s.Font("monospace"),
 					s.TextColor(argColor),
 					s.SingleLine(true),
@@ -748,6 +750,7 @@ func (a *App) chatProcessStepDetail(item ChatItem) {
 			ui.Text(i18n.T("Input", "输入")).Style(
 				s.FontSize(textSize(textInterface, -1)),
 				s.FontWeight(s.Semibold),
+				s.LetterSpacing(0.4),
 				s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
 				s.SingleLine(true),
 			)
@@ -781,6 +784,8 @@ func (a *App) chatProcessStepDetail(item ChatItem) {
 		ui.Text(i18n.T("Output", "输出")).Style(
 			s.FontSize(textSize(textInterface, -1)),
 			s.FontWeight(s.Semibold),
+			s.LetterSpacing(0.4),
+			s.Padding(jui.Space4, 0, 0, 0),
 			s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }),
 			s.SingleLine(true),
 		)

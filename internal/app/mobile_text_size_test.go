@@ -37,13 +37,13 @@ func TestMobileAdjustTextSizeStepsAndClamps(t *testing.T) {
 	a := NewMobile()
 
 	a.mobileAdjustTextSize(textBody, mobileTextSizeStep)
-	if got := textSizeWith(a.cfg.Sizes, textBody, 0); got != 13.5 {
-		t.Fatalf("body after +step=%v, want 13.5", got)
+	if got := textSizeWith(a.cfg.Sizes, textBody, 0); got != 15.5 {
+		t.Fatalf("body after +step=%v, want 15.5", got)
 	}
 	a.mobileAdjustTextSize(textBody, -mobileTextSizeStep)
 	a.mobileAdjustTextSize(textBody, -mobileTextSizeStep)
-	if got := textSizeWith(a.cfg.Sizes, textBody, 0); got != 12.5 {
-		t.Fatalf("body after two -steps=%v, want 12.5", got)
+	if got := textSizeWith(a.cfg.Sizes, textBody, 0); got != 14.5 {
+		t.Fatalf("body after two -steps=%v, want 14.5", got)
 	}
 
 	if got := textSizeWith(a.cfg.Sizes, textInterface, 0); got != 12 {
@@ -81,13 +81,13 @@ func TestMobileSettingsTextSizeAppliesAndPersists(t *testing.T) {
 	tt.Frame()
 
 	for _, label := range []string{
-		"settings.textSize.interface.increase",
-		"settings.textSize.interface.decrease",
-		"settings.textSize.body.increase",
-		"settings.textSize.code.decrease",
+		"settings.textSize.preset.compact",
+		"settings.textSize.preset.standard",
+		"settings.textSize.preset.large",
+		"settings.textSize.preset.extra-large",
 		"settings.textSize.terminal.increase",
-		"interface text size value",
-		"interface text size sample",
+		"settings.textSize.terminal.decrease",
+		"terminal text size value",
 		"body text size sample",
 	} {
 		if _, ok := tt.Find(label); !ok {
@@ -95,29 +95,26 @@ func TestMobileSettingsTextSizeAppliesAndPersists(t *testing.T) {
 		}
 	}
 
-	for _, label := range []string{
-		"settings.textSize.interface.increase",
-		"settings.textSize.interface.increase",
-		"settings.textSize.interface.decrease",
-	} {
-		if err := tt.Click(label); err != nil {
-			t.Fatalf("click %s: %v", label, err)
-		}
-		tt.Frame()
-	}
-	if got := textSizeWith(a.cfg.Sizes, textInterface, 0); got != 12.5 {
-		t.Fatalf("interface size=%v, want 12.5", got)
-	}
-	if err := tt.Click("settings.textSize.code.decrease"); err != nil {
-		t.Fatalf("click code decrease: %v", err)
+	if err := tt.Click("settings.textSize.preset.large"); err != nil {
+		t.Fatalf("click preset large: %v", err)
 	}
 	tt.Frame()
-	if got := textSizeWith(a.cfg.Sizes, textCode, 0); got != 11.5 {
-		t.Fatalf("code size=%v, want 11.5", got)
+	if got := textSizeWith(a.cfg.Sizes, textBody, 0); got != 16.5 {
+		t.Fatalf("body size=%v, want 16.5", got)
+	}
+	if got := textSizeWith(a.cfg.Sizes, textInterface, 0); got != 13.5 {
+		t.Fatalf("interface size=%v, want 13.5", got)
+	}
+	if err := tt.Click("settings.textSize.terminal.increase"); err != nil {
+		t.Fatalf("click terminal increase: %v", err)
+	}
+	tt.Frame()
+	if got := textSizeWith(a.cfg.Sizes, textTerminal, 0); got != 12.5 {
+		t.Fatalf("terminal size=%v, want 12.5", got)
 	}
 
 	waitSettings()
-	if got := loadSettings().Sizes; got.Interface != 0.5 || got.Code != -0.5 {
-		t.Fatalf("persisted sizes=%+v, want interface=+0.5 code=-0.5", got)
+	if got := loadSettings().Sizes; got.Interface != 1.5 || got.Body != 1.5 || got.Code != 1.5 || got.Terminal != 0.5 {
+		t.Fatalf("persisted sizes=%+v, want interface/body/code=+1.5 terminal=+0.5", got)
 	}
 }

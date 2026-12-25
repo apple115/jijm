@@ -15,7 +15,7 @@ func TestTextSizeDefaultsAndExplicitOffsets(t *testing.T) {
 		base     float32
 	}{
 		{textInterface, 12},
-		{textBody, 13},
+		{textBody, 15},
 		{textCode, 12},
 		{textTerminal, 12},
 	} {
@@ -33,19 +33,25 @@ func TestTextSizeDefaultsAndExplicitOffsets(t *testing.T) {
 
 func TestMarkdownCodeSizeKeepsStandardAndFollowsCodePreference(t *testing.T) {
 	standard := textSizePreferences{}
-	if got := markdownCodeSizeWith(standard, textBodyDefault); got != 0.875 {
-		t.Fatalf("standard markdown code size=%v, want 0.875 em", got)
+	if got := markdownCodeSizeWith(standard, textBodyDefault); got != markdownCodeRatio {
+		t.Fatalf("standard markdown code size=%v, want %v em", got, markdownCodeRatio)
+	}
+	if got := markdownInlineCodeSizeWith(standard, textBodyDefault); got != markdownInlineCodeRatio {
+		t.Fatalf("standard markdown inline code size=%v, want %v em", got, markdownInlineCodeRatio)
 	}
 	sizes := textSizePreferences{Body: 1.5, Code: 1}
 	body := textSizeWith(sizes, textBody, 0)
 	if got, want := markdownCodeSizeWith(sizes, body), (markdownCodeStandard+1)/body; got != want {
 		t.Fatalf("markdown code size=%v, want %v", got, want)
 	}
+	if got, want := markdownInlineCodeSizeWith(sizes, body), (markdownInlineCodeStandard+1)/body; got != want {
+		t.Fatalf("markdown inline code size=%v, want %v", got, want)
+	}
 }
 
 func TestTextSizePreferencesPersistAndMissingMeansStandard(t *testing.T) {
 	path := settingsFile(t)
-	want := textSizePreferences{Interface: 1, Body: -1, Code: 2, Terminal: 1}
+	want := textSizePreferences{Interface: 1.5, Body: 1.5, Code: 1.5, Terminal: 1}
 	if err := saveSettings(settingsState{Theme: "dark", Sizes: want}); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +67,7 @@ func TestTextSizePreferencesPersistAndMissingMeansStandard(t *testing.T) {
 	if backward.Sizes != (textSizePreferences{}) {
 		t.Fatalf("missing sizes did not mean Standard: %+v", backward.Sizes)
 	}
-	if textSizeWith(backward.Sizes, textBody, 0) != 13 {
+	if textSizeWith(backward.Sizes, textBody, 0) != 15 {
 		t.Fatal("missing sizes did not resolve the body default")
 	}
 }
@@ -83,7 +89,7 @@ func (s *fontSizeScreen) SetFont(font terminal.Font) { s.fonts = append(s.fonts,
 func TestTextSizeThemeAndTerminalFollowPreferences(t *testing.T) {
 	t.Cleanup(func() { setTextSizePreferences(textSizePreferences{}) })
 	a := New("")
-	a.cfg.Sizes = textSizePreferences{Interface: 1, Body: 1.5, Terminal: 3}
+	a.cfg.Sizes = textSizePreferences{Interface: 1.5, Body: 1.5, Code: 1.5, Terminal: 3}
 	screens := []*fontSizeScreen{{}}
 	a.chatTerm.screen = screens[0]
 	var theme ui.Theme
@@ -96,7 +102,7 @@ func TestTextSizeThemeAndTerminalFollowPreferences(t *testing.T) {
 		ui.Effect(func() { theme = *c.Theme() })
 	}, float32(300), float32(160))
 	tt.Frame()
-	if theme.Font != a.fontFamily(fontInterface) || theme.FontSize != 14.5 {
+	if theme.Font != a.fontFamily(fontInterface) || theme.FontSize != 16.5 {
 		t.Fatalf("theme font=%q size=%v", theme.Font, theme.FontSize)
 	}
 	for i, screen := range screens {
@@ -119,43 +125,41 @@ func TestSettingsTextSizeControlsApplyAndPersist(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(900), float32(800))
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")
-	for _, label := range []string{"interface text size", "body text size", "code text size", "terminal text size", "body text size sample"} {
+	for _, label := range []string{
+		"overall text size",
+		"text size preset compact",
+		"text size preset standard",
+		"text size preset large",
+		"text size preset extra-large",
+		"terminal text size",
+		"body text size sample",
+	} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("missing text-size control %q: %v", label, tt.Texts())
 		}
 	}
-	scroll := func(dy float32) {
-		t.Helper()
-		if r, ok := tt.Find("settings content"); ok {
-			tt.Scroll(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 0, dy)
-			tt.Frame()
-		}
+
+	managementClick(t, tt, "text size preset large")
+	if a.cfg.Sizes.Interface != 1.5 || a.cfg.Sizes.Body != 1.5 || a.cfg.Sizes.Code != 1.5 || a.cfg.Sizes.Terminal != 0 {
+		t.Fatalf("large preset sizes=%+v, want interface/body/code=1.5 terminal=0", a.cfg.Sizes)
 	}
-	scroll(240)
-	setSize := func(label, value string) {
-		t.Helper()
-		managementClick(t, tt, label)
-		tt.Key(ui.Cmd, ui.KeyA)
-		tt.Type(value)
-		tt.Key(0, ui.KeyEnter)
-		tt.Frame()
+	managementClick(t, tt, "text size preset compact")
+	if a.cfg.Sizes.Interface != -1 || a.cfg.Sizes.Body != -1 || a.cfg.Sizes.Code != -1 {
+		t.Fatalf("compact preset sizes=%+v, want -1", a.cfg.Sizes)
 	}
-	setSize("body text size value", "14")
-	if a.cfg.Sizes.Body != 1 {
-		t.Fatalf("body size=%v", a.cfg.Sizes.Body)
+
+	managementClick(t, tt, "terminal text size value")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("14")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.cfg.Sizes.Terminal != 2 {
+		t.Fatalf("terminal size offset=%v, want 2", a.cfg.Sizes.Terminal)
 	}
-	setSize("body text size value", "13")
-	if a.cfg.Sizes.Body != 0 {
-		t.Fatalf("body standard=%v", a.cfg.Sizes.Body)
-	}
-	scroll(-240)
-	setSize("interface text size value", "99")
-	if a.cfg.Sizes.Interface != 4 {
-		t.Fatalf("interface clamp=%v", a.cfg.Sizes.Interface)
-	}
+
 	waitSettings()
 	got := loadSettings()
-	if got.Sizes.Body != 0 || got.Sizes.Interface != 4 {
+	if got.Sizes.Body != -1 || got.Sizes.Interface != -1 || got.Sizes.Code != -1 || got.Sizes.Terminal != 2 {
 		t.Fatalf("saved sizes=%+v", got.Sizes)
 	}
 }
@@ -164,13 +168,13 @@ func TestSettingsTextSizeTitlesStayOnOneLineAtLargeInterfaceSize(t *testing.T) {
 	settingsFile(t)
 	t.Cleanup(func() { setTextSizePreferences(textSizePreferences{}) })
 	a := managementFixture("settings", "light")
-	a.cfg.Sizes.Interface = 4
+	a.cfg.Sizes.applyUnifiedOffset(textSizePresetOffset(textPresetExtraLarge))
 	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")
 	size := textSizeWith(a.cfg.Sizes, textInterface, 0)
 	var lineHeight float32
-	for _, label := range []string{"interface text size label", "body text size label", "code text size label", "terminal text size label"} {
+	for _, label := range []string{"overall text size label", "terminal text size label"} {
 		r, ok := tt.Find(label)
 		if !ok || r.W <= 0 || r.H <= 0 {
 			t.Fatalf("%s title missing: %+v", label, r)

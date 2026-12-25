@@ -85,9 +85,7 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 				continue
 			}
 			o := a.newChatMarkdownOptions(origin, itemID, 1)
-			o.Theme.Font = base.Theme.Font
-			o.Theme.FontSize = base.Theme.FontSize
-			o.Theme.CodeSize = base.Theme.CodeSize
+			o.Theme = base.Theme
 			o.Anchor = anchor.Get
 			o.LinkMenu = base.LinkMenu
 			o.OnLink = base.OnLink

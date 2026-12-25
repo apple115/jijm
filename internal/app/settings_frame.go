@@ -310,12 +310,12 @@ func (a *App) settingsSectionView(section settingsSection) {
 				settingsCard(func() { a.settingsChoices() })
 			})
 			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
-				settingsGroupHeading(i18n.T("Fonts", "字体"))
-				settingsCard(func() { a.settingsFonts() })
-			})
-			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Font size", "字号"))
 				settingsCard(func() { a.settingsTextSizes() })
+			})
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
+				settingsGroupHeading(i18n.T("Fonts", "字体"))
+				settingsCard(func() { a.settingsFonts() })
 			})
 		case settingsSectionNotifications:
 			settingsCard(func() { a.settingsNotifications() })

@@ -245,11 +245,10 @@ type composerModelSnap struct {
 }
 
 func (a *App) composerModelView(chat *chatState, box ui.Element) {
-	c := ui.Current()
 	if chat == nil {
 		return
 	}
-	t, s := c.Theme(), &chat.composer
+	s := &chat.composer
 	modelWidth := func() float32 { return min(float32(200), max(48, a.chatPaneWidth()-224)) }
 	label := sel(a, func() string {
 		l, _ := a.modelStatus(chat)
@@ -262,7 +261,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 	ui.Row().Style(style.MinWidth(0), style.MaxWidth(modelWidth)).Children(func() {
 		chip := ui.ButtonBase().KeepFocus().Style(style.MaxWidth(modelWidth), style.Padding(0), style.Radius(0), style.Gap(jui.Space4)).Label("chat model").Tooltip(tip)
 		chip.Children(func() {
-			ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, -1.5)), style.MinWidth(0), style.Grow(1), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
+			ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, 0)), style.MinWidth(0), style.Grow(1), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			ui.Dynamic(func() {
 				switch {
 				case chat.modelPending:
@@ -374,11 +373,10 @@ type composerEngineSnap struct {
 }
 
 func (a *App) composerEngineView(chat *chatState, box ui.Element) {
-	c := ui.Current()
 	if chat == nil {
 		return
 	}
-	t, s := c.Theme(), &chat.composer
+	s := &chat.composer
 	tip := sel(a, func() string {
 		tip := "Switch chat engine; history and each engine's session are kept"
 		if chat.enginePending {
@@ -393,7 +391,7 @@ func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 	chip := ui.ButtonBase().Key("engine chip").KeepFocus().Label("chat engine").
 		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
-		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, -1.5)), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
+		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		ui.Dynamic(func() {
 			switch {
 			case chat.enginePending:
@@ -484,11 +482,10 @@ type composerEffortSnap struct {
 }
 
 func (a *App) composerEffortView(chat *chatState, box ui.Element) {
-	c := ui.Current()
 	if chat == nil {
 		return
 	}
-	t, s := c.Theme(), &chat.composer
+	s := &chat.composer
 	label := sel(a, func() string {
 		l, _ := a.effortStatus(chat)
 		return l
@@ -500,7 +497,7 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 	chip := ui.ButtonBase().Key("effort chip").KeepFocus().Label("chat effort").
 		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
-		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, -1.5)), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
+		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		ui.Dynamic(func() {
 			switch {
 			case chat.effortPending:

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/git"
+	jui "jijm/internal/ui"
 )
 
 func TestChatToolsResize(t *testing.T) {
@@ -115,13 +116,13 @@ func TestChatDesk(t *testing.T) {
 		if messages.X != pane.X || messages.W != pane.W || reply.X != composer.X || reply.X+reply.W > composer.X+composer.W {
 			t.Fatalf("pane %+v messages %+v reply %+v composer %+v", pane, messages, reply, composer)
 		}
-		if composer.W > 660 || composer.W < 340 || chip.X != composer.X || chip.Y+chip.H+6 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
+		if composer.W > jui.ChatContentWidth || composer.W < 340 || chip.X != composer.X || chip.Y+chip.H+6 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
 			t.Fatalf("pane %+v messages %+v composer %+v chip %+v", pane, messages, composer, chip)
 		}
 	}
 	shot("chat")
 	check()
-	if r := find("composer"); r.W != 660 {
+	if r := find("composer"); r.W != jui.ChatContentWidth {
 		t.Fatalf("wide composer %+v", r)
 	}
 	find("history icon")

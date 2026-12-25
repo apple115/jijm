@@ -61,7 +61,8 @@ func TestChatTurnMarksHoverAndJump(t *testing.T) {
 		t.Fatalf("hover preview did not show turn 02's prompt: %q", tt.Texts())
 	}
 
-	tt.ClickAt(ui.Point{X: rect.X + rect.W - 4, Y: markY})
+	tt.ClickAt(ui.Point{X: rect.X + rect.W - 4, Y: a.chatMarkHoverAnchor.Center().Y})
+	_ = markY
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()

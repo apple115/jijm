@@ -6,12 +6,13 @@ import (
 )
 
 const (
-	ChatContentWidth float32 = 660
+	ChatContentWidth float32 = 640
 
 	BandHeight float32 = 42
 
 	ChatHeaderHeight           = BandHeight
 	ChatMessageGap     float32 = 10
+	ChatTurnGap        float32 = 28
 	ChatMessagePadding float32 = 20
 
 	ChatGuideWidth float32 = 2
@@ -80,7 +81,7 @@ func HibernatedMutedColor(t *ui.Theme) s.Color { return t.TextMuted.Alpha(0.72) 
 
 func AppAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
-	t.FontSize = 13
+	t.FontSize = 15
 	if t.Dark {
 
 		t.Background = s.Hex("#111110")
@@ -169,6 +170,20 @@ func ChatErrorGuideColor(t *ui.Theme) s.Color {
 
 func ChatFailureSurface(t *ui.Theme) s.Color {
 	return t.Danger.Mix(t.Background, 0.93)
+}
+
+func UserBubbleSurface(t *ui.Theme) s.Color {
+	if t.Dark {
+		return s.Hex("#232321")
+	}
+	return s.Hex("#F3F2ED")
+}
+
+func UserBubbleBorder(t *ui.Theme) s.Color {
+	if t.Dark {
+		return s.Hex("#353531")
+	}
+	return s.Hex("#E4E2DA")
 }
 
 func Hairline(color s.Color, vertical bool) ui.Element {

@@ -302,17 +302,10 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 			TextMuted), s.SingleLine(true), s.NoShrink(true))
 		ui.Spacer()
 		if added, deleted, ok := chatChangeTotals(refs); ok {
-			if a.mobileMode {
-				ui.Textf("+%d", added).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
-					Success), s.SingleLine(true), s.NoShrink(true))
-				ui.Textf("−%d", deleted).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
-					Danger), s.SingleLine(true), s.NoShrink(true))
-			} else {
-				ui.Textf("+%d", added).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
-					Success), s.SingleLine(true), s.NoShrink(true))
-				ui.Textf("−%d", deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
-					Danger), s.SingleLine(true), s.NoShrink(true))
-			}
+			ui.Textf("+%d", added).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+				Success), s.SingleLine(true), s.NoShrink(true))
+			ui.Textf("−%d", deleted).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+				Danger), s.SingleLine(true), s.NoShrink(true))
 		}
 	})
 	trigger.OnChange(func() {
@@ -472,11 +465,11 @@ func (a *App) chatChangeRow(origin chatFileOrigin, ref chatFileRef) {
 			ui.Text("差异过大").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 		case ref.Counted:
 			if ref.Added > 0 {
-				ui.Textf("+%d", ref.Added).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+				ui.Textf("+%d", ref.Added).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
 					Success), s.SingleLine(true), s.NoShrink(true))
 			}
 			if ref.Deleted > 0 {
-				ui.Textf("−%d", ref.Deleted).Style(s.Font("monospace"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
+				ui.Textf("−%d", ref.Deleted).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.
 					Danger), s.SingleLine(true), s.NoShrink(true))
 			}
 		}

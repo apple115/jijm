@@ -23,11 +23,10 @@ type composerPermissionSnapshot struct {
 }
 
 func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
-	c := ui.Current()
 	if chat == nil {
 		return
 	}
-	t, s := c.Theme(), &chat.composer
+	s := &chat.composer
 	label := sel(a, func() string {
 		l, _ := a.permissionModeStatus(chat)
 		return l
@@ -39,7 +38,7 @@ func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 	chip := ui.ButtonBase().Key("permission chip").KeepFocus().Label("chat permission").
 		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
-		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, -1.5)), style.TextColor(jui.InkTertiaryColor(t)), style.SingleLine(true))
+		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		ui.Dynamic(func() {
 			switch {
 			case chat.modePending:
