@@ -32,7 +32,7 @@ func TestRemoteChatDeltaWaitsForTheThreadItBuildsOn(t *testing.T) {
 	a.chats = []*chatState{chat}
 	link := &remoteChatLink{app: a, chatID: "c1", appliedVersions: map[string]uint64{"c1": 41}}
 
-	link.applyChatDeltaData("c1", 41, 42, []remote.ChatItem{{ID: "new", Kind: "user", Text: "after restart"}}, nil, false)
+	link.applyChatDeltaData("c1", 41, 42, []remote.ChatItem{{ID: "new", Kind: "user", Text: "after restart"}}, nil, false, false)
 	if len(chat.items) != 0 {
 		t.Fatalf("the delta was merged onto an empty thread: %+v", chat.items)
 	}
@@ -95,7 +95,7 @@ func TestRemoteChatDeltaClearsRestoredHistoryNotice(t *testing.T) {
 	a.chats = []*chatState{chat}
 	link := &remoteChatLink{app: a, chatID: "c1", version: 50, hasVersion: true, snapshot: remote.ChatSnapshot{Version: 50}}
 
-	link.applyChatDeltaData("c1", 50, 51, []remote.ChatItem{{ID: "new", Kind: "user", Text: "today"}}, nil, false)
+	link.applyChatDeltaData("c1", 50, 51, []remote.ChatItem{{ID: "new", Kind: "user", Text: "today"}}, nil, false, false)
 	if len(chat.items) != 1 || chat.items[0].Text != "today" {
 		t.Fatalf("thread = %+v, want the restored-history notice replaced by live rows", chat.items)
 	}

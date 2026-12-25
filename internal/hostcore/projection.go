@@ -70,6 +70,10 @@ func projectToolFiles(files []core.ChatFileRef) []model.ChatFileRef {
 		if !ref.Tool || ref.Dir || (!ref.Counted && ref.Patch == "" && ref.BeforeSnapshot == "" && ref.AfterSnapshot == "") {
 			continue
 		}
+		beforeText, afterText := ref.BeforeText, ref.AfterText
+		if ref.BeforeSnapshot != "" && ref.AfterSnapshot != "" {
+			beforeText, afterText = "", ""
+		}
 		out = append(out, model.ChatFileRef{
 			Path:           ref.Path,
 			Dir:            ref.Dir,
@@ -81,8 +85,8 @@ func projectToolFiles(files []core.ChatFileRef) []model.ChatFileRef {
 			Patch:          ref.Patch,
 			BeforeSnapshot: ref.BeforeSnapshot,
 			AfterSnapshot:  ref.AfterSnapshot,
-			BeforeText:     ref.BeforeText,
-			AfterText:      ref.AfterText,
+			BeforeText:     beforeText,
+			AfterText:      afterText,
 			Confidence:     ref.Confidence,
 			Truncated:      ref.Truncated,
 		})
@@ -121,6 +125,9 @@ func projectChatItem(item core.ChatItem) model.ChatItem {
 		ExecState:       item.ExecState,
 		ExecAttempt:     item.ExecAttempt,
 		ExecError:       TruncateUTF8(item.ExecError, toolSummaryLimit),
+	}
+	if !item.Time.IsZero() {
+		out.CreatedMS = item.Time.UnixMilli()
 	}
 	if item.Kind == core.ChatUser {
 		for index, image := range item.Images {

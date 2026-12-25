@@ -57,6 +57,20 @@ func (a *App) applyThemeIfChanged() {
 	a.applyTheme()
 }
 
+func (a *App) chatListRowOffset() int {
+	if a.activeBotChat() != nil {
+		return 0
+	}
+	if c := a.active(); c != nil && c.docHasMoreBefore {
+		return 1
+	}
+	return 0
+}
+
+func (a *App) chatListIndexForRow(rowIndex int) int {
+	return rowIndex + a.chatListRowOffset()
+}
+
 func (a *App) publishChatRows() {
 	if c := a.active(); c != nil && sameChatItems(a.chat, c.items) {
 		if a.chatRowsChat == c.meta.ID && a.chatRowsRev == c.itemsRev {
@@ -68,17 +82,28 @@ func (a *App) publishChatRows() {
 	a.chatRows.Set(rows)
 
 	isBot := a.activeBotChat() != nil
-	listRows := make([]chatListRow, len(rows))
-	for i, row := range rows {
+	hasLoadMore := !isBot && a.chatListRowOffset() > 0
+	extra := 0
+	if hasLoadMore {
+		extra = 1
+	}
+	listRows := make([]chatListRow, 0, len(rows)+extra)
+	if hasLoadMore {
+		listRows = append(listRows, chatListRow{
+			key:         "chat-load-more:" + a.activeChatID,
+			loadMoreRow: true,
+		})
+	}
+	for _, row := range rows {
 		if len(row.process) > 0 {
-			listRows[i] = chatListRow{key: row.key(), stableProcess: true}
+			listRows = append(listRows, chatListRow{key: row.key(), stableProcess: true})
 			continue
 		}
 		if !isBot && row.item.Kind == ChatAssistant && !isContextSummary(row.item.Text, false) && a.chatStreamDone(row.item) != nil {
-			listRows[i] = chatListRow{key: row.key(), stableAssistant: true}
+			listRows = append(listRows, chatListRow{key: row.key(), stableAssistant: true})
 			continue
 		}
-		listRows[i] = chatListRow{key: row.key(), row: row}
+		listRows = append(listRows, chatListRow{key: row.key(), row: row})
 	}
 	a.chatListRows.Set(listRows)
 }

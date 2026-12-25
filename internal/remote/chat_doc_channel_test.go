@@ -227,6 +227,43 @@ func (b *chatDocChannelFakeBackend) ChatDocTitle(chatID string) (string, bool) {
 	return chat.Title, ok
 }
 
+func (b *chatDocChannelFakeBackend) LoadChatDocItemsPage(chatID string, beforeIndex, limit int) (core.ChatItemsPage, error) {
+	b.mu.Lock()
+	items := append([]core.ChatItem(nil), b.items[chatID]...)
+	b.mu.Unlock()
+	total := len(items)
+	if limit <= 0 {
+		limit = core.DefaultChatPageSize
+	}
+	end := total
+	if beforeIndex >= 0 && beforeIndex < end {
+		end = beforeIndex
+	}
+	start := max(0, end-limit)
+	return core.ChatItemsPage{
+		Items:         items[start:end],
+		StartIndex:    start,
+		Total:         total,
+		HasMoreBefore: start > 0,
+	}, nil
+}
+
+func (b *chatDocChannelFakeBackend) SearchChatDocItems(chatID, query string, limit int) ([]core.ChatInThreadMatch, error) {
+	return []core.ChatInThreadMatch{}, nil
+}
+
+func (b *chatDocChannelFakeBackend) ChatDocTurnSummaries(chatID string) ([]core.ChatTurnSummary, error) {
+	return []core.ChatTurnSummary{}, nil
+}
+
+func (b *chatDocChannelFakeBackend) ChatDocFileChanges(chatID string) ([]core.ChatFileRef, error) {
+	return []core.ChatFileRef{}, nil
+}
+
+func (b *chatDocChannelFakeBackend) LoadChatDocSnapshot(chatID, snapshotID string) ([]byte, bool, error) {
+	return nil, false, nil
+}
+
 func (b *chatDocChannelFakeBackend) appendedItems(chatID string) []core.ChatItem {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -187,6 +187,8 @@ func (f *fakeDocCaller) respond(method string, params map[string]any, result any
 		}
 		data := append([]byte(nil), f.blobData[offset:end]...)
 		return docRespond(result, remote.BlobGetResult{Data: data, Next: end, EOF: end >= int64(len(f.blobData))})
+	case "chat.doc_items_page":
+		return &remote.ProtocolError{Code: "unsupported", Message: "chat.doc_items_page is not supported"}
 	default:
 		return docRespond(result, map[string]any{})
 	}

@@ -16,6 +16,7 @@ type chatListRow struct {
 	row             chatRow
 	stableProcess   bool
 	stableAssistant bool
+	loadMoreRow     bool
 }
 
 func (r chatRow) key() string {

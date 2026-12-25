@@ -3407,15 +3407,25 @@ func runtimeToolCommand(name string, input []byte) string {
 	if len(input) == 0 {
 		return ""
 	}
-	if name == "Bash" || name == "run_command" {
-		var v struct {
-			Command string `json:"command"`
+	var obj map[string]any
+	if json.Unmarshal(input, &obj) == nil && len(obj) > 0 {
+		keys := []string{"command", "CommandLine", "cmd", "file_path", "notebook_path", "path", "Path", "absolute_path", "target_file", "pattern", "query", "url", "description", "subject"}
+		if name != "Bash" && name != "run_command" {
+			keys = []string{"file_path", "notebook_path", "path", "Path", "absolute_path", "target_file", "command", "CommandLine", "cmd", "pattern", "query", "url", "description", "subject"}
 		}
-		if json.Unmarshal(input, &v) == nil && strings.TrimSpace(v.Command) != "" {
-			return v.Command
+		for _, want := range keys {
+			for k, raw := range obj {
+				if !strings.EqualFold(k, want) {
+					continue
+				}
+				if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+					return TruncateUTF8(strings.TrimSpace(s), 512)
+				}
+			}
 		}
+		return ""
 	}
-	return string(input)
+	return TruncateUTF8(strings.TrimSpace(string(input)), 512)
 }
 
 func runtimeContentText(raw []byte) string {

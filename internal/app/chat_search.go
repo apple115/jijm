@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	jui "jijm/internal/ui"
 )
 
@@ -22,6 +23,11 @@ type chatSearchState struct {
 	lastQuery string
 	lastChat  string
 
+	docSeq     int
+	docQuery   string
+	docChat    string
+	docMatches []core.ChatInThreadMatch
+
 	focus           bool
 	restoreComposer bool
 
@@ -29,8 +35,10 @@ type chatSearchState struct {
 }
 
 type chatSearchMatch struct {
-	row int
-	key string
+	row      int
+	docIndex int
+	docID    string
+	key      string
 }
 
 func (s *chatSearchState) count() string {
@@ -60,10 +68,44 @@ func (a *App) closeChatSearch() {
 	s.open = false
 	s.focus = false
 	s.matches = s.matches[:0]
+	s.docMatches = nil
+	s.docQuery = ""
+	s.docChat = ""
+	s.docSeq++
 	s.cursor = -1
 	s.lastQuery = ""
 	s.restoreComposer = true
 	a.publishUI()
+}
+
+func (a *App) scrollToChatSearchMatch(m chatSearchMatch) {
+	if m.row >= 0 {
+		if a.chatList != nil {
+			a.chatList.ScrollTo(a.chatListIndexForRow(m.row), style.Center)
+		}
+		return
+	}
+	if m.docIndex < 0 {
+		return
+	}
+	chatID := a.activeChatID
+	wantDocID := m.docID
+	a.loadChatThroughIndex(chatID, m.docIndex, func() {
+		if a.activeChatID != chatID {
+			return
+		}
+		rows, _ := a.activeChatRowsAndKeys()
+		a.refreshChatSearch(rows)
+		for i, row := range rows {
+			if chatRefRowMatches(row, wantDocID) {
+				if a.chatList != nil {
+					a.chatList.ScrollTo(a.chatListIndexForRow(i), style.Center)
+				}
+				break
+			}
+		}
+		a.publishUI()
+	})
 }
 
 func (a *App) chatSearchStep(delta int) {
@@ -86,11 +128,7 @@ func (a *App) chatSearchStep(delta int) {
 		s.selected = make(map[string]string)
 	}
 	s.selected[a.activeChatID] = s.matches[s.cursor].key
-	if a.chatList != nil {
-		if a.chatList != nil {
-			a.chatList.ScrollTo(s.matches[s.cursor].row, style.Center)
-		}
-	}
+	a.scrollToChatSearchMatch(s.matches[s.cursor])
 }
 
 func chatSearchMatches(rows []chatRow, query string) []chatSearchMatch {
@@ -99,8 +137,50 @@ func chatSearchMatches(rows []chatRow, query string) []chatSearchMatch {
 		if !chatRowMatches(row, query) {
 			continue
 		}
-		out = append(out, chatSearchMatch{row: i, key: row.key()})
+		docID := row.item.DocID
+		if docID == "" && len(row.process) > 0 {
+			docID = row.process[0].DocID
+		}
+		out = append(out, chatSearchMatch{row: i, docIndex: -1, docID: docID, key: row.key()})
 	}
+	return out
+}
+
+func mergeDocSearchMatches(c *chatState, docHits []core.ChatInThreadMatch, loaded []chatSearchMatch) []chatSearchMatch {
+	if c == nil || !c.docHasMoreBefore || len(docHits) == 0 {
+		return loaded
+	}
+	loadedDocIDs := make(map[string]bool, len(c.items))
+	for _, it := range c.items {
+		if it.DocID != "" {
+			loadedDocIDs[it.DocID] = true
+		}
+	}
+	var older []chatSearchMatch
+	for _, hit := range docHits {
+		if hit.Index >= c.docLoadedStart {
+			continue
+		}
+		if hit.DocID != "" && loadedDocIDs[hit.DocID] {
+			continue
+		}
+		key := docRowPrefix + hit.DocID
+		if hit.DocID == "" {
+			key = fmt.Sprintf("doc-idx:%d", hit.Index)
+		}
+		older = append(older, chatSearchMatch{
+			row:      -1,
+			docIndex: hit.Index,
+			docID:    hit.DocID,
+			key:      key,
+		})
+	}
+	if len(older) == 0 {
+		return loaded
+	}
+	out := make([]chatSearchMatch, 0, len(older)+len(loaded))
+	out = append(out, older...)
+	out = append(out, loaded...)
 	return out
 }
 
@@ -142,6 +222,10 @@ func (a *App) refreshChatSearch(rows []chatRow) {
 	chatChanged := a.activeChatID != s.lastChat
 	if query == "" {
 		s.matches = s.matches[:0]
+		s.docMatches = nil
+		s.docQuery = ""
+		s.docChat = ""
+		s.docSeq++
 		s.cursor = -1
 		s.lastQuery = ""
 		s.lastChat = a.activeChatID
@@ -149,7 +233,37 @@ func (a *App) refreshChatSearch(rows []chatRow) {
 	}
 	queryChanged := query != s.lastQuery
 	previous := s.cursor
-	matches := chatSearchMatches(rows, query)
+	c := a.active()
+	if a.localDocs != nil && c != nil && c.docHasMoreBefore && (s.docQuery != query || s.docChat != a.activeChatID) {
+		s.docSeq++
+		seq := s.docSeq
+		chatID := a.activeChatID
+		s.docQuery = query
+		s.docChat = chatID
+		s.docMatches = nil
+		service := a.localDocs
+		go func() {
+			hits, err := service.SearchChatItemsInChat(chatID, query, 200)
+			if err != nil {
+				return
+			}
+			a.submit(func() {
+				if !a.chatSearch.open || a.chatSearch.docSeq != seq || a.activeChatID != chatID {
+					return
+				}
+				a.chatSearch.docMatches = hits
+				curRows, _ := a.activeChatRowsAndKeys()
+				a.refreshChatSearch(curRows)
+				a.publishUI()
+			})
+		}()
+	}
+	loaded := chatSearchMatches(rows, query)
+	var docHits []core.ChatInThreadMatch
+	if s.docQuery == query && s.docChat == a.activeChatID {
+		docHits = s.docMatches
+	}
+	matches := mergeDocSearchMatches(c, docHits, loaded)
 	s.matches = matches
 	s.lastQuery = query
 	s.lastChat = a.activeChatID
@@ -185,10 +299,8 @@ func (a *App) refreshChatSearch(rows []chatRow) {
 		s.selected = make(map[string]string)
 	}
 	s.selected[a.activeChatID] = matches[s.cursor].key
-	if (queryChanged || chatChanged) && a.chatList != nil {
-		if a.chatList != nil {
-			a.chatList.ScrollTo(matches[s.cursor].row, style.Center)
-		}
+	if (queryChanged || chatChanged) && matches[s.cursor].row >= 0 && a.chatList != nil {
+		a.chatList.ScrollTo(a.chatListIndexForRow(matches[s.cursor].row), style.Center)
 	}
 }
 

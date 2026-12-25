@@ -98,6 +98,9 @@ func (a *App) loadActiveMirror(c *chatState) {
 		a.releaseChatImageCaches()
 		a.applyChatPanel(c, prev)
 		a.evictInactiveChatItems()
+		if a.localDocs != nil {
+			a.refreshChatAuxiliaryDocs(c.meta.ID)
+		}
 	}
 
 	a.syncRemoteChatLink()
@@ -121,6 +124,15 @@ func (a *App) evictChatItems(c *chatState) {
 	c.facts = chatFacts{}
 	c.textParts = nil
 	c.streamedIDs = nil
+	c.docTotal = 0
+	c.docLoadedStart = 0
+	c.docHasMoreBefore = false
+	c.docLoadingOlder = false
+	c.docPageSeq++
+	c.docTurns = nil
+	c.docTurnsLoaded = false
+	c.docFileChanges = nil
+	c.docChangesLoaded = false
 	c.touchItems()
 	delete(a.historyTried, c.meta.ID)
 	for _, link := range a.remoteChats {

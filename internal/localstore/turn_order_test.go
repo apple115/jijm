@@ -670,3 +670,37 @@ func TestLoadChatItemsPreservesLegacyOrderWithoutReplyTo(t *testing.T) {
 		t.Fatalf("legacy order mismatch: got %+v", items)
 	}
 }
+
+func TestLoadChatItemsKeepsRestartNoticeInsideInterruptedTurn(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := OpenService(dir)
+	if err != nil {
+		t.Fatalf("OpenService: %v", err)
+	}
+	defer svc.Close()
+
+	chatID := "restart-notice-order"
+	if err := svc.CreateChatRow(core.Chat{ID: chatID, Title: "restart", Created: 1000, Updated: 1000}); err != nil {
+		t.Fatalf("CreateChatRow: %v", err)
+	}
+	u1, _ := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "u1", Time: time.UnixMilli(1000)})
+	t1, _ := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatTool, ToolName: "Read", ReplyTo: u1, Time: time.UnixMilli(1001)})
+	n1, _ := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatNotice, Text: "宿主已重启，正在自动继续执行上一轮任务", Time: time.UnixMilli(1002)})
+	t2, _ := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatTool, ToolName: "Edit", ReplyTo: u1, Time: time.UnixMilli(1003)})
+	a1, _ := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatAssistant, Text: "done", ReplyTo: u1, Time: time.UnixMilli(1004)})
+	u2, _ := svc.AppendChatItem(chatID, core.ChatItem{Kind: core.ChatUser, Text: "u2", Time: time.UnixMilli(1005)})
+
+	items, err := svc.LoadChatItems(chatID)
+	if err != nil {
+		t.Fatalf("LoadChatItems: %v", err)
+	}
+	want := []string{u1, t1, n1, t2, a1, u2}
+	if len(items) != len(want) {
+		t.Fatalf("len(items) = %d, want %d", len(items), len(want))
+	}
+	for i, w := range want {
+		if items[i].DocID != w {
+			t.Fatalf("items[%d].DocID = %q, want %q", i, items[i].DocID, w)
+		}
+	}
+}

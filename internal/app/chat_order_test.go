@@ -200,3 +200,36 @@ func TestDocRefreshKeepsObservedFileSnapshots(t *testing.T) {
 		t.Fatalf("refresh kept input-only files instead of observed: %+v", got)
 	}
 }
+
+func TestRemoteChatDeltaResetPreservesTruncatedPrefixAndTimestamps(t *testing.T) {
+	a := New("")
+	const chatID = "chat-order-3"
+	c := &chatState{meta: Chat{ID: chatID, Title: "reset-truncated"}}
+	c.items = []ChatItem{
+		{ID: docRowPrefix + "0000000000000001", DocID: "0000000000000001", Kind: ChatUser, Text: "older", Time: time.Unix(100, 0)},
+		{ID: remoteRowPrefix + "1111111111111111", DocID: "1111111111111111", Kind: ChatUser, Text: "u1", Time: time.Unix(200, 0)},
+		{ID: remoteRowPrefix + "2222222222222222", DocID: "2222222222222222", Kind: ChatUser, Text: "u2", Time: time.Unix(300, 0)},
+	}
+	a.chats = []*chatState{c}
+	a.activeChatID = chatID
+	link := &remoteChatLink{app: a, chatID: chatID, state: remoteChatOnline, version: 1, hasVersion: true}
+
+	link.applyChatDeltaData(chatID, 1, 2, []remote.ChatItem{
+		{ID: "1111111111111111", Kind: "user", Text: "u1", CreatedMS: 200_000},
+		{ID: "aaaaaaaaaaaaaaaa", ReplyTo: "1111111111111111", Kind: "assistant", Text: "reply u1", CreatedMS: 250_000},
+		{ID: "2222222222222222", Kind: "user", Text: "u2", CreatedMS: 300_000},
+	}, nil, true, true)
+
+	want := []string{"0000000000000001", "1111111111111111", "aaaaaaaaaaaaaaaa", "2222222222222222"}
+	if len(c.items) != len(want) {
+		t.Fatalf("len(c.items) = %d, want %d: %+v", len(c.items), len(want), c.items)
+	}
+	for i, docID := range want {
+		if c.items[i].DocID != docID {
+			t.Fatalf("c.items[%d].DocID = %q, want %q", i, c.items[i].DocID, docID)
+		}
+	}
+	if c.items[2].Time.UnixMilli() != 250_000 {
+		t.Fatalf("c.items[2].Time = %v, want 250_000ms", c.items[2].Time)
+	}
+}

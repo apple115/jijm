@@ -843,6 +843,7 @@ func (l *remoteChatLink) parseEvent(ev remote.Event) func() {
 			Upsert           []remote.ChatItem `json:"upsert"`
 			Remove           []string          `json:"remove"`
 			Reset            bool              `json:"reset"`
+			Truncated        bool              `json:"truncated"`
 			ObservedRepo     string            `json:"observed_repo"`
 			ObservedWorktree string            `json:"observed_worktree"`
 			ObservedRev      uint64            `json:"observed_rev"`
@@ -852,7 +853,7 @@ func (l *remoteChatLink) parseEvent(ev remote.Event) func() {
 		}
 		return func() {
 			l.applyObserved(payload.ChatID, payload.ObservedRepo, payload.ObservedWorktree, payload.ObservedRev)
-			l.applyChatDeltaData(payload.ChatID, payload.BaseVersion, payload.Version, payload.Upsert, payload.Remove, payload.Reset)
+			l.applyChatDeltaData(payload.ChatID, payload.BaseVersion, payload.Version, payload.Upsert, payload.Remove, payload.Reset, payload.Truncated)
 			l.dispatchEvent(ev)
 		}
 	case "chats":
@@ -1550,7 +1551,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 	}
 }
 
-func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version uint64, upsert []remote.ChatItem, remove []string, reset bool) {
+func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version uint64, upsert []remote.ChatItem, remove []string, reset, truncated bool) {
 	if chatID == "" || chatID != l.chatID {
 		return
 	}
@@ -1558,7 +1559,7 @@ func (l *remoteChatLink) applyChatDeltaData(chatID string, baseVersion, version 
 		return
 	}
 	if reset {
-		l.applyChatData(chatID, version, upsert, false)
+		l.applyChatData(chatID, version, upsert, truncated)
 		return
 	}
 	base := l.version
@@ -1689,7 +1690,11 @@ func (l *remoteChatLink) mergeChatDelta(chatID string, version uint64, upsert []
 				continue
 			}
 			applied[key] = true
-			out = append(out, row)
+			if row.Kind != ChatUser && row.ReplyTo != "" {
+				out = core.InsertTurnOrderedItem(out, row)
+			} else {
+				out = append(out, row)
+			}
 		}
 		c.items = out
 	}
@@ -1812,6 +1817,9 @@ func (l *remoteChatLink) remoteRow(item remote.ChatItem) ChatItem {
 		Questions:       remoteChatQuestionsForApp(item.Questions),
 		QuestionAnswers: remoteChatAnswersCopy(item.QuestionAnswers),
 		IsErr:           item.IsErr,
+	}
+	if item.CreatedMS != 0 {
+		row.Time = time.UnixMilli(item.CreatedMS)
 	}
 	if isLocalHexID(item.ID) {
 		row.DocID = item.ID

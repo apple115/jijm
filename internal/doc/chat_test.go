@@ -150,3 +150,32 @@ func TestChatReferencedBlobIDsIncludesBufferedOps(t *testing.T) {
 		t.Fatalf("ReferencedBlobIDs = %v, want [b1 b2]", got)
 	}
 }
+
+func TestChatReferencedBlobIDsIncludesFileSnapshots(t *testing.T) {
+	c := NewChatDoc("c2")
+	b1 := strings.Repeat("a", 64)
+	b2 := strings.Repeat("b", 64)
+	apply := func(typ string, payload any) {
+		t.Helper()
+		op, err := NewOp("chat-c2", "a", c.VV["a"]+1, HLC{MS: 100}, typ, payload)
+		if err != nil {
+			t.Fatalf("NewOp(%s): %v", typ, err)
+		}
+		if err := c.Apply(op); err != nil {
+			t.Fatalf("Apply(%s): %v", typ, err)
+		}
+	}
+	apply("item.add", map[string]any{"id": "t1", "kind": "tool"})
+	apply("item.field", map[string]any{
+		"id":    "t1",
+		"field": "files",
+		"value": []map[string]any{
+			{"path": "a.go", "before_snapshot": "missing", "after_snapshot": b1},
+			{"path": "b.go", "before_snapshot": b1, "after_snapshot": b2},
+		},
+	})
+	got := c.ReferencedBlobIDs()
+	if len(got) != 2 || got[0] != b1 || got[1] != b2 {
+		t.Fatalf("ReferencedBlobIDs = %v, want [%s %s]", got, b1, b2)
+	}
+}

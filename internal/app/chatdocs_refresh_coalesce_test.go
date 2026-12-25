@@ -4,6 +4,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"jijm/internal/core"
 )
 
 type gatedLoadDocService struct {
@@ -21,6 +23,16 @@ func (g *gatedLoadDocService) LoadChatItems(chatID string) ([]ChatItem, error) {
 	}
 	<-g.gate
 	return g.localDocsAPI.LoadChatItems(chatID)
+}
+
+func (g *gatedLoadDocService) LoadChatItemsPage(chatID string, beforeIndex, limit int) (core.ChatItemsPage, error) {
+	g.calls.Add(1)
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
+	<-g.gate
+	return g.localDocsAPI.LoadChatItemsPage(chatID, beforeIndex, limit)
 }
 
 func TestRefreshChatDocProjectionCoalescesWhileInFlight(t *testing.T) {

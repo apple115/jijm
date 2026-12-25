@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"jijm/internal/core"
 )
 
 type countingLoadDocService struct {
@@ -25,6 +27,13 @@ func (s *countingLoadDocService) LoadChatItems(chatID string) ([]ChatItem, error
 	s.calls[chatID]++
 	s.mu.Unlock()
 	return s.localDocsAPI.LoadChatItems(chatID)
+}
+
+func (s *countingLoadDocService) LoadChatItemsPage(chatID string, beforeIndex, limit int) (core.ChatItemsPage, error) {
+	s.mu.Lock()
+	s.calls[chatID]++
+	s.mu.Unlock()
+	return s.localDocsAPI.LoadChatItemsPage(chatID, beforeIndex, limit)
 }
 
 func (s *countingLoadDocService) callCount(chatID string) int {

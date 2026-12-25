@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"jijm/internal/claude"
+	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
@@ -31,6 +32,17 @@ type chatState struct {
 	facts       chatFacts
 	textParts   map[string]*chatTextParts
 	streamedIDs map[string]bool
+
+	docTotal         int
+	docLoadedStart   int
+	docHasMoreBefore bool
+	docLoadingOlder  bool
+	docPageSeq       int
+	docTurns         []core.ChatTurnSummary
+	docTurnsLoaded   bool
+	docFileChanges   []core.ChatFileRef
+	docChangesLoaded bool
+	docAuxSeq        int
 
 	sending     bool
 	draft       string

@@ -321,6 +321,7 @@ type ChatItem struct {
 	ReplyTo     string `json:"reply_to,omitempty"`
 	Kind        string `json:"kind"`
 	Text        string `json:"text"`
+	CreatedMS   int64  `json:"created_ms,omitempty"`
 	RunID       string `json:"run_id"`
 	ToolName    string `json:"tool_name"`
 	ToolDetail  string `json:"tool_detail"`

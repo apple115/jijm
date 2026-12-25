@@ -431,8 +431,15 @@ PY`
 	if !waitPosted(t, posted, 15*time.Second, func() bool { return len(c.items[0].Files) == 1 }) {
 		t.Fatal("bot-home python edit was not recorded")
 	}
-	if got := c.items[0].Files[0]; got.Path != "internal/app/chat_desk.go" || got.BeforeText != "old\n" || got.AfterText != "new\n" {
+	got := c.items[0].Files[0]
+	if got.Path != "internal/app/chat_desk.go" || got.BeforeSnapshot == "" || got.AfterSnapshot == "" || got.BeforeText != "" || got.AfterText != "" {
 		t.Fatalf("bot-home ref = %+v", got)
+	}
+	if b, err := docs.Blob(got.BeforeSnapshot); err != nil || string(b) != "old\n" {
+		t.Fatalf("before blob = %q err=%v", b, err)
+	}
+	if a, err := docs.Blob(got.AfterSnapshot); err != nil || string(a) != "new\n" {
+		t.Fatalf("after blob = %q err=%v", a, err)
 	}
 }
 
@@ -482,8 +489,11 @@ func TestWorkspaceMonitorAttributesAfterChatReload(t *testing.T) {
 	change.beforeRef = rt.snapshotRef(old)
 	change.afterRef = rt.snapshotRef(nw)
 	rt.applyMonitoredChanges(dir, []workspaceChange{change})
-	if len(c.items[0].Files) != 1 || c.items[0].Files[0].Path != "internal/app/x.go" || c.items[0].Files[0].BeforeText != "old\n" {
+	if len(c.items[0].Files) != 1 || c.items[0].Files[0].Path != "internal/app/x.go" || c.items[0].Files[0].BeforeSnapshot == "" || c.items[0].Files[0].BeforeText != "" {
 		t.Fatalf("attributed files after reload = %+v", c.items[0].Files)
+	}
+	if b, err := docs.Blob(c.items[0].Files[0].BeforeSnapshot); err != nil || string(b) != "old\n" {
+		t.Fatalf("before blob after reload = %q err=%v", b, err)
 	}
 	rt.applyToolEnd(c, engine.Event{Kind: engine.ToolEnd, ToolID: "call_x", Data: json.RawMessage(`"ok"`), Status: engine.Completed})
 	if !c.items[0].ToolDone || c.items[0].ToolSummary != "ok" {

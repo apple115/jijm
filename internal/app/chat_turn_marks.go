@@ -11,9 +11,11 @@ import (
 )
 
 type chatTurnMark struct {
-	row    int
-	chatID string
-	text   string
+	row      int
+	docIndex int
+	docID    string
+	chatID   string
+	text     string
 }
 
 type chatTurnMarkHover struct {
@@ -37,20 +39,70 @@ func chatTurnPreview(text string) string {
 
 func (a *App) bindChatTurnMarks(list *ui.ListElement[chatListRow, string], chatID string) {
 	ui.Effect(func() {
+		a.uiRevStore().Get()
 		rows := a.chatRows.Get()
+		c := a.chatByID(chatID)
+		offset := 0
+		if a.activeBotChat() == nil && c != nil && c.docHasMoreBefore {
+			offset = 1
+		}
+		loadedDocIDs := make(map[string]bool, len(rows))
+		for _, row := range rows {
+			if row.item.Kind == ChatUser && row.item.DocID != "" {
+				loadedDocIDs[row.item.DocID] = true
+			}
+		}
 		marks := make([]ui.ScrollMark, 0, len(rows))
 		turns := make([]chatTurnMark, 0, len(rows))
+		if c != nil && c.docTurnsLoaded && c.docHasMoreBefore && len(c.docTurns) > 0 {
+			var olderTurns []chatTurnMark
+			for _, t := range c.docTurns {
+				if t.Index >= c.docLoadedStart || (t.DocID != "" && loadedDocIDs[t.DocID]) {
+					continue
+				}
+				olderTurns = append(olderTurns, chatTurnMark{
+					row:      -1,
+					docIndex: t.Index,
+					docID:    t.DocID,
+					chatID:   chatID,
+					text:     t.Preview,
+				})
+			}
+			nOlder := len(olderTurns)
+			for idx, tm := range olderTurns {
+				uIdx := idx
+				marks = append(marks, ui.ScrollMark{
+					Pos: func() float32 {
+						top, _, ok := list.RowOffset(offset)
+						span := top
+						if !ok || span < 8 {
+							span = min(float32(24), list.ContentHeight()*0.1)
+						}
+						return span * float32(uIdx) / float32(max(nOlder, 1))
+					},
+					Color: s.Palette.TextMuted.Alpha(0.35),
+					Hover: s.Palette.Accent,
+				})
+				turns = append(turns, tm)
+			}
+		}
 		for i, row := range rows {
 			if row.item.Kind != ChatUser {
 				continue
 			}
-			rowIndex := i
+			listIndex := i + offset
 			marks = append(marks, ui.ScrollMark{
-				Pos:   func() float32 { top, _, _ := list.RowOffset(rowIndex); return top },
+				Pos:   func() float32 { top, _, _ := list.RowOffset(listIndex); return top },
 				Color: s.Palette.TextMuted.Alpha(0.55),
 				Hover: s.Palette.Accent,
 			})
-			turns = append(turns, chatTurnMark{row: i, chatID: chatID, text: chatTurnPreview(row.item.Text)})
+			turns = append(turns, chatTurnMark{
+				row:      i,
+				docIndex: -1,
+				docID:    row.item.DocID,
+				chatID:   chatID,
+				text:     chatTurnPreview(row.item.Text),
+			})
 		}
 		a.chatTurnMarks = turns
 		list.ScrollMarks(marks)
@@ -82,7 +134,27 @@ func (a *App) bindChatTurnMarks(list *ui.ListElement[chatListRow, string], chatI
 			return
 		}
 		a.chatMarkHover = false
-		a.chatList.ScrollTo(tm.row, s.Start, ui.Smooth)
+		if tm.row >= 0 {
+			a.chatList.ScrollTo(a.chatListIndexForRow(tm.row), s.Start, ui.Smooth)
+			a.publishUI()
+			return
+		}
+		if tm.docIndex >= 0 {
+			wantDocID := tm.docID
+			a.loadChatThroughIndex(tm.chatID, tm.docIndex, func() {
+				if a.activeChatID != tm.chatID || a.chatList == nil {
+					return
+				}
+				rows, _ := a.activeChatRowsAndKeys()
+				for i, row := range rows {
+					if row.item.Kind == ChatUser && (row.item.DocID == wantDocID || liveRowKey(row.item) == wantDocID) {
+						a.chatList.ScrollTo(a.chatListIndexForRow(i), s.Start, ui.Smooth)
+						break
+					}
+				}
+				a.publishUI()
+			})
+		}
 		a.publishUI()
 	})
 }

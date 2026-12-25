@@ -125,11 +125,21 @@ func decodeChangeSnapshot(data []byte) ([]byte, error) {
 }
 
 func (r *ChatRuntime) snapshotRef(v workspaceFileVersion) string {
+	ref, _ := r.snapshotRefStored(v)
+	return ref
+}
+
+func (r *ChatRuntime) snapshotRefStored(v workspaceFileVersion) (ref string, blobBacked bool) {
 	if !v.ok {
-		return ""
+		return "", false
 	}
 	if !v.exists {
-		return changeSnapshotMissing
+		return changeSnapshotMissing, r != nil && r.cfg.Docs != nil
 	}
-	return r.snapshots().put(v.data)
+	if r != nil && r.cfg.Docs != nil {
+		if id, err := r.cfg.Docs.PutBlob(v.data); err == nil && id != "" {
+			return id, true
+		}
+	}
+	return r.snapshots().put(v.data), false
 }

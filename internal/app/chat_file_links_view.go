@@ -124,10 +124,11 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 	}
 	var refs []chatFileRef
 	type turnSnap struct {
-		all    bool
-		has    bool
-		before string
-		after  string
+		all     bool
+		has     bool
+		hasText bool
+		before  string
+		after   string
 	}
 	snaps := map[string]*turnSnap{}
 	for _, tool := range tools {
@@ -151,17 +152,21 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 						sn.has = true
 					}
 					sn.after = ref.AfterText
+					if ref.BeforeText != "" || ref.AfterText != "" {
+						sn.hasText = true
+					}
 				}
 			} else {
 				sn.all = false
 				sn.has = false
+				sn.hasText = false
 			}
 			ref.Path = path
 			refs = mergeChatFileRefs(refs, []chatFileRef{ref}, "")
 		}
 	}
 	for i := range refs {
-		if sn := snaps[refs[i].Path]; sn != nil && sn.all && sn.has {
+		if sn := snaps[refs[i].Path]; sn != nil && sn.all && sn.has && sn.hasText {
 			refs[i].BeforeText = sn.before
 			refs[i].AfterText = sn.after
 			refs[i].Added, refs[i].Deleted = core.LineDiffCounts(sn.before, sn.after)

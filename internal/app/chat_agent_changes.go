@@ -29,6 +29,9 @@ type agentChangeFile struct {
 	BeforeText     string
 	AfterText      string
 	HasSnapshot    bool
+	Counted        bool
+	Added          int
+	Deleted        int
 	Confidence     string
 }
 
@@ -117,16 +120,70 @@ func (st *agentChangesState) ensure() {
 }
 
 func (a *App) agentChangeFiles() []agentChangeFile {
+	chat := a.active()
 	items := a.chat
-	if len(items) == 0 {
-		if chat := a.active(); chat != nil {
-			items = chat.items
-		}
+	if len(items) == 0 && chat != nil {
+		items = chat.items
 	}
-	origin := a.chatFileOriginFor(a.active())
+	origin := a.chatFileOriginFor(chat)
 	var out []agentChangeFile
 	var allSnap []bool
 	index := map[string]int{}
+	addRef := func(ref chatFileRef) {
+		if !ref.Tool || ref.Dir {
+			return
+		}
+		path, ok := a.chatChangePath(origin, ref.Path)
+		if !ok {
+			return
+		}
+		abs := path
+		if !isRemoteFilesTarget(origin.Target) {
+			abs = resolvedChatFile(origin.Target.Root, ref.Path)
+		}
+		key := origin.ChatID + "\x00" + abs + "\x00" + path
+		at, seen := index[key]
+		if !seen {
+			if len(out) >= chatFileLimit {
+				return
+			}
+			at = len(out)
+			index[key] = at
+			out = append(out, agentChangeFile{Path: path, Abs: abs, Origin: origin})
+			allSnap = append(allSnap, true)
+		}
+		if len(ref.Ops) > 0 {
+			out[at].Ops = append(out[at].Ops, ref.Ops...)
+		} else if ref.Tool && strings.TrimSpace(ref.Patch) != "" {
+			out[at].Ops = append(out[at].Ops, chatFileEdit{Kind: "patch", Patch: ref.Patch})
+		}
+		if ref.Counted {
+			out[at].Added += ref.Added
+			out[at].Deleted += ref.Deleted
+			out[at].Counted = true
+		}
+		if ref.BeforeSnapshot != "" && ref.AfterSnapshot != "" {
+			if allSnap[at] {
+				if !out[at].HasSnapshot {
+					out[at].BeforeText = ref.BeforeText
+					out[at].BeforeSnapshot = ref.BeforeSnapshot
+					out[at].HasSnapshot = true
+				}
+				out[at].AfterText = ref.AfterText
+				out[at].AfterSnapshot = ref.AfterSnapshot
+			}
+			out[at].Confidence = strongerAgentConfidence(out[at].Confidence, ref.Confidence)
+		} else {
+			allSnap[at] = false
+			out[at].HasSnapshot = false
+		}
+	}
+	if chat != nil && chat.docChangesLoaded && chat.docHasMoreBefore && len(chat.docFileChanges) > 0 {
+		for _, ref := range chat.docFileChanges {
+			addRef(ref)
+		}
+		return out
+	}
 	for _, item := range items {
 		if item.Kind != ChatTool {
 			continue
@@ -137,54 +194,11 @@ func (a *App) agentChangeFiles() []agentChangeFile {
 			if len(refs) == 0 {
 				refs = completedChatFiles(item)
 			} else if item.ToolDone && !item.ToolOK {
-
 				refs = nil
 			}
 		}
 		for _, ref := range refs {
-			if !ref.Tool || ref.Dir {
-				continue
-			}
-			path, ok := a.chatChangePath(origin, ref.Path)
-			if !ok {
-				continue
-			}
-			abs := path
-			if !isRemoteFilesTarget(origin.Target) {
-				abs = resolvedChatFile(origin.Target.Root, ref.Path)
-			}
-			key := origin.ChatID + "\x00" + abs + "\x00" + path
-			at, seen := index[key]
-			if !seen {
-				if len(out) >= chatFileLimit {
-					continue
-				}
-				at = len(out)
-				index[key] = at
-				out = append(out, agentChangeFile{Path: path, Abs: abs, Origin: origin})
-				allSnap = append(allSnap, true)
-			}
-			if len(ref.Ops) > 0 {
-				out[at].Ops = append(out[at].Ops, ref.Ops...)
-			} else if ref.Tool && strings.TrimSpace(ref.Patch) != "" {
-
-				out[at].Ops = append(out[at].Ops, chatFileEdit{Kind: "patch", Patch: ref.Patch})
-			}
-			if ref.BeforeSnapshot != "" && ref.AfterSnapshot != "" {
-				if allSnap[at] {
-					if !out[at].HasSnapshot {
-						out[at].BeforeText = ref.BeforeText
-						out[at].BeforeSnapshot = ref.BeforeSnapshot
-						out[at].HasSnapshot = true
-					}
-					out[at].AfterText = ref.AfterText
-					out[at].AfterSnapshot = ref.AfterSnapshot
-				}
-				out[at].Confidence = strongerAgentConfidence(out[at].Confidence, ref.Confidence)
-			} else {
-				allSnap[at] = false
-				out[at].HasSnapshot = false
-			}
+			addRef(ref)
 		}
 	}
 	return out
@@ -257,7 +271,18 @@ func (a *App) agentChangeCounts(f agentChangeFile) (added, deleted int) {
 		return c.added, c.deleted
 	}
 	if f.HasSnapshot {
-		added, deleted = core.LineDiffCounts(f.BeforeText, f.AfterText)
+		switch {
+		case f.BeforeText != "" || f.AfterText != "":
+			added, deleted = core.LineDiffCounts(f.BeforeText, f.AfterText)
+		case st.files[key].loaded && st.files[key].snapshot && st.files[key].err == "":
+			added, deleted = core.LineDiffCounts(st.files[key].before, st.files[key].text)
+		case f.Counted:
+			added, deleted = f.Added, f.Deleted
+		default:
+			added, deleted = agentOpsCounts(f.Ops)
+		}
+	} else if f.Counted && len(f.Ops) == 0 {
+		added, deleted = f.Added, f.Deleted
 	} else {
 		added, deleted = agentOpsCounts(f.Ops)
 	}
@@ -375,10 +400,52 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 		return
 	}
 	if f.HasSnapshot {
-		st.seq++
-		st.seqs[key] = st.seq
-		st.files[key] = agentChangeContent{sig: sig, text: f.AfterText, before: f.BeforeText, snapshot: true, loaded: true}
-		return
+		if f.BeforeText != "" || f.AfterText != "" {
+			st.seq++
+			st.seqs[key] = st.seq
+			st.files[key] = agentChangeContent{sig: sig, text: f.AfterText, before: f.BeforeText, snapshot: true, loaded: true}
+			return
+		}
+		if a.localDocs != nil {
+			st.seq++
+			seq := st.seq
+			st.seqs[key] = seq
+			st.files[key] = agentChangeContent{sig: sig, snapshot: true, loading: true}
+			chatID := f.Origin.ChatID
+			beforeID, afterID := f.BeforeSnapshot, f.AfterSnapshot
+			service := a.localDocs
+			go func() {
+				bData, bOK, bErr := service.LoadChatSnapshot(chatID, beforeID)
+				aData, aOK, aErr := service.LoadChatSnapshot(chatID, afterID)
+				a.submit(func() {
+					if a.activeChatID != chatID {
+						return
+					}
+					st.ensure()
+					if st.seqs[key] != seq {
+						return
+					}
+					if bErr != nil || aErr != nil || !bOK || !aOK {
+						st.files[key] = agentChangeContent{
+							sig: sig, snapshot: true, loaded: true,
+							err: i18n.T("File snapshot not available locally", "本地暂无完整文件快照"),
+						}
+					} else if len(bData) > agentChangeMaxBytes || len(aData) > agentChangeMaxBytes {
+						st.files[key] = agentChangeContent{
+							sig: sig, snapshot: true, loaded: true,
+							err: i18n.T("File is too large to diff here", "文件过大，无法在此对比"),
+						}
+					} else {
+						st.files[key] = agentChangeContent{
+							sig: sig, before: string(bData), text: string(aData),
+							snapshot: true, loaded: true,
+						}
+					}
+					a.publishUI()
+				})
+			}()
+			return
+		}
 	}
 	read, ok := a.agentChangeReader(f)
 	if !ok {
@@ -614,7 +681,28 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 		var before, after string
 		var ready, ok bool
 		if f.HasSnapshot {
-			before, after, ready, ok = f.BeforeText, f.AfterText, true, true
+			switch {
+			case f.BeforeText != "" || f.AfterText != "":
+				before, after, ready, ok = f.BeforeText, f.AfterText, true, true
+			case content.loading && !content.loaded:
+				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+					a.spinner("agent-change-diff", s.Palette.TextMuted)
+					ui.Text(i18n.T("Loading snapshot…", "正在加载快照…")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+				})
+				return
+			case content.loaded && content.err == "":
+				before, after, ready, ok = content.before, content.text, true, true
+			case content.loaded && content.err != "":
+				if len(f.Ops) > 0 {
+					a.agentChangeSnippets(f, content.err)
+					return
+				}
+				ui.Text(content.err).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12)).Selectable()
+				return
+			default:
+				a.loadAgentChangeFile(f)
+				return
+			}
 		} else {
 			switch {
 			case content.loading && !content.loaded:

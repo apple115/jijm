@@ -344,24 +344,36 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 		BaseVersion:      prev.version,
 		Version:          chat.Version,
 		Upsert:           []ChatItem{},
+		Truncated:        chat.Truncated,
 		ObservedRepo:     chat.ObservedRepo,
 		ObservedWorktree: chat.ObservedWorktree,
 		ObservedRev:      chat.ObservedRev,
 	}
 	prevByID := make(map[string]ChatItem, len(prev.items))
-	for _, item := range prev.items {
+	prevPos := make(map[string]int, len(prev.items))
+	for i, item := range prev.items {
 		prevByID[item.ID] = item
+		prevPos[item.ID] = i
 	}
 	current := make(map[string]ChatItem, len(chat.Items))
 	overlap := 0
+	orderBroken := false
+	lastPrevIdx := -1
+	sawNew := false
 	for _, item := range chat.Items {
 		current[item.ID] = item
-		if _, ok := prevByID[item.ID]; ok {
+		if idx, ok := prevPos[item.ID]; ok {
 			overlap++
+			if idx <= lastPrevIdx || sawNew {
+				orderBroken = true
+			}
+			lastPrevIdx = idx
+		} else {
+			sawNew = true
 		}
 	}
 
-	reset := len(chat.Items) > 0 && overlap*2 < len(chat.Items)
+	reset := orderBroken || (len(chat.Items) > 0 && overlap*2 < len(chat.Items))
 	if reset {
 		delta.Reset = true
 		delta.Upsert = nonNilItems(chat.Items)
@@ -391,7 +403,7 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 }
 
 func chatItemsEqual(a, b ChatItem) bool {
-	if a.ID != b.ID || a.ReplyTo != b.ReplyTo || a.Kind != b.Kind || a.Text != b.Text || a.RunID != b.RunID ||
+	if a.ID != b.ID || a.ReplyTo != b.ReplyTo || a.Kind != b.Kind || a.Text != b.Text || a.CreatedMS != b.CreatedMS || a.RunID != b.RunID ||
 		a.ToolName != b.ToolName || a.ToolDetail != b.ToolDetail || a.ToolSummary != b.ToolSummary ||
 		a.ToolDone != b.ToolDone || a.ToolOK != b.ToolOK || a.ToolUnknown != b.ToolUnknown ||
 		a.PermissionID != b.PermissionID || a.PermissionState != b.PermissionState ||

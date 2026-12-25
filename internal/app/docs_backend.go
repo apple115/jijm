@@ -36,6 +36,11 @@ type localDocsAPI interface {
 	SetChatItemFields(string, string, map[string]any) error
 	SetChatItemExec(string, string, string, int, string) error
 	LoadChatItems(string) ([]core.ChatItem, error)
+	LoadChatItemsPage(chatID string, beforeIndex, limit int) (core.ChatItemsPage, error)
+	SearchChatItemsInChat(chatID, query string, limit int) ([]core.ChatInThreadMatch, error)
+	ChatTurnSummaries(chatID string) ([]core.ChatTurnSummary, error)
+	ChatFileChanges(chatID string) ([]core.ChatFileRef, error)
+	LoadChatSnapshot(chatID, snapshotID string) ([]byte, bool, error)
 	TerminalPresets() []core.TerminalPreset
 	UpsertTerminalPreset(core.TerminalPreset) error
 	DeleteTerminalPreset(string) error

@@ -56,7 +56,7 @@ func (a *App) scrollChatToItem(itemID string) bool {
 	for i, row := range rows {
 		if chatRefRowMatches(row, itemID) {
 			if a.chatList != nil {
-				a.chatList.ScrollTo(i, s.Center)
+				a.chatList.ScrollTo(a.chatListIndexForRow(i), s.Center)
 			}
 			return true
 		}

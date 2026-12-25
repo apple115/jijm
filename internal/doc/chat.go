@@ -248,6 +248,37 @@ func (c *ChatDoc) Apply(op Op) error {
 	return applySequenced(c.VV, &c.pending, op, c.applyOne)
 }
 
+func isHexBlobID(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func collectFilesSnapshotBlobs(val any, add func(string)) {
+	list, ok := val.([]any)
+	if !ok {
+		return
+	}
+	for _, entry := range list {
+		m, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, key := range [2]string{"before_snapshot", "after_snapshot"} {
+			if s, ok := m[key].(string); ok && isHexBlobID(s) {
+				add(s)
+			}
+		}
+	}
+}
+
 func (c *ChatDoc) ReferencedBlobIDs() []string {
 	seen := make(map[string]bool)
 	add := func(id string) {
@@ -259,16 +290,28 @@ func (c *ChatDoc) ReferencedBlobIDs() []string {
 		for _, blob := range item.Blobs {
 			add(blob.BlobID)
 		}
+		if f, ok := item.Fields["files"]; ok {
+			collectFilesSnapshotBlobs(f.Value, add)
+		}
 	}
 	for _, op := range c.pending.sorted() {
-		if op.Type != "item.blob" {
-			continue
+		switch op.Type {
+		case "item.blob":
+			var p itemPayload
+			if err := json.Unmarshal(op.Payload, &p); err != nil || p.BlobID == nil {
+				continue
+			}
+			add(*p.BlobID)
+		case "item.field":
+			var p itemPayload
+			if err := json.Unmarshal(op.Payload, &p); err != nil || p.Field == nil || *p.Field != "files" {
+				continue
+			}
+			var val any
+			if json.Unmarshal(p.Value, &val) == nil {
+				collectFilesSnapshotBlobs(val, add)
+			}
 		}
-		var p itemPayload
-		if err := json.Unmarshal(op.Payload, &p); err != nil || p.BlobID == nil {
-			continue
-		}
-		add(*p.BlobID)
 	}
 	ids := make([]string, 0, len(seen))
 	for id := range seen {

@@ -489,10 +489,164 @@ func localHostDocAppendItem(item core.ChatItem) core.ChatItem {
 	return out
 }
 
+func isUnsupportedDocMethodError(err error) bool {
+	var protocolErr *remote.ProtocolError
+	if !errors.As(err, &protocolErr) {
+		return false
+	}
+	return protocolErr.Code == "unsupported" ||
+		(protocolErr.Code == "bad_request" && strings.Contains(protocolErr.Message, "unknown method"))
+}
+
+func (s *localHostDocStore) LoadChatItemsPage(chatID string, beforeIndex, limit int) (core.ChatItemsPage, error) {
+	if strings.TrimSpace(chatID) == "" {
+		return core.ChatItemsPage{Items: []core.ChatItem{}}, nil
+	}
+	var page core.ChatItemsPage
+	params := map[string]any{"chat_id": chatID, "before_index": beforeIndex}
+	if limit > 0 {
+		params["limit"] = limit
+	}
+	err := s.call("chat.doc_items_page", params, &page)
+	if err != nil {
+		if core.IsNotFound(err) || isRemoteUnknownChatError(err) {
+			return core.ChatItemsPage{Items: []core.ChatItem{}}, nil
+		}
+		if isUnsupportedDocMethodError(err) {
+			items, legacyErr := s.loadChatItemsViaDocGet(chatID)
+			if legacyErr != nil {
+				return core.ChatItemsPage{}, legacyErr
+			}
+			return localstore.SliceChatItemsPage(items, beforeIndex, limit), nil
+		}
+		return core.ChatItemsPage{}, err
+	}
+	if page.Items == nil {
+		page.Items = []core.ChatItem{}
+	}
+	return page, nil
+}
+
+func (s *localHostDocStore) SearchChatItemsInChat(chatID, query string, limit int) ([]core.ChatInThreadMatch, error) {
+	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(query) == "" {
+		return []core.ChatInThreadMatch{}, nil
+	}
+	var result struct {
+		Matches []core.ChatInThreadMatch `json:"matches"`
+	}
+	params := map[string]any{"chat_id": chatID, "query": query}
+	if limit > 0 {
+		params["limit"] = limit
+	}
+	if err := s.call("chat.doc_search", params, &result); err != nil {
+		if core.IsNotFound(err) || isRemoteUnknownChatError(err) || isUnsupportedDocMethodError(err) {
+			return []core.ChatInThreadMatch{}, nil
+		}
+		return nil, err
+	}
+	if result.Matches == nil {
+		return []core.ChatInThreadMatch{}, nil
+	}
+	return result.Matches, nil
+}
+
+func (s *localHostDocStore) ChatTurnSummaries(chatID string) ([]core.ChatTurnSummary, error) {
+	if strings.TrimSpace(chatID) == "" {
+		return []core.ChatTurnSummary{}, nil
+	}
+	var result struct {
+		Turns []core.ChatTurnSummary `json:"turns"`
+	}
+	if err := s.call("chat.doc_turns", map[string]any{"chat_id": chatID}, &result); err != nil {
+		if core.IsNotFound(err) || isRemoteUnknownChatError(err) || isUnsupportedDocMethodError(err) {
+			return []core.ChatTurnSummary{}, nil
+		}
+		return nil, err
+	}
+	if result.Turns == nil {
+		return []core.ChatTurnSummary{}, nil
+	}
+	return result.Turns, nil
+}
+
+func (s *localHostDocStore) ChatFileChanges(chatID string) ([]core.ChatFileRef, error) {
+	if strings.TrimSpace(chatID) == "" {
+		return []core.ChatFileRef{}, nil
+	}
+	var result struct {
+		Files []core.ChatFileRef `json:"files"`
+	}
+	if err := s.call("chat.doc_changes", map[string]any{"chat_id": chatID}, &result); err != nil {
+		if core.IsNotFound(err) || isRemoteUnknownChatError(err) || isUnsupportedDocMethodError(err) {
+			return []core.ChatFileRef{}, nil
+		}
+		return nil, err
+	}
+	if result.Files == nil {
+		return []core.ChatFileRef{}, nil
+	}
+	return result.Files, nil
+}
+
+func (s *localHostDocStore) LoadChatSnapshot(chatID, snapshotID string) ([]byte, bool, error) {
+	snapshotID = strings.TrimSpace(snapshotID)
+	if snapshotID == "" {
+		return nil, false, nil
+	}
+	if snapshotID == "missing" {
+		return []byte{}, true, nil
+	}
+	// Try local-first blob.get first (works for all blob-backed snapshots, even chunked).
+	if data, _, _, err := s.BlobRange(snapshotID, 0, agentChangeMaxBytes); err == nil {
+		return data, true, nil
+	}
+	var result struct {
+		Data  []byte `json:"data"`
+		Found bool   `json:"found"`
+	}
+	if err := s.call("chat.doc_snapshot", map[string]any{"chat_id": chatID, "snapshot_id": snapshotID}, &result); err != nil {
+		if core.IsNotFound(err) || isRemoteUnknownChatError(err) || isUnsupportedDocMethodError(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return result.Data, result.Found, nil
+}
+
 func (s *localHostDocStore) LoadChatItems(chatID string) ([]core.ChatItem, error) {
 	if strings.TrimSpace(chatID) == "" {
 		return []core.ChatItem{}, nil
 	}
+	page, err := s.LoadChatItemsPage(chatID, -1, 200)
+	if err != nil {
+		return nil, err
+	}
+	if !page.HasMoreBefore {
+		return page.Items, nil
+	}
+	pages := [][]core.ChatItem{page.Items}
+	before := page.StartIndex
+	total := len(page.Items)
+	for before > 0 {
+		next, err := s.LoadChatItemsPage(chatID, before, 200)
+		if err != nil {
+			return nil, err
+		}
+		if len(next.Items) == 0 || next.StartIndex >= before {
+			break
+		}
+		pages = append(pages, next.Items)
+		total += len(next.Items)
+		before = next.StartIndex
+	}
+	out := make([]core.ChatItem, 0, total)
+	for i := len(pages) - 1; i >= 0; i-- {
+		out = append(out, pages[i]...)
+	}
+	return out, nil
+}
+
+func (s *localHostDocStore) loadChatItemsViaDocGet(chatID string) ([]core.ChatItem, error) {
 	raw, _, err := s.DocGet(context.Background(), "chat-"+chatID)
 	if err != nil {
 		if core.IsNotFound(err) || isRemoteUnknownChatError(err) {

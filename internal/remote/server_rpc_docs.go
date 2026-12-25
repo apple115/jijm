@@ -612,6 +612,132 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 			OK    bool   `json:"ok"`
 		}{Title: title, OK: found})
 
+	case "chat.doc_items_page":
+		var params struct {
+			ChatID      string `json:"chat_id"`
+			BeforeIndex int    `json:"before_index"`
+			Limit       int    `json:"limit"`
+		}
+		params.BeforeIndex = -1
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			badRequest("chat_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		page, err := b.LoadChatDocItemsPage(params.ChatID, params.BeforeIndex, params.Limit)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if page.Items == nil {
+			page.Items = []core.ChatItem{}
+		}
+		c.respond(req.ID, page)
+
+	case "chat.doc_search":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			Query  string `json:"query"`
+			Limit  int    `json:"limit"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			badRequest("chat_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		matches, err := b.SearchChatDocItems(params.ChatID, params.Query, params.Limit)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if matches == nil {
+			matches = []core.ChatInThreadMatch{}
+		}
+		c.respond(req.ID, struct {
+			Matches []core.ChatInThreadMatch `json:"matches"`
+		}{Matches: matches})
+
+	case "chat.doc_turns":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			badRequest("chat_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		turns, err := b.ChatDocTurnSummaries(params.ChatID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if turns == nil {
+			turns = []core.ChatTurnSummary{}
+		}
+		c.respond(req.ID, struct {
+			Turns []core.ChatTurnSummary `json:"turns"`
+		}{Turns: turns})
+
+	case "chat.doc_changes":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			badRequest("chat_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		files, err := b.ChatDocFileChanges(params.ChatID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if files == nil {
+			files = []core.ChatFileRef{}
+		}
+		c.respond(req.ID, struct {
+			Files []core.ChatFileRef `json:"files"`
+		}{Files: files})
+
+	case "chat.doc_snapshot":
+		var params struct {
+			ChatID     string `json:"chat_id"`
+			SnapshotID string `json:"snapshot_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.SnapshotID == "" {
+			badRequest("snapshot_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		data, found, err := b.LoadChatDocSnapshot(params.ChatID, params.SnapshotID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if len(data) > MaxFrameSize-1024 {
+			c.respondError(req.ID, "too_large", fmt.Sprintf("chat.doc_snapshot %s: %d bytes exceeds the frame limit", params.SnapshotID, len(data)))
+			return
+		}
+		c.respond(req.ID, struct {
+			Data  []byte `json:"data,omitempty"`
+			Found bool   `json:"found"`
+		}{Data: data, Found: found})
+
 	default:
 		c.respondError(req.ID, "unsupported", req.Method+" is not supported")
 	}

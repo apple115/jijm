@@ -977,15 +977,19 @@ func (r *ChatRuntime) prepareMonitoredChanges(root string, changes []workspaceCh
 		if len(before) <= changeSnapshotTextLimit && len(after) <= changeSnapshotTextLimit {
 			beforeRef := ch.beforeRef
 			afterRef := ch.afterRef
+			beforeBlob := beforeRef != "" && r.cfg.Docs != nil
+			afterBlob := afterRef != "" && r.cfg.Docs != nil
 			if beforeRef == "" {
-				beforeRef = r.snapshotRef(ch.before)
+				beforeRef, beforeBlob = r.snapshotRefStored(ch.before)
 			}
 			if afterRef == "" {
-				afterRef = r.snapshotRef(ch.after)
+				afterRef, afterBlob = r.snapshotRefStored(ch.after)
 			}
 			if beforeRef != "" && afterRef != "" {
 				pc.beforeRef, pc.afterRef = beforeRef, afterRef
-				pc.beforeText, pc.afterText = before, after
+				if !(beforeBlob && afterBlob) {
+					pc.beforeText, pc.afterText = before, after
+				}
 			}
 		}
 		out = append(out, pc)

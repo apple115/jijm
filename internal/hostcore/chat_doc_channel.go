@@ -192,3 +192,43 @@ func (r *ChatRuntime) ChatDocTitle(chatID string) (string, bool) {
 	}
 	return svc.ChatTitle(chatID)
 }
+
+func (r *ChatRuntime) LoadChatDocItemsPage(chatID string, beforeIndex, limit int) (core.ChatItemsPage, error) {
+	svc, err := r.docService()
+	if err != nil {
+		return core.ChatItemsPage{}, err
+	}
+	return svc.LoadChatItemsPage(chatID, beforeIndex, limit)
+}
+
+func (r *ChatRuntime) SearchChatDocItems(chatID, query string, limit int) ([]core.ChatInThreadMatch, error) {
+	svc, err := r.docService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.SearchChatItemsInChat(chatID, query, limit)
+}
+
+func (r *ChatRuntime) ChatDocTurnSummaries(chatID string) ([]core.ChatTurnSummary, error) {
+	svc, err := r.docService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChatTurnSummaries(chatID)
+}
+
+func (r *ChatRuntime) ChatDocFileChanges(chatID string) ([]core.ChatFileRef, error) {
+	svc, err := r.docService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ChatFileChanges(chatID)
+}
+
+func (r *ChatRuntime) LoadChatDocSnapshot(chatID, snapshotID string) ([]byte, bool, error) {
+	svc, err := r.docService()
+	if err != nil {
+		return nil, false, err
+	}
+	return svc.LoadChatSnapshot(chatID, snapshotID)
+}

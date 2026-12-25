@@ -69,7 +69,7 @@ func (a *App) applyNotificationTarget() {
 				for i, row := range rows {
 					if liveRowKey(row.item) == target.Item {
 						if a.chatList != nil {
-							a.chatList.ScrollTo(i, s.Center)
+							a.chatList.ScrollTo(a.chatListIndexForRow(i), s.Center)
 						}
 						found = true
 						break

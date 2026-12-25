@@ -336,6 +336,10 @@ func (a *App) conversationColumn() {
 					}, func() {
 						messages := ui.List(a.chatListRows, func(r chatListRow) string { return r.key }, func(row chatListRow, lr ui.ListRow) {
 							i := lr.Index()
+							if row.loadMoreRow {
+								a.chatLoadMoreRow()
+								return
+							}
 							if bot.Peek() {
 								rows := a.chatRows.Peek()
 								if i < len(rows) {
@@ -344,7 +348,7 @@ func (a *App) conversationColumn() {
 								return
 							}
 							rowStyle := []s.Attr{s.Width(s.Fill)}
-							if i > 0 && !row.stableProcess && len(row.row.process) == 0 && row.row.item.Kind == ChatUser && !isContextSummary(row.row.item.Text, false) {
+							if i > a.chatListRowOffset() && !row.stableProcess && len(row.row.process) == 0 && row.row.item.Kind == ChatUser && !isContextSummary(row.row.item.Text, false) {
 								if _, parked := chatParkedEventOf(row.row.item.Text); !parked {
 									rowStyle = append(rowStyle, s.Padding(jui.ChatTurnGap-jui.ChatMessageGap, 0, 0, 0))
 								}
@@ -955,6 +959,35 @@ func (a *App) noticeMessage(item ChatItem) {
 	ui.Row().Style(s.Gap(jui.Space8), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
 		ui.Icon(jui.IconAlert).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 		ui.Text(item.Text).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.MaxWidth(640)).Selectable()
+	})
+}
+
+func (a *App) chatLoadMoreRow() {
+	chatID := a.activeChatID
+	if c := a.active(); c != nil && c.docHasMoreBefore && !c.docLoadingOlder && !a.chatFollowEnd {
+		a.submit(func() { a.loadOlderChatPage(chatID) })
+	}
+	loading := sel(a, func() bool { c := a.active(); return c != nil && c.docLoadingOlder })
+	label := sel(a, func() string { return a.chatLoadMoreLabel(a.active()) })
+	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(jui.Space4, 0, jui.Space8, 0)).Children(func() {
+		btn := ui.ButtonBase().Label("load older chat messages").Style(
+			s.Gap(jui.Space8), s.Padding(jui.Space4, jui.Space12), s.Radius(999),
+			s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+			s.Background(s.Palette.Surface), s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Cursor(s.CursorPointer),
+		)
+		btn.Children(func() {
+			ui.Show(loading, func() {
+				a.spinner("chat-load-more", s.Palette.TextMuted)
+			})
+			ui.Text(label.Get).Style(
+				s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"),
+				s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
+			)
+		})
+		btn.OnClick(func() {
+			a.loadOlderChatPage(chatID)
+		})
 	})
 }
 

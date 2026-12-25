@@ -109,6 +109,11 @@ type ChatDocBackend interface {
 	ProjectDocDeleted(projectID string) bool
 	HostDocName(hostID string) string
 	ChatDocTitle(chatID string) (string, bool)
+	LoadChatDocItemsPage(chatID string, beforeIndex, limit int) (ChatItemsPage, error)
+	SearchChatDocItems(chatID, query string, limit int) ([]ChatInThreadMatch, error)
+	ChatDocTurnSummaries(chatID string) ([]ChatTurnSummary, error)
+	ChatDocFileChanges(chatID string) ([]ChatFileRef, error)
+	LoadChatDocSnapshot(chatID, snapshotID string) ([]byte, bool, error)
 }
 
 type ChatReadBackend interface {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 
 	"jijm/internal/core"
@@ -75,10 +76,10 @@ func (a *App) refreshChatDocProjection(chatID string) {
 		generation: c.generation,
 	}
 	go func() {
-		items, err := service.LoadChatItems(req.chatID)
-		deriveChatDocRows(items)
+		page, err := service.LoadChatItemsPage(req.chatID, -1, core.DefaultChatPageSize)
+		deriveChatDocRows(page.Items)
 		a.submit(func() {
-			a.applyChatDocRefresh(req, items, err)
+			a.applyChatDocPageRefresh(req, page, err)
 			delete(a.docRefreshBusy, req.chatID)
 			if a.docRefreshAgain[req.chatID] {
 				delete(a.docRefreshAgain, req.chatID)
@@ -102,6 +103,14 @@ func chatOwnedByTranscript(c *chatState) bool {
 }
 
 func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err error) {
+	a.applyChatDocPageRefresh(req, core.ChatItemsPage{
+		Items:      items,
+		StartIndex: 0,
+		Total:      len(items),
+	}, err)
+}
+
+func (a *App) applyChatDocPageRefresh(req chatDocRefresh, page core.ChatItemsPage, err error) {
 	if err != nil {
 		return
 	}
@@ -115,11 +124,20 @@ func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err erro
 		return
 	}
 	live := c.items
-	if len(items) > 0 {
-
+	if len(page.Items) > 0 {
 		live = withoutHistoryNotice(live)
 	}
-	c.items = mergeDocRefreshRows(items, live)
+	var keptOlder int
+	c.items, keptOlder = mergeDocPageRefreshRows(page.Items, live)
+	c.docTotal = page.Total
+	if keptOlder > 0 && c.docLoadedStart < page.StartIndex {
+		if c.docLoadedStart < 0 {
+			c.docLoadedStart = 0
+		}
+	} else {
+		c.docLoadedStart = page.StartIndex
+	}
+	c.docHasMoreBefore = c.docLoadedStart > 0
 
 	c.touchItems()
 	a.mirrorActive(c)
@@ -128,12 +146,51 @@ func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err erro
 		a.evictInactiveChatItems()
 	}
 	if req.chatID == a.activeChatID {
+		a.refreshChatAuxiliaryDocs(req.chatID)
 		if a.agentChangesOpen() {
 			a.loadAgentChangeFiles()
 		}
 		a.syncHostPanelsForActive()
 		a.publishUI()
 	}
+}
+
+func mergeDocPageRefreshRows(docRows, live []ChatItem) ([]ChatItem, int) {
+	if len(docRows) == 0 {
+		return mergeDocRefreshRows(docRows, live), 0
+	}
+	pageDocIDs := make(map[string]bool, len(docRows))
+	for _, row := range docRows {
+		if row.DocID != "" {
+			pageDocIDs[row.DocID] = true
+		}
+	}
+	// Preserve already-loaded older doc rows that precede the refreshed tail page.
+	firstInPage := -1
+	for i, it := range live {
+		if it.DocID != "" && pageDocIDs[it.DocID] {
+			firstInPage = i
+			break
+		}
+	}
+	var olderPrefix []ChatItem
+	tailLive := live
+	if firstInPage > 0 {
+		for _, it := range live[:firstInPage] {
+			if strings.HasPrefix(it.ID, docRowPrefix) {
+				olderPrefix = append(olderPrefix, it)
+			}
+		}
+		tailLive = live[firstInPage:]
+	}
+	mergedTail := mergeDocRefreshRows(docRows, tailLive)
+	if len(olderPrefix) == 0 {
+		return mergedTail, 0
+	}
+	out := make([]ChatItem, 0, len(olderPrefix)+len(mergedTail))
+	out = append(out, olderPrefix...)
+	out = append(out, mergedTail...)
+	return out, len(olderPrefix)
 }
 
 func mergeDocRefreshRows(docRows, live []ChatItem) []ChatItem {
@@ -163,6 +220,48 @@ func mergeDocRefreshRows(docRows, live []ChatItem) []ChatItem {
 	return out
 }
 
+func prependOlderDocRows(older, existing []ChatItem) []ChatItem {
+	if len(older) == 0 {
+		return existing
+	}
+	seen := make(map[string]bool, len(existing))
+	for _, it := range existing {
+		if it.DocID != "" {
+			seen[it.DocID] = true
+		} else if it.ID != "" {
+			seen[it.ID] = true
+		}
+	}
+	out := make([]ChatItem, 0, len(older)+len(existing))
+	for _, it := range older {
+		key := it.DocID
+		if key == "" {
+			key = it.ID
+		}
+		if key != "" && seen[key] {
+			continue
+		}
+		if key != "" {
+			seen[key] = true
+		}
+		out = append(out, it)
+	}
+	out = append(out, existing...)
+	return out
+}
+
+func hasDocRows(c *chatState) bool {
+	if c == nil {
+		return false
+	}
+	for _, it := range c.items {
+		if strings.HasPrefix(it.ID, docRowPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) replayChatDocHistory(c *chatState) {
 	if c == nil || a.localDocs == nil {
 		return
@@ -178,12 +277,241 @@ func (a *App) replayChatDocHistory(c *chatState) {
 	}
 	hostBound := a.chatIsRemote(c)
 	go func() {
-		items, err := service.LoadChatItems(req.chatID)
-		deriveChatDocRows(items)
-		if err == nil && len(items) == 0 && req.sessionID != "" && hostBound {
-
+		page, err := service.LoadChatItemsPage(req.chatID, -1, core.DefaultChatPageSize)
+		deriveChatDocRows(page.Items)
+		if err == nil && len(page.Items) == 0 && req.sessionID != "" && hostBound {
 			err = errChatNotSyncedLocally
 		}
-		a.submit(func() { a.applyChatHistory(req, items, err) })
+		a.submit(func() { a.applyChatHistoryPage(req, page, err) })
 	}()
+}
+
+func (a *App) applyChatHistoryPage(req *historyItem, page core.ChatItemsPage, err error) {
+	if req == nil || req.applied {
+		return
+	}
+	c := a.chatByID(req.chatID)
+	if err == nil && c != nil && c.generation == req.generation &&
+		c.meta.SessionID == req.sessionID && c.meta.ProjectID == req.projectID {
+		c.docTotal = page.Total
+		c.docLoadedStart = page.StartIndex
+		c.docHasMoreBefore = page.HasMoreBefore
+		if hasHistoryRows(c) && !hasDocRows(c) {
+			// Live remote rows arrived before doc history replay finished:
+			// still merge the canonical doc tail page so timestamps and pagination stay accurate.
+			req.applied = true
+			c.historyPending = false
+			origin := a.chatFileOriginFor(c)
+			for i := range page.Items {
+				page.Items[i].FileOrigin = origin
+			}
+			c.items = mergeDocRefreshRows(page.Items, withoutHistoryNotice(c.items))
+			c.touchItems()
+			a.mirrorActive(c)
+			a.syncChats()
+			a.pruneChatRowState()
+			if req.chatID == a.activeChatID {
+				a.refreshChatAuxiliaryDocs(req.chatID)
+				a.publishUI()
+			}
+			return
+		}
+	}
+	a.applyChatHistory(req, page.Items, err)
+	if err == nil && req.chatID == a.activeChatID {
+		a.refreshChatAuxiliaryDocs(req.chatID)
+	}
+}
+
+func (a *App) loadOlderChatPage(chatID string) {
+	if a.localDocs == nil {
+		return
+	}
+	c := a.chatByID(chatID)
+	if c == nil || !c.docHasMoreBefore || c.docLoadingOlder || c.docLoadedStart <= 0 {
+		return
+	}
+	c.docLoadingOlder = true
+	before := c.docLoadedStart
+	gen := c.generation
+	pageSeq := c.docPageSeq
+	service := a.localDocs
+	if chatID == a.activeChatID {
+		a.publishUI()
+	}
+	go func() {
+		page, err := service.LoadChatItemsPage(chatID, before, core.DefaultChatPageSize)
+		deriveChatDocRows(page.Items)
+		a.submit(func() {
+			cur := a.chatByID(chatID)
+			if cur == nil || cur.generation != gen || cur.docPageSeq != pageSeq {
+				return
+			}
+			cur.docLoadingOlder = false
+			if err != nil {
+				if chatID == a.activeChatID {
+					a.publishUI()
+				}
+				return
+			}
+			origin := a.chatFileOriginFor(cur)
+			for i := range page.Items {
+				page.Items[i].FileOrigin = origin
+			}
+			cur.items = prependOlderDocRows(page.Items, cur.items)
+			if page.Total > cur.docTotal {
+				cur.docTotal = page.Total
+			}
+			if page.StartIndex < cur.docLoadedStart {
+				cur.docLoadedStart = page.StartIndex
+			}
+			cur.docHasMoreBefore = page.HasMoreBefore && cur.docLoadedStart > 0 && len(page.Items) > 0
+			cur.touchItems()
+			a.mirrorActive(cur)
+			a.pruneChatRowState()
+			if chatID == a.activeChatID {
+				a.publishUI()
+			}
+		})
+	}()
+}
+
+func (a *App) loadChatThroughIndex(chatID string, targetIndex int, onReady func()) {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return
+	}
+	if targetIndex < 0 || !c.docHasMoreBefore || c.docLoadedStart <= targetIndex || a.localDocs == nil {
+		if onReady != nil {
+			onReady()
+		}
+		return
+	}
+	if c.docLoadingOlder {
+		return
+	}
+	c.docLoadingOlder = true
+	before := c.docLoadedStart
+	gen := c.generation
+	pageSeq := c.docPageSeq
+	service := a.localDocs
+	if chatID == a.activeChatID {
+		a.publishUI()
+	}
+	go func() {
+		var pages [][]ChatItem
+		curBefore := before
+		total := 0
+		hasMore := true
+		var lastErr error
+		for curBefore > targetIndex {
+			page, err := service.LoadChatItemsPage(chatID, curBefore, 200)
+			if err != nil {
+				lastErr = err
+				break
+			}
+			deriveChatDocRows(page.Items)
+			if page.Total > total {
+				total = page.Total
+			}
+			if len(page.Items) == 0 || page.StartIndex >= curBefore {
+				hasMore = false
+				break
+			}
+			pages = append(pages, page.Items)
+			curBefore = page.StartIndex
+			hasMore = page.HasMoreBefore && curBefore > 0
+			if !hasMore {
+				break
+			}
+		}
+		var combined []ChatItem
+		for i := len(pages) - 1; i >= 0; i-- {
+			combined = append(combined, pages[i]...)
+		}
+		a.submit(func() {
+			cur := a.chatByID(chatID)
+			if cur == nil || cur.generation != gen || cur.docPageSeq != pageSeq {
+				return
+			}
+			cur.docLoadingOlder = false
+			if lastErr == nil && len(combined) > 0 {
+				origin := a.chatFileOriginFor(cur)
+				for i := range combined {
+					combined[i].FileOrigin = origin
+				}
+				cur.items = prependOlderDocRows(combined, cur.items)
+				if total > cur.docTotal {
+					cur.docTotal = total
+				}
+				if curBefore < cur.docLoadedStart {
+					cur.docLoadedStart = curBefore
+				}
+				cur.docHasMoreBefore = hasMore && cur.docLoadedStart > 0
+				cur.touchItems()
+				a.mirrorActive(cur)
+				a.pruneChatRowState()
+			}
+			if chatID == a.activeChatID {
+				a.publishUI()
+			}
+			if onReady != nil && a.activeChatID == chatID {
+				onReady()
+			}
+		})
+	}()
+}
+
+func (a *App) refreshChatAuxiliaryDocs(chatID string) {
+	if a.localDocs == nil || chatID == "" {
+		return
+	}
+	c := a.chatByID(chatID)
+	if c == nil || chatOwnedByTranscript(c) {
+		return
+	}
+	c.docAuxSeq++
+	seq := c.docAuxSeq
+	gen := c.generation
+	service := a.localDocs
+	go func() {
+		turns, turnsErr := service.ChatTurnSummaries(chatID)
+		changes, changesErr := service.ChatFileChanges(chatID)
+		a.submit(func() {
+			cur := a.chatByID(chatID)
+			if cur == nil || cur.generation != gen || cur.docAuxSeq != seq {
+				return
+			}
+			changed := false
+			if turnsErr == nil {
+				cur.docTurns = turns
+				cur.docTurnsLoaded = true
+				changed = true
+			}
+			if changesErr == nil {
+				cur.docFileChanges = changes
+				cur.docChangesLoaded = true
+				changed = true
+			}
+			if changed && chatID == a.activeChatID {
+				if a.agentChangesOpen() {
+					a.loadAgentChangeFiles()
+				}
+				a.publishUI()
+			}
+		})
+	}()
+}
+
+func (a *App) chatLoadMoreLabel(c *chatState) string {
+	if c == nil {
+		return ""
+	}
+	if c.docLoadingOlder {
+		return "正在加载更早消息…"
+	}
+	if c.docLoadedStart > 0 {
+		return fmt.Sprintf("加载更早消息 · 还有 %d 条", c.docLoadedStart)
+	}
+	return "加载更早消息"
 }

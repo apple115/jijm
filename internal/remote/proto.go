@@ -648,6 +648,7 @@ type chatDeltaEvent struct {
 	Upsert           []ChatItem `json:"upsert"`
 	Remove           []string   `json:"remove,omitempty"`
 	Reset            bool       `json:"reset,omitempty"`
+	Truncated        bool       `json:"truncated,omitempty"`
 	ObservedRepo     string     `json:"observed_repo,omitempty"`
 	ObservedWorktree string     `json:"observed_worktree,omitempty"`
 	ObservedRev      uint64     `json:"observed_rev,omitempty"`

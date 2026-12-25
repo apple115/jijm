@@ -975,8 +975,11 @@ func trimOldest[T any](items []T, budget int) []T {
 			continue
 		}
 		size := len(raw) + 1
-		if size > budget || total+size > budget {
+		if size > budget {
 			continue
+		}
+		if total+size > budget {
+			break
 		}
 		total += size
 		kept = append(kept, items[i])
@@ -2174,7 +2177,8 @@ func (c *conn) handleRequest(req request) {
 	case "screen_cast.apps":
 		c.respondScreenCastApps(req.ID)
 
-	case "docs.get", "chat.doc_meta", "chat.doc_list", "project.doc_list":
+	case "docs.get", "chat.doc_meta", "chat.doc_list", "project.doc_list",
+		"chat.doc_items_page", "chat.doc_search", "chat.doc_turns", "chat.doc_changes", "chat.doc_snapshot":
 		go s.handleChatDocChannel(c, req)
 
 	case "chat.doc_append", "chat.doc_set_text", "chat.doc_set_fields", "chat.doc_retry",

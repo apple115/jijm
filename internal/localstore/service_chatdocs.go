@@ -129,14 +129,31 @@ func ChatItemsFromDoc(chat *doc.ChatDoc) []core.ChatItem {
 			userIDs[entry.id] = struct{}{}
 		}
 	}
+	lastChildIdx := make(map[string]int, len(userIDs))
+	for i, entry := range entries {
+		if core.ChatKind(entry.item.Kind) == core.ChatUser {
+			continue
+		}
+		if rt, ok := core.DocStringField(entry.item, "reply_to"); ok && rt != "" {
+			if _, known := userIDs[rt]; known {
+				lastChildIdx[rt] = i
+			}
+		}
+	}
 	var (
 		children map[string][]core.ChatItem
 		topLevel []core.ChatItem
 	)
 	topLevel = make([]core.ChatItem, 0, len(entries))
-	for _, entry := range entries {
+	currentUser := ""
+	for i, entry := range entries {
 		row := chatItemFromDoc(entry.id, entry.item)
-		if row.Kind != core.ChatUser && row.ReplyTo != "" {
+		if row.Kind == core.ChatUser {
+			currentUser = row.DocID
+			topLevel = append(topLevel, row)
+			continue
+		}
+		if row.ReplyTo != "" {
 			if _, ok := userIDs[row.ReplyTo]; ok {
 				if children == nil {
 					children = make(map[string][]core.ChatItem)
@@ -144,6 +161,13 @@ func ChatItemsFromDoc(chat *doc.ChatDoc) []core.ChatItem {
 				children[row.ReplyTo] = append(children[row.ReplyTo], row)
 				continue
 			}
+		}
+		if row.Kind == core.ChatNotice && row.ReplyTo == "" && currentUser != "" && i < lastChildIdx[currentUser] {
+			if children == nil {
+				children = make(map[string][]core.ChatItem)
+			}
+			children[currentUser] = append(children[currentUser], row)
+			continue
 		}
 		topLevel = append(topLevel, row)
 	}

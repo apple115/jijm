@@ -58,6 +58,11 @@ type DocService interface {
 	HasBlob(blobID string) bool
 	HostName(hostID string) string
 	LoadChatItems(chatID string) ([]ChatItem, error)
+	LoadChatItemsPage(chatID string, beforeIndex, limit int) (ChatItemsPage, error)
+	SearchChatItemsInChat(chatID, query string, limit int) ([]ChatInThreadMatch, error)
+	ChatTurnSummaries(chatID string) ([]ChatTurnSummary, error)
+	ChatFileChanges(chatID string) ([]ChatFileRef, error)
+	LoadChatSnapshot(chatID, snapshotID string) ([]byte, bool, error)
 	MaterializeBlob(blobID, dest string) error
 	ProjectBots(projectID string) ([]Bot, error)
 	ProjectDeleted(projectID string) bool
