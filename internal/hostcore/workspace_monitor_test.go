@@ -955,3 +955,112 @@ func TestWorkspaceMonitorFlushCapsKnownAndSkipsIdleSnapshots(t *testing.T) {
 	}
 	m.mu.Unlock()
 }
+
+func newTransientTruncateFixture(t *testing.T) (*ChatRuntime, *localstore.Service, *runtimeSession, *workspaceMonitor, string, chan func()) {
+	t.Helper()
+	docs, err := localstore.OpenService(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = docs.Close() })
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.go")
+	if err := os.WriteFile(file, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	posted := make(chan func(), 16)
+	rt := NewChatRuntime(SessionConfig{Cwd: dir, Docs: docs, Post: func(fn func()) { posted <- fn }})
+	t.Cleanup(rt.Stop)
+	c := &runtimeSession{
+		meta:  core.Chat{ID: "c1"},
+		items: []core.ChatItem{{ID: "tool:t1", DocID: "d1", Kind: core.ChatTool, ToolName: "Bash"}},
+		turn:  &runtimeTurn{},
+	}
+	rt.chats = map[string]*runtimeSession{"c1": c}
+	root := workspaceCanonicalPath(dir)
+	rt.workspaceClaims = []*workspaceToolClaim{{
+		root: root, chatID: "c1", itemID: "d1", kind: "exact",
+		start: time.Now(), open: true,
+		exact: map[string]bool{workspaceCanonicalPath(file): true},
+	}}
+	m := &workspaceMonitor{
+		rt:            rt,
+		root:          root,
+		known:         map[string]workspaceFileVersion{"a.go": {ok: true, exists: true, data: []byte("old\n")}},
+		knownBytes:    len("old\n"),
+		seeded:        true,
+		complete:      true,
+		pending:       map[string]bool{"a.go": true},
+		deferredEmpty: map[string]bool{},
+	}
+	t.Cleanup(m.close)
+	return rt, docs, c, m, file, posted
+}
+
+func stopMonitorTimer(m *workspaceMonitor) {
+	m.mu.Lock()
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+	}
+	m.mu.Unlock()
+}
+
+func TestWorkspaceMonitorDefersTransientEmptyTruncate(t *testing.T) {
+	_, docs, c, m, file, posted := newTransientTruncateFixture(t)
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.flush()
+	stopMonitorTimer(m)
+
+	if len(posted) != 0 {
+		t.Fatalf("transient empty truncate emitted %d callbacks, want 0", len(posted))
+	}
+	m.mu.Lock()
+	pending := m.pending["a.go"]
+	known := string(m.known["a.go"].data)
+	m.mu.Unlock()
+	if !pending || known != "old\n" {
+		t.Fatalf("after transient truncate: pending=%v known=%q, want true and %q", pending, known, "old\n")
+	}
+
+	if err := os.WriteFile(file, []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.flush()
+	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[0].Files) == 1 }) {
+		t.Fatal("settled write after transient truncate was not recorded")
+	}
+	got := c.items[0].Files[0]
+	if before, err := docs.Blob(got.BeforeSnapshot); err != nil || string(before) != "old\n" {
+		t.Fatalf("before blob = %q err=%v, want old", before, err)
+	}
+	if after, err := docs.Blob(got.AfterSnapshot); err != nil || string(after) != "new\n" {
+		t.Fatalf("after blob = %q err=%v, want new", after, err)
+	}
+}
+
+func TestWorkspaceMonitorRecordsGenuineTruncationAfterSettle(t *testing.T) {
+	_, docs, c, m, file, posted := newTransientTruncateFixture(t)
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.flush()
+	stopMonitorTimer(m)
+
+	if len(posted) != 0 {
+		t.Fatalf("first empty read emitted %d callbacks, want 0", len(posted))
+	}
+	m.flush()
+	if !waitPosted(t, posted, 5*time.Second, func() bool { return len(c.items[0].Files) == 1 }) {
+		t.Fatal("genuine truncation was not recorded after settle")
+	}
+	got := c.items[0].Files[0]
+	if before, err := docs.Blob(got.BeforeSnapshot); err != nil || string(before) != "old\n" {
+		t.Fatalf("before blob = %q err=%v, want old", before, err)
+	}
+	if after, err := docs.Blob(got.AfterSnapshot); err != nil || string(after) != "" {
+		t.Fatalf("after blob = %q err=%v, want empty", after, err)
+	}
+}

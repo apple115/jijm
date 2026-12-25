@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	workspaceMonitorFileBytes  = 512 * 1024
-	workspaceMonitorMaxFiles   = 5000
-	workspaceMonitorMaxBytes   = 64 * 1024 * 1024
-	workspaceMonitorDebounce   = 80 * time.Millisecond
-	workspaceMonitorPatchBytes = 120 * 1024
-	workspaceMonitorRescan     = 2 * time.Second
+	workspaceMonitorFileBytes   = 512 * 1024
+	workspaceMonitorMaxFiles    = 5000
+	workspaceMonitorMaxBytes    = 64 * 1024 * 1024
+	workspaceMonitorDebounce    = 80 * time.Millisecond
+	workspaceMonitorMaxDebounce = 400 * time.Millisecond
+	workspaceMonitorPatchBytes  = 120 * 1024
+	workspaceMonitorRescan      = 2 * time.Second
 )
 
 type workspaceFileVersion struct {
@@ -55,13 +56,15 @@ type workspaceMonitor struct {
 	knownBytes int
 	seeded     bool
 
-	complete bool
-	closed   bool
-	stop     func()
-	pending  map[string]bool
-	rescan   bool
-	flushing bool
-	timer    *time.Timer
+	complete      bool
+	closed        bool
+	stop          func()
+	pending       map[string]bool
+	deferredEmpty map[string]bool
+	rescan        bool
+	flushing      bool
+	timer         *time.Timer
+	debounceSince time.Time
 }
 
 type preparedMonitoredChange struct {
@@ -209,7 +212,7 @@ func (r *ChatRuntime) ensureWorkspaceMonitor(root string) *workspaceMonitor {
 		return existing
 	}
 	m := &workspaceMonitor{
-		rt: r, root: root, known: make(map[string]workspaceFileVersion), pending: make(map[string]bool),
+		rt: r, root: root, known: make(map[string]workspaceFileVersion), pending: make(map[string]bool), deferredEmpty: make(map[string]bool),
 	}
 
 	if r.cfg.WatchPaths == nil {
@@ -334,20 +337,31 @@ func (m *workspaceMonitor) onEvents(names []string, rescan bool, err error) {
 }
 
 func (m *workspaceMonitor) scheduleLocked() {
-	if m.closed || m.flushing || m.timer != nil {
+	if m.closed || m.flushing {
 		return
 	}
-	m.timer = time.AfterFunc(workspaceMonitorDebounce, m.flush)
+	now := time.Now()
+	if m.timer == nil {
+		m.debounceSince = now
+		m.timer = time.AfterFunc(workspaceMonitorDebounce, m.flush)
+		return
+	}
+	if now.Sub(m.debounceSince) < workspaceMonitorMaxDebounce {
+		m.timer.Reset(workspaceMonitorDebounce)
+	}
 }
 
 func (m *workspaceMonitor) flush() {
 	m.mu.Lock()
-	if m.closed || !m.seeded {
-		m.timer = nil
+	if m.closed || !m.seeded || m.flushing || (len(m.pending) == 0 && !m.rescan) {
 		m.mu.Unlock()
 		return
 	}
-	m.timer = nil
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+	}
+	m.debounceSince = time.Time{}
 	m.flushing = true
 	paths := make([]string, 0, len(m.pending))
 	for rel := range m.pending {
@@ -396,7 +410,7 @@ func (m *workspaceMonitor) flush() {
 	defer func() {
 		m.mu.Lock()
 		m.flushing = false
-		if !m.closed && len(m.pending) > 0 {
+		if !m.closed && (len(m.pending) > 0 || m.rescan) {
 			m.scheduleLocked()
 		}
 		m.mu.Unlock()
@@ -427,15 +441,26 @@ func (m *workspaceMonitor) flush() {
 		before, known := m.known[rd.rel]
 		if !known {
 			if !m.complete {
+				delete(m.deferredEmpty, rd.rel)
 				m.setKnownLocked(rd.rel, rd.after)
 				continue
 			}
 			before = workspaceFileVersion{ok: true}
 		}
 		if before.ok && rd.after.ok && before.exists == rd.after.exists && bytes.Equal(before.data, rd.after.data) {
+			delete(m.deferredEmpty, rd.rel)
 			m.setKnownLocked(rd.rel, rd.after)
 			continue
 		}
+		if before.ok && before.exists && len(before.data) > 0 && rd.after.ok && rd.after.exists && len(rd.after.data) == 0 && !m.deferredEmpty[rd.rel] {
+			if m.deferredEmpty == nil {
+				m.deferredEmpty = make(map[string]bool)
+			}
+			m.deferredEmpty[rd.rel] = true
+			m.pending[rd.rel] = true
+			continue
+		}
+		delete(m.deferredEmpty, rd.rel)
 		m.setKnownLocked(rd.rel, rd.after)
 		if !before.ok || !rd.after.ok {
 			continue
