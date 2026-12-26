@@ -525,33 +525,8 @@ func agentChangeReadErr(err error) string {
 }
 
 func (a *App) agentChangeToggle() {
-	sum := sel(a, a.agentChangeSummary)
 	open := sel(a, a.agentChangesOpen)
-	b := ui.ButtonBase().KeepFocus().Label("agent changes toggle").
-		Tooltip(i18n.T("Agent changes in this conversation", "查看本会话 Agent 的改动")).
-		Style(s.Height(24), s.NoShrink(true), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusSM),
-			s.Align(s.Center), s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)))
-	b.Children(func() {
-		ui.Dynamic(func() {
-			v := sum.Get()
-			color := s.Palette.TextMuted
-			if open.Get() {
-				color = s.Palette.Text
-			}
-			ui.Icon(iconChatDiff).Style(s.FontSize(12), s.TextColor(color))
-			ui.Text(i18n.T("Changes", "改动")).Style(s.FontSize(10.5), s.TextColor(color), s.SingleLine(true))
-			if v.files > 0 {
-				ui.Textf("%d", v.files).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			}
-			if v.added > 0 {
-				ui.Textf("+%d", v.added).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Success), s.SingleLine(true))
-			}
-			if v.deleted > 0 {
-				ui.Textf("−%d", v.deleted).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Danger), s.SingleLine(true))
-			}
-		})
-	})
-	b.OnClick(func() {
+	a.chatStatusToggle("agent changes toggle", i18n.T("Agent changes in this conversation", "查看本会话 Agent 的改动"), open, iconChatDiff, func() {
 		a.toggleAgentChanges()
 		a.publishUI()
 	})

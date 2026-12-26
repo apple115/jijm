@@ -26,31 +26,8 @@ func (a *App) chatTerminalToggleSummary() chatTerminalToggleSummary {
 
 func (a *App) chatTerminalToggle() {
 	wideAtBuild := ui.Current().Size().Get().Width >= mobileWideBreakpoint
-	b := ui.ButtonBase().KeepFocus().Label("chat terminal toggle").
-		Tooltip(i18n.T("Toggle terminal (⌘J)", "切换终端 (⌘J)")).
-		Style(
-			s.Height(24), s.NoShrink(true),
-			s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusSM),
-			s.Align(s.Center), s.Background(s.Transparent),
-			s.Hover(s.Background(s.Palette.SurfaceHover)),
-		)
-	b.Children(func() {
-		ui.DynamicOn(sel(a, a.chatTerminalToggleSummary).Get, func(v chatTerminalToggleSummary) {
-			color := s.Palette.TextMuted
-			if v.open {
-				color = s.Palette.Text
-			}
-			ui.Icon(iconTerminal).Style(s.FontSize(12), s.TextColor(color))
-			ui.Text(i18n.T("Terminal", "终端")).Style(s.FontSize(10.5), s.TextColor(color), s.SingleLine(true))
-			if v.count > 0 {
-				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(s.Palette.Success), s.NoShrink(true))
-				if v.count > 1 {
-					ui.Textf("%d", v.count).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
-				}
-			}
-		})
-	})
-	b.OnClick(func() {
+	open := sel(a, func() bool { return a.chatTerminalToggleSummary().open })
+	a.chatStatusToggle("chat terminal toggle", i18n.T("Toggle terminal (⌘J)", "切换终端 (⌘J)"), open, iconTerminal, func() {
 		if a.mobileMode && wideAtBuild {
 			a.mobileOpenModule(mobileModTerminal)
 			return

@@ -144,21 +144,29 @@ func (a *App) chatGitToggle() {
 	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 8})
 }
 
-func (a *App) chatToolsToggle() {
-	gitOpen := sel(a, func() bool { return a.chatToolsVisible() && a.inspector.tab == inspectorGit })
-	b := ui.ButtonBase().KeepFocus().Label("chat git toggle").Tooltip(i18n.T("Git", "Git")).
+// chatStatusToggle is the uniform icon-only toggle used for the four
+// composer status actions (agent changes, paper, git, terminal).
+// Active panels render the icon in the foreground color.
+func (a *App) chatStatusToggle(label, tip string, open *ui.Memo[bool], ic *ui.SVG, onClick func()) ui.Element {
+	b := ui.ButtonBase().KeepFocus().Label(label).Tooltip(tip).
 		Style(s.Width(24), s.Height(24), s.Padding(0), s.NoShrink(true), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
 			s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Children(func() {
-			ui.DynamicOn(gitOpen.Get, func(visible bool) {
+			ui.DynamicOn(open.Get, func(visible bool) {
 				color := s.Palette.TextMuted
 				if visible {
 					color = s.Palette.Text
 				}
-				ui.Icon(jui.IconGit).Style(s.FontSize(13), s.TextColor(color))
+				ui.Icon(ic).Style(s.FontSize(13), s.TextColor(color))
 			})
 		})
-	b.OnClick(func() {
+	b.OnClick(onClick)
+	return b
+}
+
+func (a *App) chatToolsToggle() {
+	gitOpen := sel(a, func() bool { return a.chatToolsVisible() && a.inspector.tab == inspectorGit })
+	a.chatStatusToggle("chat git toggle", i18n.T("Git", "Git"), gitOpen, jui.IconGit, func() {
 		a.setWorkspaceOpen(false)
 		a.openChatTools(inspectorGit)
 	})

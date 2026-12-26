@@ -183,8 +183,8 @@ func TestAgentChangesPanelOpenAndExpand(t *testing.T) {
 	if _, ok := tt.Find("agent changes panel"); !ok {
 		t.Fatalf("panel missing: %q", tt.Texts())
 	}
-	if !tt.HasExactText("Changes") {
-		t.Fatalf("toggle label missing: %q", tt.Texts())
+	if _, ok := tt.Find("agent changes toggle"); !ok {
+		t.Fatalf("toggle missing: %q", tt.Texts())
 	}
 
 	st := &a.agentChanges

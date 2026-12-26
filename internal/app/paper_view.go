@@ -48,19 +48,7 @@ func paperToneColors(t board.Tone) (bg, border, accent s.Color) {
 
 func (a *App) paperToolsToggle() {
 	open := sel(a, func() bool { return a.chatToolsVisible() && a.inspector.tab == inspectorPaper })
-	b := ui.ButtonBase().KeepFocus().Label("chat paper toggle").Tooltip(i18n.T("Paper (Doc & Board)", "纸面（文档与画板）")).
-		Style(s.Width(24), s.Height(24), s.Padding(0), s.NoShrink(true), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
-			s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover))).
-		Children(func() {
-			ui.DynamicOn(open.Get, func(visible bool) {
-				color := s.Palette.TextMuted
-				if visible {
-					color = s.Palette.Text
-				}
-				ui.Icon(jui.IconBoard).Style(s.FontSize(13), s.TextColor(color))
-			})
-		})
-	b.OnClick(func() {
+	a.chatStatusToggle("chat paper toggle", i18n.T("Paper (Doc & Board)", "纸面（文档与画板）"), open, jui.IconBoard, func() {
 		a.setWorkspaceOpen(false)
 		if a.chatToolsVisible() && a.inspector.tab == inspectorPaper {
 			a.toggleChatTools()
