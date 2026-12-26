@@ -236,3 +236,115 @@ func TestStoreBackendSharedCredentialHostAndPhoneSync(t *testing.T) {
 		t.Fatalf("host push after phone rejected: %v", err)
 	}
 }
+
+// Regression: after a host restart (fresh StoreBackend with empty engine map),
+// a known peer host's Hello sets policy.Trusted=true and policy.PeerHost=peerHost.
+// notePeerDevice must still bind e.peerDevice to peerHost so subsequent non-Hello
+// pushes carrying relayed/mixed-author ops remain trusted instead of failing with
+// ErrForgedOp forever.
+func TestStoreBackendKnownHostRelaysMixedOpsAfterRestart(t *testing.T) {
+	host := openStoreBackendService(t)
+	const peerHost = "peerhost00000001"
+	policy := localsync.Policy{Epoch: "epoch-1", BindAuthors: true}
+
+	op := func(device string, seq uint64, typ string, payload map[string]any) doc.Op {
+		t.Helper()
+		o, err := doc.NewOp("workspace", device, seq, doc.HLC{MS: int64(3000 + seq)}, typ, payload)
+		if err != nil {
+			t.Fatalf("build %s op: %v", typ, err)
+		}
+		return o
+	}
+	pushOps := func(ops ...doc.Op) localsync.Message {
+		t.Helper()
+		msg, err := localsync.NewMessage(localsync.TypePush, localsync.Push{Doc: "workspace", Ops: ops})
+		if err != nil {
+			t.Fatalf("build push: %v", err)
+		}
+		return msg
+	}
+
+	// Register peerHost in workspace.Hosts before restart.
+	if err := host.SyncApply("workspace", []doc.Op{
+		op(peerHost, 1, "host.upsert", map[string]any{
+			"id": peerHost, "name": "PeerMac", "kind": "macos", "last_seen_ms": int64(3001),
+		}),
+	}); err != nil {
+		t.Fatalf("seed peerHost: %v", err)
+	}
+	if !host.IsWorkspaceHost(peerHost) {
+		t.Fatal("peerHost was not registered as a workspace host")
+	}
+
+	// Fresh StoreBackend simulates a host restart where engine.PeerDevice() starts empty.
+	restarted := &StoreBackend{}
+	restarted.Configure(func() core.DocService { return host }, nil)
+
+	if _, err := restarted.SyncWithPolicy("auth-peer", policy, []localsync.Message{
+		storeBackendHello(t, host.WorkspaceID(), peerHost),
+	}); err != nil {
+		t.Fatalf("hello after restart: %v", err)
+	}
+	// Mixed-author push in the next RPC (no Hello in this batch).
+	if _, err := restarted.SyncWithPolicy("auth-peer", policy, []localsync.Message{
+		pushOps(
+			op(peerHost, 2, "chat.upsert", map[string]any{"id": "c1", "title": "mac", "created_at": int64(3002), "updated_at": int64(3002)}),
+			op("phone-device", 1, "chat.upsert", map[string]any{"id": "c2", "title": "phone", "created_at": int64(3001), "updated_at": int64(3001)}),
+		),
+	}); err != nil {
+		t.Fatalf("mixed-author push after restart rejected: %v", err)
+	}
+	// Phone-only push followed by peerHost push must also stay trusted.
+	if _, err := restarted.SyncWithPolicy("auth-peer", policy, []localsync.Message{
+		pushOps(op("phone-device", 2, "chat.upsert", map[string]any{"id": "c3", "title": "phone2", "created_at": int64(3002), "updated_at": int64(3002)})),
+	}); err != nil {
+		t.Fatalf("phone-only relayed push after restart rejected: %v", err)
+	}
+	if _, err := restarted.SyncWithPolicy("auth-peer", policy, []localsync.Message{
+		pushOps(op(peerHost, 3, "chat.upsert", map[string]any{"id": "c4", "title": "mac2", "created_at": int64(3003), "updated_at": int64(3003)})),
+	}); err != nil {
+		t.Fatalf("host push after phone relay rejected: %v", err)
+	}
+}
+
+// Regression: importing a workspace snapshot resets lastHostTouchMS, so calling
+// TouchLocalHost after Handle immediately bumped the host's VV past the Ack.VV
+// just returned to the client. TouchLocalHost must run before Hello/Pull, never
+// mutating workspace behind a Push/Snapshot Ack.
+func TestStoreBackendSnapshotImportAckMatchesPostCallVV(t *testing.T) {
+	host := openStoreBackendService(t)
+	backend := &StoreBackend{}
+	backend.Configure(func() core.DocService { return host }, nil)
+
+	snapRaw, snapVV, err := host.SyncSnapshot("workspace")
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	msg, err := localsync.NewMessage(localsync.TypeSnapshot, localsync.Snapshot{
+		Doc:      "workspace",
+		VV:       snapVV,
+		Data:     snapRaw,
+		DeviceID: "peerhost00000001",
+	})
+	if err != nil {
+		t.Fatalf("build snapshot msg: %v", err)
+	}
+	replies, err := backend.Sync("auth-peer", []localsync.Message{msg})
+	if err != nil {
+		t.Fatalf("sync snapshot: %v", err)
+	}
+	if len(replies) != 1 || replies[0].Type != localsync.TypeAck {
+		t.Fatalf("replies = %v, want one ack", replies)
+	}
+	var ack localsync.Ack
+	if err := replies[0].Decode(&ack); err != nil {
+		t.Fatalf("decode ack: %v", err)
+	}
+	postVV, err := host.SyncVV("workspace")
+	if err != nil {
+		t.Fatalf("post vv: %v", err)
+	}
+	if !ack.VV.Covers(postVV) || !postVV.Covers(ack.VV) {
+		t.Fatalf("snapshot ack vv %v diverged from post-call host vv %v", ack.VV, postVV)
+	}
+}

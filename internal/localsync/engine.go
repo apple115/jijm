@@ -411,21 +411,20 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 	if pull.Doc == "" {
 		return nil, errors.New("localsync: pull missing document id")
 	}
-	localVV, err := e.docVV(pull.Doc)
-	if docGone(err) {
+	if _, err := e.docVV(pull.Doc); docGone(err) {
 		return ackEmpty(pull.Doc)
-	}
-	if err != nil {
+	} else if err != nil {
 		return nil, err
 	}
 
-	senderComplete := false
 	if len(pull.VV) > 0 {
 		ops, complete, err := e.store.OpsSince(pull.Doc, pull.VV)
+		if docGone(err) {
+			return ackEmpty(pull.Doc)
+		}
 		if err != nil {
 			return nil, err
 		}
-		senderComplete = complete
 		if complete {
 			response, err := NewMessage(TypeOps, Ops{Doc: pull.Doc, Ops: normalizeOps(ops)})
 			if err != nil {
@@ -450,7 +449,7 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 		Doc:            pull.Doc,
 		VV:             cloneVV(localVV),
 		Data:           data,
-		SenderComplete: senderComplete,
+		SenderComplete: false,
 		DeviceID:       e.deviceID,
 	})
 	if err != nil {
@@ -647,7 +646,7 @@ func (e *Engine) notePeerDevice(deviceID string) error {
 		}
 		return nil
 	}
-	if e.policy.BindAuthors && !e.policy.Trusted {
+	if e.policy.PeerHost == deviceID || (e.policy.BindAuthors && !e.policy.Trusted) {
 		e.peerDevice = deviceID
 	}
 	return nil

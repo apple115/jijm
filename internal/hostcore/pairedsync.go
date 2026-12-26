@@ -247,7 +247,29 @@ func (s *SyncSession) exchangePullBatch(ctx context.Context, batch []pullBatchIt
 				continue
 			}
 			s.recordHostVV(docID, ackVV)
-			docs++
+			afterLocalVV, afterExists, err := s.localVV(docID)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if pushSettled(curLocalVV, ackVV, afterLocalVV, afterExists) {
+				docs++
+				continue
+			}
+			processed, err := s.exchangeDocument(ctx, localsync.PlanDoc{Doc: docID, VV: ackVV})
+			if processed {
+				docs++
+			}
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				if sessionDead(s.client) {
+					return docs, err
+				}
+			}
 		case pullRejected:
 
 			processed, err := s.exchangeDocument(ctx, item.planDoc)
@@ -332,7 +354,7 @@ func (s *SyncSession) pushDirtyDocument(ctx context.Context, docID string) (bool
 	if err != nil {
 		return true, err
 	}
-	if curExists && !curLocalVV.Covers(ackVV) {
+	if curExists && !pushSettled(localVV, ackVV, curLocalVV, curExists) {
 		return s.exchangeDocument(ctx, localsync.PlanDoc{Doc: docID, VV: ackVV})
 	}
 	return true, nil
@@ -552,7 +574,7 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 		if err != nil {
 			return false, err
 		}
-		if curExists && curLocalVV.Covers(ackVV) {
+		if pushSettled(localVV, ackVV, curLocalVV, curExists) {
 			return true, nil
 		}
 		hostVV = ackVV
@@ -593,8 +615,15 @@ func (s *SyncSession) exchangeDocument(ctx context.Context, planDoc localsync.Pl
 			if err != nil {
 				return false, err
 			}
-			s.recordHostVV(docID, ackVV)
-			return true, nil
+			hostVV = ackVV
+			s.recordHostVV(docID, hostVV)
+			afterLocalVV, afterExists, err := s.localVV(docID)
+			if err != nil {
+				return false, err
+			}
+			if pushSettled(curLocalVV, ackVV, afterLocalVV, afterExists) {
+				return true, nil
+			}
 		case pullRejected:
 
 			next, err := s.pushLocalOps(ctx, docID, hostVV)
@@ -756,7 +785,21 @@ func (s *SyncSession) pushSnapshotIfPresent(ctx context.Context, docID string) (
 		return false, err
 	}
 	s.recordHostVV(docID, ackVV)
+	curLocalVV, curExists, err := s.localVV(docID)
+	if err != nil {
+		return true, err
+	}
+	if curExists && !pushSettled(vv, ackVV, curLocalVV, curExists) {
+		return s.exchangeDocument(ctx, localsync.PlanDoc{Doc: docID, VV: ackVV})
+	}
 	return true, nil
+}
+
+func pushSettled(pushedVV, ackVV, afterLocalVV doc.VV, afterExists bool) bool {
+	if len(ackVV) == 0 {
+		return true
+	}
+	return ackVV.Covers(pushedVV) && (!afterExists || afterLocalVV.Covers(ackVV))
 }
 
 func (s *SyncSession) pushLocalOps(ctx context.Context, docID string, hostVV doc.VV) (doc.VV, error) {

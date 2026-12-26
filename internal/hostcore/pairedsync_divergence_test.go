@@ -143,8 +143,9 @@ func (s *divergenceStore) author(t *testing.T, device string, seq uint64, chatID
 }
 
 type divergenceClient struct {
-	server *localsync.Engine
-	done   chan struct{}
+	server    *localsync.Engine
+	done      chan struct{}
+	afterCall func(messages []localsync.Message)
 }
 
 func (c *divergenceClient) Call(_ context.Context, method string, params, result any) error {
@@ -172,6 +173,9 @@ func (c *divergenceClient) Call(_ context.Context, method string, params, result
 			return err
 		}
 		replies = append(replies, out...)
+	}
+	if c.afterCall != nil {
+		c.afterCall(messages)
 	}
 	res, ok := result.(*model.SyncResult)
 	if !ok {
@@ -291,6 +295,62 @@ func TestSyncSessionDivergentUncompactedConverges(t *testing.T) {
 	a, b := seedDivergent(t, false, false)
 	if err := runDivergenceSession(t, a, b); err != nil {
 		t.Fatalf("sync session: %v", err)
+	}
+	wantConverged(t, a, divergenceWantVV, divergenceChats...)
+	wantConverged(t, b, divergenceWantVV, divergenceChats...)
+}
+
+// Regression: when side B writes a new op right after serving a Pull (before
+// side A's covering snapshot arrives), B rejects A's snapshot with a no-op Ack
+// carrying B's newer VV. exchangeDocument must retry instead of silently
+// returning success with B still missing A's state.
+func TestSyncSessionDivergentConcurrentRemoteWriteAfterPullConverges(t *testing.T) {
+	a, b := seedDivergent(t, true, false)
+	injected := false
+	engineB := localsync.New(b, divergenceWorkspaceID, divergenceDevB)
+	client := &divergenceClient{
+		server: engineB,
+		done:   make(chan struct{}),
+		afterCall: func(messages []localsync.Message) {
+			if injected {
+				return
+			}
+			for _, m := range messages {
+				if m.Type == localsync.TypePull {
+					injected = true
+					b.author(t, divergenceDevB, 3, "chat-b3")
+					return
+				}
+			}
+		},
+	}
+	engineA := localsync.New(a, divergenceWorkspaceID, divergenceDevA)
+	session := NewSyncSession(client, engineA, a)
+	session.BindPeerDevice(divergenceDevB)
+	if _, err := session.Run(context.Background()); err != nil {
+		t.Fatalf("sync session: %v", err)
+	}
+	wantVV := doc.VV{divergenceDevA: 3, divergenceDevB: 3}
+	wantChats := append(append([]string(nil), divergenceChats...), "chat-b3")
+	wantConverged(t, a, wantVV, wantChats...)
+	wantConverged(t, b, wantVV, wantChats...)
+}
+
+// Regression: PushDirty with an unknown knownHostVV entry takes
+// pushSnapshotIfPresent (which sets SenderComplete=true when A's log is
+// complete). If B already has compacted divergent state, B replies with a
+// no-op Ack carrying B's VV; pushSnapshotIfPresent must fall through to
+// exchangeDocument instead of silently returning success.
+func TestSyncSessionPushDirtyUnknownHostVVConvergesOnDivergence(t *testing.T) {
+	a, b := seedDivergent(t, false, true)
+	engineB := localsync.New(b, divergenceWorkspaceID, divergenceDevB)
+	client := &divergenceClient{server: engineB, done: make(chan struct{})}
+	engineA := localsync.New(a, divergenceWorkspaceID, divergenceDevA)
+	session := NewSyncSession(client, engineA, a)
+	session.BindPeerDevice(divergenceDevB)
+	session.SetKnownHostVV(map[string]doc.VV{})
+	if _, err := session.PushDirty(context.Background(), []string{"workspace"}); err != nil {
+		t.Fatalf("push dirty: %v", err)
 	}
 	wantConverged(t, a, divergenceWantVV, divergenceChats...)
 	wantConverged(t, b, divergenceWantVV, divergenceChats...)

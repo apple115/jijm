@@ -132,6 +132,9 @@ func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages
 	out := make([]localsync.Message, 0, len(messages))
 	joinTried := false
 	for i, msg := range messages {
+		if err := b.maybeTouchLocalHostBeforeSync(svc, msg); err != nil {
+			return nil, fmt.Errorf("sync: touch local host: %w", err)
+		}
 		b.applySyncPolicy(svc, engine, deviceID, msg)
 		replies, err := engine.Handle(msg)
 		if err != nil && !joinTried && msg.Type == localsync.TypeHello {
@@ -140,6 +143,7 @@ func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages
 				joinTried = true
 				if svc.AdoptWorkspace(mismatch.Remote) == nil {
 					engine = b.engineLocked(svc, deviceID)
+					b.applySyncPolicy(svc, engine, deviceID, msg)
 					replies, err = engine.Handle(msg)
 				}
 			}
@@ -149,12 +153,22 @@ func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages
 		}
 		out = append(out, replies...)
 	}
-	if len(messages) > 0 {
-		if err := svc.TouchLocalHost(); err != nil {
-			return nil, fmt.Errorf("sync: touch local host: %w", err)
-		}
-	}
 	return out, nil
+}
+
+func (b *StoreBackend) maybeTouchLocalHostBeforeSync(svc core.DocService, msg localsync.Message) error {
+	switch msg.Type {
+	case localsync.TypePull:
+		return svc.TouchLocalHost()
+	case localsync.TypeHello:
+		var hello localsync.Hello
+		if err := msg.Decode(&hello); err != nil || hello.WorkspaceID != svc.WorkspaceID() {
+			return nil
+		}
+		return svc.TouchLocalHost()
+	default:
+		return nil
+	}
 }
 
 // applySyncPolicy refreshes the engine policy for one message. A paired
