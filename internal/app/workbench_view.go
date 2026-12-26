@@ -369,7 +369,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 							ui.Text("·").Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 						}
 						if row.subText != "" {
-							ui.Text(row.subText).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0)).Tooltip(row.subText)
+							ui.Text(row.subText).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 						}
 					})
 				}

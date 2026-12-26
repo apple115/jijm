@@ -1094,3 +1094,32 @@ func TestWorkbenchChatRowHoverCardShowsChatDetails(t *testing.T) {
 		t.Fatalf("the title appears %d times; want the row and the card only (no old tooltip): %q", titles, tt.Texts())
 	}
 }
+
+func TestWorkbenchChatRowSubtitleHasNoTooltipOverHoverCard(t *testing.T) {
+	a, tt := workbenchFixture(t)
+	other := newChatState("探针构建会话", "p1")
+	other.items = []ChatItem{
+		{ID: "i1", Kind: ChatUser, Text: "构建探针工程"},
+		{ID: "i2", Kind: ChatAssistant, Text: "探针工程构建成功，Xcode 生成了新 profile。"},
+	}
+	a.chats = append(a.chats, other)
+	tt.Frame()
+
+	const subtitle = "探针工程构建成功，Xcode 生成了新 profile。"
+	row, ok := tt.Find(subtitle)
+	if !ok {
+		t.Fatalf("the chat row subtitle is missing: %q", tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
+	tt.Advance(750 * time.Millisecond)
+	tt.Frame()
+	count := 0
+	for _, text := range tt.Texts() {
+		if text == subtitle {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("the subtitle appears %d times; want the row and the hover card only (no black tooltip): %q", count, tt.Texts())
+	}
+}
