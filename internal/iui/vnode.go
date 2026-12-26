@@ -61,7 +61,15 @@ const (
 	MaxActionsPerEvent = 4
 	MaxOptions         = 64
 	MaxErrorRunes      = 240
+	MinIntervalMS      = 250
+	MaxIntervalMS      = 60000
+	MaxIntervalsBlock  = 2
 )
+
+type IntervalSpec struct {
+	ID      string `json:"id"`
+	DelayMS int    `json:"delayMs"`
+}
 
 type Option struct {
 	Label string `json:"label"`
@@ -135,6 +143,7 @@ type Action struct {
 
 type Snapshot struct {
 	Tree      *VNode
+	Intervals []IntervalSpec
 	Streaming bool
 	Dirty     bool
 	Wide      bool
@@ -344,6 +353,35 @@ func ValidateActions(raw []Action) []Action {
 			}
 			out = append(out, Action{Kind: a.Kind, Path: path, Line: line})
 		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func ValidateIntervals(raw []IntervalSpec) []IntervalSpec {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]IntervalSpec, 0, min(len(raw), MaxIntervalsBlock))
+	seen := make(map[string]bool, len(raw))
+	for _, iv := range raw {
+		if len(out) >= MaxIntervalsBlock {
+			break
+		}
+		id := strings.TrimSpace(clampUTF8(iv.ID, 64))
+		if id == "" || seen[id] || iv.DelayMS <= 0 {
+			continue
+		}
+		delay := iv.DelayMS
+		if delay < MinIntervalMS {
+			delay = MinIntervalMS
+		} else if delay > MaxIntervalMS {
+			delay = MaxIntervalMS
+		}
+		seen[id] = true
+		out = append(out, IntervalSpec{ID: id, DelayMS: delay})
 	}
 	if len(out) == 0 {
 		return nil

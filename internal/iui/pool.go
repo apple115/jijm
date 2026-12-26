@@ -1,13 +1,15 @@
 package iui
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
 
 const (
-	DefaultMaxInstances   = 24
-	DefaultStreamThrottle = 80 * time.Millisecond
+	DefaultMaxInstances     = 24
+	DefaultStreamThrottle   = 80 * time.Millisecond
+	DefaultMaxTickingBlocks = 6
 )
 
 type PoolConfig struct {
@@ -15,6 +17,12 @@ type PoolConfig struct {
 	StreamThrottle time.Duration
 	OnSnapshot     func(key BlockKey, snap Snapshot)
 	OnActions      func(key BlockKey, actions []Action)
+}
+
+type poolTimer struct {
+	id     string
+	delay  time.Duration
+	nextAt time.Time
 }
 
 type poolEntry struct {
@@ -29,6 +37,7 @@ type poolEntry struct {
 	pendSrc   string
 	pendStr   bool
 	pendAt    time.Time
+	timers    map[string]*poolTimer
 }
 
 type dispatchItem struct {
@@ -37,22 +46,29 @@ type dispatchItem struct {
 	payload   any
 }
 
+type tickItem struct {
+	key        BlockKey
+	intervalID string
+}
+
 type Pool struct {
 	max       int
 	throttle  time.Duration
 	onSnap    func(BlockKey, Snapshot)
 	onActions func(BlockKey, []Action)
 
-	mu         sync.Mutex
-	closed     bool
-	entries    map[BlockKey]*poolEntry
-	seen       uint64
-	pendingSrc []BlockKey
-	pendingSet map[BlockKey]bool
-	dispatches []dispatchItem
-	resets     []BlockKey
-	toClose    []*Instance
-	timer      *time.Timer
+	mu            sync.Mutex
+	closed        bool
+	hasActiveChat bool
+	activeChat    string
+	entries       map[BlockKey]*poolEntry
+	seen          uint64
+	pendingSrc    []BlockKey
+	pendingSet    map[BlockKey]bool
+	dispatches    []dispatchItem
+	resets        []BlockKey
+	toClose       []*Instance
+	timer         *time.Timer
 
 	wake chan struct{}
 	done chan struct{}
@@ -145,6 +161,29 @@ func (p *Pool) Dispatch(key BlockKey, handlerID string, payload any) {
 			handlerID: handlerID,
 			payload:   payload,
 		})
+	}
+	p.mu.Unlock()
+	p.signal()
+}
+
+func (p *Pool) SetActiveChat(chatID string) {
+	p.mu.Lock()
+	if p.closed || (p.hasActiveChat && p.activeChat == chatID) {
+		p.mu.Unlock()
+		return
+	}
+	p.hasActiveChat = true
+	p.activeChat = chatID
+	now := time.Now()
+	for _, e := range p.entries {
+		if e.key.ChatID != chatID || len(e.timers) == 0 {
+			continue
+		}
+		for _, t := range e.timers {
+			if !t.nextAt.After(now) {
+				t.nextAt = now.Add(t.delay)
+			}
+		}
 	}
 	p.mu.Unlock()
 	p.signal()
@@ -280,6 +319,10 @@ func (p *Pool) loop() {
 			p.runUpdate(upd.key, upd.src, upd.streaming)
 			didWork = true
 		}
+		for _, tk := range work.ticks {
+			p.runTick(tk)
+			didWork = true
+		}
 
 		if didWork {
 			continue
@@ -303,6 +346,7 @@ type workBatch struct {
 	resets     []BlockKey
 	dispatches []dispatchItem
 	updates    []workUpdate
+	ticks      []tickItem
 	nextWake   time.Time
 }
 
@@ -325,8 +369,8 @@ func (p *Pool) takeWork() workBatch {
 		batch.dispatches = p.dispatches
 		p.dispatches = nil
 	}
+	now := time.Now()
 	if len(p.pendingSrc) > 0 {
-		now := time.Now()
 		var keep []BlockKey
 		for _, key := range p.pendingSrc {
 			e := p.entries[key]
@@ -351,6 +395,41 @@ func (p *Pool) takeWork() workBatch {
 			delete(p.pendingSet, key)
 		}
 		p.pendingSrc = keep
+	}
+	var ticking []*poolEntry
+	for _, e := range p.entries {
+		if e.inst == nil || e.streaming || len(e.timers) == 0 {
+			continue
+		}
+		if p.hasActiveChat && (p.activeChat == "" || e.key.ChatID != p.activeChat) {
+			continue
+		}
+		ticking = append(ticking, e)
+	}
+	if len(ticking) > DefaultMaxTickingBlocks {
+		slices.SortFunc(ticking, func(a, b *poolEntry) int {
+			if a.used > b.used {
+				return -1
+			}
+			if a.used < b.used {
+				return 1
+			}
+			return 0
+		})
+		ticking = ticking[:DefaultMaxTickingBlocks]
+	}
+	for _, e := range ticking {
+		for _, t := range e.timers {
+			if !t.nextAt.After(now) {
+				batch.ticks = append(batch.ticks, tickItem{
+					key:        e.key,
+					intervalID: t.id,
+				})
+				t.nextAt = now.Add(t.delay)
+			} else if batch.nextWake.IsZero() || t.nextAt.Before(batch.nextWake) {
+				batch.nextWake = t.nextAt
+			}
+		}
 	}
 	return batch
 }
@@ -442,6 +521,29 @@ func (p *Pool) evictOneLocked(keep BlockKey) *Instance {
 	return inst
 }
 
+func syncTimersLocked(e *poolEntry, intervals []IntervalSpec, streaming bool, now time.Time) {
+	if e == nil || streaming || len(intervals) == 0 {
+		if e != nil {
+			e.timers = nil
+		}
+		return
+	}
+	next := make(map[string]*poolTimer, len(intervals))
+	for _, spec := range intervals {
+		delay := time.Duration(spec.DelayMS) * time.Millisecond
+		if prev := e.timers[spec.ID]; prev != nil && prev.delay == delay {
+			next[spec.ID] = prev
+		} else {
+			next[spec.ID] = &poolTimer{
+				id:     spec.ID,
+				delay:  delay,
+				nextAt: now.Add(delay),
+			}
+		}
+	}
+	e.timers = next
+}
+
 func (p *Pool) runUpdate(key BlockKey, src string, streaming bool) {
 	inst, e, err := p.ensureInstance(key)
 	if err != nil {
@@ -454,12 +556,14 @@ func (p *Pool) runUpdate(key BlockKey, src string, streaming bool) {
 		return
 	}
 	snap := inst.EvalSource(src, streaming)
+	now := time.Now()
 	p.mu.Lock()
 	if cur := p.entries[key]; cur == e {
 		e.hasSource = true
 		e.src = src
 		e.streaming = streaming
-		e.lastEval = time.Now()
+		e.lastEval = now
+		syncTimersLocked(cur, snap.Intervals, snap.Streaming, now)
 	}
 	closed := p.closed
 	p.mu.Unlock()
@@ -480,7 +584,11 @@ func (p *Pool) runDispatch(item dispatchItem) {
 	p.mu.Unlock()
 
 	snap, actions := inst.Dispatch(item.handlerID, item.payload)
+	now := time.Now()
 	p.mu.Lock()
+	if cur := p.entries[item.key]; cur == e {
+		syncTimersLocked(cur, snap.Intervals, snap.Streaming, now)
+	}
 	closed := p.closed
 	p.mu.Unlock()
 	if closed {
@@ -491,6 +599,29 @@ func (p *Pool) runDispatch(item dispatchItem) {
 	}
 	if len(actions) > 0 && p.onActions != nil {
 		p.onActions(item.key, actions)
+	}
+}
+
+func (p *Pool) runTick(item tickItem) {
+	p.mu.Lock()
+	e := p.entries[item.key]
+	if e == nil || e.inst == nil || e.streaming || (p.hasActiveChat && (p.activeChat == "" || item.key.ChatID != p.activeChat)) {
+		p.mu.Unlock()
+		return
+	}
+	inst := e.inst
+	p.mu.Unlock()
+
+	snap := inst.Tick(item.intervalID)
+	now := time.Now()
+	p.mu.Lock()
+	if cur := p.entries[item.key]; cur == e {
+		syncTimersLocked(cur, snap.Intervals, snap.Streaming, now)
+	}
+	closed := p.closed
+	p.mu.Unlock()
+	if !closed && p.onSnap != nil {
+		p.onSnap(item.key, snap)
 	}
 }
 
@@ -506,7 +637,11 @@ func (p *Pool) runReset(key BlockKey) {
 	p.mu.Unlock()
 
 	snap := inst.Reset()
+	now := time.Now()
 	p.mu.Lock()
+	if cur := p.entries[key]; cur == e {
+		syncTimersLocked(cur, snap.Intervals, snap.Streaming, now)
+	}
 	closed := p.closed
 	p.mu.Unlock()
 	if !closed && p.onSnap != nil {

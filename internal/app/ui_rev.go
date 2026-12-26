@@ -25,6 +25,7 @@ func (a *App) uiRevStore() *ui.Store[uint64] {
 
 func (a *App) publishUI() {
 	a.syncLiveGit()
+	a.syncUIBlockActiveChat()
 	if !a.inDesktopHousekeep {
 		a.syncBindings()
 		a.syncFolds()

@@ -182,3 +182,38 @@ func TestChatUIBlockClosedErrorFallback(t *testing.T) {
 		t.Fatalf("expected fallback code block text, got: %v", f.tester.Texts())
 	}
 }
+
+func TestChatUIBlockUseIntervalAutoTicksAndPauses(t *testing.T) {
+	md := "```ui\n" + `
+export default function App() {
+  const [n, setN] = useState(0);
+  const [running, setRunning] = useState(true);
+  useInterval(() => {
+    jijm.fillDraft("tick-leak");
+    setN(v => v + 1);
+  }, running ? 250 : null);
+  return (
+    <Card title="Auto Clock">
+      <Metric label="Ticks" value={"tick:" + n} />
+      <Button onClick={() => setRunning(false)}>Pause</Button>
+    </Card>
+  );
+}` + "\n```\n"
+
+	f := newIUIFixture(t, md)
+	key := iui.BlockKey{ChatID: f.origin.ChatID, ItemID: "as:1", Ordinal: 0}
+	f.pumpUntil(t, func() bool {
+		return hasText(f.tester, "tick:2")
+	})
+	if f.app.draft != "" {
+		t.Fatalf("tick leaked fillDraft into draft: %q", f.app.draft)
+	}
+
+	if err := f.tester.Click("Pause"); err != nil {
+		t.Fatalf("failed to click Pause: %v", err)
+	}
+	f.pumpUntil(t, func() bool {
+		e := f.app.uiBlocks.entries[key]
+		return e != nil && len(e.snap.Intervals) == 0
+	})
+}

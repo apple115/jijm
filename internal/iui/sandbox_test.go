@@ -257,3 +257,83 @@ func TestValidateAndNormalizeCaps(t *testing.T) {
 		t.Fatal("expected table to be wide")
 	}
 }
+
+func TestSandboxUseIntervalClampPauseAndGuardrails(t *testing.T) {
+	inst, err := NewInstance()
+	if err != nil {
+		t.Fatalf("NewInstance: %v", err)
+	}
+	defer inst.Close()
+
+	src := `
+export default function App() {
+  const [n, setN] = useState(0);
+  const [running, setRunning] = useState(true);
+  useInterval(() => {
+    jijm.sendReply("blocked");
+    jijm.fillDraft("blocked");
+    setN(v => v + 1);
+  }, running ? 10 : null);
+  useInterval(() => {}, running ? 90000 : null);
+  useInterval(() => {}, running ? 500 : null);
+  return (
+    <Card title="Timer">
+      <Metric label="Tick" value={String(n)} />
+      <Button onClick={() => setRunning(r => !r)}>{running ? "Pause" : "Resume"}</Button>
+    </Card>
+  );
+}`
+	snap := inst.EvalSource(src, false)
+	if snap.Err != "" || snap.Tree == nil {
+		t.Fatalf("eval failed: %+v", snap)
+	}
+	if len(snap.Intervals) != MaxIntervalsBlock {
+		t.Fatalf("expected %d capped intervals, got %+v", MaxIntervalsBlock, snap.Intervals)
+	}
+	if snap.Intervals[0].DelayMS != MinIntervalMS {
+		t.Fatalf("expected clamped min delay %d, got %d", MinIntervalMS, snap.Intervals[0].DelayMS)
+	}
+	if snap.Intervals[1].DelayMS != MaxIntervalMS {
+		t.Fatalf("expected clamped max delay %d, got %d", MaxIntervalMS, snap.Intervals[1].DelayMS)
+	}
+
+	snap = inst.Tick(snap.Intervals[0].ID)
+	if snap.Err != "" {
+		t.Fatalf("tick failed: %+v", snap)
+	}
+	if snap.Dirty {
+		t.Fatalf("passive tick should not mark snapshot dirty")
+	}
+	metric := findNode(snap.Tree, func(n *VNode) bool { return n.Kind == KindMetric })
+	if metric == nil || metric.Value != "1" {
+		t.Fatalf("expected tick value 1, got %+v", metric)
+	}
+
+	btn := findNode(snap.Tree, func(n *VNode) bool { return n.Kind == KindButton })
+	if btn == nil {
+		t.Fatal("pause button missing")
+	}
+	snap, actions := inst.Dispatch(btn.HandlerID, nil)
+	if len(actions) != 0 {
+		t.Fatalf("expected no leaked actions, got %+v", actions)
+	}
+	if len(snap.Intervals) != 0 {
+		t.Fatalf("expected intervals cleared when paused, got %+v", snap.Intervals)
+	}
+
+	errSnap := inst.EvalSource(`
+export default function App() {
+  useInterval(() => { throw new Error("boom"); }, 300);
+  return <Text>ok</Text>;
+}`, false)
+	if len(errSnap.Intervals) != 1 {
+		t.Fatalf("expected 1 interval before error, got %+v", errSnap.Intervals)
+	}
+	errSnap = inst.Tick(errSnap.Intervals[0].ID)
+	if errSnap.Err == "" {
+		t.Fatalf("expected tick error, got %+v", errSnap)
+	}
+	if len(errSnap.Intervals) != 0 {
+		t.Fatalf("expected intervals stopped after error, got %+v", errSnap.Intervals)
+	}
+}

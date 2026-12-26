@@ -36,11 +36,12 @@ func loadReconcilerScript() (*moejs.Script, error) {
 }
 
 type jsResult struct {
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error,omitempty"`
-	Tree    *VNode   `json:"tree,omitempty"`
-	Actions []Action `json:"actions,omitempty"`
-	Dirty   bool     `json:"dirty,omitempty"`
+	OK        bool           `json:"ok"`
+	Error     string         `json:"error,omitempty"`
+	Tree      *VNode         `json:"tree,omitempty"`
+	Intervals []IntervalSpec `json:"intervals,omitempty"`
+	Actions   []Action       `json:"actions,omitempty"`
+	Dirty     bool           `json:"dirty,omitempty"`
 }
 
 type Instance struct {
@@ -48,6 +49,7 @@ type Instance struct {
 	ctrl     moejs.Value
 	mount    moejs.Value
 	dispatch moejs.Value
+	tick     moejs.Value
 	reset    moejs.Value
 	unroot   func()
 
@@ -97,6 +99,10 @@ func newInstanceWithLimits(memoryLimit int64, timeout time.Duration) (*Instance,
 		if err != nil {
 			return err
 		}
+		tick, err := rt.Get(ctrl, "tick")
+		if err != nil {
+			return err
+		}
 		reset, err := rt.Get(ctrl, "reset")
 		if err != nil {
 			return err
@@ -104,6 +110,7 @@ func newInstanceWithLimits(memoryLimit int64, timeout time.Duration) (*Instance,
 		inst.ctrl = ctrl
 		inst.mount = mount
 		inst.dispatch = dispatch
+		inst.tick = tick
 		inst.reset = reset
 		return nil
 	})
@@ -114,6 +121,7 @@ func newInstanceWithLimits(memoryLimit int64, timeout time.Duration) (*Instance,
 		add(inst.ctrl)
 		add(inst.mount)
 		add(inst.dispatch)
+		add(inst.tick)
 		add(inst.reset)
 	})
 	rt.ResetAllocation()
@@ -222,6 +230,7 @@ func (inst *Instance) EvalSource(src string, streaming bool) Snapshot {
 		return inst.handleEvalFailure(streaming, err.Error())
 	}
 	inst.snap.Tree = tree
+	inst.snap.Intervals = ValidateIntervals(decoded.Intervals)
 	inst.snap.Wide = IsWideTree(tree)
 	inst.snap.Dirty = decoded.Dirty
 	inst.snap.Streaming = streaming
@@ -239,6 +248,7 @@ func (inst *Instance) handleEvalFailure(streaming bool, msg string) Snapshot {
 		return inst.snap
 	}
 	inst.snap.Tree = nil
+	inst.snap.Intervals = nil
 	inst.snap.Wide = false
 	inst.snap.Err = shortError(msg)
 	inst.snap.Rev++
@@ -296,9 +306,62 @@ func (inst *Instance) Dispatch(handlerID string, payload any) (Snapshot, []Actio
 			inst.snap.Err = ""
 		}
 	}
+	inst.snap.Intervals = ValidateIntervals(decoded.Intervals)
 	inst.snap.Dirty = decoded.Dirty
 	inst.snap.Rev++
 	return inst.snap, actions
+}
+
+func (inst *Instance) Tick(intervalID string) Snapshot {
+	if intervalID == "" {
+		return inst.snap
+	}
+	var decoded jsResult
+	err := inst.runWithTimeout(func(rt *moejs.Runtime) error {
+		idVal, err := rt.FromGo(intervalID)
+		if err != nil {
+			return err
+		}
+		resVal, err := rt.CallFunction(inst.tick, inst.ctrl, idVal)
+		if err != nil {
+			return err
+		}
+		return rt.UnmarshalWith(resVal, &decoded, moejs.DecodeOptions{
+			MaxBytes: maxDecodeBytes,
+			MaxNodes: maxDecodeNodes,
+		})
+	})
+	if err != nil {
+		inst.snap.Err = inst.formatErr(err)
+		inst.snap.Intervals = nil
+		inst.snap.Rev++
+		return inst.snap
+	}
+	if !decoded.OK {
+		if decoded.Error != "" {
+			inst.snap.Err = shortError(decoded.Error)
+		}
+		inst.snap.Intervals = nil
+		inst.snap.Dirty = decoded.Dirty
+		inst.snap.Rev++
+		return inst.snap
+	}
+	if decoded.Tree != nil {
+		tree, err := ValidateAndNormalize(decoded.Tree)
+		if err != nil {
+			inst.snap.Err = shortError(err.Error())
+			inst.snap.Intervals = nil
+			inst.snap.Rev++
+			return inst.snap
+		}
+		inst.snap.Tree = tree
+		inst.snap.Wide = IsWideTree(tree)
+		inst.snap.Err = ""
+	}
+	inst.snap.Intervals = ValidateIntervals(decoded.Intervals)
+	inst.snap.Dirty = decoded.Dirty
+	inst.snap.Rev++
+	return inst.snap
 }
 
 func (inst *Instance) Reset() Snapshot {
@@ -315,6 +378,7 @@ func (inst *Instance) Reset() Snapshot {
 	})
 	if err != nil {
 		inst.snap.Err = inst.formatErr(err)
+		inst.snap.Intervals = nil
 		inst.snap.Rev++
 		return inst.snap
 	}
@@ -322,16 +386,19 @@ func (inst *Instance) Reset() Snapshot {
 		if decoded.Error != "" {
 			inst.snap.Err = shortError(decoded.Error)
 		}
+		inst.snap.Intervals = nil
 		inst.snap.Rev++
 		return inst.snap
 	}
 	tree, err := ValidateAndNormalize(decoded.Tree)
 	if err != nil {
 		inst.snap.Err = shortError(err.Error())
+		inst.snap.Intervals = nil
 		inst.snap.Rev++
 		return inst.snap
 	}
 	inst.snap.Tree = tree
+	inst.snap.Intervals = ValidateIntervals(decoded.Intervals)
 	inst.snap.Wide = IsWideTree(tree)
 	inst.snap.Dirty = false
 	inst.snap.Err = ""

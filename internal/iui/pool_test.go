@@ -99,3 +99,73 @@ func TestPoolCoalesceMigrateDropAndLRU(t *testing.T) {
 	}
 	t.Fatal("expected DropChat to clear all c2 entries")
 }
+
+func TestPoolIntervalActiveChatGating(t *testing.T) {
+	var mu sync.Mutex
+	snaps := make(map[BlockKey]Snapshot)
+	ch := make(chan BlockKey, 64)
+
+	pool := NewPool(PoolConfig{
+		MaxInstances:   4,
+		StreamThrottle: 20 * time.Millisecond,
+		OnSnapshot: func(key BlockKey, snap Snapshot) {
+			mu.Lock()
+			snaps[key] = snap
+			mu.Unlock()
+			select {
+			case ch <- key:
+			default:
+			}
+		},
+	})
+	defer pool.Close()
+
+	waitFor := func(key BlockKey, pred func(Snapshot) bool) Snapshot {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			mu.Lock()
+			s, ok := snaps[key]
+			mu.Unlock()
+			if ok && pred(s) {
+				return s
+			}
+			select {
+			case <-ch:
+			case <-deadline:
+				t.Fatalf("timed out waiting for %+v (last=%+v)", key, s)
+			}
+		}
+	}
+
+	src := `export default function App() {
+		const [n, setN] = useState(0);
+		useInterval(() => setN(v => v + 1), 250);
+		return <Metric label="N" value={String(n)} />;
+	}`
+
+	k1 := BlockKey{ChatID: "c1", ItemID: "i1", Ordinal: 0}
+	k2 := BlockKey{ChatID: "c2", ItemID: "i2", Ordinal: 0}
+	pool.SetActiveChat("c1")
+	pool.Update(k1, src, false)
+	pool.Update(k2, src, false)
+
+	waitFor(k1, func(s Snapshot) bool {
+		m := findNode(s.Tree, func(n *VNode) bool { return n.Kind == KindMetric })
+		return m != nil && m.Value == "2"
+	})
+
+	mu.Lock()
+	s2 := snaps[k2]
+	mu.Unlock()
+	m2 := findNode(s2.Tree, func(n *VNode) bool { return n.Kind == KindMetric })
+	if m2 == nil || m2.Value != "0" {
+		t.Fatalf("inactive chat c2 should not tick while c1 is active, got %+v", m2)
+	}
+
+	pool.SetActiveChat("c2")
+	waitFor(k2, func(s Snapshot) bool {
+		m := findNode(s.Tree, func(n *VNode) bool { return n.Kind == KindMetric })
+		return m != nil && m.Value == "1"
+	})
+}

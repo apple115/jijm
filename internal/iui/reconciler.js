@@ -67,11 +67,17 @@
   globals._h = _h;
 
   // Hook & render state. hookStore persists across streaming mount() updates.
+  const MAX_INTERVALS = 2;
+  const MIN_INTERVAL_MS = 250;
+  const MAX_INTERVAL_MS = 60000;
   let hookStore = new Map();
   let currentApp = null;
   let lastGoodTree = null;
   let handlers = new Map();
   let handlerSeq = 0;
+  let intervalMap = new Map();
+  let activeIntervals = [];
+  let lastIntervals = [];
   let inDispatch = false;
   let pendingActions = [];
   let dirty = false;
@@ -180,7 +186,34 @@
   }
 
   function useEffect() {
-    // Pure deterministic render sandbox: side-effect timers/fetches are disabled.
+    // Pure deterministic render sandbox: side-effect fetches are disabled.
+  }
+
+  function useInterval(callback, delayMs) {
+    const hooks = activeHooks;
+    const idx = hookIdx++;
+    if (!hooks) {
+      throw new Error("useInterval must be called inside a component");
+    }
+    if (idx >= hooks.length) {
+      hooks.push({ kind: "interval" });
+    }
+    if (typeof callback !== "function") {
+      return;
+    }
+    if (typeof delayMs !== "number" || !Number.isFinite(delayMs) || delayMs <= 0) {
+      return;
+    }
+    if (activeIntervals.length >= MAX_INTERVALS) {
+      return;
+    }
+    const id = activePath + ":i" + idx;
+    if (intervalMap.has(id)) {
+      return;
+    }
+    const clamped = Math.max(MIN_INTERVAL_MS, Math.min(MAX_INTERVAL_MS, Math.round(delayMs)));
+    intervalMap.set(id, callback);
+    activeIntervals.push({ id, delayMs: clamped });
   }
 
   globals.useState = useState;
@@ -189,6 +222,7 @@
   globals.useCallback = useCallback;
   globals.useRef = useRef;
   globals.useEffect = useEffect;
+  globals.useInterval = useInterval;
 
   // Host action bridge. Actions are strictly ignored outside user dispatch.
   function pushAction(action) {
@@ -229,6 +263,7 @@
     useCallback,
     useRef,
     useEffect,
+    useInterval,
     Fragment: _Frag,
     createElement: _h,
   };
@@ -724,8 +759,12 @@
     }
     const prevHandlers = handlers;
     const prevSeq = handlerSeq;
+    const prevIntervalMap = intervalMap;
+    const prevActiveIntervals = activeIntervals;
     handlers = new Map();
     handlerSeq = 0;
+    intervalMap = new Map();
+    activeIntervals = [];
     try {
       const rootEl = { type: currentApp, props: {}, children: [] };
       const tree = serializeElement(rootEl, "0");
@@ -733,10 +772,13 @@
         throw new Error("component returned empty output");
       }
       lastGoodTree = tree;
-      return { ok: true, tree, dirty };
+      lastIntervals = activeIntervals;
+      return { ok: true, tree, intervals: activeIntervals, dirty };
     } catch (err) {
       handlers = prevHandlers;
       handlerSeq = prevSeq;
+      intervalMap = prevIntervalMap;
+      activeIntervals = prevActiveIntervals;
       return { ok: false, error: String((err && err.message) || err) };
     }
   }
@@ -752,7 +794,7 @@
     const res = renderCurrent();
     if (!res.ok) {
       currentApp = prevApp;
-      return { ok: false, error: res.error, tree: lastGoodTree, dirty };
+      return { ok: false, error: res.error, tree: lastGoodTree, intervals: lastIntervals, dirty };
     }
     return res;
   }
@@ -760,7 +802,7 @@
   function dispatch(handlerId, arg) {
     const fn = handlers.get(handlerId);
     if (!fn) {
-      return { ok: true, tree: lastGoodTree, actions: [], dirty };
+      return { ok: true, tree: lastGoodTree, intervals: lastIntervals, actions: [], dirty };
     }
     pendingActions = [];
     inDispatch = true;
@@ -770,7 +812,7 @@
       inDispatch = false;
       const acts = pendingActions;
       pendingActions = [];
-      return { ok: false, error: String((err && err.message) || err), actions: acts, tree: lastGoodTree, dirty };
+      return { ok: false, error: String((err && err.message) || err), actions: acts, tree: lastGoodTree, intervals: lastIntervals, dirty };
     } finally {
       inDispatch = false;
     }
@@ -781,6 +823,23 @@
     return res;
   }
 
+  function tick(intervalId) {
+    const fn = intervalMap.get(intervalId);
+    if (!fn) {
+      return { ok: true, tree: lastGoodTree, intervals: lastIntervals, dirty };
+    }
+    inDispatch = false;
+    pendingActions = [];
+    try {
+      fn();
+    } catch (err) {
+      pendingActions = [];
+      return { ok: false, error: String((err && err.message) || err), tree: lastGoodTree, intervals: [], dirty };
+    }
+    pendingActions = [];
+    return renderCurrent();
+  }
+
   function reset() {
     hookStore = new Map();
     dirty = false;
@@ -789,5 +848,5 @@
     return renderCurrent();
   }
 
-  return { mount, dispatch, reset };
+  return { mount, dispatch, tick, reset };
 })();

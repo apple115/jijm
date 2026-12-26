@@ -56,7 +56,14 @@ func (a *App) ensureUIBlockPool() *iui.Pool {
 			a.submit(func() { a.handleUIBlockActions(key, actions) })
 		},
 	})
+	st.pool.SetActiveChat(a.activeChatID)
 	return st.pool
+}
+
+func (a *App) syncUIBlockActiveChat() {
+	if a.uiBlocks.pool != nil {
+		a.uiBlocks.pool.SetActiveChat(a.activeChatID)
+	}
 }
 
 func (a *App) applyUIBlockSnapshot(key iui.BlockKey, snap iui.Snapshot) {
