@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/core"
 	"jijm/internal/remote"
 )
 
@@ -232,4 +233,142 @@ func TestRemoteChatDeltaResetPreservesTruncatedPrefixAndTimestamps(t *testing.T)
 	if c.items[2].Time.UnixMilli() != 250_000 {
 		t.Fatalf("c.items[2].Time = %v, want 250_000ms", c.items[2].Time)
 	}
+}
+
+func TestApplyChatHistoryPageMergeOverLiveKeepsOlderRemotePrefixInOrder(t *testing.T) {
+	a := New("")
+	const chatID = "chat-merge-order"
+	c := &chatState{meta: Chat{ID: chatID, SessionID: "s1", ProjectID: "p1"}}
+	c.items = []ChatItem{
+		{ID: remoteRowPrefix + "u0", DocID: "u0", Kind: ChatUser, Text: "prompt 0"},
+		{ID: remoteRowPrefix + "t0", DocID: "t0", ReplyTo: "u0", Kind: ChatTool, ToolName: "Bash", ToolDone: true},
+		{ID: remoteRowPrefix + "n0", DocID: "n0", Kind: ChatNotice, Text: "restarted"},
+		{ID: remoteRowPrefix + "t1", DocID: "t1", ReplyTo: "u0", Kind: ChatTool, ToolName: "Read", ToolDone: true},
+		{ID: remoteRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "prompt 1"},
+		{ID: remoteRowPrefix + "a1", DocID: "a1", ReplyTo: "u1", Kind: ChatAssistant, Text: "reply 1"},
+	}
+	a.chats = []*chatState{c}
+	a.activeChatID = chatID
+
+	req := &historyItem{chatID: chatID, sessionID: "s1", projectID: "p1"}
+	page := core.ChatItemsPage{
+		Items: []ChatItem{
+			{ID: docRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "prompt 1", Time: time.Unix(200, 0)},
+			{ID: docRowPrefix + "a1", DocID: "a1", ReplyTo: "u1", Kind: ChatAssistant, Text: "reply 1", Time: time.Unix(210, 0)},
+		},
+		StartIndex:    4,
+		Total:         6,
+		HasMoreBefore: true,
+	}
+	a.applyChatHistoryPage(req, page, nil)
+
+	want := []string{"u0", "t0", "n0", "t1", "u1", "a1"}
+	if len(c.items) != len(want) {
+		t.Fatalf("len(c.items) = %d, want %d: %+v", len(c.items), len(want), c.items)
+	}
+	for i, docID := range want {
+		if c.items[i].DocID != docID {
+			t.Fatalf("c.items[%d].DocID = %q, want %q (full order: %v)", i, c.items[i].DocID, docID, itemDocIDs(c.items))
+		}
+	}
+	if c.items[4].Time.Unix() != 200 || c.items[5].Time.Unix() != 210 {
+		t.Fatalf("doc timestamps lost: u1=%v a1=%v", c.items[4].Time, c.items[5].Time)
+	}
+	if !hasDocRows(c) {
+		t.Fatal("expected canonical doc: rows after merge_over_live")
+	}
+	if c.items[4].ID != docRowPrefix+"u1" || c.items[5].ID != docRowPrefix+"a1" {
+		t.Fatalf("expected canonical doc: IDs on merged tail, got %q %q", c.items[4].ID, c.items[5].ID)
+	}
+}
+
+func TestMergeDocPageRefreshRowsRescuesInvertedOlderRemoteRows(t *testing.T) {
+	// Simulates already-inverted live state [tail, older] where older remote rows
+	// have earlier timestamps than docRows[0].
+	live := []ChatItem{
+		{ID: remoteRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "prompt 1", Time: time.Unix(200, 0)},
+		{ID: remoteRowPrefix + "a1", DocID: "a1", ReplyTo: "u1", Kind: ChatAssistant, Text: "reply 1", Time: time.Unix(210, 0)},
+		{ID: remoteRowPrefix + "u0", DocID: "u0", Kind: ChatUser, Text: "prompt 0", Time: time.Unix(100, 0)},
+		{ID: remoteRowPrefix + "a0", DocID: "a0", ReplyTo: "u0", Kind: ChatAssistant, Text: "reply 0", Time: time.Unix(110, 0)},
+	}
+	docRows := []ChatItem{
+		{ID: docRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "prompt 1", Time: time.Unix(200, 0)},
+		{ID: docRowPrefix + "a1", DocID: "a1", ReplyTo: "u1", Kind: ChatAssistant, Text: "reply 1", Time: time.Unix(210, 0)},
+	}
+	merged, keptOlder := mergeDocPageRefreshRows(docRows, live)
+	if keptOlder != 2 {
+		t.Fatalf("keptOlder = %d, want 2", keptOlder)
+	}
+	want := []string{"u0", "a0", "u1", "a1"}
+	if got := itemDocIDs(merged); len(got) != len(want) || got[0] != "u0" || got[1] != "a0" || got[2] != "u1" || got[3] != "a1" {
+		t.Fatalf("merged order = %v, want %v", got, want)
+	}
+	if merged[2].ID != docRowPrefix+"u1" || merged[3].ID != docRowPrefix+"a1" {
+		t.Fatalf("expected canonical doc: IDs on tail, got %q %q", merged[2].ID, merged[3].ID)
+	}
+}
+
+func TestPrependOlderDocRowsUpgradesExistingRemoteRowsInPlace(t *testing.T) {
+	observed := chatFileRef{Path: "a.go", Tool: true, BeforeSnapshot: "b", AfterSnapshot: "a", Patch: "--- a\n+++ b\n"}
+	older := []ChatItem{
+		{ID: docRowPrefix + "u0", DocID: "u0", Kind: ChatUser, Text: "prompt 0", Time: time.Unix(100, 0)},
+		{ID: docRowPrefix + "t0", DocID: "t0", ReplyTo: "u0", Kind: ChatTool, ToolName: "Edit", Files: []chatFileRef{observed}, Time: time.Unix(105, 0)},
+	}
+	existing := []ChatItem{
+		{ID: remoteRowPrefix + "t0", DocID: "t0", ReplyTo: "u0", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true},
+		{ID: docRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "prompt 1", Time: time.Unix(200, 0)},
+	}
+	got := prependOlderDocRows(older, existing)
+	if len(got) != 3 {
+		t.Fatalf("len = %d, want 3: %v", len(got), itemDocIDs(got))
+	}
+	if got[0].ID != docRowPrefix+"u0" || got[1].ID != docRowPrefix+"t0" || got[2].ID != docRowPrefix+"u1" {
+		t.Fatalf("IDs = %q %q %q", got[0].ID, got[1].ID, got[2].ID)
+	}
+	if !got[1].ToolDone || len(got[1].Files) != 1 || got[1].Files[0].AfterSnapshot != "a" || got[1].Time.Unix() != 105 {
+		t.Fatalf("upgraded row lost live or doc fields: %+v", got[1])
+	}
+}
+
+func TestMergeLiveRowPreservesCanonicalDocID(t *testing.T) {
+	old := ChatItem{ID: docRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "hello", Time: time.Unix(100, 0)}
+	next := ChatItem{ID: remoteRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "hello", ExecState: "done"}
+	got := mergeLiveRow(old, next)
+	if got.ID != docRowPrefix+"u1" || got.ExecState != "done" || got.Time.Unix() != 100 {
+		t.Fatalf("mergeLiveRow flipped identity or lost fields: %+v", got)
+	}
+}
+
+func TestMergeDocPageRefreshRowsKeepsOlderRemotePrefix(t *testing.T) {
+	live := []ChatItem{
+		{ID: remoteRowPrefix + "u0", DocID: "u0", Kind: ChatUser, Text: "prompt 0"},
+		{ID: remoteRowPrefix + "a0", DocID: "a0", ReplyTo: "u0", Kind: ChatAssistant, Text: "reply 0"},
+		{ID: remoteRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "prompt 1"},
+		{ID: remoteRowPrefix + "a1", DocID: "a1", ReplyTo: "u1", Kind: ChatAssistant, Text: "reply 1"},
+	}
+	docRows := []ChatItem{
+		{ID: docRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "prompt 1", Time: time.Unix(200, 0)},
+		{ID: docRowPrefix + "a1", DocID: "a1", ReplyTo: "u1", Kind: ChatAssistant, Text: "reply 1", Time: time.Unix(210, 0)},
+	}
+	merged, keptOlder := mergeDocPageRefreshRows(docRows, live)
+	if keptOlder != 2 {
+		t.Fatalf("keptOlder = %d, want 2", keptOlder)
+	}
+	want := []string{"u0", "a0", "u1", "a1"}
+	if len(merged) != len(want) {
+		t.Fatalf("len(merged) = %d, want %d", len(merged), len(want))
+	}
+	for i, docID := range want {
+		if merged[i].DocID != docID {
+			t.Fatalf("merged[%d].DocID = %q, want %q", i, merged[i].DocID, docID)
+		}
+	}
+}
+
+func itemDocIDs(items []ChatItem) []string {
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.DocID
+	}
+	return ids
 }

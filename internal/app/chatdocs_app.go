@@ -189,6 +189,10 @@ func (a *App) applyChatDocPageRefresh(req chatDocRefresh, page core.ChatItemsPag
 	}
 }
 
+func isPersistedChatRow(it ChatItem) bool {
+	return strings.HasPrefix(it.ID, docRowPrefix) || strings.HasPrefix(it.ID, remoteRowPrefix)
+}
+
 func mergeDocPageRefreshRows(docRows, live []ChatItem) ([]ChatItem, int) {
 	if len(docRows) == 0 {
 		return mergeDocRefreshRows(docRows, live), 0
@@ -199,7 +203,7 @@ func mergeDocPageRefreshRows(docRows, live []ChatItem) ([]ChatItem, int) {
 			pageDocIDs[row.DocID] = true
 		}
 	}
-	// Preserve already-loaded older doc rows that precede the refreshed tail page.
+	// Preserve already-loaded older persisted rows that precede the refreshed tail page.
 	firstInPage := -1
 	for i, it := range live {
 		if it.DocID != "" && pageDocIDs[it.DocID] {
@@ -211,23 +215,35 @@ func mergeDocPageRefreshRows(docRows, live []ChatItem) ([]ChatItem, int) {
 	tailLive := live
 	if firstInPage > 0 {
 		for _, it := range live[:firstInPage] {
-			if strings.HasPrefix(it.ID, docRowPrefix) {
+			if isPersistedChatRow(it) {
 				olderPrefix = append(olderPrefix, it)
 			}
 		}
 		tailLive = live[firstInPage:]
 	}
-	mergedTail := mergeDocRefreshRows(docRows, tailLive)
-	if len(olderPrefix) == 0 {
+	mergedTail, rescuedOlder := mergeDocRefreshSplit(docRows, tailLive)
+	if len(olderPrefix) == 0 && len(rescuedOlder) == 0 {
 		return mergedTail, 0
 	}
-	out := make([]ChatItem, 0, len(olderPrefix)+len(mergedTail))
+	out := make([]ChatItem, 0, len(olderPrefix)+len(rescuedOlder)+len(mergedTail))
 	out = append(out, olderPrefix...)
+	out = append(out, rescuedOlder...)
 	out = append(out, mergedTail...)
-	return out, len(olderPrefix)
+	return out, len(olderPrefix) + len(rescuedOlder)
 }
 
 func mergeDocRefreshRows(docRows, live []ChatItem) []ChatItem {
+	merged, rescuedOlder := mergeDocRefreshSplit(docRows, live)
+	if len(rescuedOlder) == 0 {
+		return merged
+	}
+	out := make([]ChatItem, 0, len(rescuedOlder)+len(merged))
+	out = append(out, rescuedOlder...)
+	out = append(out, merged...)
+	return out
+}
+
+func mergeDocRefreshSplit(docRows, live []ChatItem) (merged []ChatItem, older []ChatItem) {
 	liveByDocID := make(map[string]int, len(live))
 	for i, it := range live {
 		if it.DocID == "" || strings.HasPrefix(it.ID, docRowPrefix) {
@@ -236,51 +252,81 @@ func mergeDocRefreshRows(docRows, live []ChatItem) []ChatItem {
 		liveByDocID[it.DocID] = i
 	}
 	used := make([]bool, len(live))
-	out := make([]ChatItem, 0, len(docRows)+len(live))
+	merged = make([]ChatItem, 0, len(docRows)+len(live))
 	for _, docRow := range docRows {
 		if i, ok := liveByDocID[docRow.DocID]; ok && !used[i] {
 			used[i] = true
-			out = append(out, mergeLiveRow(docRow, live[i]))
+			merged = append(merged, mergeLiveRow(docRow, live[i]))
 			continue
 		}
-		out = append(out, docRow)
+		merged = append(merged, docRow)
 	}
+	headTime := len(docRows) > 0 && !docRows[0].Time.IsZero()
 	for i, it := range live {
 		if used[i] || strings.HasPrefix(it.ID, docRowPrefix) {
 			continue
 		}
-		out = core.InsertTurnOrderedItem(out, it)
+		// Never append an older persisted remote row behind a newer doc tail page.
+		if headTime && isPersistedChatRow(it) && !it.Time.IsZero() && it.Time.Before(docRows[0].Time) {
+			older = append(older, it)
+			continue
+		}
+		merged = core.InsertTurnOrderedItem(merged, it)
 	}
-	return out
+	return merged, older
 }
 
 func prependOlderDocRows(older, existing []ChatItem) []ChatItem {
 	if len(older) == 0 {
 		return existing
 	}
-	seen := make(map[string]bool, len(existing))
-	for _, it := range existing {
-		if it.DocID != "" {
-			seen[it.DocID] = true
-		} else if it.ID != "" {
-			seen[it.ID] = true
+	existingIdx := make(map[string]int, len(existing))
+	for i, it := range existing {
+		key := liveRowKey(it)
+		if key != "" {
+			if _, exists := existingIdx[key]; !exists {
+				existingIdx[key] = i
+			}
 		}
 	}
-	out := make([]ChatItem, 0, len(older)+len(existing))
+	seenOlder := make(map[string]bool, len(older))
+	var prefix []ChatItem
+	var upgraded []ChatItem
 	for _, it := range older {
-		key := it.DocID
-		if key == "" {
-			key = it.ID
-		}
-		if key != "" && seen[key] {
+		key := liveRowKey(it)
+		if key != "" && seenOlder[key] {
 			continue
 		}
 		if key != "" {
-			seen[key] = true
+			seenOlder[key] = true
 		}
-		out = append(out, it)
+		if idx, ok := existingIdx[key]; key != "" && ok {
+			cur := existing[idx]
+			if upgraded != nil {
+				cur = upgraded[idx]
+			}
+			// Upgrade an already-rendered remote projection row to its canonical doc row.
+			if strings.HasPrefix(it.ID, docRowPrefix) && strings.HasPrefix(cur.ID, remoteRowPrefix) {
+				if upgraded == nil {
+					upgraded = make([]ChatItem, len(existing))
+					copy(upgraded, existing)
+				}
+				upgraded[idx] = mergeLiveRow(it, cur)
+			}
+			continue
+		}
+		prefix = append(prefix, it)
 	}
-	out = append(out, existing...)
+	tail := existing
+	if upgraded != nil {
+		tail = upgraded
+	}
+	if len(prefix) == 0 {
+		return tail
+	}
+	out := make([]ChatItem, 0, len(prefix)+len(tail))
+	out = append(out, prefix...)
+	out = append(out, tail...)
 	return out
 }
 
@@ -343,7 +389,7 @@ func (a *App) applyChatHistoryPage(req *historyItem, page core.ChatItemsPage, er
 			for i := range page.Items {
 				page.Items[i].FileOrigin = origin
 			}
-			c.items = mergeDocRefreshRows(page.Items, withoutHistoryNotice(c.items))
+			c.items, _ = mergeDocPageRefreshRows(page.Items, withoutHistoryNotice(c.items))
 			first, last := chatItemBounds(c.items)
 			fn := logChatDiag
 			if len(c.items) < prevLen || chatDiagDocMismatch(c) {

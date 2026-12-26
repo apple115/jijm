@@ -1483,7 +1483,7 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 			}
 			continue
 		}
-		if strings.HasPrefix(row.ID, docRowPrefix) || strings.HasPrefix(row.ID, remoteRowPrefix) {
+		if isPersistedChatRow(row) {
 			prefix = append(prefix, row)
 		} else {
 			suffix = append(suffix, row)
@@ -1912,6 +1912,11 @@ func liveRowKey(row ChatItem) string {
 }
 
 func mergeLiveRow(old, row ChatItem) ChatItem {
+	// Keep canonical doc row identity once hydrated so remote updates cannot
+	// flip doc: rows back to remote: (breaking pagination/search/list keys).
+	if strings.HasPrefix(old.ID, docRowPrefix) && strings.HasPrefix(row.ID, remoteRowPrefix) {
+		row.ID = old.ID
+	}
 	if row.Time.IsZero() {
 		row.Time = old.Time
 	}
