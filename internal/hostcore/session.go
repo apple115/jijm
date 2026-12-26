@@ -42,7 +42,8 @@ type SessionConfig struct {
 
 	WatchPaths func(roots []string, send func([]string, bool, error)) (func(), error)
 
-	SSHLogs SSHLogsPort
+	SSHLogs         SSHLogsPort
+	BoardSocketPath string
 
 	Engine EnginePort
 
@@ -2014,6 +2015,7 @@ func (r *ChatRuntime) options(c *runtimeSession, engineID model.EngineID) core.E
 		Effort:             effort,
 		PermissionMode:     core.NormalizePermissionMode(c.meta.Mode),
 		ChatID:             c.meta.ID,
+		BoardSocketPath:    r.cfg.BoardSocketPath,
 		BotChat:            botChat,
 		BotContextProvider: botContextProvider,
 		ClaudePath:         r.cfg.ClaudePath,

@@ -23,6 +23,8 @@ type ClaudeOptions struct {
 
 	ChatID string
 
+	BoardSocketPath string
+
 	BotChat bool
 
 	BotContextProvider func() string

@@ -28,13 +28,15 @@ type Capabilities struct {
 type Model = model.ChatModel
 
 type OpenOptions struct {
-	Cwd            string
-	Resume         string
-	Model          string
-	Effort         string
-	PermissionMode string
-	Instructions   string
-	Stderr         io.Writer
+	Cwd             string
+	Resume          string
+	Model           string
+	Effort          string
+	PermissionMode  string
+	Instructions    string
+	ChatID          string
+	BoardSocketPath string
+	Stderr          io.Writer
 }
 
 type Image struct {

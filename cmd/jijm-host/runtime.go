@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jijm/internal/bark"
+	"jijm/internal/board"
 	"jijm/internal/claude"
 	"jijm/internal/core"
 	"jijm/internal/diag"
@@ -67,6 +68,7 @@ type hostRuntime struct {
 	startedAt             time.Time
 	metricsWG             sync.WaitGroup
 	docs                  *localstore.Service
+	boards                *board.Store
 	client                *hc.Client
 	mobile                *hostcore.Host
 	local                 *hostcore.Host
@@ -110,6 +112,8 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		return nil, hostcore.State{}, fmt.Errorf("open workspace: %w", err)
 	}
 	r.docs = docs
+	r.boards = board.OpenStore(docs.Dir(), filepath.Join(docs.Dir(), "cache"))
+	r.boards.SetOnChange(r.boardOpsChanged)
 	r.schedules, err = schedule.Open(filepath.Join(docs.Dir(), "schedules.json"))
 	if err != nil {
 		r.notice("读取定时任务失败："+err.Error(), true)
@@ -142,7 +146,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	r.chatTerms = r.chatTerminals()
 	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
-		WatchPaths: gitwatch.WatchPaths, SSHLogs: sshLogsAdapter{}, Engine: hostwire.EnginePort(),
+		WatchPaths: gitwatch.WatchPaths, SSHLogs: sshLogsAdapter{}, BoardSocketPath: core.LocalSocketPath(), Engine: hostwire.EnginePort(),
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
 		Changed: r.mobileChanged,
 		Runs:    r.runsSnapshot,
@@ -557,6 +561,21 @@ func (r *hostRuntime) blobWanted(author string, ids []string) {
 	if r.local != nil {
 		if srv, ok := r.local.Server.(*remote.Server); ok {
 			srv.PushBlobWanted(author, ids)
+		}
+	}
+}
+
+func (r *hostRuntime) boardOpsChanged(chatID string, revision uint64, ops []board.BoardOp) {
+	if r.mobile != nil {
+		if srv, ok := r.mobile.Server.(interface {
+			PushBoardOps(string, uint64, []board.BoardOp)
+		}); ok {
+			srv.PushBoardOps(chatID, revision, ops)
+		}
+	}
+	if r.local != nil {
+		if srv, ok := r.local.Server.(*remote.Server); ok {
+			srv.PushBoardOps(chatID, revision, ops)
 		}
 	}
 }

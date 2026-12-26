@@ -40,11 +40,13 @@ func OpenNativeSession(ctx context.Context, id ID, opts core.ClaudeOptions, resu
 
 func OpenNativeSessionEngine(ctx context.Context, id ID, engine Engine, opts core.ClaudeOptions, resume, handoff string) (*MessageSession, error) {
 	open := OpenOptions{
-		Cwd:            opts.Cwd,
-		Resume:         resume,
-		PermissionMode: opts.PermissionMode,
-		Instructions:   strings.TrimSpace(opts.SystemPrompt),
-		Stderr:         opts.Stderr,
+		Cwd:             opts.Cwd,
+		Resume:          resume,
+		PermissionMode:  opts.PermissionMode,
+		Instructions:    strings.TrimSpace(opts.SystemPrompt),
+		ChatID:          opts.ChatID,
+		BoardSocketPath: opts.BoardSocketPath,
+		Stderr:          opts.Stderr,
 	}
 	switch id {
 	case Agy, Codex, Pi:

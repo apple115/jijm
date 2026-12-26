@@ -33,6 +33,7 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/memory":     LayerDomain,
 	"jijm/internal/model":      LayerDomain,
 	"jijm/internal/iui":        LayerDomain,
+	"jijm/internal/board":      LayerDomain,
 
 	"jijm/internal/fileutil": LayerDomain,
 

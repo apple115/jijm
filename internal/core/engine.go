@@ -12,6 +12,7 @@ import (
 
 type EngineOptions struct {
 	ChatID               string
+	BoardSocketPath      string
 	Cwd                  string
 	Resume               string
 	Model                string

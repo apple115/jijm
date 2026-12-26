@@ -189,6 +189,7 @@ type App struct {
 
 	inspector    inspectorState
 	agentChanges agentChangesState
+	paper        paperState
 	chatTerm     chatTerminalDockState
 	files        filesPanelState
 	diagrams     diagramState

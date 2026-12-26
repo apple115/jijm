@@ -21,6 +21,7 @@ const (
 	inspectorSSHResources
 
 	inspectorAgentChanges
+	inspectorPaper
 )
 
 type inspectorState struct {
@@ -115,6 +116,8 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 		a.ensureFilesLoaded()
 	case inspectorAgentChanges:
 		a.loadAgentChangeFiles()
+	case inspectorPaper:
+		a.ensurePaperLoaded()
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
 	case inspectorGitHub:
@@ -159,6 +162,8 @@ func (a *App) refreshInspectorBinding() {
 		a.ensureFilesLoaded()
 	case inspectorAgentChanges:
 		a.loadAgentChangeFiles()
+	case inspectorPaper:
+		a.ensurePaperLoaded()
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
 	case inspectorGitHub:

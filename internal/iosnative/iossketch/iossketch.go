@@ -18,6 +18,12 @@ type SketchCanvas interface {
 
 	SetTool(tool string, width float64)
 
+	SetToolStyle(tool string, colorHex string, width float64)
+
+	SetPencilOnly(only bool)
+
+	SetReadOnly(readOnly bool)
+
 	Undo()
 
 	Redo()
@@ -32,5 +38,13 @@ type SketchCanvas interface {
 
 	LoadDrawing(data []byte) error
 
+	ExportStrokesJSON() ([]byte, error)
+
+	LoadRemoteStrokesJSON(data []byte) error
+
 	OnChanged(f func(canUndo, canRedo bool)) io.Closer
+
+	OnStrokesChanged(f func(addedJSON, deletedIDsJSON string)) io.Closer
+
+	OnPencilAction(f func(action string)) io.Closer
 }

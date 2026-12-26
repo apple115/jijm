@@ -339,6 +339,10 @@ func (a *App) settingsSectionView(section settingsSection) {
 				settingsGroupHeading(i18n.T("Remote hosts", "远端 host"))
 				settingsCard(func() { a.settingsRemoteHosts() })
 			})
+			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
+				settingsGroupHeading(i18n.T("Paper integration (Skill / MCP)", "纸面接入（Skill / MCP）"))
+				settingsCard(func() { a.settingsPaperIntegration() })
+			})
 		case settingsSectionDeveloper:
 			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Developer mode", "开发者模式"))

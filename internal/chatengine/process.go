@@ -54,7 +54,14 @@ func startProcess(ctx context.Context, id ID, path string, args []string, opts O
 	if id == Agy {
 		baseEnv = agyEnv(baseEnv)
 	}
-	cmd.Env = withEnvVar(baseEnv, "JIJM_CLIENT", "1")
+	env := withEnvVar(baseEnv, "JIJM_CLIENT", "1")
+	if v := strings.TrimSpace(opts.ChatID); v != "" {
+		env = withEnvVar(env, "JIJM_CHAT_ID", v)
+	}
+	if v := strings.TrimSpace(opts.BoardSocketPath); v != "" {
+		env = withEnvVar(env, "JIJM_BOARD_SOCKET", v)
+	}
+	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()

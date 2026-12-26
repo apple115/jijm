@@ -17,7 +17,7 @@ const (
 
 	historyWidth        float32 = 316
 	historyScrollGutter float32 = 10
-	chatToolsWidth      float32 = 376
+	chatToolsWidth      float32 = 520
 	toolsMinWidth       float32 = 300
 	chatMinWidth        float32 = 400
 	chatSidePadding     float32 = 28
@@ -34,7 +34,7 @@ func (a *App) chatToolsVisible() bool {
 	if chat := a.activeBotChat(); chat != nil {
 		return !a.botMemoryVisible(chat)
 	}
-	return a.git.open && (a.inspector.tab == inspectorGit || a.inspector.tab == inspectorFiles || a.inspector.tab == inspectorAgentChanges)
+	return a.git.open && (a.inspector.tab == inspectorGit || a.inspector.tab == inspectorFiles || a.inspector.tab == inspectorAgentChanges || a.inspector.tab == inspectorPaper)
 }
 
 type deskSurface uint8
@@ -138,7 +138,12 @@ func (a *App) chatDesk(base *ui.Theme) {
 				room := sel(a, func() float32 { return a.deskCardWidth(size.Get().Width) })
 				requested := a.inspector.toolsWidth
 				ui.OnCleanup(func() { requested.Set(chatToolsWidth) })
-				width := func() float32 { return fitToolsWidth(requested.Get(), room.Get()) }
+				width := func() float32 {
+					if a.inspector.tab == inspectorPaper && a.paper.expanded {
+						return fitToolsWidth(max(requested.Get(), room.Get()*0.6), room.Get())
+					}
+					return fitToolsWidth(requested.Get(), room.Get())
+				}
 				chatToolsGrip(base, requested, room)
 				ui.Themed(workbenchPageAppearance(base)).Label("chat tools").Style(card, s.Width(width), s.NoShrink(true), s.Margin(cardGap, 0, 0, 0)).Children(a.deskTools)
 			})

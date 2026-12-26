@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"jijm/internal/board"
 	"jijm/internal/core"
 	"jijm/internal/diag"
 	"jijm/internal/hostcore"
@@ -31,6 +32,8 @@ Usage:
   jijm-host doctor [--settings PATH] [--mobile PATH]
   jijm-host workflow submit [--settings PATH] PLAN.json
   jijm-host workflow status [--settings PATH] ID
+  jijm-host board <list|read|write-doc|write-board|comment|render> [flags]
+  jijm-host board-mcp
   jijm-host update [--check]
   jijm-host version
 
@@ -75,6 +78,9 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == board.MCPCommand {
+		os.Exit(boardMCPCommand(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -92,6 +98,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runHost(ctx, rest, stdout, stderr)
 	case "workflow":
 		return workflowCommand(ctx, rest, stdout, stderr)
+	case "board":
+		return boardCommand(ctx, rest, os.Stdin, stdout, stderr)
+	case "board-mcp":
+		return boardMCPCommand(ctx, rest, os.Stdin, stdout, stderr)
 	case "pair":
 		return pairCommand(rest, stdout, stderr)
 	case "status":

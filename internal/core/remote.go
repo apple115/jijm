@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"jijm/internal/board"
 	"jijm/internal/localsync"
 	"jijm/internal/model"
 )
@@ -126,6 +127,13 @@ type ChatRestartBackend interface {
 
 type ChatVersionBackend interface {
 	ChatVersion(chatID string) uint64
+}
+
+type BoardBackend interface {
+	BoardGet(chatID string, sinceRevision uint64) (board.GetResult, error)
+	BoardApply(chatID string, actor board.Actor, ops []board.BoardOp) (board.ApplyResult, error)
+	BoardRender(chatID, pageID string) (board.RenderResult, error)
+	BoardDefaultChatID() (string, error)
 }
 
 type ClientConfig struct {

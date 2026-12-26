@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "chat_id": "chat-vector-1",
+  "revision": 2,
+  "active_page_id": "a1b2c3d4",
+  "pages": [
+    {
+      "id": "a1b2c3d4",
+      "kind": "board",
+      "title": "架构图",
+      "created_ms": 1700000000000,
+      "updated_ms": 1700000005000,
+      "board": {
+        "nodes": [
+          {
+            "id": "11111111",
+            "kind": "card",
+            "x": 120,
+            "y": 140,
+            "w": 240,
+            "h": 110,
+            "kicker": "CORE",
+            "title": "jijm-host",
+            "body": "Single authoritative writer",
+            "tone": "blue",
+            "author": "human"
+          }
+        ],
+        "edges": []
+      },
+      "strokes": [
+        {
+          "id": "0011223344556677",
+          "author": "human",
+          "tool": "pen",
+          "color": "#C4342F",
+          "width": 3,
+          "created_ms": 1700000005000,
+          "points": [[100, 120, 0.7], [380, 120, 0.8], [380, 270, 0.8], [100, 270, 0.7], [100, 120, 0.6]],
+          "bounds": {"x": 100, "y": 120, "w": 280, "h": 150}
+        }
+      ],
+      "comments": []
+    }
+  ]
+}

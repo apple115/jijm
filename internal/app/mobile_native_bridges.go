@@ -10,7 +10,10 @@ import (
 type mobileSketchState struct {
 	canvas       iossketch.SketchCanvas
 	tool         string
+	color        string
 	width        float64
+	pencilOnly   bool
+	pencilInit   bool
 	canUndo      bool
 	canRedo      bool
 	confirmClear bool
@@ -85,15 +88,23 @@ func (a *App) ensureSketchCanvas() iossketch.SketchCanvas {
 	if st.tool == "" {
 		st.tool = "pen"
 	}
+	if st.color == "" {
+		st.color = "#C4342F"
+	}
 	if st.width <= 0 {
 		st.width = 3.0
+	}
+	if !st.pencilInit {
+		st.pencilInit = true
+		st.pencilOnly = true
 	}
 	v, err := iossketch.NewSketchCanvas()
 	if err != nil {
 		st.errMsg = "当前设备不支持 PencilKit 画板"
 		return nil
 	}
-	v.SetTool(st.tool, st.width)
+	v.SetToolStyle(st.tool, st.color, st.width)
+	v.SetPencilOnly(st.pencilOnly && !a.paper.phoneRedPen)
 	v.OnChanged(func(canUndo, canRedo bool) {
 		a.submit(func() {
 			st.canUndo = canUndo
@@ -101,8 +112,24 @@ func (a *App) ensureSketchCanvas() iossketch.SketchCanvas {
 			a.publishUI()
 		})
 	})
+	v.OnStrokesChanged(func(addedJSON, deletedIDsJSON string) {
+		a.submit(func() {
+			a.applySketchStrokeDiff(addedJSON, deletedIDsJSON)
+		})
+	})
+	v.OnPencilAction(func(action string) {
+		a.submit(func() {
+			if strings.HasSuffix(action, ":eraser") {
+				st.tool = "eraser"
+			} else if strings.HasSuffix(action, ":pen") {
+				st.tool = "pen"
+			}
+			a.publishUI()
+		})
+	})
 	st.canvas = v
 	st.errMsg = ""
+	a.syncSketchCanvasFromActivePage()
 	return v
 }
 

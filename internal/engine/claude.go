@@ -258,6 +258,7 @@ func claudeOptions(o Options) core.ClaudeOptions {
 		Effort:               o.Effort,
 		PermissionMode:       o.PermissionMode,
 		ChatID:               o.ChatID,
+		BoardSocketPath:      o.BoardSocketPath,
 		BotChat:              o.BotChat,
 		BotContextProvider:   o.BotContextProvider,
 		ClaudePath:           o.ClaudePath,

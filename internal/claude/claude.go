@@ -139,6 +139,12 @@ func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 		baseEnv = stripEffortEnv(baseEnv)
 	}
 	env := withEnvVar(withHCPath(baseEnv, opts.HCPath), "JIJM_CLIENT", "1")
+	if v := strings.TrimSpace(opts.ChatID); v != "" {
+		env = withEnvVar(env, "JIJM_CHAT_ID", v)
+	}
+	if v := strings.TrimSpace(opts.BoardSocketPath); v != "" {
+		env = withEnvVar(env, "JIJM_BOARD_SOCKET", v)
+	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if workDir != "" {

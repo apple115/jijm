@@ -407,7 +407,7 @@ func (a *App) mobileIPadStageBody() {
 			case mobileModScreenCast:
 				a.mobileScreenCastBody()
 			case mobileModSketch:
-				a.mobileSketchBody()
+				a.mobilePaperView(true)
 			case mobileModSettings:
 				a.mobileSettingsBody()
 			default:

@@ -10,12 +10,16 @@ import (
 
 func (a *App) mobileSketchView() {
 	open := sel(a, func() bool { return a.mobileUI.sketchOpen })
+	c := ui.Current()
 	ui.Show(open, func() {
+		isIPad := c.Size().Get().Width >= mobileWideBreakpoint
 		ui.Box().Label("mobile.sketch.cover").Style(
 			jui.PageInMotion(),
 			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-			s.Background(s.Palette.Background),
-		).Children(a.mobileSketchBody)
+			s.Background(paperBgColor),
+		).Children(func() {
+			a.mobilePaperView(isIPad)
+		})
 	})
 }
 

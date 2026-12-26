@@ -2159,7 +2159,7 @@ func (c *conn) handleRequest(req request) {
 	if c.handleSSHResourceMethod(req, s.backend) {
 		return
 	}
-	if c.handleChatRPC(req) || c.handleTerminalRPC(req) || c.handleBlobRPC(req) || c.handleBotRPC(req) {
+	if c.handleChatRPC(req) || c.handleTerminalRPC(req) || c.handleBlobRPC(req) || c.handleBotRPC(req) || c.handleBoardRPC(req) {
 		return
 	}
 	switch req.Method {
