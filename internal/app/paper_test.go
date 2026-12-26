@@ -270,3 +270,19 @@ func TestPaperSketchStrokeDiffAppliesPortableInk(t *testing.T) {
 		t.Fatalf("expected erased PencilKit stroke removed from deck")
 	}
 }
+
+func TestIossketchNeverSetsSelfAsPKCanvasDelegate(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "iosnative", "iossketch", "swift", "Sources", "Iossketch", "Iossketch.swift"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	for _, line := range strings.Split(src, "\n") {
+		if strings.TrimSpace(line) == "delegate = self" {
+			t.Fatal("Iossketch.swift must not set PKCanvasView.delegate = self (causes infinite recursion in _canvasViewWillBeginDrawing:)")
+		}
+	}
+	if !strings.Contains(src, "CanvasDelegateProxy") {
+		t.Fatal("Iossketch.swift must use a separate PKCanvasViewDelegate proxy object")
+	}
+}

@@ -97,7 +97,7 @@ func (a *App) ensurePaperLoaded() {
 		return
 	}
 	chatID := c.meta.ID
-	if a.paper.loaded && a.paper.chatID == chatID {
+	if (a.paper.loaded || a.paper.loading) && a.paper.chatID == chatID {
 		return
 	}
 	a.paper.chatID = chatID

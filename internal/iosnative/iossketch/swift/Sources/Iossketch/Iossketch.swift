@@ -23,8 +23,20 @@ private struct PortableRect: Codable {
     var h: Double
 }
 
+// Separate proxy object prevents PKCanvasView internal recursion when delegate == self
+// (iOS 18+ calls -[PKCanvasView _canvasViewWillBeginDrawing:] through self.delegate).
 @MainActor
-final class IosSketchCanvasView: PKCanvasView, SketchCanvas, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+private final class CanvasDelegateProxy: NSObject, PKCanvasViewDelegate {
+    weak var owner: IosSketchCanvasView?
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        owner?.handleDrawingDidChange()
+    }
+}
+
+@MainActor
+final class IosSketchCanvasView: PKCanvasView, SketchCanvas, UIPencilInteractionDelegate {
+    private let delegateProxy = CanvasDelegateProxy()
     private var changeCallback: (@Sendable (Bool, Bool) -> Void)?
     private var strokesCallback: (@Sendable (String, String) -> Void)?
     private var pencilActionCallback: (@Sendable (String) -> Void)?
@@ -50,7 +62,8 @@ final class IosSketchCanvasView: PKCanvasView, SketchCanvas, PKCanvasViewDelegat
         isOpaque = true
         // Default to pencil-only on iPad so fingers pan/scroll/tap without accidental ink.
         drawingPolicy = UIDevice.current.userInterfaceIdiom == .pad ? .pencilOnly : .anyInput
-        delegate = self
+        delegateProxy.owner = self
+        delegate = delegateProxy
         setupDotGrid()
         setupPencilSupport()
         applyTool()
@@ -278,7 +291,7 @@ final class IosSketchCanvasView: PKCanvasView, SketchCanvas, PKCanvasViewDelegat
         }
     }
 
-    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+    fileprivate func handleDrawingDidChange() {
         if isApplyingRemote {
             return
         }
@@ -435,6 +448,7 @@ final class IosSketchCanvasView: PKCanvasView, SketchCanvas, PKCanvasViewDelegat
             removeInteraction(inter)
         }
         pencilInteraction = nil
+        delegateProxy.owner = nil
         delegate = nil
     }
 }
