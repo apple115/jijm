@@ -284,11 +284,13 @@ func TestApplyChatHistoryPageMergeOverLiveKeepsOlderRemotePrefixInOrder(t *testi
 
 func TestMergeDocPageRefreshRowsRescuesInvertedOlderRemoteRows(t *testing.T) {
 	// Simulates already-inverted live state [tail, older] where older remote rows
-	// have earlier timestamps than docRows[0].
+	// have earlier timestamps than docRows[0], including a zero-timestamp tool row
+	// belonging to the rescued older user turn.
 	live := []ChatItem{
 		{ID: remoteRowPrefix + "u1", DocID: "u1", Kind: ChatUser, Text: "prompt 1", Time: time.Unix(200, 0)},
 		{ID: remoteRowPrefix + "a1", DocID: "a1", ReplyTo: "u1", Kind: ChatAssistant, Text: "reply 1", Time: time.Unix(210, 0)},
 		{ID: remoteRowPrefix + "u0", DocID: "u0", Kind: ChatUser, Text: "prompt 0", Time: time.Unix(100, 0)},
+		{ID: remoteRowPrefix + "t0", DocID: "t0", ReplyTo: "u0", Kind: ChatTool, ToolName: "Read", ToolDone: true},
 		{ID: remoteRowPrefix + "a0", DocID: "a0", ReplyTo: "u0", Kind: ChatAssistant, Text: "reply 0", Time: time.Unix(110, 0)},
 	}
 	docRows := []ChatItem{
@@ -296,15 +298,15 @@ func TestMergeDocPageRefreshRowsRescuesInvertedOlderRemoteRows(t *testing.T) {
 		{ID: docRowPrefix + "a1", DocID: "a1", ReplyTo: "u1", Kind: ChatAssistant, Text: "reply 1", Time: time.Unix(210, 0)},
 	}
 	merged, keptOlder := mergeDocPageRefreshRows(docRows, live)
-	if keptOlder != 2 {
-		t.Fatalf("keptOlder = %d, want 2", keptOlder)
+	if keptOlder != 3 {
+		t.Fatalf("keptOlder = %d, want 3", keptOlder)
 	}
-	want := []string{"u0", "a0", "u1", "a1"}
-	if got := itemDocIDs(merged); len(got) != len(want) || got[0] != "u0" || got[1] != "a0" || got[2] != "u1" || got[3] != "a1" {
+	want := []string{"u0", "t0", "a0", "u1", "a1"}
+	if got := itemDocIDs(merged); len(got) != len(want) || got[0] != "u0" || got[1] != "t0" || got[2] != "a0" || got[3] != "u1" || got[4] != "a1" {
 		t.Fatalf("merged order = %v, want %v", got, want)
 	}
-	if merged[2].ID != docRowPrefix+"u1" || merged[3].ID != docRowPrefix+"a1" {
-		t.Fatalf("expected canonical doc: IDs on tail, got %q %q", merged[2].ID, merged[3].ID)
+	if merged[3].ID != docRowPrefix+"u1" || merged[4].ID != docRowPrefix+"a1" {
+		t.Fatalf("expected canonical doc: IDs on tail, got %q %q", merged[3].ID, merged[4].ID)
 	}
 }
 

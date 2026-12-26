@@ -262,13 +262,22 @@ func mergeDocRefreshSplit(docRows, live []ChatItem) (merged []ChatItem, older []
 		merged = append(merged, docRow)
 	}
 	headTime := len(docRows) > 0 && !docRows[0].Time.IsZero()
+	var olderUserIDs map[string]bool
 	for i, it := range live {
 		if used[i] || strings.HasPrefix(it.ID, docRowPrefix) {
 			continue
 		}
 		// Never append an older persisted remote row behind a newer doc tail page.
-		if headTime && isPersistedChatRow(it) && !it.Time.IsZero() && it.Time.Before(docRows[0].Time) {
-			older = append(older, it)
+		olderByTime := headTime && isPersistedChatRow(it) && !it.Time.IsZero() && it.Time.Before(docRows[0].Time)
+		olderByTurn := it.ReplyTo != "" && olderUserIDs[it.ReplyTo]
+		if olderByTime || olderByTurn {
+			if it.Kind == ChatUser && it.DocID != "" {
+				if olderUserIDs == nil {
+					olderUserIDs = make(map[string]bool)
+				}
+				olderUserIDs[it.DocID] = true
+			}
+			older = core.InsertTurnOrderedItem(older, it)
 			continue
 		}
 		merged = core.InsertTurnOrderedItem(merged, it)
