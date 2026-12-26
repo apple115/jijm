@@ -6,14 +6,15 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-// Preview versions are <base>-preview.<commit count> (scripts/app-version.sh):
-// the same commit builds the same version locally and in CI. A tag build
-// overrides it with JIJM_APP_VERSION so the tag and the bundle always agree.
-const version = execFileSync(
-  "sh",
-  [fileURLToPath(new URL("./scripts/app-version.sh", import.meta.url))],
-  { encoding: "utf8" },
-).trim();
+// CalVer versions use YY.MMDD.R (e.g. 26.0105.1) via scripts/app-version.sh:
+// local builds default to YY.MMDD.0, and CI / tag releases override it with
+// JIJM_APP_VERSION so the tag, app bundle, bundled host, iOS/iPadOS IPA, and
+// update manifest always carry the exact same version.
+const versionScript = fileURLToPath(new URL("./scripts/app-version.sh", import.meta.url));
+const version = execFileSync("sh", [versionScript], { encoding: "utf8" }).trim();
+const iosBuildNumber =
+  process.env.JIJM_IOS_BUILD_NUMBER ||
+  execFileSync("sh", [versionScript, "build-number", version], { encoding: "utf8" }).trim();
 
 // Local builds use the same Apple Development certificate as CI releases so
 // the designated requirement (and with it Screen Recording and Accessibility
@@ -43,8 +44,12 @@ const config = {
   ios: {
     identifier: "dev.jijm.mobile",
     minimumSystemVersion: "18.0",
+    buildNumber: iosBuildNumber,
     ...(process.env.JIJM_IOS_DISTRIBUTION ? { distribution: process.env.JIJM_IOS_DISTRIBUTION } : {}),
-    ...(process.env.JIJM_IOS_BUILD_NUMBER ? { buildNumber: process.env.JIJM_IOS_BUILD_NUMBER } : {}),
+    ...(process.env.JIJM_IOS_PROVISIONING_PROFILE
+      ? { provisioningProfile: process.env.JIJM_IOS_PROVISIONING_PROFILE }
+      : {}),
+    ...(process.env.JIJM_IOS_TEAM ? { team: process.env.JIJM_IOS_TEAM } : {}),
     multipleWindows: true,
     backgroundModes: ["audio"],
     infoPlist: {

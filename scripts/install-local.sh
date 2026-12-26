@@ -9,15 +9,17 @@
 # a build instead of installing it.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
 out=${JIJM_INSTALL_BUILD_DIR:-build/local}
 target=${JIJM_INSTALL_TARGET:-/Applications/jijm.app}
-PATH="${HOME}/.bun/bin:/opt/homebrew/bin:${PATH}"
+PATH="${HOME}/.bun/bin:/opt/homebrew/bin:/usr/local/go/bin:${HOME}/go/bin:${PATH}"
 export PATH
 
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.2 build \
+MYGO_BIN="$(sh "${root}/scripts/build-mygo-cli.sh")"
+
+"$MYGO_BIN" build \
   -platform darwin/arm64 \
   -skip-dmg \
   -skip-notarize \
@@ -49,8 +51,7 @@ version_of() {
   /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null || true
 }
 old_version=$(version_of "$target")
-suffix=${old_version##*.}
-[ -n "$suffix" ] || suffix=unknown
+suffix=${old_version:-unknown}
 backup="$target.prev-$suffix"
 if [ -e "$backup" ]; then
   backup="$backup-$(date +%H%M%S)"

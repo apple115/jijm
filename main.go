@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -20,7 +19,7 @@ import (
 	"jijm/internal/sshlogs"
 )
 
-const previewUpdateManifest = "https://github.com/apple115/jijm-releases/releases/download/app-latest/update-darwin-arm64.json"
+const appUpdateManifest = "https://github.com/apple115/jijm-releases/releases/download/app-latest/update-darwin-arm64.json"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == sshlogs.MCPCommand {
@@ -39,10 +38,7 @@ func main() {
 
 	mygo.Use(updater.Plugin)
 
-	if strings.Contains(mygo.App.Version(), "-preview") {
-		mygo.Updater.SetPrereleases(true)
-		mygo.Updater.SetSource(platform.UpdateSource{ManifestURL: previewUpdateManifest})
-	}
+	mygo.Updater.SetSource(platform.UpdateSource{ManifestURL: appUpdateManifest})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	hostBinary := bundledHostBinary()

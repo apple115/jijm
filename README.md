@@ -61,10 +61,11 @@ go run .                     # GUI，连本机 host
 sh scripts/install-local.sh
 ```
 
-手机（真机需先配对）：
+iPhone / iPad（真机需先配对）：
 
 ```sh
-sh scripts/install-ios-device.sh <device-id>
+sh scripts/install-ios-device.sh            # 自动选择可用 iPhone / iPad
+sh scripts/install-ios-device.sh --ipad     # 指定安装到 iPad
 ```
 
 ## 无窗口 host
@@ -76,9 +77,8 @@ jijm-host status   # 状态
 jijm-host doctor   # 诊断
 ```
 
-发行渠道：GitHub Actions 的 preview 工作流发预览版，host 工作流发
-`jijm-host` 官方渠道；两者都先跑完整 CI（见 `docs/ci-cd.md`）。
-版本号在 `deploy/app-version-base` 和 `deploy/host-version`。
+发行渠道：GitHub Actions 的 `release.yml` 统一构建并发布 macOS、iOS/iPadOS（Universal）与 Linux/macOS `jijm-host`，发布前强制跑完完整 CI（见 `docs/ci-cd.md`）。
+版本统一采用 CalVer `YY.MMDD.R`（如 `v26.0105.1`），由 `scripts/app-version.sh` 解析，支持 `sh scripts/release.sh` 一键触发。
 
 ## 检查与门禁
 

@@ -1,0 +1,819 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9][0-9].[0-9][0-9][0-9][0-9].[0-9]*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "CalVer YY.MMDD.R (e.g. 26.0105.1); leave empty to auto-increment today's release"
+        required: false
+        type: string
+        default: ""
+      targets:
+        description: "Targets to build and publish"
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - ios
+          - host
+      ios_distribution:
+        description: "iOS/iPadOS IPA signing mode (auto = signed if secrets exist, else unsigned)"
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - unsigned
+          - ad-hoc
+          - development
+          - app-store
+      upload_testflight:
+        description: "Upload signed app-store iOS/iPadOS IPA to TestFlight"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Serialize releases so auto-incremented CalVer R and rolling feeds
+  # (app-latest, host-latest) never race or upload partial assets.
+  group: release
+  cancel-in-progress: false
+
+env:
+  # Public release repository; falls back to legacy PREVIEW_REPO / HOST_REPO.
+  RELEASE_REPO: ${{ vars.RELEASE_REPO || vars.PREVIEW_REPO || vars.HOST_REPO || 'apple115/jijm-releases' }}
+  JIJM_VERSION_TZ: ${{ vars.JIJM_VERSION_TZ || 'Asia/Shanghai' }}
+
+jobs:
+  # A release must not ship unless the entire CI suite is green on the same commit.
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  prepare:
+    name: Resolve CalVer & prepare draft
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+      tag: ${{ steps.version.outputs.tag }}
+      ios_build_number: ${{ steps.version.outputs.ios_build_number }}
+      commit_subject: ${{ steps.version.outputs.commit_subject }}
+      build_macos: ${{ steps.targets.outputs.macos }}
+      build_ios: ${{ steps.targets.outputs.ios }}
+      build_host: ${{ steps.targets.outputs.host }}
+      ios_distribution: ${{ steps.targets.outputs.ios_distribution }}
+      upload_testflight: ${{ steps.targets.outputs.upload_testflight }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Validate release repository configuration
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::error::secret RELEASE_REPO_TOKEN is not set on this repository"
+            exit 1
+          fi
+          if ! printf '%s' "$RELEASE_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+            echo "::error::RELEASE_REPO must be owner/repo, got: $RELEASE_REPO"
+            exit 1
+          fi
+          visibility="$(GH_TOKEN="$RELEASE_TOKEN" gh repo view "$RELEASE_REPO" \
+            --json visibility --jq '.visibility | ascii_downcase')"
+          echo "Release repository: $RELEASE_REPO ($visibility)"
+          if [ "$visibility" != "public" ]; then
+            echo "::error::$RELEASE_REPO must be public; release assets are downloaded without source repo credentials"
+            exit 1
+          fi
+
+      - name: Resolve targets
+        id: targets
+        env:
+          INPUT_TARGETS: ${{ inputs.targets || 'all' }}
+          INPUT_IOS_DISTRIBUTION: ${{ inputs.ios_distribution || 'auto' }}
+          INPUT_UPLOAD_TESTFLIGHT: ${{ inputs.upload_testflight || false }}
+        run: |
+          set -euo pipefail
+          build_macos=false
+          build_ios=false
+          build_host=false
+          case "$INPUT_TARGETS" in
+            all)
+              build_macos=true
+              build_ios=true
+              build_host=true
+              ;;
+            macos) build_macos=true ;;
+            ios)   build_ios=true ;;
+            host)  build_host=true ;;
+            *)
+              echo "::error::unsupported targets value: $INPUT_TARGETS"
+              exit 1
+              ;;
+          esac
+          {
+            echo "macos=$build_macos"
+            echo "ios=$build_ios"
+            echo "host=$build_host"
+            echo "ios_distribution=$INPUT_IOS_DISTRIBUTION"
+            echo "upload_testflight=$INPUT_UPLOAD_TESTFLIGHT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve CalVer version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            case "$GITHUB_REF_NAME" in
+              v*) APP_VERSION="${GITHUB_REF_NAME#v}" ;;
+              *)
+                echo "::error::release tags must be named v<YY.MMDD.R>, got: $GITHUB_REF_NAME"
+                exit 1
+                ;;
+            esac
+            sh scripts/app-version.sh validate-release "$APP_VERSION"
+            echo "Tag $GITHUB_REF_NAME -> CalVer $APP_VERSION"
+          elif [ -n "$INPUT_VERSION" ]; then
+            APP_VERSION="${INPUT_VERSION#v}"
+            sh scripts/app-version.sh validate-release "$APP_VERSION"
+            echo "Explicit input -> CalVer $APP_VERSION"
+          else
+            # Only published (non-draft) releases consume today's sequence R, so
+            # failed draft runs are reused cleanly and internal builds never bump R.
+            existing_tags="$(gh release list --repo "$RELEASE_REPO" --limit 1000 \
+              --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName')"
+            APP_VERSION="$(printf '%s\n' "$existing_tags" | sh scripts/app-version.sh next --stdin)"
+            echo "Auto-resolved today's next CalVer -> $APP_VERSION (TZ=$JIJM_VERSION_TZ)"
+          fi
+
+          TAG="v${APP_VERSION}"
+          IOS_BUILD_NUMBER="$(sh scripts/app-version.sh build-number "$APP_VERSION")"
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+
+          {
+            echo "app_version=$APP_VERSION"
+            echo "tag=$TAG"
+            echo "ios_build_number=$IOS_BUILD_NUMBER"
+            echo "commit_subject=$COMMIT_SUBJECT"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Release \`${TAG}\`"
+            echo
+            echo "- Version: \`${APP_VERSION}\` (CalVer \`YY.MMDD.R\`)"
+            echo "- iOS/iPadOS build number: \`${IOS_BUILD_NUMBER}\`"
+            echo "- Commit: \`${GITHUB_SHA}\` ${COMMIT_SUBJECT}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Ensure draft release exists
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "$RELEASE_REPO" \
+              --draft \
+              --title "jijm ${TAG}" \
+              --notes "Draft release for jijm ${APP_VERSION} (uploading platform artifacts...)."
+          fi
+
+  macos:
+    name: macOS arm64
+    needs: prepare
+    if: needs.prepare.outputs.build_macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check macOS signing & updater secrets
+        env:
+          UPDATER_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          CERT_P12: ${{ secrets.APPLE_DEVELOPMENT_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPMENT_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$UPDATER_KEY" ]; then
+            echo "::error::secret MYGO_UPDATER_PRIVATE_KEY is not set"
+            exit 1
+          fi
+          if [ -z "$CERT_P12" ] || [ -z "$CERT_PASSWORD" ]; then
+            echo "::error::secrets APPLE_DEVELOPMENT_CERT_P12 and APPLE_DEVELOPMENT_CERT_PASSWORD are required so macOS TCC grants survive updates"
+            exit 1
+          fi
+
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Import Apple Development certificate
+        id: signing
+        env:
+          CERT_P12: ${{ secrets.APPLE_DEVELOPMENT_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPMENT_CERT_PASSWORD }}
+          CERT_MATCH: "^Apple Development: "
+        run: |
+          set -euo pipefail
+          identity="$(sh scripts/ci-import-p12.sh)"
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
+      - name: Build updater-enabled macOS arm64 app
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IDENTITY: ${{ steps.signing.outputs.identity }}
+          JIJM_APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          MYGO_BIN="$(sh scripts/build-mygo-cli.sh)"
+          "$MYGO_BIN" build \
+            -platform darwin/arm64 \
+            -skip-dmg \
+            -skip-notarize \
+            -sign "$IDENTITY" \
+            -o build/release
+
+          out="build/release/darwin-arm64"
+          app="$out/jijm.app"
+          archive="$out/jijm-${APP_VERSION}-darwin-arm64.tar.gz"
+          update="$out/update-darwin-arm64.json"
+
+          test -d "$app"
+          archs="$(lipo -archs "$app/Contents/MacOS/jijm")"
+          if [ "$archs" != "arm64" ]; then
+            echo "::error::jijm is not arm64-only: $archs"
+            exit 1
+          fi
+
+          app_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+          if [ "$app_version" != "$APP_VERSION" ]; then
+            echo "::error::app bundle reports version $app_version, want $APP_VERSION"
+            exit 1
+          fi
+
+          host="$app/Contents/Resources/jijm-host.app"
+          host_bin="$host/Contents/MacOS/jijm-host"
+          test "$(lipo -archs "$host_bin")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$host/Contents/Info.plist")" = dev.jijm.app.host
+          test "$("$host_bin" version)" = "jijm-host $APP_VERSION"
+          codesign --verify --deep --strict "$host"
+          codesign --verify --deep --strict "$app"
+          if ! codesign -dv --verbose=4 "$app" 2>&1 | grep -q '^Authority=Apple Development: '; then
+            echo "::error::app is not signed by an Apple Development certificate"
+            codesign -dv --verbose=4 "$app" 2>&1 | head -n 20
+            exit 1
+          fi
+
+          if [ ! -f "$update" ] || [ ! -f "$archive" ]; then
+            echo "::error::mygo build wrote no signed update files"
+            exit 1
+          fi
+
+          expected_archive_url="${GITHUB_SERVER_URL}/${RELEASE_REPO}/releases/download/${TAG}/$(basename "$archive")"
+          if ! jq -e \
+            --arg version "$APP_VERSION" \
+            --arg url "$expected_archive_url" \
+            '.version == $version and .url == $url' \
+            "$update" >/dev/null; then
+            echo "::error::update-darwin-arm64.json mismatch for $APP_VERSION -> $expected_archive_url"
+            cat "$update"
+            exit 1
+          fi
+
+      - name: Package macOS assets & upload to draft release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          out="build/release/darwin-arm64"
+          zip_name="jijm-${APP_VERSION}-darwin-arm64.zip"
+          archive_name="jijm-${APP_VERSION}-darwin-arm64.tar.gz"
+
+          mkdir -p dist
+          ditto -c -k --keepParent "$out/jijm.app" "dist/$zip_name"
+          cp "$out/$archive_name" "$out/update-darwin-arm64.json" dist/
+
+          # Include any binary delta archives generated by mygo build.
+          deltas=()
+          for delta in "$out"/*.delta; do
+            if [ -f "$delta" ]; then
+              cp "$delta" dist/
+              deltas+=("dist/$(basename "$delta")")
+            fi
+          done
+
+          (
+            cd dist
+            shasum -a 256 "$zip_name" > "${zip_name}.sha256"
+            shasum -a 256 -c "${zip_name}.sha256"
+          )
+
+          # Upload payloads before manifests.
+          payloads=("dist/${zip_name}" "dist/${zip_name}.sha256" "dist/${archive_name}")
+          if [ "${#deltas[@]}" -gt 0 ]; then
+            payloads+=("${deltas[@]}")
+          fi
+          gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber "${payloads[@]}"
+          gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber "dist/update-darwin-arm64.json"
+
+  ios:
+    name: iOS & iPadOS universal arm64
+    needs: prepare
+    if: needs.prepare.outputs.build_ios == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve iOS/iPadOS signing mode
+        id: ios_mode
+        env:
+          REQUESTED_DIST: ${{ needs.prepare.outputs.ios_distribution }}
+          UPLOAD_TESTFLIGHT: ${{ needs.prepare.outputs.upload_testflight }}
+          IOS_CERT_P12: ${{ secrets.IOS_CERT_P12 }}
+          IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          set -euo pipefail
+          has_signing=false
+          if [ -n "$IOS_CERT_P12" ] && [ -n "$IOS_CERT_PASSWORD" ] && [ -n "$IOS_PROVISIONING_PROFILE" ]; then
+            has_signing=true
+          fi
+
+          dist="$REQUESTED_DIST"
+          if [ "$dist" = "auto" ]; then
+            if [ "$has_signing" = "true" ]; then
+              if [ "$UPLOAD_TESTFLIGHT" = "true" ]; then
+                dist="app-store"
+              else
+                dist="ad-hoc"
+              fi
+            else
+              dist="unsigned"
+              echo "::notice::IOS_CERT_P12 / IOS_CERT_PASSWORD / IOS_PROVISIONING_PROFILE not configured; building unsigned universal iOS & iPadOS IPA"
+            fi
+          fi
+
+          if [ "$dist" != "unsigned" ] && [ "$has_signing" != "true" ]; then
+            echo "::error::ios_distribution=$dist requires secrets IOS_CERT_P12, IOS_CERT_PASSWORD, and IOS_PROVISIONING_PROFILE"
+            exit 1
+          fi
+
+          if [ "$UPLOAD_TESTFLIGHT" = "true" ] && [ "$dist" != "app-store" ]; then
+            echo "::error::upload_testflight=true requires ios_distribution=app-store (got: $dist)"
+            exit 1
+          fi
+
+          echo "Effective iOS/iPadOS distribution mode: $dist"
+          echo "distribution=$dist" >> "$GITHUB_OUTPUT"
+
+      - name: Import iOS certificate & provisioning profile
+        if: steps.ios_mode.outputs.distribution != 'unsigned'
+        id: ios_signing
+        env:
+          DIST: ${{ steps.ios_mode.outputs.distribution }}
+          CERT_P12: ${{ secrets.IOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          set -euo pipefail
+          if [ "$DIST" = "development" ]; then
+            export CERT_MATCH="^(Apple|iPhone) Development: "
+          else
+            export CERT_MATCH="^(Apple|iPhone) Distribution: "
+          fi
+          identity="$(sh scripts/ci-import-p12.sh)"
+          profile_path="${RUNNER_TEMP}/jijm-ios.mobileprovision"
+          printf '%s' "$IOS_PROVISIONING_PROFILE" | tr -d '[:space:]' | fold -w 76 | openssl base64 -d -out "$profile_path"
+          if [ ! -s "$profile_path" ]; then
+            echo "::error::IOS_PROVISIONING_PROFILE decoded to 0 bytes"
+            exit 1
+          fi
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+          echo "profile_path=$profile_path" >> "$GITHUB_OUTPUT"
+
+      - name: Build universal iOS & iPadOS IPA
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.ios_build_number }}
+          DIST: ${{ steps.ios_mode.outputs.distribution }}
+          PROFILE_PATH: ${{ steps.ios_signing.outputs.profile_path }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          MYGO_BIN="$(sh scripts/build-mygo-cli.sh)"
+          JIJM_APP_VERSION="$APP_VERSION" \
+          JIJM_IOS_BUILD_NUMBER="$BUILD_NUMBER" \
+          JIJM_IOS_DISTRIBUTION="$DIST" \
+          JIJM_IOS_PROVISIONING_PROFILE="${PROFILE_PATH:-}" \
+          JIJM_IOS_TEAM="${IOS_TEAM_ID:-}" \
+          "$MYGO_BIN" build \
+            -platform ios/arm64 \
+            -skip-build-command \
+            -version "$APP_VERSION" \
+            -o build/ios
+
+          raw_ipa="build/ios/ios-arm64/jijm-${APP_VERSION}.ipa"
+          if [ ! -f "$raw_ipa" ]; then
+            echo "::error::expected IPA not found at $raw_ipa"
+            exit 1
+          fi
+
+          # Inspect the packed IPA to verify universal iPhone + iPad metadata and CalVer.
+          verify_dir="${RUNNER_TEMP}/ios-verify"
+          rm -rf "$verify_dir"
+          mkdir -p "$verify_dir"
+          ditto -x -k "$raw_ipa" "$verify_dir"
+          app_dir="${verify_dir}/Payload/jijm.app"
+          plist="${app_dir}/Info.plist"
+
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
+          short_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+          build_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+          families="$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$plist")"
+          multi_scenes="$(/usr/libexec/PlistBuddy -c 'Print :UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes' "$plist")"
+
+          test "$bundle_id" = "dev.jijm.mobile"
+          test "$short_ver" = "$APP_VERSION"
+          test "$build_ver" = "$BUILD_NUMBER"
+          printf '%s\n' "$families" | grep -Eq '^[[:space:]]*1(\.0)?$'
+          printf '%s\n' "$families" | grep -Eq '^[[:space:]]*2(\.0)?$'
+          test "$multi_scenes" = "true"
+
+          if [ "$DIST" != "unsigned" ]; then
+            codesign --verify --deep --strict "$app_dir"
+          fi
+
+          mkdir -p dist
+          if [ "$DIST" = "unsigned" ]; then
+            ipa_name="jijm-${APP_VERSION}-ios-arm64-unsigned.ipa"
+          else
+            ipa_name="jijm-${APP_VERSION}-ios-arm64.ipa"
+          fi
+          cp "$raw_ipa" "dist/${ipa_name}"
+          (
+            cd dist
+            shasum -a 256 "$ipa_name" > "${ipa_name}.sha256"
+            shasum -a 256 -c "${ipa_name}.sha256"
+          )
+
+      - name: Upload iOS & iPadOS IPA to draft release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber dist/*.ipa dist/*.ipa.sha256
+
+      - name: Upload to TestFlight (optional)
+        if: needs.prepare.outputs.upload_testflight == 'true'
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$API_KEY_ID" ] || [ -z "$API_ISSUER_ID" ] || [ -z "$API_PRIVATE_KEY" ]; then
+            echo "::error::TestFlight upload requires APP_STORE_CONNECT_API_KEY_ID, APP_STORE_CONNECT_API_ISSUER_ID, and APP_STORE_CONNECT_API_PRIVATE_KEY"
+            exit 1
+          fi
+          key_dir="${HOME}/.appstoreconnect/private_keys"
+          mkdir -p "$key_dir"
+          key_file="${key_dir}/AuthKey_${API_KEY_ID}.p8"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$API_PRIVATE_KEY" > "$key_file"
+          chmod 600 "$key_file"
+
+          xcrun altool --upload-app \
+            --type ios \
+            -f "dist/jijm-${APP_VERSION}-ios-arm64.ipa" \
+            --apiKey "$API_KEY_ID" \
+            --apiIssuer "$API_ISSUER_ID"
+
+  host:
+    name: Linux & macOS host
+    needs: prepare
+    if: needs.prepare.outputs.build_host == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Linux & macOS host binaries
+        env:
+          HOST_VERSION: ${{ needs.prepare.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          for arch in amd64 arm64; do
+            bin="dist/jijm-host-linux-${arch}"
+            echo "Building $bin ($HOST_VERSION)"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-X main.version=$HOST_VERSION" -o "$bin" ./cmd/jijm-host
+            test -s "$bin"
+            description="$(file -b "$bin")"
+            echo "$bin: $description"
+            case "$arch" in
+              amd64) printf '%s' "$description" | grep -Eq '^ELF 64-bit LSB (pie )?executable, x86-64,' ;;
+              arm64) printf '%s' "$description" | grep -Eq '^ELF 64-bit LSB (pie )?executable, ARM aarch64,' ;;
+            esac
+          done
+
+          if [ "$(uname -m)" = "x86_64" ]; then
+            reported="$(dist/jijm-host-linux-amd64 version)"
+            if [ "$reported" != "jijm-host $HOST_VERSION" ]; then
+              echo "::error::version reported '$reported', wanted 'jijm-host $HOST_VERSION'"
+              exit 1
+            fi
+          fi
+
+          for arch in amd64 arm64; do
+            bin="dist/jijm-host-darwin-${arch}"
+            echo "Building $bin ($HOST_VERSION)"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -ldflags "-X main.version=$HOST_VERSION" -o "$bin" ./cmd/jijm-host
+            test -s "$bin"
+            case "$arch" in
+              amd64) machine=x86_64 ;;
+              arm64) machine=arm64 ;;
+            esac
+            description="$(file -b "$bin")"
+            printf '%s' "$description" | grep -Eq "^Mach-O 64-bit (executable $machine|$machine executable)([ ,]|$)"
+          done
+
+      - name: Write checksums & host manifest
+        env:
+          HOST_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            for bin in jijm-host-linux-amd64 jijm-host-linux-arm64 jijm-host-darwin-amd64 jijm-host-darwin-arm64; do
+              sha256sum "$bin" > "${bin}.sha256"
+              sha256sum -c "${bin}.sha256"
+            done
+          )
+
+          release_url="${GITHUB_SERVER_URL}/${RELEASE_REPO}/releases/download/host-latest"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          amd64_sha256="$(cut -d ' ' -f 1 dist/jijm-host-linux-amd64.sha256)"
+          arm64_sha256="$(cut -d ' ' -f 1 dist/jijm-host-linux-arm64.sha256)"
+          amd64_size="$(wc -c < dist/jijm-host-linux-amd64 | tr -d ' ')"
+          arm64_size="$(wc -c < dist/jijm-host-linux-arm64 | tr -d ' ')"
+
+          jq -n \
+            --arg app "jijm-host" \
+            --arg version "$HOST_VERSION" \
+            --arg release_tag "$TAG" \
+            --arg commit "$GITHUB_SHA" \
+            --arg short_commit "$(git rev-parse --short=7 HEAD)" \
+            --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg run_url "$run_url" \
+            --arg amd64_name "jijm-host-linux-amd64" \
+            --arg amd64_sha256 "$amd64_sha256" \
+            --argjson amd64_size "$amd64_size" \
+            --arg amd64_url "${release_url}/jijm-host-linux-amd64" \
+            --arg arm64_name "jijm-host-linux-arm64" \
+            --arg arm64_sha256 "$arm64_sha256" \
+            --argjson arm64_size "$arm64_size" \
+            --arg arm64_url "${release_url}/jijm-host-linux-arm64" \
+            '{
+              app: $app,
+              version: $version,
+              release_tag: $release_tag,
+              commit: $commit,
+              short_commit: $short_commit,
+              built_at: $built_at,
+              run_url: $run_url,
+              architectures: {
+                amd64: {
+                  name: $amd64_name,
+                  sha256: $amd64_sha256,
+                  size: $amd64_size,
+                  url: $amd64_url
+                },
+                arm64: {
+                  name: $arm64_name,
+                  sha256: $arm64_sha256,
+                  size: $arm64_size,
+                  url: $arm64_url
+                }
+              }
+            }' > dist/jijm-host-manifest.json
+
+          jq -e '
+            .app == "jijm-host" and
+            (.architectures.amd64.sha256 | test("^[0-9a-f]{64}$")) and
+            (.architectures.arm64.sha256 | test("^[0-9a-f]{64}$"))
+          ' dist/jijm-host-manifest.json >/dev/null
+          cat dist/jijm-host-manifest.json
+
+      - name: Upload host assets to draft release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber \
+            dist/jijm-host-linux-amd64 \
+            dist/jijm-host-linux-arm64 \
+            dist/jijm-host-darwin-amd64 \
+            dist/jijm-host-darwin-arm64
+          gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber \
+            dist/jijm-host-linux-amd64.sha256 \
+            dist/jijm-host-linux-arm64.sha256 \
+            dist/jijm-host-darwin-amd64.sha256 \
+            dist/jijm-host-darwin-arm64.sha256 \
+            dist/jijm-host-manifest.json
+
+  publish:
+    name: Publish release & refresh rolling feeds
+    needs: [prepare, macos, ios, host]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
+      (needs.ios.result == 'success' || needs.ios.result == 'skipped') &&
+      (needs.host.result == 'success' || needs.host.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Publish CalVer release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IOS_BUILD_NUMBER: ${{ needs.prepare.outputs.ios_build_number }}
+          COMMIT_SUBJECT: ${{ needs.prepare.outputs.commit_subject }}
+          MACOS_BUILT: ${{ needs.macos.result == 'success' }}
+          IOS_BUILT: ${{ needs.ios.result == 'success' }}
+          HOST_BUILT: ${{ needs.host.result == 'success' }}
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            echo "## jijm \`${TAG}\`"
+            echo
+            echo "- Version: \`${APP_VERSION}\` (CalVer \`YY.MMDD.R\`)"
+            echo "- Commit: \`${GITHUB_SHA}\` ${COMMIT_SUBJECT}"
+            echo "- Workflow run: ${run_url}"
+            echo
+            echo "### Included platforms"
+            if [ "$MACOS_BUILT" = "true" ]; then
+              echo "- **macOS (arm64)**: \`jijm-${APP_VERSION}-darwin-arm64.zip\`, signed updater archive & \`update-darwin-arm64.json\` (bundled \`jijm-host\` \`${APP_VERSION}\`)"
+            fi
+            if [ "$IOS_BUILT" = "true" ]; then
+              echo "- **iOS & iPadOS (Universal arm64)**: \`CFBundleShortVersionString=${APP_VERSION}\`, \`CFBundleVersion=${IOS_BUILD_NUMBER}\`"
+            fi
+            if [ "$HOST_BUILT" = "true" ]; then
+              echo "- **Linux & macOS Host (amd64 / arm64)**: \`jijm-host-linux-{amd64,arm64}\`, \`jijm-host-darwin-{amd64,arm64}\`, SHA-256 & \`jijm-host-manifest.json\`"
+            fi
+          } > "$RUNNER_TEMP/release-notes.md"
+
+          # Only mark as GitHub "Latest" when macOS is present so mygo build's
+          # releases/latest delta lookup always sees update-darwin-arm64.json.
+          latest_flag="--latest=false"
+          if [ "$MACOS_BUILT" = "true" ]; then
+            latest_flag="--latest=true"
+          fi
+
+          gh release edit "$TAG" \
+            --repo "$RELEASE_REPO" \
+            --draft=false \
+            --prerelease=false \
+            "$latest_flag" \
+            --title "jijm ${TAG}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+
+          {
+            echo "### Published release"
+            echo "${GITHUB_SERVER_URL}/${RELEASE_REPO}/releases/tag/${TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Refresh rolling macOS update feed (app-latest)
+        if: needs.macos.result == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/app-feed"
+          gh release download "$TAG" \
+            --repo "$RELEASE_REPO" \
+            --pattern "update-darwin-arm64.json" \
+            --dir "$RUNNER_TEMP/app-feed"
+
+          feed_tag="app-latest"
+          if ! gh release view "$feed_tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release create "$feed_tag" \
+              --repo "$RELEASE_REPO" \
+              --prerelease \
+              --title "jijm rolling update feed" \
+              --notes "Rolling update manifest for macOS auto-updater; refreshed after every macOS release."
+          fi
+          gh release upload "$feed_tag" \
+            --repo "$RELEASE_REPO" \
+            --clobber \
+            "$RUNNER_TEMP/app-feed/update-darwin-arm64.json"
+
+          {
+            echo "### Rolling macOS update feed"
+            echo "${GITHUB_SERVER_URL}/${RELEASE_REPO}/releases/download/${feed_tag}/update-darwin-arm64.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Refresh rolling host release (host-latest)
+        if: needs.host.result == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          host_dir="$RUNNER_TEMP/host-feed"
+          mkdir -p "$host_dir"
+          gh release download "$TAG" \
+            --repo "$RELEASE_REPO" \
+            --pattern "jijm-host-*" \
+            --dir "$host_dir"
+
+          host_tag="host-latest"
+          notes="Rolling Linux & macOS jijm-host build \`${APP_VERSION}\` (from release \`${TAG}\`, commit \`${GITHUB_SHA}\`)."
+          if ! gh release view "$host_tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release create "$host_tag" \
+              --repo "$RELEASE_REPO" \
+              --draft \
+              --title "jijm-host rolling build" \
+              --notes "$notes"
+          fi
+
+          # Payload-first upload order so checksums and manifest never reference missing binaries.
+          gh release upload "$host_tag" --repo "$RELEASE_REPO" --clobber \
+            "$host_dir/jijm-host-linux-amd64" \
+            "$host_dir/jijm-host-linux-arm64" \
+            "$host_dir/jijm-host-darwin-amd64" \
+            "$host_dir/jijm-host-darwin-arm64"
+          gh release upload "$host_tag" --repo "$RELEASE_REPO" --clobber \
+            "$host_dir/jijm-host-linux-amd64.sha256" \
+            "$host_dir/jijm-host-linux-arm64.sha256" \
+            "$host_dir/jijm-host-darwin-amd64.sha256" \
+            "$host_dir/jijm-host-darwin-arm64.sha256"
+          gh release upload "$host_tag" --repo "$RELEASE_REPO" --clobber \
+            "$host_dir/jijm-host-manifest.json"
+
+          # Keep host-latest marked as prerelease so releases/latest stays on vYY.MMDD.R.
+          gh release edit "$host_tag" \
+            --repo "$RELEASE_REPO" \
+            --draft=false \
+            --prerelease=true \
+            --title "jijm-host rolling build" \
+            --notes "$notes"
+
+          {
+            echo "### Rolling host release"
+            echo "${GITHUB_SERVER_URL}/${RELEASE_REPO}/releases/tag/${host_tag}"
+          } >> "$GITHUB_STEP_SUMMARY"

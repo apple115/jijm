@@ -5,7 +5,7 @@ on:
     branches: [master, main]
   pull_request:
   workflow_dispatch:
-  # preview.yml calls this workflow as its release gate, so a preview only
+  # release.yml calls this workflow as its release gate, so a release only
   # ships when the whole CI suite (lint, checks, formal, chat-e2e) is green.
   workflow_call:
 
@@ -58,6 +58,9 @@ jobs:
             echo "No usable base commit; checking the whole tree."
             git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD
           fi
+
+      - name: Test CalVer version script
+        run: sh scripts/app-version_test.sh
 
       - name: Test archcheck
         run: cd tools/archcheck && go test ./...
