@@ -280,21 +280,23 @@ func TestTruncatedStreamRetiresWithoutDuplicate(t *testing.T) {
 	})
 
 	loop.do(t, func() {
-		var assistantIDs []string
+		var assistants []ChatItem
 		var hasOld bool
 		for _, it := range a.active().items {
 			if it.DocID == "0000000000000000" {
 				hasOld = true
 			}
 			if it.Kind == ChatAssistant {
-				assistantIDs = append(assistantIDs, it.ID)
+				assistants = append(assistants, it)
 			}
 		}
 		if !hasOld {
 			t.Fatalf("older doc row outside truncated window was lost: %+v", a.active().items)
 		}
-		if len(assistantIDs) != 2 || assistantIDs[0] != remoteRowPrefix+"0000000000000000" || assistantIDs[1] != remoteRowPrefix+"0000000000000002" {
-			t.Fatalf("assistant rows = %v, want only older + final persisted doc rows", assistantIDs)
+		if len(assistants) != 2 ||
+			assistants[0].DocID != "0000000000000000" || !isPersistedChatRow(assistants[0]) ||
+			assistants[1].DocID != "0000000000000002" || !isPersistedChatRow(assistants[1]) {
+			t.Fatalf("assistant rows = %+v, want only older + final persisted doc rows", assistants)
 		}
 	})
 

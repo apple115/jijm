@@ -213,7 +213,7 @@ func (a *App) chatPaneWidthAt(c *ui.Context) float32 {
 	if a.chatDeskVisible() {
 		room := a.deskCardWidth(width)
 		if a.chatToolsVisible() {
-			room -= fitToolsWidth(a.inspector.toolsWidth.Get(), room) + cardGap
+			room -= a.effectiveToolsWidth(a.inspector.toolsWidth.Get(), room) + cardGap
 		}
 		return room - 1
 	}

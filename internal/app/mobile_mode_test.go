@@ -694,33 +694,36 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	a.mobileUI.sketchOpen = true
 	a.publishUI()
 	tt.Frame()
-	closeRect, ok := tt.Find("sketch.close")
+	closeRect, ok := tt.Find("mobile.paper.close")
 	if !ok || closeRect.X <= 300 || closeRect.Y >= 60 {
-		t.Fatalf("expected sketch.close top-right, got ok=%v rect=%+v", ok, closeRect)
+		t.Fatalf("expected mobile.paper.close top-right, got ok=%v rect=%+v", ok, closeRect)
 	}
-	sendRect, ok := tt.Find("sketch.send")
-	if !ok || sendRect.X <= 250 || sendRect.Y <= 700 {
-		t.Fatalf("expected sketch.send bottom-right, got ok=%v rect=%+v", ok, sendRect)
+	redPenRect, ok := tt.Find("phone.redpen.toggle")
+	if !ok || redPenRect.X <= 220 || redPenRect.Y <= 700 {
+		t.Fatalf("expected phone.redpen.toggle bottom-right, got ok=%v rect=%+v", ok, redPenRect)
 	}
-	for _, want := range []string{"sketch.undo", "sketch.redo", "sketch.more", "sketch.tool.pen", "sketch.tool.eraser"} {
+	for _, want := range []string{"mobile.paper.newDoc", "mobile.paper.newBoard", "mobile.paper.refresh"} {
 		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("expected sketch control %q", want)
+			t.Fatalf("expected mobile paper control %q", want)
 		}
 	}
-	a.mobileSketch.confirmClear = true
-	a.publishUI()
-	tt.Frame()
-	if _, ok := tt.Find("sketch.clear.confirm"); !ok {
-		t.Fatal("expected sketch.clear.confirm when confirmClear is true")
-	}
-	if err := tt.Click("sketch.clear.confirm"); err != nil {
-		t.Fatalf("click sketch.clear.confirm: %v", err)
+	if err := tt.Click("phone.redpen.toggle"); err != nil {
+		t.Fatalf("click phone.redpen.toggle: %v", err)
 	}
 	tt.Frame()
-	if a.mobileSketch.confirmClear {
-		t.Fatal("expected confirmClear to reset after confirming clear")
+	if !a.paper.phoneRedPen {
+		t.Fatal("expected phoneRedPen=true after clicking toggle")
 	}
-	a.mobileUI.sketchOpen = false
+	if _, ok := tt.Find("phone.redpen.undo"); !ok {
+		t.Fatal("expected phone.redpen.undo while phoneRedPen is active")
+	}
+	if err := tt.Click("mobile.paper.close"); err != nil {
+		t.Fatalf("click mobile.paper.close: %v", err)
+	}
+	tt.Frame()
+	if a.mobileUI.sketchOpen || a.paper.phoneRedPen {
+		t.Fatalf("expected mobile.paper.close to close cover and reset red pen, got sketchOpen=%v phoneRedPen=%v", a.mobileUI.sketchOpen, a.paper.phoneRedPen)
+	}
 
 	a.phonePush(phoneRoute{kind: phoneRouteSettings})
 	tt.Advance(time.Second)

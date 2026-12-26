@@ -41,7 +41,7 @@ func TestChatToolsResize(t *testing.T) {
 			t.Fatalf("want tools width %v and aligned messages, got tools %+v pane %+v messages %+v", want, panel, pane, messages)
 		}
 	}
-	check(520)
+	check(376)
 	p := grip()
 	tt.MoveTo(p)
 	if tt.Cursor() != s.CursorResizeEW {
@@ -50,16 +50,16 @@ func TestChatToolsResize(t *testing.T) {
 	tt.PressButton(p, 0, 1)
 	p.X -= 64
 	tt.MoveTo(p)
-	check(584)
+	check(440)
 	if dir := os.Getenv("JIJM_DESK_SHOTS"); dir != "" {
 		saveShot(t, filepath.Join(dir, "drag.png"), tt)
 	}
 	tt.ReleaseButton(p, 0)
 	a.openChatTools(inspectorFiles)
 	tt.Frame()
-	check(584)
+	check(440)
 	tt.Drag(grip(), ui.Point{X: 0, Y: p.Y})
-	check(1200 - 3*cardGap - chatMinWidth)
+	check(1200 - historyWidth - 4*cardGap - chatMinWidth)
 	tt.Resize(820, 600)
 	tt.Frame()
 	check(405)
@@ -68,14 +68,19 @@ func TestChatToolsResize(t *testing.T) {
 	p = grip()
 	tt.PressButton(p, 0, 2)
 	tt.ReleaseButton(p, 0)
-	check(405)
+	check(376)
 	tt.Drag(grip(), p)
 	check(300)
 	a.toggleChatTools()
 	tt.Frame()
 	a.toggleChatTools()
 	tt.Frame()
-	check(405)
+	check(376)
+	tt.Resize(1200, 800)
+	tt.Frame()
+	a.openChatTools(inspectorPaper)
+	tt.Frame()
+	check(520)
 }
 
 func TestChatDesk(t *testing.T) {

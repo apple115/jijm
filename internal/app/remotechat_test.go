@@ -1118,8 +1118,11 @@ func TestRemoteChatIgnoresOtherChatsAndStaleEvents(t *testing.T) {
 	if len(items) != 3 || items[0].Text != "one" || items[1].Text != "new" || items[2].Text != "added" {
 		t.Fatalf("projection = %+v, want the document order with the live update in place", items)
 	}
-	if items[1].DocID != "bbbbbbbbbbbbbbbb" || !strings.HasPrefix(items[1].ID, "remote:") {
-		t.Fatalf("updated row = %+v, want a live row that keeps the document id", items[1])
+	if items[1].DocID != "bbbbbbbbbbbbbbbb" || items[1].ID != docRowPrefix+"bbbbbbbbbbbbbbbb" {
+		t.Fatalf("updated row = %+v, want canonical doc row identity preserved on live update", items[1])
+	}
+	if items[2].DocID != "dddddddddddddddd" || items[2].ID != remoteRowPrefix+"dddddddddddddddd" {
+		t.Fatalf("added row = %+v, want remote projection row for newly added item", items[2])
 	}
 
 	f.ui.do(t, func() {

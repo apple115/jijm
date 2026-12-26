@@ -17,7 +17,8 @@ const (
 
 	historyWidth        float32 = 316
 	historyScrollGutter float32 = 10
-	chatToolsWidth      float32 = 520
+	chatToolsWidth      float32 = 376
+	paperToolsWidth     float32 = 520
 	toolsMinWidth       float32 = 300
 	chatMinWidth        float32 = 400
 	chatSidePadding     float32 = 28
@@ -69,8 +70,25 @@ func (a *App) deskSurfaceMode() deskSurface {
 	return deskChat
 }
 
+func (a *App) chatToolsDefaultWidth() float32 {
+	if a.inspector.tab == inspectorPaper && a.activeBotChat() == nil {
+		return paperToolsWidth
+	}
+	return chatToolsWidth
+}
+
+func (a *App) effectiveToolsWidth(requested, room float32) float32 {
+	if requested <= 0 {
+		requested = a.chatToolsDefaultWidth()
+	}
+	if a.inspector.tab == inspectorPaper && a.activeBotChat() == nil && a.paper.expanded {
+		requested = max(requested, room*0.6)
+	}
+	return fitToolsWidth(requested, room)
+}
+
 func (a *App) historyHidden(width float32) bool {
-	return a.sidebarCollapsed || a.chatToolsVisible() && width < historyWidth+chatToolsWidth+4*cardGap+440
+	return a.sidebarCollapsed || a.chatToolsVisible() && width < historyWidth+a.chatToolsDefaultWidth()+4*cardGap+440
 }
 
 const (
@@ -119,7 +137,7 @@ func (a *App) chatDesk(base *ui.Theme) {
 	size := ui.Current().Size()
 	compact := sel(a, func() bool { return a.historyHidden(size.Get().Width) })
 	tools := sel(a, a.chatToolsVisible)
-	a.inspector.toolsWidth = ui.NewSignal(chatToolsWidth)
+	a.inspector.toolsWidth = ui.NewSignal(float32(0))
 	dock := sidebarBackdrop(base)
 	card := s.Of(s.Background(base.Background), s.Radius(jui.RadiusMD), s.BorderWidth(.5), s.BorderColor(base.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(dock)).Children(func() {
@@ -137,21 +155,16 @@ func (a *App) chatDesk(base *ui.Theme) {
 			ui.Show(tools, func() {
 				room := sel(a, func() float32 { return a.deskCardWidth(size.Get().Width) })
 				requested := a.inspector.toolsWidth
-				ui.OnCleanup(func() { requested.Set(chatToolsWidth) })
-				width := func() float32 {
-					if a.inspector.tab == inspectorPaper && a.paper.expanded {
-						return fitToolsWidth(max(requested.Get(), room.Get()*0.6), room.Get())
-					}
-					return fitToolsWidth(requested.Get(), room.Get())
-				}
-				chatToolsGrip(base, requested, room)
+				ui.OnCleanup(func() { requested.Set(0) })
+				width := func() float32 { return a.effectiveToolsWidth(requested.Get(), room.Get()) }
+				a.chatToolsGrip(base, requested, room)
 				ui.Themed(workbenchPageAppearance(base)).Label("chat tools").Style(card, s.Width(width), s.NoShrink(true), s.Margin(cardGap, 0, 0, 0)).Children(a.deskTools)
 			})
 		})
 	})
 }
 
-func chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[float32]) {
+func (a *App) chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[float32]) {
 	hover, dragging := ui.NewSignal(false), ui.NewSignal(false)
 	grip := ui.Box().Label("chat tools resize").KeepFocus().Style(
 		s.Width(cardGap), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorResizeEW), s.Margin(cardGap, 0, 0, 0),
@@ -169,10 +182,10 @@ func chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[flo
 				return
 			}
 			if ev.Clicks == 2 {
-				requested.Set(chatToolsWidth)
+				requested.Set(0)
 				return
 			}
-			startX, startWidth = ev.Window.X, fitToolsWidth(requested.Peek(), room.Peek())
+			startX, startWidth = ev.Window.X, a.effectiveToolsWidth(requested.Peek(), room.Peek())
 			dragging.Set(true)
 		case ui.PointerMove:
 			if dragging.Peek() {
