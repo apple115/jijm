@@ -368,3 +368,54 @@ done
 		}
 	}
 }
+
+func TestAgyAvailableCommandsUpdateAndRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bin := fixtureCLI(t, `
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-cmd"}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-cmd","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"goal","description":"Run goal"},{"name":"/plan","description":"Plan task","input":{"hint":"<topic>"}},{"name":"   ","description":"skip"}]}}}'
+      ;;
+  esac
+done
+`)
+	session, err := (AgyEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	refresher, ok := session.(interface{ RefreshCommands() error })
+	if !ok {
+		t.Fatal("Agy session does not implement RefreshCommands")
+	}
+	if err := refresher.RefreshCommands(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok {
+				t.Fatal("events closed before CommandList")
+			}
+			if event.Kind != CommandList {
+				continue
+			}
+			if len(event.Commands) != 2 ||
+				event.Commands[0].Name != "goal" || event.Commands[0].Description != "Run goal" ||
+				event.Commands[1].Name != "plan" || event.Commands[1].Description != "Plan task" ||
+				event.Commands[1].ArgumentHint != "<topic>" {
+				t.Fatalf("commands = %+v", event.Commands)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}

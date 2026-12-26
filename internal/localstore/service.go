@@ -1186,6 +1186,31 @@ func (s *Service) HostName(hostID string) string {
 	return s.chatHostNameLocked(hostID)
 }
 
+// IsWorkspaceHost reports whether hostID is a known peer host (macos,
+// linux or vps) in the workspace document, as opposed to an end-device
+// such as a phone. Host links relay other devices' ops in the full-mesh
+// replication, so sync uses this to trust relayed pushes.
+func (s *Service) IsWorkspaceHost(hostID string) bool {
+	if s == nil {
+		return false
+	}
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || hostID == s.deviceID {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row := s.workspace.Hosts[hostID]
+	if row == nil {
+		return false
+	}
+	switch row.Kind {
+	case "macos", "linux", "vps":
+		return true
+	}
+	return false
+}
+
 func (s *Service) machineForHostLocked(hostID string) string {
 	if hostID == "" || hostID == s.deviceID {
 		return ""

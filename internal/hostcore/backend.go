@@ -129,11 +129,10 @@ func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages
 	if engine == nil {
 		return nil, ErrLocalDocumentsUnavailable
 	}
-	engine.SetPolicy(b.policies[deviceID])
-
 	out := make([]localsync.Message, 0, len(messages))
 	joinTried := false
 	for i, msg := range messages {
+		b.applySyncPolicy(svc, engine, deviceID, msg)
 		replies, err := engine.Handle(msg)
 		if err != nil && !joinTried && msg.Type == localsync.TypeHello {
 			var mismatch *localsync.WorkspaceError
@@ -156,6 +155,35 @@ func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages
 		}
 	}
 	return out, nil
+}
+
+// applySyncPolicy refreshes the engine policy for one message. A paired
+// host link relays ops authored by other devices (full-mesh replication:
+// a host forwards phone-authored ops it received to the other hosts), so
+// the engine trusts pushes once the bound peer — or the device announcing
+// itself in this message's hello — is a known workspace host. One paired
+// credential may be shared by a host relay and a phone (both present the
+// same authenticated device id with different hello identities); the
+// host identity wins the peer binding. End devices stay author-bound.
+func (b *StoreBackend) applySyncPolicy(svc core.DocService, engine *localsync.Engine, deviceID string, msg localsync.Message) {
+	policy := b.policies[deviceID]
+	policy.PeerHost = ""
+	if engine != nil {
+		checker, isHost := svc.(interface{ IsWorkspaceHost(string) bool })
+		if isHost && checker.IsWorkspaceHost(engine.PeerDevice()) {
+			policy.Trusted = true
+		}
+		if msg.Type == localsync.TypeHello {
+			var hello localsync.Hello
+			if err := msg.Decode(&hello); err == nil && hello.DeviceID != "" {
+				if isHost && checker.IsWorkspaceHost(hello.DeviceID) {
+					policy.Trusted = true
+					policy.PeerHost = hello.DeviceID
+				}
+			}
+		}
+	}
+	engine.SetPolicy(policy)
 }
 
 func (b *StoreBackend) BlobCheck(ids []string) ([]string, error) {

@@ -142,6 +142,13 @@ type Policy struct {
 	Trusted bool
 
 	BindAuthors bool
+
+	// PeerHost is the known workspace-host device announcing itself in
+	// the current message's hello, when any. On a trusted link it becomes
+	// the bound peer device: several document devices may share one
+	// paired credential (a host relay and a phone), and the host identity
+	// is the stable binding for author checks.
+	PeerHost string
 }
 
 type Watermark struct {
@@ -630,7 +637,13 @@ func (e *Engine) notePeerDevice(deviceID string) error {
 	}
 	if e.peerDevice != "" {
 		if deviceID != e.peerDevice {
-			return &PeerDeviceError{Expected: e.peerDevice, Got: deviceID}
+			if !e.policy.Trusted {
+				return &PeerDeviceError{Expected: e.peerDevice, Got: deviceID}
+			}
+			if e.policy.PeerHost == deviceID {
+				e.peerDevice = deviceID
+			}
+			return nil
 		}
 		return nil
 	}

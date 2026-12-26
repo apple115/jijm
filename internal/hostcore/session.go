@@ -184,6 +184,7 @@ type commandScopeKey struct {
 type scopeCommandState struct {
 	commands []model.EngineCommand
 	loaded   bool
+	fallback bool
 	busy     bool
 	err      string
 	rev      uint64
@@ -1320,6 +1321,7 @@ func (r *ChatRuntime) recordScopeCommands(projectID string, engineID model.Engin
 	st := r.ensureScopeCommands(scope)
 	st.commands = append([]model.EngineCommand(nil), cmds...)
 	st.loaded = true
+	st.fallback = false
 	st.busy = false
 	st.err = ""
 	st.rev++
@@ -1366,7 +1368,7 @@ func (r *ChatRuntime) ChatCommandsSnapshot(chatID string) (model.ChatCommandsRes
 		return model.ChatCommandsResult{}, model.ErrRemoteUnknownChat
 	}
 	if !c.cmdLoaded && !c.cmdBusy && c.cmdErr == "" {
-		if sc := r.scopeCommands[r.commandScope(c.meta.ProjectID, runtimeEngine(c.meta))]; sc != nil && sc.loaded && sc.err == "" {
+		if sc := r.scopeCommands[r.commandScope(c.meta.ProjectID, runtimeEngine(c.meta))]; sc != nil && sc.loaded && !sc.fallback && sc.err == "" {
 			c.commands = append([]model.EngineCommand(nil), sc.commands...)
 			c.cmdLoaded = true
 			c.cmdRev++
@@ -1472,21 +1474,35 @@ func (r *ChatRuntime) RefreshProjectCommands(projectID, engineName string) error
 	}
 	scope := r.parseCommandScope(projectID, engineName)
 	st := r.ensureScopeCommands(scope)
-	if st.loaded && st.err == "" {
+	if st.loaded && !st.fallback && st.err == "" {
 		return nil
 	}
 	if st.busy && time.Since(st.started) < 8*time.Second {
 		return nil
 	}
 	if scope.engineID != model.Claude {
-		var cmds []model.EngineCommand
 		for _, c := range r.chats {
 			if strings.TrimSpace(c.meta.ProjectID) == scope.projectID && runtimeEngine(c.meta) == scope.engineID && c.cmdLoaded {
-				cmds = c.commands
-				break
+				r.recordScopeCommands(scope.projectID, scope.engineID, c.commands)
+				r.changed()
+				return nil
 			}
 		}
-		r.recordScopeCommands(scope.projectID, scope.engineID, cmds)
+		for _, c := range r.chats {
+			if strings.TrimSpace(c.meta.ProjectID) == scope.projectID && runtimeEngine(c.meta) == scope.engineID && c.orch != nil {
+				st.busy = true
+				st.err = ""
+				st.started = time.Now()
+				st.rev++
+				return r.RefreshChatCommands(c.meta.ID)
+			}
+		}
+		st.commands = nil
+		st.loaded = true
+		st.fallback = true
+		st.busy = false
+		st.err = ""
+		st.rev++
 		r.changed()
 		return nil
 	}

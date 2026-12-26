@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"jijm/internal/model"
 )
 
 type AgyEngine struct {
@@ -74,6 +76,9 @@ type agySession struct {
 	toolStarted    map[string]bool
 	toolDone       map[string]bool
 	optionSets     map[int][]agyPermissionOption
+	commands       []model.EngineCommand
+	commandsLoaded bool
+	commandsReady  chan struct{}
 }
 
 func (e AgyEngine) Models(ctx context.Context, cwd string) ([]Model, error) {
@@ -121,6 +126,7 @@ func (e AgyEngine) Open(ctx context.Context, opts OpenOptions) (Session, error) 
 		permissionMode: opts.PermissionMode,
 		toolStarted:    make(map[string]bool),
 		toolDone:       make(map[string]bool),
+		commandsReady:  make(chan struct{}),
 	}
 	go p.run(s.read, s.finished)
 
@@ -592,23 +598,89 @@ func (s *agySession) DecidePermission(requestID int, allow bool) error {
 	return s.write(agyRPC{JSONRPC: "2.0", ID: msg.ID, Result: result})
 }
 
+func (s *agySession) RefreshCommands() error {
+	s.mu.Lock()
+	if s.commandsLoaded {
+		cmds := append([]model.EngineCommand(nil), s.commands...)
+		s.mu.Unlock()
+		s.emit(Event{Kind: CommandList, Commands: cmds})
+		return nil
+	}
+	ready := s.commandsReady
+	s.mu.Unlock()
+	if ready == nil {
+		return model.ErrEngineUnsupported
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		s.mu.Lock()
+		cmds := append([]model.EngineCommand(nil), s.commands...)
+		s.mu.Unlock()
+		s.emit(Event{Kind: CommandList, Commands: cmds})
+		return nil
+	case <-s.ctx.Done():
+		return ErrClosed
+	case <-timer.C:
+		return fmt.Errorf("agy commands unavailable")
+	}
+}
+
 func (s *agySession) handleUpdate(raw json.RawMessage) {
 	var params struct {
 		SessionID string `json:"sessionId"`
 		Update    struct {
-			SessionUpdate string          `json:"sessionUpdate"`
-			Content       json.RawMessage `json:"content"`
-			ToolCallID    string          `json:"toolCallId"`
-			Name          string          `json:"name"`
-			Title         string          `json:"title"`
-			Kind          string          `json:"kind"`
-			Status        string          `json:"status"`
-			RawInput      json.RawMessage `json:"rawInput"`
-			Args          json.RawMessage `json:"args"`
-			RawOutput     json.RawMessage `json:"rawOutput"`
+			SessionUpdate     string          `json:"sessionUpdate"`
+			Content           json.RawMessage `json:"content"`
+			ToolCallID        string          `json:"toolCallId"`
+			Name              string          `json:"name"`
+			Title             string          `json:"title"`
+			Kind              string          `json:"kind"`
+			Status            string          `json:"status"`
+			RawInput          json.RawMessage `json:"rawInput"`
+			Args              json.RawMessage `json:"args"`
+			RawOutput         json.RawMessage `json:"rawOutput"`
+			AvailableCommands []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Input       *struct {
+					Hint string `json:"hint"`
+				} `json:"input"`
+			} `json:"availableCommands"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(raw, &params) != nil {
+		return
+	}
+	u := params.Update
+	if u.SessionUpdate == "available_commands_update" {
+		commands := make([]model.EngineCommand, 0, len(u.AvailableCommands))
+		for _, cmd := range u.AvailableCommands {
+			name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/"))
+			if name == "" {
+				continue
+			}
+			var hint string
+			if cmd.Input != nil {
+				hint = strings.TrimSpace(cmd.Input.Hint)
+			}
+			commands = append(commands, model.EngineCommand{
+				Name:         name,
+				Description:  strings.TrimSpace(cmd.Description),
+				ArgumentHint: hint,
+			})
+		}
+		s.mu.Lock()
+		s.commands = commands
+		if !s.commandsLoaded {
+			s.commandsLoaded = true
+			if s.commandsReady != nil {
+				close(s.commandsReady)
+			}
+		}
+		s.mu.Unlock()
+		s.emit(Event{Kind: CommandList, Commands: append([]model.EngineCommand(nil), commands...)})
 		return
 	}
 	s.mu.Lock()
@@ -617,7 +689,6 @@ func (s *agySession) handleUpdate(raw json.RawMessage) {
 	if turnID == "" {
 		return
 	}
-	u := params.Update
 	switch u.SessionUpdate {
 	case "agent_message_chunk":
 		var chunk struct {

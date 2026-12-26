@@ -352,3 +352,81 @@ func TestCodexRequestUserInputEmitsAskUserQuestionAndAnswersByID(t *testing.T) {
 		t.Fatalf("answers = %+v", res.Answers)
 	}
 }
+
+func TestCodexRefreshCommandsFromSkillsListAndInvokesSkill(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bin := fixtureCLI(t, `
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{"userAgent":"fixture"}}';;
+    *'"method":"initialized"'*) ;;
+    *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"t-cmd"}}}';;
+    *'"method":"model/list"'*) printf '%s\n' '{"id":3,"result":{"data":[]}}';;
+    *'"method":"skills/list"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"id":%s,"result":{"data":[{"cwd":"/tmp","skills":[{"name":"lead","description":"Full lead desc","shortDescription":"Lead agents","path":"/skills/lead/SKILL.md","enabled":true},{"name":"disabled","description":"Off","path":"/skills/off/SKILL.md","enabled":false},{"name":"/review","description":"Fallback review","interface":{"shortDescription":"Review diff"},"path":"/skills/review/SKILL.md","enabled":true}]}]}}\n' "$req_id"
+      ;;
+    *'"method":"turn/start"'*'"name":"lead","path":"/skills/lead/SKILL.md","type":"skill"'*'"text":"check status"'*)
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"t-cmd","turn":{"id":"st-cmd"}}}'
+      printf '%s\n' '{"method":"turn/completed","params":{"threadId":"t-cmd","turn":{"id":"st-cmd","status":"completed"}}}'
+      ;;
+    *'"method":"turn/start"'*) exit 13;;
+    *) exit 12;;
+  esac
+done
+`)
+	session, err := (CodexEngine{Path: bin}).Open(ctx, OpenOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	refresher, ok := session.(interface{ RefreshCommands() error })
+	if !ok {
+		t.Fatal("Codex session does not implement RefreshCommands")
+	}
+	if err := refresher.RefreshCommands(); err != nil {
+		t.Fatal(err)
+	}
+	var gotCmds bool
+	for !gotCmds {
+		select {
+		case event, ok := <-session.Events():
+			if !ok {
+				t.Fatal("events closed before CommandList")
+			}
+			if event.Kind != CommandList {
+				continue
+			}
+			if len(event.Commands) != 2 ||
+				event.Commands[0].Name != "lead" || event.Commands[0].Description != "Lead agents" ||
+				event.Commands[1].Name != "review" || event.Commands[1].Description != "Review diff" {
+				t.Fatalf("commands = %+v", event.Commands)
+			}
+			gotCmds = true
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+
+	if err := session.Send(ctx, TurnInput{ID: "t1", Text: "/lead check status"}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok {
+				t.Fatal("events closed before TurnEnd")
+			}
+			if event.Kind == TurnEnd {
+				if event.Status != Completed {
+					t.Fatalf("turn end = %+v", event)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}

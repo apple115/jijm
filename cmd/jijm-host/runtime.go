@@ -458,7 +458,7 @@ func (r *hostRuntime) Sync(deviceID string, messages []localsync.Message) ([]loc
 	r.counters.Inc(diag.CounterSyncBatches)
 	r.counters.Add(diag.CounterSyncMessages, int64(len(messages)))
 	out, err := r.StoreBackend.Sync(deviceID, messages)
-	r.recordSyncError(err)
+	r.recordSyncError(deviceID, err)
 	return out, err
 }
 
@@ -466,15 +466,16 @@ func (r *hostRuntime) SyncWithPolicy(deviceID string, policy localsync.Policy, m
 	r.counters.Inc(diag.CounterSyncBatches)
 	r.counters.Add(diag.CounterSyncMessages, int64(len(messages)))
 	out, err := r.StoreBackend.SyncWithPolicy(deviceID, policy, messages)
-	r.recordSyncError(err)
+	r.recordSyncError(deviceID, err)
 	return out, err
 }
 
-func (r *hostRuntime) recordSyncError(err error) {
+func (r *hostRuntime) recordSyncError(deviceID string, err error) {
 	if err == nil {
 		return
 	}
 	r.counters.Inc(diag.CounterSyncErrors)
+	r.logError("sync failed", map[string]any{"device": deviceID, "error": err.Error()})
 	if errors.Is(err, localsync.ErrClockSkew) {
 		r.counters.Inc(diag.CounterSyncClockSkew)
 	}

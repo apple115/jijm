@@ -119,3 +119,120 @@ func TestStoreBackendInvalidatesCachedEnginesOnWorkspaceAdoption(t *testing.T) {
 		t.Fatalf("rebuilt sync response = %v, want one plan", out)
 	}
 }
+
+// A paired host link relays ops authored by other devices (full-mesh
+// replication): once its hello binds the peer to a known workspace host,
+// its pushes of phone-authored ops must be accepted. An end device that
+// is not a workspace host stays author-bound and its forged push is refused.
+func TestStoreBackendTrustedHostPeerMayRelayOps(t *testing.T) {
+	host := openStoreBackendService(t)
+	backend := &StoreBackend{}
+	backend.Configure(func() core.DocService { return host }, nil)
+	policy := localsync.Policy{Epoch: "epoch-1", BindAuthors: true}
+	const peerHost = "peerhost00000001"
+	push := func(device string, seq uint64, typ string, payload map[string]any) localsync.Message {
+		t.Helper()
+		op, err := doc.NewOp("workspace", device, seq, doc.HLC{MS: int64(1000 + seq)}, typ, payload)
+		if err != nil {
+			t.Fatalf("build %s op: %v", typ, err)
+		}
+		msg, err := localsync.NewMessage(localsync.TypePush, localsync.Push{Doc: "workspace", Ops: []doc.Op{op}})
+		if err != nil {
+			t.Fatalf("build push: %v", err)
+		}
+		return msg
+	}
+
+	if _, err := backend.SyncWithPolicy("auth-peer", policy, []localsync.Message{
+		storeBackendHello(t, host.WorkspaceID(), peerHost),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.SyncWithPolicy("auth-peer", policy, []localsync.Message{
+		push(peerHost, 1, "host.upsert", map[string]any{
+			"id": peerHost, "name": "PeerMac", "kind": "macos", "last_seen_ms": int64(1001),
+		}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !host.IsWorkspaceHost(peerHost) {
+		t.Fatal("peer host was not registered as a workspace host")
+	}
+	if _, err := backend.SyncWithPolicy("auth-peer", policy, []localsync.Message{
+		push("phone-device", 1, "chat.upsert", map[string]any{
+			"id": "9f8e7d6c", "title": "relay", "created_at": int64(1001), "updated_at": int64(1001),
+		}),
+	}); err != nil {
+		t.Fatalf("trusted host relay rejected: %v", err)
+	}
+
+	if _, err := backend.SyncWithPolicy("auth-phone", policy, []localsync.Message{
+		storeBackendHello(t, host.WorkspaceID(), "phone-device"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.SyncWithPolicy("auth-phone", policy, []localsync.Message{
+		push(peerHost, 2, "chat.upsert", map[string]any{
+			"id": "9f8e7d6d", "title": "forge", "created_at": int64(1002), "updated_at": int64(1002),
+		}),
+	}); err == nil {
+		t.Fatal("non-host device forged op was accepted")
+	}
+}
+
+// One paired credential may be shared by a host relay and a phone: both
+// authenticate as the same device id but announce different document
+// devices in their hellos. After the host identity is bound, the phone's
+// hello and its own-authored pushes must be accepted on the same engine,
+// and the host's relayed pushes keep working.
+func TestStoreBackendSharedCredentialHostAndPhoneSync(t *testing.T) {
+	host := openStoreBackendService(t)
+	backend := &StoreBackend{}
+	backend.Configure(func() core.DocService { return host }, nil)
+	policy := localsync.Policy{Epoch: "epoch-1", BindAuthors: true}
+	const peerHost = "peerhost00000001"
+	const sharedAuth = "auth-shared"
+	push := func(device string, seq uint64, typ string, payload map[string]any) localsync.Message {
+		t.Helper()
+		op, err := doc.NewOp("workspace", device, seq, doc.HLC{MS: int64(2000 + seq)}, typ, payload)
+		if err != nil {
+			t.Fatalf("build %s op: %v", typ, err)
+		}
+		msg, err := localsync.NewMessage(localsync.TypePush, localsync.Push{Doc: "workspace", Ops: []doc.Op{op}})
+		if err != nil {
+			t.Fatalf("build push: %v", err)
+		}
+		return msg
+	}
+	sync := func(msgs ...localsync.Message) error {
+		t.Helper()
+		_, err := backend.SyncWithPolicy(sharedAuth, policy, msgs)
+		return err
+	}
+
+	if err := sync(storeBackendHello(t, host.WorkspaceID(), peerHost)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sync(push(peerHost, 1, "host.upsert", map[string]any{
+		"id": peerHost, "name": "PeerMac", "kind": "macos", "last_seen_ms": int64(2001),
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// The phone presents the same credential with its own document device.
+	if err := sync(storeBackendHello(t, host.WorkspaceID(), "phone-device")); err != nil {
+		t.Fatalf("phone hello on shared credential rejected: %v", err)
+	}
+	if err := sync(push("phone-device", 1, "chat.upsert", map[string]any{
+		"id": "9f8e7d6c", "title": "relay", "created_at": int64(2001), "updated_at": int64(2001),
+	})); err != nil {
+		t.Fatalf("phone push on shared credential rejected: %v", err)
+	}
+	if err := sync(storeBackendHello(t, host.WorkspaceID(), peerHost)); err != nil {
+		t.Fatalf("host hello after phone rejected: %v", err)
+	}
+	if err := sync(push(peerHost, 2, "chat.upsert", map[string]any{
+		"id": "9f8e7d6d", "title": "host", "created_at": int64(2002), "updated_at": int64(2002),
+	})); err != nil {
+		t.Fatalf("host push after phone rejected: %v", err)
+	}
+}

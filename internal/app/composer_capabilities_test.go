@@ -93,9 +93,12 @@ func TestComposerSlashKeyboardCompletesWithoutSending(t *testing.T) {
 			a, chat, tt := composerFixture(t)
 			tt.Type("/")
 			tt.Key(0, ui.KeyUp)
-			if chat.composer.slashCursor != 2 {
+			if chat.composer.slashCursor != 5 {
 				t.Fatalf("up did not wrap: %d", chat.composer.slashCursor)
 			}
+			tt.Key(0, ui.KeyDown)
+			tt.Key(0, ui.KeyDown)
+			tt.Key(0, ui.KeyDown)
 			tt.Key(0, ui.KeyDown)
 			tt.Key(0, ui.KeyDown)
 			tt.Key(0, key)
@@ -306,7 +309,7 @@ func TestComposerSlashScrollsKeyboardSelection(t *testing.T) {
 		chat.commands = append(chat.commands, claude.SlashCommand{Name: fmt.Sprintf("cmd%d", i)})
 	}
 	tt.Type("/")
-	for i := 0; i < 23; i++ {
+	for i := 0; i < 26; i++ {
 		tt.Key(0, ui.KeyDown)
 	}
 	row, ok := tt.Find("slash command cmd23")

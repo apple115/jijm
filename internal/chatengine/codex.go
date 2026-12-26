@@ -8,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	"jijm/internal/model"
 )
 
 type CodexEngine struct {
@@ -22,11 +25,17 @@ type codexRPC struct {
 	Error  json.RawMessage `json:"error,omitempty"`
 }
 
+type codexSkillRef struct {
+	name string
+	path string
+}
+
 type codexSession struct {
 	*process
 	mu             sync.Mutex
 	requestID      int
 	waiting        map[string]func(codexRPC)
+	cwd            string
 	thread         string
 	turn           string
 	nativeTurn     string
@@ -36,6 +45,7 @@ type codexSession struct {
 	permissionMode string
 	permSeq        int
 	permPending    map[int]codexRPC
+	skills         map[string]codexSkillRef
 }
 
 func (e CodexEngine) connect(ctx context.Context, opts OpenOptions) (*codexSession, error) {
@@ -47,6 +57,7 @@ func (e CodexEngine) connect(ctx context.Context, opts OpenOptions) (*codexSessi
 		process:        p,
 		waiting:        make(map[string]func(codexRPC)),
 		permPending:    make(map[int]codexRPC),
+		cwd:            opts.Cwd,
 		model:          opts.Model,
 		effort:         opts.Effort,
 		permissionMode: opts.PermissionMode,
@@ -223,6 +234,91 @@ func (s *codexSession) models(ctx context.Context) ([]Model, error) {
 	return models, nil
 }
 
+func (s *codexSession) RefreshCommands() error {
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	params := map[string]any{}
+	if s.cwd != "" {
+		params["cwds"] = []string{s.cwd}
+	}
+	var out struct {
+		Data []struct {
+			Skills []struct {
+				Name             string `json:"name"`
+				Description      string `json:"description"`
+				ShortDescription string `json:"shortDescription"`
+				Path             string `json:"path"`
+				Enabled          bool   `json:"enabled"`
+				Interface        *struct {
+					ShortDescription string `json:"shortDescription"`
+				} `json:"interface"`
+			} `json:"skills"`
+		} `json:"data"`
+	}
+	if err := s.call(ctx, "skills/list", params, &out); err != nil {
+		return err
+	}
+	commands := make([]model.EngineCommand, 0)
+	refs := make(map[string]codexSkillRef)
+	for _, entry := range out.Data {
+		for _, skill := range entry.Skills {
+			if !skill.Enabled {
+				continue
+			}
+			name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(skill.Name), "/"))
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if _, exists := refs[key]; exists {
+				continue
+			}
+			desc := strings.TrimSpace(skill.ShortDescription)
+			if desc == "" && skill.Interface != nil {
+				desc = strings.TrimSpace(skill.Interface.ShortDescription)
+			}
+			if desc == "" {
+				desc = strings.TrimSpace(skill.Description)
+			}
+			refs[key] = codexSkillRef{name: name, path: strings.TrimSpace(skill.Path)}
+			commands = append(commands, model.EngineCommand{
+				Name:        name,
+				Description: desc,
+			})
+		}
+	}
+	s.mu.Lock()
+	s.skills = refs
+	s.mu.Unlock()
+	s.emit(Event{Kind: CommandList, Commands: commands})
+	return nil
+}
+
+func (s *codexSession) matchSkill(text string) (codexSkillRef, string, bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "/") {
+		return codexSkillRef{}, "", false
+	}
+	body := trimmed[1:]
+	var name, rest string
+	if split := strings.IndexFunc(body, unicode.IsSpace); split < 0 {
+		name = body
+	} else {
+		name = body[:split]
+		rest = strings.TrimSpace(body[split:])
+	}
+	if name == "" || strings.Contains(name, "/") {
+		return codexSkillRef{}, "", false
+	}
+	s.mu.Lock()
+	ref, ok := s.skills[strings.ToLower(name)]
+	s.mu.Unlock()
+	if !ok || ref.path == "" {
+		return codexSkillRef{}, "", false
+	}
+	return ref, rest, true
+}
+
 func (s *codexSession) Send(ctx context.Context, turn TurnInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -235,8 +331,12 @@ func (s *codexSession) Send(ctx context.Context, turn TurnInput) error {
 	thread := s.thread
 	s.turn, s.nativeTurn, s.stopping = turn.ID, "", false
 	s.mu.Unlock()
-	input := make([]map[string]any, 0, 1+len(turn.Images))
-	if prompt := turn.Prompt(); prompt != "" || len(turn.Images) == 0 {
+	input := make([]map[string]any, 0, 2+len(turn.Images))
+	if ref, rest, ok := s.matchSkill(turn.Text); ok {
+		input = append(input, map[string]any{"type": "skill", "name": ref.name, "path": ref.path})
+		turn.Text = rest
+	}
+	if prompt := turn.Prompt(); prompt != "" || (len(turn.Images) == 0 && len(input) == 0) {
 		input = append(input, map[string]any{"type": "text", "text": prompt, "text_elements": []any{}})
 	}
 	for _, image := range turn.Images {
@@ -336,6 +436,10 @@ func (s *codexSession) read(line []byte) {
 		if receive != nil {
 			receive(msg)
 		}
+		return
+	}
+	if msg.Method == "skills/changed" {
+		go func() { _ = s.RefreshCommands() }()
 		return
 	}
 	var event struct {
