@@ -14,6 +14,7 @@ import (
 
 	"jijm/internal/claude"
 	"jijm/internal/core"
+	"jijm/internal/i18n"
 	"jijm/internal/memory"
 	"jijm/internal/remote"
 )
@@ -1298,6 +1299,16 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 		if !ok {
 			t.Fatal("expected anchored phone.chatActionMenu popover")
 		}
+		if n := countText(tt.Texts(), i18n.T("Rename", "重命名")); n != 1 {
+			t.Fatalf("expected exactly one chat action menu open, got %d Rename rows", n)
+		}
+		// An unrelated publish while open must not rebuild the panel
+		// (Exit+Enter replay shows as a flash / ghost copy).
+		a.publishUI()
+		tt.Frame()
+		if n := countText(tt.Texts(), i18n.T("Rename", "重命名")); n != 1 {
+			t.Fatalf("chat action menu rebuilt on unrelated publish: %d Rename rows", n)
+		}
 		if menuRect.Y < r.Y+r.H || menuRect.Y > r.Y+r.H+16 {
 			t.Fatalf("expected popover anchored right below pressed row (%+v), got %+v", r, menuRect)
 		}
@@ -1365,12 +1376,28 @@ func TestMobilePhoneChatRowLongPressActionSheet(t *testing.T) {
 	a.publishUI()
 	tt.Frame()
 	longPressRow(c1.meta.ID)
-	if err := tt.Click("phone.chatAction.cancel"); err != nil {
-		t.Fatalf("click cancel: %v", err)
+	if _, ok := tt.Find("phone.chatAction.cancel"); ok {
+		t.Fatal("chat action menu must not have a separate cancel button; tap outside dismisses")
 	}
+	menuRect, ok := tt.Find("phone.chatActionMenu")
+	if !ok {
+		t.Fatal("expected chat action menu before outside tap")
+	}
+	outside := ui.Point{X: menuRect.X - 24, Y: menuRect.Center().Y}
+	tt.FingerDown(outside)
+	tt.Frame()
+	tt.FingerUp(outside)
 	tt.Frame()
 	if a.mobileUI.phoneChatActionID != "" {
-		t.Fatalf("expected action sheet closed after cancel, got %q", a.mobileUI.phoneChatActionID)
+		t.Fatalf("expected action sheet closed after outside tap, got %q", a.mobileUI.phoneChatActionID)
+	}
+	if a.phoneTopRoute().kind != phoneRouteList {
+		t.Fatalf("outside tap must dismiss only, got route=%+v", a.phoneTopRoute())
+	}
+	tt.Advance(time.Second)
+	tt.Frame()
+	if a.mobileUI.phoneChatActionID != "" || countText(tt.Texts(), i18n.T("Rename", "重命名")) != 0 {
+		t.Fatalf("chat action menu reappeared after dismiss: id=%q", a.mobileUI.phoneChatActionID)
 	}
 
 	r, ok := tt.Find("phone.chat." + c1.meta.ID)

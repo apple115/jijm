@@ -92,10 +92,6 @@ type mobileUIState struct {
 	phoneChatActionID      string
 	phoneChatActionRect    ui.Rect
 	phoneChatConfirmDelete bool
-	phoneChatPressTimer    *time.Timer
-	phoneChatPressGen      int
-	phoneChatPressX        float32
-	phoneChatPressY        float32
 	phoneCollapsed         map[string]bool
 	chatChangeOpen         map[string]bool
 	confirmRemoveHostID    string

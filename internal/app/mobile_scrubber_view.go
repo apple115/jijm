@@ -19,7 +19,7 @@ const (
 	scrubHairlineHeight   float32 = 56
 	scrubMenuWidth        float32 = 176
 	scrubMenuRight        float32 = 10
-	scrubMenuPad          float32 = 6
+	scrubMenuPad          float32 = 4
 	scrubRowHeight        float32 = 42
 	scrubSepHeight        float32 = 7
 	scrubHorizCancelLeft  float32 = 90
@@ -27,6 +27,19 @@ const (
 )
 
 var scrubDwellDelay = 650 * time.Millisecond
+
+// mobileMenuPanelStyle is the one panel look for custom phone menus
+// (scrubber, long-press chat actions): the same raised surface, radius,
+// border and shadow as the drawn PopoverMenuButton menus, with no scrim
+// and no separate cancel button — tapping outside dismisses.
+func mobileMenuPanelStyle() s.Attr {
+	return s.Of(
+		s.Padding(scrubMenuPad), s.Radius(8),
+		s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.Hex("#000000").Alpha(0.16)}),
+	)
+}
 
 type mobileScrubItem struct {
 	id       string
@@ -728,7 +741,6 @@ func (a *App) mobilePhoneScrubberOverlay() {
 
 			ui.Box().Style(
 				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-				s.Background(s.Palette.Background), s.Opacity(0.42),
 			).OnClick(func() {
 				a.mobileResetScrubber()
 				a.publishUI()
@@ -741,7 +753,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 				}
 				bg := func() s.Color {
 					if isCancel {
-						return s.Palette.Danger
+						return s.Palette.Text
 					}
 					return s.Transparent
 				}
@@ -752,7 +764,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 					weight = s.Weight(600)
 				}
 				cancelBtn := ui.ButtonBase().Label("phone.scrubber.cancel").Style(
-					s.Width(s.Fill), s.Height(scrubRowHeight), s.Radius(jui.RadiusLG),
+					s.Width(s.Fill), s.Height(scrubRowHeight), s.Radius(5),
 					s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.Start),
 					s.Background(bg),
 				)
@@ -798,7 +810,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 
 				row := ui.ButtonBase().Label("phone.scrubber.item."+entry.id).Style(
 					s.Position(s.Relative), s.Width(s.Fill), s.Height(scrubRowHeight),
-					s.Radius(jui.RadiusLG), s.Overflow(s.Clip), s.Background(bg),
+					s.Radius(5), s.Overflow(s.Clip), s.Background(bg),
 				)
 				row.Children(func() {
 					if dwelling {
@@ -854,10 +866,7 @@ func (a *App) mobilePhoneScrubberOverlay() {
 			ui.Column().Label("phone.scrubber.menu").Style(
 				s.Position(s.Absolute),
 				s.Left(st.menu.Left), s.Top(st.menu.Top),
-				s.Width(scrubMenuWidth), s.Padding(scrubMenuPad), s.Radius(20),
-				s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
-				s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-				s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.Palette.Text.Alpha(0.16)}),
+				s.Width(scrubMenuWidth), mobileMenuPanelStyle(),
 			).Children(func() {
 				for idx := 0; idx < cancelSlot; idx++ {
 					renderItem(idx, items[idx])
