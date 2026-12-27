@@ -17,8 +17,7 @@ const (
 
 	historyWidth        float32 = 316
 	historyScrollGutter float32 = 10
-	chatToolsWidth      float32 = 376
-	paperToolsWidth     float32 = 520
+	chatToolsWidth      float32 = 520
 	toolsMinWidth       float32 = 300
 	chatMinWidth        float32 = 400
 	chatSidePadding     float32 = 28
@@ -70,16 +69,9 @@ func (a *App) deskSurfaceMode() deskSurface {
 	return deskChat
 }
 
-func (a *App) chatToolsDefaultWidth() float32 {
-	if a.inspector.tab == inspectorPaper && a.activeBotChat() == nil {
-		return paperToolsWidth
-	}
-	return chatToolsWidth
-}
-
 func (a *App) effectiveToolsWidth(requested, room float32) float32 {
 	if requested <= 0 {
-		requested = a.chatToolsDefaultWidth()
+		requested = chatToolsWidth
 	}
 	if a.inspector.tab == inspectorPaper && a.activeBotChat() == nil && a.paper.expanded {
 		requested = max(requested, room*0.6)
@@ -88,7 +80,7 @@ func (a *App) effectiveToolsWidth(requested, room float32) float32 {
 }
 
 func (a *App) historyHidden(width float32) bool {
-	return a.sidebarCollapsed || a.chatToolsVisible() && width < historyWidth+a.chatToolsDefaultWidth()+4*cardGap+440
+	return a.sidebarCollapsed || a.chatToolsVisible() && width < historyWidth+chatToolsWidth+4*cardGap+440
 }
 
 const (

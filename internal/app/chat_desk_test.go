@@ -41,7 +41,7 @@ func TestChatToolsResize(t *testing.T) {
 			t.Fatalf("want tools width %v and aligned messages, got tools %+v pane %+v messages %+v", want, panel, pane, messages)
 		}
 	}
-	check(376)
+	check(520)
 	p := grip()
 	tt.MoveTo(p)
 	if tt.Cursor() != s.CursorResizeEW {
@@ -50,16 +50,18 @@ func TestChatToolsResize(t *testing.T) {
 	tt.PressButton(p, 0, 1)
 	p.X -= 64
 	tt.MoveTo(p)
-	check(440)
+	check(584)
 	if dir := os.Getenv("JIJM_DESK_SHOTS"); dir != "" {
 		saveShot(t, filepath.Join(dir, "drag.png"), tt)
 	}
 	tt.ReleaseButton(p, 0)
 	a.openChatTools(inspectorFiles)
 	tt.Frame()
-	check(440)
+	check(584)
 	tt.Drag(grip(), ui.Point{X: 0, Y: p.Y})
-	check(1200 - historyWidth - 4*cardGap - chatMinWidth)
+	// At 1200 the 520pt panel hides history (316+520+20+440 > 1200), so the
+	// room is the full card width minus gaps and the 400pt chat minimum.
+	check(1200 - 3*cardGap - chatMinWidth)
 	tt.Resize(820, 600)
 	tt.Frame()
 	check(405)
@@ -68,14 +70,15 @@ func TestChatToolsResize(t *testing.T) {
 	p = grip()
 	tt.PressButton(p, 0, 2)
 	tt.ReleaseButton(p, 0)
-	check(376)
+	// Double-click resets to the 520pt default, clamped by the 820pt window.
+	check(405)
 	tt.Drag(grip(), p)
 	check(300)
 	a.toggleChatTools()
 	tt.Frame()
 	a.toggleChatTools()
 	tt.Frame()
-	check(376)
+	check(405)
 	tt.Resize(1200, 800)
 	tt.Frame()
 	a.openChatTools(inspectorPaper)
