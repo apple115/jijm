@@ -8,7 +8,9 @@ import (
 	"io"
 	"jijm/internal/core"
 	"jijm/internal/model"
+	"math"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -43,6 +45,10 @@ type screenCastVirtualBackend interface {
 	NewDisplayController(uint32) core.CastController
 }
 
+type screenCastCursorBackend interface {
+	WatchScreenCastCursor(context.Context, func(model.CursorShape))
+}
+
 type screenCastStats struct {
 	written          atomic.Int64
 	dropped          atomic.Int64
@@ -54,10 +60,164 @@ type ScreenCastCapability = model.ScreenCastCapability
 type ScreenCastFrameHeader = screenCastFrameHeader
 
 type screenCastHello struct {
-	WindowID uint32                    `json:"window_id"`
-	Virtual  *model.VirtualDisplaySpec `json:"virtual,omitempty"`
+	WindowID   uint32                    `json:"window_id"`
+	Virtual    *model.VirtualDisplaySpec `json:"virtual,omitempty"`
+	HideCursor bool                      `json:"hide_cursor,omitempty"`
 
 	Codec string `json:"codec,omitempty"`
+}
+
+type screenCastAck struct {
+	Seq uint64 `json:"seq"`
+}
+
+const motionDatagramPayloadSize = 16
+
+func packMotionDatagram(x, y float64) [motionDatagramPayloadSize]byte {
+	var buf [motionDatagramPayloadSize]byte
+	binary.BigEndian.PutUint64(buf[0:8], math.Float64bits(x))
+	binary.BigEndian.PutUint64(buf[8:16], math.Float64bits(y))
+	return buf
+}
+
+func unpackMotionDatagram(data []byte) (x, y float64, ok bool) {
+	if len(data) != motionDatagramPayloadSize {
+		return 0, 0, false
+	}
+	x = math.Float64frombits(binary.BigEndian.Uint64(data[0:8]))
+	y = math.Float64frombits(binary.BigEndian.Uint64(data[8:16]))
+	if math.IsNaN(x) || math.IsNaN(y) || x < 0 || x > 1 || y < 0 || y > 1 {
+		return 0, 0, false
+	}
+	return x, y, true
+}
+
+const maxCastReliableQueue = 256
+
+type castInputQueue struct {
+	mu             sync.Mutex
+	wake           chan struct{}
+	closed         bool
+	lastMoveSeq    uint64
+	hasPendingMove bool
+	pendingMove    model.Input
+	reliable       []model.Input
+}
+
+func newCastInputQueue() *castInputQueue {
+	return &castInputQueue{wake: make(chan struct{}, 1)}
+}
+
+func (q *castInputQueue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (q *castInputQueue) PushMove(input model.Input) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return false
+	}
+	if input.Seq > 0 {
+		if input.Seq <= q.lastMoveSeq {
+			return false
+		}
+		q.lastMoveSeq = input.Seq
+	}
+	q.pendingMove = input
+	q.hasPendingMove = true
+	q.signal()
+	return true
+}
+
+func (q *castInputQueue) PushReliable(input model.Input) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return false
+	}
+	// Drop any superseded move so it never runs after a click, press, or key.
+	q.hasPendingMove = false
+	if input.Seq > q.lastMoveSeq {
+		q.lastMoveSeq = input.Seq
+	}
+	if n := len(q.reliable); n > 0 {
+		tail := &q.reliable[n-1]
+		if input.Action == "scroll" && tail.Action == "scroll" {
+			tail.DX = clampScrollDelta(tail.DX + input.DX)
+			tail.DY = clampScrollDelta(tail.DY + input.DY)
+			tail.X = input.X
+			tail.Y = input.Y
+			if input.Seq > tail.Seq {
+				tail.Seq = input.Seq
+			}
+			q.signal()
+			return true
+		}
+		if input.Action == "drag" && tail.Action == "drag" {
+			*tail = input
+			q.signal()
+			return true
+		}
+	}
+	if len(q.reliable) >= maxCastReliableQueue {
+		copy(q.reliable, q.reliable[1:])
+		q.reliable[len(q.reliable)-1] = input
+	} else {
+		q.reliable = append(q.reliable, input)
+	}
+	q.signal()
+	return true
+}
+
+func clampScrollDelta(v float64) float64 {
+	if v > 500 {
+		return 500
+	}
+	if v < -500 {
+		return -500
+	}
+	return v
+}
+
+func (q *castInputQueue) Pop(ctx context.Context) (model.Input, bool) {
+	for {
+		q.mu.Lock()
+		if len(q.reliable) > 0 {
+			item := q.reliable[0]
+			copy(q.reliable, q.reliable[1:])
+			q.reliable = q.reliable[:len(q.reliable)-1]
+			q.mu.Unlock()
+			return item, true
+		}
+		if q.hasPendingMove {
+			item := q.pendingMove
+			q.hasPendingMove = false
+			q.mu.Unlock()
+			return item, true
+		}
+		if q.closed {
+			q.mu.Unlock()
+			return model.Input{}, false
+		}
+		q.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return model.Input{}, false
+		case <-q.wake:
+		}
+	}
+}
+
+func (q *castInputQueue) Close() {
+	q.mu.Lock()
+	q.closed = true
+	q.mu.Unlock()
+	q.signal()
 }
 
 type screenCastCapability struct {
@@ -187,13 +347,69 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 		controller = requestControlPermission(backend, controller)
 	}
 	viewports := make(chan model.Viewport, 1)
-	inputDone := make(chan struct{})
+	inputQueue := newCastInputQueue()
+	execDone := make(chan struct{})
 	go func() {
-		defer close(inputDone)
-		defer cancel()
+		defer close(execDone)
 		if controller != nil {
 			defer controller.Close()
 		}
+		for {
+			input, ok := inputQueue.Pop(ctx)
+			if !ok {
+				return
+			}
+			if controller != nil {
+				if input.Action == "release" {
+					controller.Close()
+				} else if err := controller.Send(input); err != nil {
+					c.srv.logf("screen cast input: %v", err)
+				}
+			}
+			if input.Seq > 0 && input.Action != "move" {
+				_ = c.writeScreenCastEvent(ctx, "screen_cast.ack", screenCastAck{Seq: input.Seq})
+			}
+		}
+	}()
+
+	if c.qconn != nil {
+		dg := c.qconn.ConnectionState().SupportsDatagrams
+		if dg.Local && dg.Remote {
+			if dc, ok := c.codec.(datagramCoder); ok {
+				go func() {
+					for {
+						raw, err := c.qconn.ReceiveDatagram(ctx)
+						if err != nil {
+							return
+						}
+						seq, plain, err := dc.OpenDatagramC2S(raw)
+						if err != nil {
+							continue
+						}
+						x, y, ok := unpackMotionDatagram(plain)
+						if !ok {
+							continue
+						}
+						inputQueue.PushMove(model.Input{Action: "move", Seq: seq, X: x, Y: y})
+					}
+				}()
+			}
+		}
+	}
+
+	if params.HideCursor {
+		if cw, ok := backend.(screenCastCursorBackend); ok {
+			go cw.WatchScreenCastCursor(ctx, func(shape model.CursorShape) {
+				_ = c.writeScreenCastEvent(ctx, "screen_cast.cursor", shape)
+			})
+		}
+	}
+
+	inputDone := make(chan struct{})
+	go func() {
+		defer close(inputDone)
+		defer inputQueue.Close()
+		defer cancel()
 		for {
 			frame, err := readWireFrame(c.stream)
 			if err != nil || len(frame) > 32<<10 {
@@ -207,6 +423,12 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 			if json.Unmarshal(data, &input) != nil || input.Action == "" {
 				return
 			}
+			if input.Action == "ping" {
+				if input.Seq > 0 {
+					_ = c.writeScreenCastEvent(ctx, "screen_cast.ack", screenCastAck{Seq: input.Seq})
+				}
+				continue
+			}
 			if input.Action == "viewport" {
 				if input.Viewport != nil && input.Viewport.Valid() {
 
@@ -215,6 +437,9 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 					default:
 					}
 					viewports <- *input.Viewport
+				}
+				if input.Seq > 0 {
+					_ = c.writeScreenCastEvent(ctx, "screen_cast.ack", screenCastAck{Seq: input.Seq})
 				}
 				continue
 			}
@@ -240,22 +465,21 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 				}
 				continue
 			}
-			if controller != nil {
-				if input.Action == "release" {
-					controller.Close()
-				} else if err := controller.Send(input); err != nil {
-					c.srv.logf("screen cast input: %v", err)
-				}
+			if input.Action == "move" {
+				inputQueue.PushMove(input)
+				continue
 			}
+			inputQueue.PushReliable(input)
 		}
 	}()
 	defer func() {
 		_ = c.stream.SetReadDeadline(time.Now())
 		<-inputDone
+		<-execDone
 	}()
 
 	var seq uint64
-	config := model.Config{WindowID: windowID, DisplayID: displayID, Control: frameControl}
+	config := model.Config{WindowID: windowID, DisplayID: displayID, HideCursor: params.HideCursor, Control: frameControl}
 	if c.relayed {
 		config.FPS = 30
 		config.MaxWidth = 1920
@@ -459,7 +683,17 @@ func (c *conn) writeScreenCast(payload []byte) error {
 	return c.writeScreenCastContext(context.Background(), payload)
 }
 
+func (c *conn) writeScreenCastEvent(ctx context.Context, name string, data any) error {
+	raw, err := json.Marshal(event{Event: name, Data: data})
+	if err != nil {
+		return err
+	}
+	return c.writeScreenCastContext(ctx, raw)
+}
+
 func (c *conn) writeScreenCastContext(ctx context.Context, payload []byte) error {
+	c.castWriteMu.Lock()
+	defer c.castWriteMu.Unlock()
 	frame := c.codec.Seal(DirectionS2C, payload)
 	if frame == nil {
 		return errors.New("could not seal screen cast frame")

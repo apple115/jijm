@@ -63,8 +63,9 @@ type Relay struct {
 }
 
 type relayOutgoing struct {
-	id   uint32
-	data []byte
+	id        uint32
+	data      []byte
+	immediate bool
 }
 
 func NewRelay(cfg RelayConfig, logf func(string, ...any)) *Relay {
@@ -524,30 +525,55 @@ func (r *Relay) sendLoop(ctx context.Context, ws *websocket.Conn) error {
 		}
 
 		buf := frag.data
-		timer := time.NewTimer(relayCoalesceWindow)
-	drain:
-		for len(buf) < relayMaxBinaryMessage {
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case next := <-r.out:
-				if next.id != frag.id {
-					pending = &next
-					break drain
+		if frag.immediate {
+		drainImmediate:
+			for len(buf) < relayMaxBinaryMessage {
+				select {
+				case next := <-r.out:
+					if next.id != frag.id {
+						pending = &next
+						break drainImmediate
+					}
+					room := relayMaxBinaryMessage - len(buf)
+					if len(next.data) > room {
+						buf = append(buf, next.data[:room]...)
+						pending = &relayOutgoing{id: next.id, data: next.data[room:], immediate: next.immediate}
+						break drainImmediate
+					}
+					buf = append(buf, next.data...)
+				default:
+					break drainImmediate
 				}
-				room := relayMaxBinaryMessage - len(buf)
-				if len(next.data) > room {
-					buf = append(buf, next.data[:room]...)
-					pending = &relayOutgoing{id: next.id, data: next.data[room:]}
-					break drain
-				}
-				buf = append(buf, next.data...)
-			case <-timer.C:
-				break drain
 			}
+		} else {
+			timer := time.NewTimer(relayCoalesceWindow)
+		drain:
+			for len(buf) < relayMaxBinaryMessage {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				case next := <-r.out:
+					if next.id != frag.id {
+						pending = &next
+						break drain
+					}
+					room := relayMaxBinaryMessage - len(buf)
+					if len(next.data) > room {
+						buf = append(buf, next.data[:room]...)
+						pending = &relayOutgoing{id: next.id, data: next.data[room:], immediate: next.immediate}
+						break drain
+					}
+					buf = append(buf, next.data...)
+					if next.immediate {
+						break drain
+					}
+				case <-timer.C:
+					break drain
+				}
+			}
+			timer.Stop()
 		}
-		timer.Stop()
 
 		msg := make([]byte, 4+len(buf))
 		binary.BigEndian.PutUint32(msg[:4], frag.id)
@@ -589,6 +615,11 @@ func (r *Relay) pingLoop(ctx context.Context, ws *websocket.Conn) {
 	}
 }
 
+type relayChunk struct {
+	data      []byte
+	immediate bool
+}
+
 type relayStream struct {
 	r  *Relay
 	id uint32
@@ -596,7 +627,7 @@ type relayStream struct {
 	streamBuffer
 	writeDeadline time.Time
 
-	send      chan []byte
+	send      chan relayChunk
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -606,7 +637,7 @@ func newRelayStream(r *Relay, id uint32) *relayStream {
 		r:  r,
 		id: id,
 
-		send: make(chan []byte, relaySendQueueSize),
+		send: make(chan relayChunk, relaySendQueueSize),
 		done: make(chan struct{}),
 	}
 	r.pumpWG.Add(1)
@@ -626,7 +657,7 @@ func (s *relayStream) pump() {
 			select {
 			case <-s.done:
 				return
-			case s.r.out <- relayOutgoing{id: s.id, data: chunk}:
+			case s.r.out <- relayOutgoing{id: s.id, data: chunk.data, immediate: chunk.immediate}:
 			}
 		}
 	}
@@ -648,14 +679,14 @@ func (s *relayStream) WriteScreenCastFrame(ctx context.Context, p []byte) error 
 			return ctx.Err()
 		case <-deadline.C:
 			return os.ErrDeadlineExceeded
-		case <-time.After(5 * time.Millisecond):
+		case <-time.After(2 * time.Millisecond):
 		}
 	}
 	for len(p) > 0 {
 		n := min(len(p), relayMaxBinaryMessage)
 		chunk := append([]byte(nil), p[:n]...)
 		select {
-		case s.send <- chunk:
+		case s.send <- relayChunk{data: chunk, immediate: true}:
 			p = p[n:]
 		case <-s.done:
 			return io.ErrClosedPipe
@@ -686,7 +717,7 @@ func (s *relayStream) Write(p []byte) (int, error) {
 		}
 		chunk := append([]byte(nil), p[:n]...)
 		select {
-		case s.send <- chunk:
+		case s.send <- relayChunk{data: chunk}:
 			total += n
 			p = p[n:]
 		case <-s.done:

@@ -27,6 +27,12 @@ type Window = model.Window
 
 type App = model.App
 
+type CursorShape = model.CursorShape
+
+func WatchCursor(ctx context.Context, onChange func(CursorShape)) {
+	watchCursor(ctx, onChange)
+}
+
 func NewVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	return newVirtualDisplay(spec)
 }

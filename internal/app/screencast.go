@@ -29,3 +29,7 @@ func (a *App) NewDisplayController(displayID uint32) screencast.Controller {
 func (a *App) ScreenCastWindows(ctx context.Context) ([]screencast.Window, error) {
 	return screencast.Windows(ctx)
 }
+
+func (a *App) WatchScreenCastCursor(ctx context.Context, onChange func(screencast.CursorShape)) {
+	screencast.WatchCursor(ctx, onChange)
+}

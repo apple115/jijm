@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -37,7 +38,11 @@ type castPadState struct {
 	lastTapAt     time.Time
 	lastTapX      float64
 	lastTapY      float64
-	pendingTap    bool
+	lastTapNX     float64
+	lastTapNY     float64
+	lastClickAt   time.Time
+	lastClickX    float64
+	lastClickY    float64
 	multiTouch    bool
 	multiMoved    bool
 	twoFingerDist float64
@@ -86,6 +91,7 @@ func (a *App) mobileScreenCastBody() {
 	errMsg := sel(a, func() string { return st.errMsg })
 	appsOpen := sel(a, func() bool { return st.appsOpen })
 	pipActive := sel(a, func() bool { return st.pipActive })
+	pipSupportedSig := sel(a, func() bool { return st.pipSupported })
 	lockedSig := sel(a, func() bool { return st.locked })
 	kbOpenSig := sel(a, func() bool { return st.keyboardOpen })
 	selectedAppSig := sel(a, func() string { return st.selectedAppName })
@@ -108,15 +114,29 @@ func (a *App) mobileScreenCastBody() {
 
 	computeStageSize := func(split bool) (float64, float64) {
 		sz := c.Size().Get()
+		safe := c.SafeArea().Get()
 		w, h := float64(sz.Width), float64(sz.Height)
 		if !split {
-			return max(1, w), max(1, h)
+			return max(1, w-float64(safe.Left+safe.Right)), max(1, h-float64(safe.Top+safe.Bottom))
 		}
-		reserve := castPortraitBottomReserve(h)
-		if st.keyboardOpen {
-			reserve = 104
+		sw, sh, _ := castPortraitLayoutMetrics(
+			w, h,
+			float64(safe.Top), float64(safe.Right), float64(safe.Bottom), float64(safe.Left),
+			st.keyboardOpen,
+		)
+		return sw, sh
+	}
+
+	var stageBoxRef ui.Element
+	var hasStageBox bool
+	actualStageSize := func(split bool) (float64, float64) {
+		if hasStageBox {
+			b := stageBoxRef.Bounds()
+			if b.W > 1 && b.H > 1 {
+				return float64(b.W), float64(b.H)
+			}
 		}
-		return max(1, w-12), max(180, h-reserve-56)
+		return computeStageSize(split)
 	}
 
 	sendViewport := func(stageW, stageH float64) {
@@ -145,6 +165,7 @@ func (a *App) mobileScreenCastBody() {
 		}
 		st.pointerX = px
 		st.pointerY = py
+		a.castUpdateLocalCursor()
 	}
 
 	renderStage := func(split bool) {
@@ -156,27 +177,45 @@ func (a *App) mobileScreenCastBody() {
 			stageStyle = s.Of(stageStyle, s.Grow(1), s.MinHeight(0))
 		}
 		stageBox = ui.Box().Label("cast.stage").Style(stageStyle)
+		stageBoxRef = stageBox
+		hasStageBox = true
 		stageBox.Children(func() {
 			videoBox := ui.Box().Style(
 				s.Position(s.Absolute),
 				s.Left(func() float32 {
 					camRev.Get()
+					kbOpenSig.Get()
 					sw, sh := computeStageSize(split)
+					if b := stageBox.Bounds(); b.W > 1 && b.H > 1 {
+						sw, sh = float64(b.W), float64(b.H)
+					}
 					return float32(st.camera.image(st.sourceAspect, sw, sh).X)
 				}),
 				s.Top(func() float32 {
 					camRev.Get()
+					kbOpenSig.Get()
 					sw, sh := computeStageSize(split)
+					if b := stageBox.Bounds(); b.W > 1 && b.H > 1 {
+						sw, sh = float64(b.W), float64(b.H)
+					}
 					return float32(st.camera.image(st.sourceAspect, sw, sh).Y)
 				}),
 				s.Width(func() float32 {
 					camRev.Get()
+					kbOpenSig.Get()
 					sw, sh := computeStageSize(split)
+					if b := stageBox.Bounds(); b.W > 1 && b.H > 1 {
+						sw, sh = float64(b.W), float64(b.H)
+					}
 					return float32(st.camera.image(st.sourceAspect, sw, sh).W)
 				}),
 				s.Height(func() float32 {
 					camRev.Get()
+					kbOpenSig.Get()
 					sw, sh := computeStageSize(split)
+					if b := stageBox.Bounds(); b.W > 1 && b.H > 1 {
+						sw, sh = float64(b.W), float64(b.H)
+					}
 					return float32(st.camera.image(st.sourceAspect, sw, sh).H)
 				}),
 			)
@@ -249,10 +288,8 @@ func (a *App) mobileScreenCastBody() {
 					if !split && canControl() {
 						nx, ny := directPoint(tp.x, tp.y)
 						st.pointerX, st.pointerY = nx, ny
-						if now := time.Now(); now.Sub(stagePad.lastSendAt) >= 13*time.Millisecond {
-							stagePad.lastSendAt = now
-							a.castMove(nx, ny)
-						}
+						a.castUpdateLocalCursor()
+						a.castMove(nx, ny)
 					} else if st.camera.zoom > 1 {
 						st.camera.pan(dx, dy, st.sourceAspect, sw, sh)
 						bumpCam()
@@ -269,16 +306,25 @@ func (a *App) mobileScreenCastBody() {
 					if ev.Phase == ui.TouchCanceled || tp == nil || !wasSingle {
 						return
 					}
-					if !split && canControl() && !stagePad.moved {
-						nx, ny := directPoint(tp.x, tp.y)
-						st.pointerX, st.pointerY = nx, ny
-						now := time.Now()
-						isDouble := stagePad.pendingTap && now.Sub(stagePad.lastTapAt) <= 380*time.Millisecond &&
-							math.Hypot(tp.x-stagePad.lastTapX, tp.y-stagePad.lastTapY) <= 32
-						stagePad.pendingTap = !isDouble
-						stagePad.lastTapAt = now
-						stagePad.lastTapX, stagePad.lastTapY = tp.x, tp.y
-						a.castClick(nx, ny, isDouble)
+					if !split && canControl() {
+						if !stagePad.moved {
+							nx, ny := directPoint(tp.x, tp.y)
+							now := time.Now()
+							// Snap rapid multi-taps to the first tap's point so macOS double/triple-click triggers reliably.
+							if now.Sub(stagePad.lastTapAt) <= 450*time.Millisecond &&
+								math.Hypot(tp.x-stagePad.lastTapX, tp.y-stagePad.lastTapY) <= 24 {
+								nx, ny = stagePad.lastTapNX, stagePad.lastTapNY
+							} else {
+								stagePad.lastTapX, stagePad.lastTapY = tp.x, tp.y
+								stagePad.lastTapNX, stagePad.lastTapNY = nx, ny
+							}
+							stagePad.lastTapAt = now
+							st.pointerX, st.pointerY = nx, ny
+							a.castUpdateLocalCursor()
+							a.castClick(nx, ny, false)
+						} else {
+							a.castFlushMove()
+						}
 					} else if st.camera.zoom > 1 {
 						sendViewport(sw, sh)
 					}
@@ -337,6 +383,7 @@ func (a *App) mobileScreenCastBody() {
 					if !split && canControl() {
 						nx, ny := directPoint(lx, ly)
 						st.pointerX, st.pointerY = nx, ny
+						a.castUpdateLocalCursor()
 						a.castMove(nx, ny)
 					} else if st.camera.zoom > 1 {
 						st.camera.pan(dx, dy, st.sourceAspect, sw, sh)
@@ -352,10 +399,15 @@ func (a *App) mobileScreenCastBody() {
 						sendViewport(sw, sh)
 						return
 					}
-					if !split && canControl() && !stagePad.moved {
-						nx, ny := directPoint(lx, ly)
-						st.pointerX, st.pointerY = nx, ny
-						a.castClick(nx, ny, ev.Clicks >= 2)
+					if !split && canControl() {
+						if !stagePad.moved {
+							nx, ny := directPoint(lx, ly)
+							st.pointerX, st.pointerY = nx, ny
+							a.castUpdateLocalCursor()
+							a.castClick(nx, ny, false)
+						} else {
+							a.castFlushMove()
+						}
 					}
 				case ui.PointerCancel:
 					stagePad.dragging = false
@@ -483,66 +535,132 @@ func (a *App) mobileScreenCastBody() {
 		b.OnClick(a.closeScreenCast)
 	}
 
+	renderKeyboardToggle := func(kbOn bool) {
+		renderCircleToggle("cast.keyboardToggle", i18n.T("Keyboard", "键盘"), jui.IconKeyboard, kbOn, func() {
+			st.keyboardOpen = !st.keyboardOpen
+			a.publishUI()
+		})
+	}
+
+	renderLockToggle := func(locked bool) {
+		lockTip := i18n.T("Lock input (watch only)", "只看模式")
+		if locked {
+			lockTip = i18n.T("Unlock control", "开始操控")
+		}
+		renderCircleToggle("cast.lockToggle", lockTip, jui.IconLock, !locked, func() {
+			if !st.locked {
+				a.castRelease()
+			}
+			st.locked = !st.locked
+			a.castUpdateLocalCursor()
+			a.publishUI()
+		})
+	}
+
+	renderPiPToggle := func(pipOn bool) {
+		tip := i18n.T("Picture in Picture", "画中画")
+		if pipOn {
+			tip = i18n.T("Exit Picture in Picture", "退出画中画")
+		}
+		renderCircleToggle("cast.pip", tip, jui.IconPiP, pipOn, func() {
+			if st.view != nil {
+				st.view.TogglePiP()
+			}
+		})
+	}
+
+	renderReconnectButton := func() {
+		a.mobileIconButton(jui.IconRefresh, "cast.reconnect", i18n.T("Reconnect", "重连"), nil, func() {
+			a.startScreenCastSession(st.hostID)
+			a.publishUI()
+		})
+	}
+
+	renderShortcutChips := func(split bool) {
+		mobileKeyChip("⌘C", "cast.cmdC", true, func() { a.castSendKeyMods("c", 8) })
+		mobileKeyChip("⌘V", "cast.cmdV", true, func() { a.castSendKeyMods("v", 8) })
+		mobileKeyChip("Esc", "cast.esc", true, func() { a.castSendKey("esc") })
+		mobileKeyChip(i18n.T("Right", "右键"), "cast.rightClick", false, func() {
+			if canControl() {
+				a.castRightClick(st.pointerX, st.pointerY)
+			}
+		})
+		if st.camera.zoom > 1 {
+			mobileKeyChip("1×", "cast.resetZoom", true, func() {
+				st.camera.reset()
+				bumpCam()
+				sw, sh := actualStageSize(split)
+				sendViewport(sw, sh)
+			})
+		}
+	}
+
 	renderActionControls := func(split bool) {
 		ui.Dynamic(func() {
 			kbOn := kbOpenSig.Get()
 			locked := lockedSig.Get()
 			camRev.Get()
 			pipOn := pipActive.Get()
-			renderCircleToggle("cast.keyboardToggle", i18n.T("Keyboard", "键盘"), jui.IconCode, kbOn, func() {
-				st.keyboardOpen = !st.keyboardOpen
-				a.publishUI()
-			})
-			lockTip := i18n.T("Lock input (watch only)", "只看模式")
-			if locked {
-				lockTip = i18n.T("Unlock control", "开始操控")
+			pipSupported := pipSupportedSig.Get()
+			renderKeyboardToggle(kbOn)
+			renderLockToggle(locked)
+			renderShortcutChips(split)
+			if pipSupported {
+				renderPiPToggle(pipOn)
 			}
-			renderCircleToggle("cast.lockToggle", lockTip, jui.IconLock, !locked, func() {
-				if !st.locked {
-					a.castRelease()
-				}
-				st.locked = !st.locked
-				a.publishUI()
-			})
-			mobileKeyChip("⌘C", "cast.cmdC", true, func() { a.castSendKeyMods("c", 8) })
-			mobileKeyChip("⌘V", "cast.cmdV", true, func() { a.castSendKeyMods("v", 8) })
-			mobileKeyChip("Esc", "cast.esc", true, func() { a.castSendKey("esc") })
-			mobileKeyChip(i18n.T("Right", "右键"), "cast.rightClick", false, func() {
-				if canControl() {
-					a.castRightClick(st.pointerX, st.pointerY)
-				}
-			})
-			if st.camera.zoom > 1 {
-				mobileKeyChip("1×", "cast.resetZoom", true, func() {
-					st.camera.reset()
-					bumpCam()
-					sw, sh := computeStageSize(split)
-					sendViewport(sw, sh)
-				})
-			}
-			if st.pipSupported {
-				label := "PiP"
-				if pipOn {
-					label = i18n.T("Exit PiP", "退出 PiP")
-				}
-				mobileKeyChip(label, "cast.pip", false, func() {
-					if st.view != nil {
-						st.view.TogglePiP()
+			renderReconnectButton()
+		})
+	}
+
+	renderPortraitToolbar := func() {
+		ui.Column().Label("cast.toolbar").Style(
+			s.Width(s.Fill), s.Height(float32(castPortraitToolbarHeight)), s.NoShrink(true),
+			s.Padding(0, jui.Space12), s.Gap(jui.SpaceNone), s.Justify(s.Center),
+		).Children(func() {
+			ui.Row().Label("cast.toolbar.row.main").Style(
+				s.Width(s.Fill), s.Height(float32(castPortraitToolbarRowH)), s.Align(s.Center), s.Gap(jui.Space4),
+			).Children(func() {
+				renderAppsButton()
+				ui.Spacer()
+				ui.Dynamic(func() {
+					kbOn := kbOpenSig.Get()
+					locked := lockedSig.Get()
+					pipOn := pipActive.Get()
+					pipSupported := pipSupportedSig.Get()
+					renderKeyboardToggle(kbOn)
+					renderLockToggle(locked)
+					if pipSupported {
+						renderPiPToggle(pipOn)
 					}
+					renderReconnectButton()
 				})
-			}
-			a.mobileIconButton(jui.IconRefresh, "cast.reconnect", i18n.T("Reconnect", "重连"), nil, func() {
-				a.startScreenCastSession(st.hostID)
-				a.publishUI()
+				renderCloseButton()
+			})
+			ui.Row().Label("cast.toolbar.row.keys").Style(
+				s.Width(s.Fill), s.Height(float32(castPortraitToolbarRowH)), s.Align(s.Center), s.Gap(jui.Space4),
+			).Children(func() {
+				ui.Dynamic(func() {
+					camRev.Get()
+					renderShortcutChips(true)
+				})
 			})
 		})
 	}
 
 	renderDetachedTrackpad := func() {
-		sz := c.Size().Get()
-		reserve := castPortraitBottomReserve(float64(sz.Height))
 		slab := ui.Box().Label("cast.trackpad").Style(
-			s.Width(s.Fill), s.Height(float32(reserve)), s.NoShrink(true),
+			s.Width(s.Fill),
+			s.Height(func() float32 {
+				sz := c.Size().Get()
+				safe := c.SafeArea().Get()
+				_, _, reserve := castPortraitLayoutMetrics(
+					float64(sz.Width), float64(sz.Height),
+					float64(safe.Top), float64(safe.Right), float64(safe.Bottom), float64(safe.Left),
+					false,
+				)
+				return float32(reserve)
+			}),
+			s.NoShrink(true),
 			s.Radius(jui.RadiusXL, jui.RadiusXL, 0, 0), s.Overflow(s.Clip),
 			s.Background(func() s.Color { return jui.GroupSurface(c.Theme()) }),
 			s.Align(s.Center), s.Justify(s.Center),
@@ -586,7 +704,7 @@ func (a *App) mobileScreenCastBody() {
 				pad.lastTouchAt = time.Now()
 				b := touchArea.Bounds()
 				padW := float64(b.W)
-				sw, sh := computeStageSize(true)
+				sw, sh := actualStageSize(true)
 				if padW <= 0 || sw <= 0 || sh <= 0 {
 					return
 				}
@@ -601,6 +719,7 @@ func (a *App) mobileScreenCastBody() {
 					if len(pad.touches) == 2 {
 						pad.multiTouch = true
 						pad.multiMoved = false
+						pad.lastClickAt = time.Time{}
 						pad.twoFingerAt = time.Now()
 						pad.twoFingerDist, pad.twoFingerMidX, pad.twoFingerMidY = castTwoFingerMetrics(pad.touches)
 						if pad.longDrag {
@@ -656,8 +775,10 @@ func (a *App) mobileScreenCastBody() {
 					}
 					if !pad.moved && math.Hypot(lx-pad.downX, ly-pad.downY) > 4 {
 						pad.moved = true
+						pad.lastClickAt = time.Time{}
 						if canControl() && now.Sub(pad.downAt) >= 350*time.Millisecond {
 							pad.longDrag = true
+							mygo.Haptics.Medium()
 							a.castPointer("down", st.pointerX, st.pointerY)
 						}
 					}
@@ -670,13 +791,10 @@ func (a *App) mobileScreenCastBody() {
 					pad.lastMoveAt = now
 					speed := math.Hypot(dx, dy) / dt
 					updateDetachedPointer(dx, dy, padW, sw, sh, speed)
-					if now.Sub(pad.lastSendAt) >= 13*time.Millisecond {
-						pad.lastSendAt = now
-						if pad.longDrag {
-							a.castPointer("drag", st.pointerX, st.pointerY)
-						} else {
-							a.castMove(st.pointerX, st.pointerY)
-						}
+					if pad.longDrag {
+						a.castPointer("drag", st.pointerX, st.pointerY)
+					} else {
+						a.castMove(st.pointerX, st.pointerY)
 					}
 				case ui.TouchEnded, ui.TouchCanceled:
 					wasTwo := pad.multiTouch && len(pad.touches) == 2
@@ -685,6 +803,8 @@ func (a *App) mobileScreenCastBody() {
 					delete(pad.touches, ev.ID)
 					if pad.multiTouch {
 						if wasTwo && !pad.multiMoved && ev.Phase == ui.TouchEnded && canControl() {
+							pad.lastClickAt = time.Time{}
+							mygo.Haptics.Medium()
 							a.castRightClick(st.pointerX, st.pointerY)
 						}
 						if len(pad.touches) == 0 {
@@ -713,12 +833,21 @@ func (a *App) mobileScreenCastBody() {
 					}
 					if !pad.moved && canControl() {
 						now := time.Now()
-						isDouble := pad.pendingTap && now.Sub(pad.lastTapAt) <= 380*time.Millisecond &&
-							math.Hypot(tp.x-pad.lastTapX, tp.y-pad.lastTapY) <= 32
-						pad.pendingTap = !isDouble
-						pad.lastTapAt = now
-						pad.lastTapX, pad.lastTapY = tp.x, tp.y
-						a.castClick(st.pointerX, st.pointerY, isDouble)
+						lx, ly := float64(ev.X), float64(ev.Y)
+						isDouble := !pad.lastClickAt.IsZero() &&
+							now.Sub(pad.lastClickAt) <= 380*time.Millisecond &&
+							math.Hypot(lx-pad.lastClickX, ly-pad.lastClickY) <= 32
+						if isDouble {
+							pad.lastClickAt = time.Time{}
+							mygo.Haptics.Medium()
+						} else {
+							pad.lastClickAt = now
+							pad.lastClickX, pad.lastClickY = lx, ly
+							mygo.Haptics.Light()
+						}
+						a.castClick(st.pointerX, st.pointerY, false)
+					} else if pad.moved && canControl() {
+						a.castFlushMove()
 					}
 				}
 			})
@@ -726,7 +855,7 @@ func (a *App) mobileScreenCastBody() {
 				if !useOnPinch {
 					return
 				}
-				sw, sh := computeStageSize(true)
+				sw, sh := actualStageSize(true)
 				if sw <= 0 || sh <= 0 {
 					return
 				}
@@ -757,7 +886,7 @@ func (a *App) mobileScreenCastBody() {
 				}
 				b := touchArea.Bounds()
 				padW := float64(b.W)
-				sw, sh := computeStageSize(true)
+				sw, sh := actualStageSize(true)
 				if padW <= 0 || sw <= 0 || sh <= 0 {
 					return
 				}
@@ -814,7 +943,9 @@ func (a *App) mobileScreenCastBody() {
 						return
 					}
 					if !pad.moved && !pad.scrollZone && canControl() {
-						a.castClick(st.pointerX, st.pointerY, ev.Clicks >= 2)
+						a.castClick(st.pointerX, st.pointerY, false)
+					} else if pad.moved && !pad.scrollZone && canControl() {
+						a.castFlushMove()
 					}
 					pad.scrollZone = false
 				case ui.PointerCancel:
@@ -849,7 +980,7 @@ func (a *App) mobileScreenCastBody() {
 				}))
 			})
 			panBtn.OnPointer(func(ev ui.PointerEvent) {
-				sw, sh := computeStageSize(true)
+				sw, sh := actualStageSize(true)
 				switch ev.Kind {
 				case ui.PointerPress:
 					pad.panDragging = true
@@ -1007,20 +1138,7 @@ func (a *App) mobileScreenCastBody() {
 						renderAppPicker()
 					})
 
-					ui.Row().Style(
-						s.Width(s.Fill), s.Height(48), s.NoShrink(true),
-						s.Padding(jui.Space4, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
-					).Children(func() {
-						renderAppsButton()
-						ui.ScrollView().Style(
-							s.Grow(1), s.MinWidth(0), s.Height(36),
-							s.Direction(s.Horizontal), s.Overflow(s.ScrollX),
-							s.Gap(jui.Space8), s.Align(s.Center),
-						).Children(func() {
-							renderActionControls(true)
-						})
-						renderCloseButton()
-					})
+					renderPortraitToolbar()
 					ui.Show(kbOpenSig, renderKeyboardStrip, renderDetachedTrackpad)
 				})
 				return

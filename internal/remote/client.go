@@ -298,6 +298,7 @@ func dialQUIC(ctx context.Context, addr, fingerprint string) (StreamConn, error)
 		HandshakeIdleTimeout: handshakeTimeout,
 		MaxIdleTimeout:       120 * time.Second,
 		KeepAlivePeriod:      10 * time.Second,
+		EnableDatagrams:      true,
 	})
 	if err != nil {
 		if pinFailed.Load() {

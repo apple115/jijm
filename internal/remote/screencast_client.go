@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"jijm/internal/model"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 type ScreenCastFrame struct {
@@ -20,14 +23,19 @@ type ScreenCastFrame struct {
 }
 
 type ScreenCastClient struct {
-	stream StreamConn
-	codec  frameCoder
+	stream  StreamConn
+	qconn   *quic.Conn
+	relayed bool
+	codec   frameCoder
 
-	sendMu sync.Mutex
+	sendMu  sync.Mutex
+	nextSeq atomic.Uint64
 
-	frames chan ScreenCastFrame
-	errs   chan string
-	done   chan struct{}
+	frames  chan ScreenCastFrame
+	cursors chan model.CursorShape
+	acks    chan uint64
+	errs    chan string
+	done    chan struct{}
 
 	mu        sync.Mutex
 	closed    bool
@@ -152,11 +160,19 @@ func handshakeScreenCastStream(stream StreamConn, cfg ClientConfig, req ScreenCa
 	}
 	c2s, s2c := SessionKeys(cfg.PSK, HandshakeVersion, cfg.DeviceID, cNonce, welcome.SNonce, clientEph, welcome.Eph, shared)
 	sc := &ScreenCastClient{
-		stream: stream,
-		codec:  NewFrameCodec(c2s, s2c),
-		frames: make(chan ScreenCastFrame, 8),
-		errs:   make(chan string, 4),
-		done:   make(chan struct{}),
+		stream:  stream,
+		codec:   NewFrameCodec(c2s, s2c),
+		frames:  make(chan ScreenCastFrame, 2),
+		cursors: make(chan model.CursorShape, 4),
+		acks:    make(chan uint64, 32),
+		errs:    make(chan string, 4),
+		done:    make(chan struct{}),
+	}
+	if qs, ok := stream.(*quicClientStream); ok {
+		sc.qconn = qs.conn
+	}
+	if _, ok := stream.(*relayClientStream); ok {
+		sc.relayed = true
 	}
 	go sc.readLoop()
 	return sc, nil
@@ -164,14 +180,49 @@ func handshakeScreenCastStream(stream StreamConn, cfg ClientConfig, req ScreenCa
 
 func (c *ScreenCastClient) Frames() <-chan ScreenCastFrame { return c.frames }
 
+func (c *ScreenCastClient) Cursors() <-chan model.CursorShape { return c.cursors }
+
+func (c *ScreenCastClient) Acks() <-chan uint64 { return c.acks }
+
 func (c *ScreenCastClient) Errors() <-chan string { return c.errs }
 
 func (c *ScreenCastClient) Done() <-chan struct{} { return c.done }
+
+func (c *ScreenCastClient) Relayed() bool { return c != nil && c.relayed }
+
+func (c *ScreenCastClient) SupportsDatagrams() bool {
+	if c == nil || c.qconn == nil {
+		return false
+	}
+	dg := c.qconn.ConnectionState().SupportsDatagrams
+	return dg.Local && dg.Remote
+}
 
 func (c *ScreenCastClient) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.err
+}
+
+func (c *ScreenCastClient) SendInputSeq(input model.Input) (uint64, error) {
+	seq := c.nextSeq.Add(1)
+	input.Seq = seq
+	return seq, c.SendInput(input)
+}
+
+func (c *ScreenCastClient) SendMove(x, y float64) (uint64, error) {
+	seq := c.nextSeq.Add(1)
+	if c.SupportsDatagrams() {
+		if dc, ok := c.codec.(datagramCoder); ok {
+			payload := packMotionDatagram(x, y)
+			if dgram := dc.SealDatagramC2S(seq, payload[:]); dgram != nil {
+				if err := c.qconn.SendDatagram(dgram); err == nil {
+					return seq, nil
+				}
+			}
+		}
+	}
+	return seq, c.SendInput(model.Input{Action: "move", Seq: seq, X: x, Y: y})
 }
 
 func (c *ScreenCastClient) SendInput(input model.Input) error {
@@ -245,6 +296,12 @@ func (c *ScreenCastClient) readLoop() {
 	c.closed = true
 	c.mu.Unlock()
 	close(c.frames)
+	if c.cursors != nil {
+		close(c.cursors)
+	}
+	if c.acks != nil {
+		close(c.acks)
+	}
 	close(c.errs)
 	close(c.done)
 }
@@ -273,8 +330,8 @@ func (c *ScreenCastClient) dispatchBinary(plaintext []byte) {
 	select {
 	case c.frames <- frame:
 	default:
-
 		if !frame.Header.Keyframe {
+			go func() { _ = c.RequestKeyFrame() }()
 			return
 		}
 		select {
@@ -290,16 +347,60 @@ func (c *ScreenCastClient) dispatchBinary(plaintext []byte) {
 
 func (c *ScreenCastClient) dispatchJSON(plaintext []byte) {
 	var env struct {
-		Event string      `json:"event"`
-		Data  noticeEvent `json:"data"`
+		Event string          `json:"event"`
+		Data  json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(plaintext, &env); err != nil {
 		return
 	}
-	if env.Event == "screen_cast.error" && env.Data.Text != "" {
+	switch env.Event {
+	case "screen_cast.error":
+		var notice noticeEvent
+		if json.Unmarshal(env.Data, &notice) == nil && notice.Text != "" {
+			select {
+			case c.errs <- notice.Text:
+			default:
+			}
+		}
+	case "screen_cast.cursor":
+		if c.cursors == nil {
+			return
+		}
+		var shape model.CursorShape
+		if json.Unmarshal(env.Data, &shape) != nil {
+			return
+		}
 		select {
-		case c.errs <- env.Data.Text:
+		case c.cursors <- shape:
 		default:
+			select {
+			case <-c.cursors:
+			default:
+			}
+			select {
+			case c.cursors <- shape:
+			default:
+			}
+		}
+	case "screen_cast.ack":
+		if c.acks == nil {
+			return
+		}
+		var ack screenCastAck
+		if json.Unmarshal(env.Data, &ack) != nil || ack.Seq == 0 {
+			return
+		}
+		select {
+		case c.acks <- ack.Seq:
+		default:
+			select {
+			case <-c.acks:
+			default:
+			}
+			select {
+			case c.acks <- ack.Seq:
+			default:
+			}
 		}
 	}
 }

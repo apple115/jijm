@@ -5,6 +5,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"jijm/internal/iosnative/ioscast"
@@ -22,6 +23,297 @@ const (
 	castError       castPhase = "error"
 )
 
+const (
+	castMoveThrottle     = time.Second / 60
+	castAckTimeoutDirect = 1800 * time.Millisecond
+	castAckTimeoutRelay  = 3500 * time.Millisecond
+	castWatchdogInterval = 300 * time.Millisecond
+)
+
+type castPendingAck struct {
+	seq    uint64
+	sentAt time.Time
+}
+
+type castInputSender struct {
+	mu           sync.Mutex
+	wake         chan struct{}
+	closed       bool
+	movePending  bool
+	moveFlushNow bool
+	moveX        float64
+	moveY        float64
+	lastMoveSent time.Time
+	reliable     []screencast.Input
+	unacked      []castPendingAck
+
+	sendMove     func(x, y float64) (uint64, error)
+	sendReliable func(input screencast.Input) (uint64, error)
+	ackTimeout   time.Duration
+	onStale      func()
+	staleFired   bool
+	now          func() time.Time
+}
+
+func newCastInputSender(
+	sendMove func(x, y float64) (uint64, error),
+	sendReliable func(input screencast.Input) (uint64, error),
+	ackTimeout time.Duration,
+	onStale func(),
+) *castInputSender {
+	if ackTimeout <= 0 {
+		ackTimeout = castAckTimeoutDirect
+	}
+	return &castInputSender{
+		wake:         make(chan struct{}, 1),
+		sendMove:     sendMove,
+		sendReliable: sendReliable,
+		ackTimeout:   ackTimeout,
+		onStale:      onStale,
+		now:          time.Now,
+	}
+}
+
+func (s *castInputSender) signal() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *castInputSender) QueueMove(x, y float64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.moveX = x
+	s.moveY = y
+	s.movePending = true
+	s.mu.Unlock()
+	s.signal()
+}
+
+func (s *castInputSender) FlushMove() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed || !s.movePending {
+		s.mu.Unlock()
+		return
+	}
+	s.moveFlushNow = true
+	s.mu.Unlock()
+	s.signal()
+}
+
+func (s *castInputSender) QueueReliable(input screencast.Input) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	switch input.Action {
+	case "click", "click2", "double", "right", "down":
+		// Click/press carries coordinates; drop any unsent move beforehand.
+		s.movePending = false
+		s.moveFlushNow = false
+	case "up":
+		if s.movePending {
+			s.appendReliableLocked(screencast.Input{Action: "drag", X: s.moveX, Y: s.moveY})
+			s.movePending = false
+			s.moveFlushNow = false
+		}
+	case "drag":
+		s.movePending = false
+		s.moveFlushNow = false
+	}
+	s.appendReliableLocked(input)
+	s.mu.Unlock()
+	s.signal()
+}
+
+func (s *castInputSender) appendReliableLocked(input screencast.Input) {
+	if n := len(s.reliable); n > 0 {
+		tail := &s.reliable[n-1]
+		if input.Action == "scroll" && tail.Action == "scroll" {
+			tail.DX = clampCastScroll(tail.DX + input.DX)
+			tail.DY = clampCastScroll(tail.DY + input.DY)
+			tail.X = input.X
+			tail.Y = input.Y
+			return
+		}
+		if input.Action == "drag" && tail.Action == "drag" {
+			*tail = input
+			return
+		}
+	}
+	s.reliable = append(s.reliable, input)
+}
+
+func clampCastScroll(v float64) float64 {
+	if v > 500 {
+		return 500
+	}
+	if v < -500 {
+		return -500
+	}
+	return v
+}
+
+func (s *castInputSender) Ack(seq uint64) {
+	if s == nil || seq == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keep := s.unacked[:0]
+	for _, entry := range s.unacked {
+		if entry.seq > seq {
+			keep = append(keep, entry)
+		}
+	}
+	s.unacked = keep
+}
+
+func (s *castInputSender) Close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.signal()
+}
+
+func (s *castInputSender) Run(ctx context.Context) {
+	var moveTimer *time.Timer
+	var moveTimerC <-chan time.Time
+	watchdog := time.NewTicker(castWatchdogInterval)
+	defer watchdog.Stop()
+	defer func() {
+		if moveTimer != nil {
+			moveTimer.Stop()
+		}
+	}()
+
+	for {
+		var (
+			hasReliable bool
+			reliable    screencast.Input
+			hasMove     bool
+			moveX       float64
+			moveY       float64
+			waitMove    time.Duration
+			done        bool
+		)
+		now := s.now()
+		s.mu.Lock()
+		if s.closed {
+			done = true
+		} else if len(s.reliable) > 0 {
+			reliable = s.reliable[0]
+			copy(s.reliable, s.reliable[1:])
+			s.reliable = s.reliable[:len(s.reliable)-1]
+			hasReliable = true
+		} else if s.movePending {
+			elapsed := now.Sub(s.lastMoveSent)
+			if s.moveFlushNow || s.lastMoveSent.IsZero() || elapsed >= castMoveThrottle {
+				moveX, moveY = s.moveX, s.moveY
+				s.movePending = false
+				s.moveFlushNow = false
+				s.lastMoveSent = now
+				hasMove = true
+			} else {
+				waitMove = castMoveThrottle - elapsed
+			}
+		}
+		s.mu.Unlock()
+
+		if done {
+			return
+		}
+		if hasReliable {
+			if s.sendReliable != nil {
+				seq, err := s.sendReliable(reliable)
+				if err == nil && seq > 0 && tracksCastAck(reliable.Action) {
+					s.mu.Lock()
+					s.unacked = append(s.unacked, castPendingAck{seq: seq, sentAt: s.now()})
+					s.mu.Unlock()
+				}
+			}
+			continue
+		}
+		if hasMove {
+			if s.sendMove != nil {
+				_, _ = s.sendMove(moveX, moveY)
+			}
+			continue
+		}
+
+		if waitMove > 0 {
+			if moveTimer == nil {
+				moveTimer = time.NewTimer(waitMove)
+			} else {
+				if !moveTimer.Stop() {
+					select {
+					case <-moveTimer.C:
+					default:
+					}
+				}
+				moveTimer.Reset(waitMove)
+			}
+			moveTimerC = moveTimer.C
+		} else {
+			moveTimerC = nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.wake:
+		case <-moveTimerC:
+		case <-watchdog.C:
+			s.checkWatchdog()
+		}
+	}
+}
+
+func tracksCastAck(action string) bool {
+	switch action {
+	case "release", "keyframe", "cast_stats":
+		return false
+	default:
+		return true
+	}
+}
+
+func (s *castInputSender) checkWatchdog() {
+	s.mu.Lock()
+	if s.closed || s.staleFired || len(s.unacked) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	oldest := s.unacked[0].sentAt
+	if s.now().Sub(oldest) < s.ackTimeout {
+		s.mu.Unlock()
+		return
+	}
+	s.staleFired = true
+	onStale := s.onStale
+	s.mu.Unlock()
+	if onStale != nil {
+		onStale()
+	}
+}
+
 type mobileCastState struct {
 	phase           castPhase
 	hostID          string
@@ -32,6 +324,8 @@ type mobileCastState struct {
 	keyboardOpen    bool
 	selectedAppName string
 	sourceAspect    float64
+	sourceLogicalW  float64
+	sourceLogicalH  float64
 	pointerX        float64
 	pointerY        float64
 	camera          castCamera
@@ -46,6 +340,7 @@ type mobileCastState struct {
 	keyInput        string
 
 	client *remote.ScreenCastClient
+	sender *castInputSender
 	view   ioscast.CastView
 	subs   []io.Closer
 	cancel context.CancelFunc
@@ -107,6 +402,10 @@ func (a *App) ensureCastView() ioscast.CastView {
 func (a *App) stopScreenCastSession() {
 	st := &a.castClient
 	st.gen++
+	if st.sender != nil {
+		st.sender.Close()
+		st.sender = nil
+	}
 	if st.cancel != nil {
 		st.cancel()
 		st.cancel = nil
@@ -132,6 +431,15 @@ func (a *App) stopScreenCastSession() {
 	st.keyboardOpen = false
 }
 
+func (a *App) castUpdateLocalCursor() {
+	st := &a.castClient
+	if st.view == nil {
+		return
+	}
+	visible := !st.locked && st.phase == castPlaying
+	st.view.SetCursorPosition(st.pointerX, st.pointerY, st.sourceLogicalW, st.sourceLogicalH, visible)
+}
+
 func (a *App) startScreenCastSession(hostID string) {
 	a.stopScreenCastSession()
 	st := &a.castClient
@@ -143,6 +451,8 @@ func (a *App) startScreenCastSession(hostID string) {
 	st.keyboardOpen = false
 	st.selectedAppName = ""
 	st.sourceAspect = 1.6
+	st.sourceLogicalW = 1000
+	st.sourceLogicalH = 1000
 	st.pointerX = 0.5
 	st.pointerY = 0.5
 	st.camera = newCastCamera()
@@ -170,25 +480,37 @@ func (a *App) startScreenCastSession(hostID string) {
 	st.cancel = cancel
 
 	totalW, totalH := 390.0, 844.0
-	if a.win != nil {
+	var safeTop, safeRight, safeBottom, safeLeft float64
+	if a.uiCtx != nil {
+		sz := a.uiCtx.Size().Get()
+		if sz.Width > 0 && sz.Height > 0 {
+			totalW, totalH = float64(sz.Width), float64(sz.Height)
+		}
+		insets := a.uiCtx.SafeArea().Get()
+		safeTop, safeRight = float64(insets.Top), float64(insets.Right)
+		safeBottom, safeLeft = float64(insets.Bottom), float64(insets.Left)
+	} else if a.win != nil {
 		w, h := a.win.Size()
 		if w > 0 && h > 0 {
 			totalW, totalH = float64(w), float64(h)
 		}
 	}
 	isPad := totalW >= float64(mobileWideBreakpoint)
-	stageW, stageH := totalW, totalH
+	stageW := max(1, totalW-safeLeft-safeRight)
+	stageH := max(1, totalH-safeTop-safeBottom)
 	if !isPad && totalH > totalW {
-		stageW = max(1, totalW-12)
-		stageH = max(180, totalH-castPortraitBottomReserve(totalH)-56)
+		stageW, stageH, _ = castPortraitLayoutMetrics(totalW, totalH, safeTop, safeRight, safeBottom, safeLeft, false)
 	}
 	spec := castAdaptiveVirtualSpec(stageW, stageH, isPad)
 	if spec.Width > 0 && spec.Height > 0 {
-		st.sourceAspect = float64(spec.Width) / float64(spec.Height)
+		st.sourceLogicalW = float64(spec.Width)
+		st.sourceLogicalH = float64(spec.Height)
+		st.sourceAspect = st.sourceLogicalW / st.sourceLogicalH
 	}
 	req := remote.ScreenCastHello{
-		Virtual: &spec,
-		Codec:   "h264",
+		Virtual:    &spec,
+		HideCursor: view != nil,
+		Codec:      "h264",
 	}
 
 	go func() {
@@ -204,18 +526,60 @@ func (a *App) startScreenCastSession(hostID string) {
 			})
 			return
 		}
+		ackTimeout := castAckTimeoutDirect
+		if client.Relayed() {
+			ackTimeout = castAckTimeoutRelay
+		}
+		sender := newCastInputSender(
+			client.SendMove,
+			client.SendInputSeq,
+			ackTimeout,
+			func() {
+				a.submit(func() {
+					if st.gen != gen || !a.mobileUI.castOpen {
+						return
+					}
+					a.startScreenCastSession(hostID)
+					a.publishUI()
+				})
+			},
+		)
+		go sender.Run(ctx)
 		a.submit(func() {
 			if st.gen != gen {
+				sender.Close()
 				go func() { _ = client.Close() }()
 				return
 			}
 			st.client = client
+			st.sender = sender
 		})
+
+		playing := false
+		lastAspect := st.sourceAspect
+		cursors := client.Cursors()
+		acks := client.Acks()
+
 		for {
 			select {
 			case <-ctx.Done():
+				sender.Close()
 				_ = client.Close()
 				return
+			case seq, ok := <-acks:
+				if !ok {
+					acks = nil
+					continue
+				}
+				sender.Ack(seq)
+			case shape, ok := <-cursors:
+				if !ok {
+					cursors = nil
+					continue
+				}
+				if view != nil {
+					view.SetCursorImage(shape.PNG, shape.Width, shape.Height, shape.HotX, shape.HotY, shape.Scale, shape.Hidden)
+				}
 			case msg, ok := <-client.Errors():
 				if !ok {
 					return
@@ -226,10 +590,12 @@ func (a *App) startScreenCastSession(hostID string) {
 					}
 					st.phase = castUnavailable
 					st.errMsg = msg
+					a.castUpdateLocalCursor()
 					a.publishUI()
 				})
 			case frame, ok := <-client.Frames():
 				if !ok {
+					sender.Close()
 					a.submit(func() {
 						if st.gen != gen {
 							return
@@ -242,54 +608,64 @@ func (a *App) startScreenCastSession(hostID string) {
 								st.errMsg = "投屏连接已断开"
 							}
 						}
+						a.castUpdateLocalCursor()
 						a.publishUI()
 					})
 					return
 				}
-				a.submit(func() {
-					if st.gen != gen {
-						return
+				// Bypass frameLoop (16ms batch) so decoded frames hit the display immediately.
+				if view != nil {
+					view.EnqueueFrame(
+						frame.Header.Seq,
+						frame.Header.Width,
+						frame.Header.Height,
+						frame.Header.AtMS,
+						frame.Header.MediaType,
+						frame.Header.Keyframe,
+						frame.Data,
+					)
+				}
+				aspectChanged := false
+				nextAspect := lastAspect
+				if frame.Header.Width > 0 && frame.Header.Height > 0 {
+					nextAspect = float64(frame.Header.Width) / float64(frame.Header.Height)
+					if lastAspect <= 0 || nextAspect > lastAspect+0.01 || nextAspect < lastAspect-0.01 {
+						lastAspect = nextAspect
+						aspectChanged = true
 					}
-					st.frames++
-					wasPlaying := st.phase == castPlaying
-					aspectChanged := false
-					if !wasPlaying {
-						st.phase = castPlaying
-					}
-					if frame.Header.Width > 0 && frame.Header.Height > 0 {
-						nextAspect := float64(frame.Header.Width) / float64(frame.Header.Height)
-						if st.sourceAspect <= 0 || nextAspect > st.sourceAspect+0.01 || nextAspect < st.sourceAspect-0.01 {
-							st.sourceAspect = nextAspect
-							aspectChanged = true
+				}
+				if !playing || aspectChanged {
+					playing = true
+					hdr := frame.Header
+					a.submit(func() {
+						if st.gen != gen {
+							return
 						}
-					}
-					if frame.Header.CanControl != nil {
-						st.canControl = *frame.Header.CanControl
-					}
-					if frame.Header.CanType != nil {
-						st.canType = *frame.Header.CanType
-					}
-					if view != nil {
-						view.EnqueueFrame(
-							frame.Header.Seq,
-							frame.Header.Width,
-							frame.Header.Height,
-							frame.Header.AtMS,
-							frame.Header.MediaType,
-							frame.Header.Keyframe,
-							frame.Data,
-						)
-					}
-					if !wasPlaying || aspectChanged {
+						st.frames++
+						st.phase = castPlaying
+						if aspectChanged {
+							st.sourceAspect = nextAspect
+						}
+						if hdr.CanControl != nil {
+							st.canControl = *hdr.CanControl
+						}
+						if hdr.CanType != nil {
+							st.canType = *hdr.CanType
+						}
+						a.castUpdateLocalCursor()
 						a.publishUI()
-					}
-				})
+					})
+				}
 			}
 		}
 	}()
 }
 
 func (a *App) sendScreenCastInput(input screencast.Input) {
+	if s := a.castClient.sender; s != nil {
+		s.QueueReliable(input)
+		return
+	}
 	c := a.castClient.client
 	if c == nil {
 		return
@@ -398,11 +774,22 @@ func (a *App) castClick(x, y float64, double bool) {
 }
 
 func (a *App) castMove(x, y float64) {
+	nx, ny := clamp01(x), clamp01(y)
+	if s := a.castClient.sender; s != nil {
+		s.QueueMove(nx, ny)
+		return
+	}
 	a.sendScreenCastInput(screencast.Input{
 		Action: "move",
-		X:      clamp01(x),
-		Y:      clamp01(y),
+		X:      nx,
+		Y:      ny,
 	})
+}
+
+func (a *App) castFlushMove() {
+	if s := a.castClient.sender; s != nil {
+		s.FlushMove()
+	}
 }
 
 func (a *App) castRelease() {
@@ -426,22 +813,12 @@ func (a *App) castPointer(action string, x, y float64) {
 }
 
 func (a *App) castScroll(x, y, dx, dy float64) {
-	if dx > 500 {
-		dx = 500
-	} else if dx < -500 {
-		dx = -500
-	}
-	if dy > 500 {
-		dy = 500
-	} else if dy < -500 {
-		dy = -500
-	}
 	a.sendScreenCastInput(screencast.Input{
 		Action: "scroll",
 		X:      clamp01(x),
 		Y:      clamp01(y),
-		DX:     dx,
-		DY:     dy,
+		DX:     clampCastScroll(dx),
+		DY:     clampCastScroll(dy),
 	})
 }
 

@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import CoreMedia
 import CoreVideo
+import QuartzCore
 import UIKit
 import VideoToolbox
 
@@ -13,11 +14,23 @@ import VideoToolbox
 final class IosCastViewImpl: UIView, CastView {
     private let videoLayerView = VideoLayerView()
     private let jpegView = UIImageView()
+    private let cursorLayer = CALayer()
     private var renderer: VideoRenderer?
     private let pip = PiPController()
 
     private var needsKeyFrameCallback: (@Sendable () -> Void)?
     private var pipCallback: (@Sendable (Bool, String) -> Void)?
+
+    private var cursorNX: Double = 0.5
+    private var cursorNY: Double = 0.5
+    private var sourceLogicalW: Double = 1000
+    private var sourceLogicalH: Double = 1000
+    private var cursorVisible = false
+    private var cursorHidden = false
+    private var cursorLogicalW: Double = 22
+    private var cursorLogicalH: Double = 28
+    private var cursorHotX: Double = 3
+    private var cursorHotY: Double = 3
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -35,6 +48,13 @@ final class IosCastViewImpl: UIView, CastView {
         jpegView.isHidden = true
         addSubview(jpegView)
 
+        cursorLayer.contentsGravity = .resize
+        cursorLayer.contentsScale = UIScreen.main.scale
+        cursorLayer.zPosition = 10
+        cursorLayer.isHidden = true
+        cursorLayer.contents = Self.makeDefaultArrowCursor().cgImage
+        layer.addSublayer(cursorLayer)
+
         renderer = VideoRenderer(layer: videoLayerView.displayLayer) { [weak self] in
             self?.needsKeyFrameCallback?()
         }
@@ -49,6 +69,11 @@ final class IosCastViewImpl: UIView, CastView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateCursorLayer()
+    }
+
     func enqueueFrame(seq: UInt64, width: Int, height: Int, atMS: Int64, mediaType: String, keyframe: Bool, data: Data) {
         guard !data.isEmpty else { return }
         if mediaType == "image/jpeg" || mediaType == "image/png" {
@@ -59,9 +84,98 @@ final class IosCastViewImpl: UIView, CastView {
             }
             return
         }
-        jpegView.isHidden = true
-        videoLayerView.isHidden = false
+        if !jpegView.isHidden {
+            jpegView.isHidden = true
+        }
+        if videoLayerView.isHidden {
+            videoLayerView.isHidden = false
+        }
         renderer?.enqueue(seq: seq, atMS: atMS, mediaType: mediaType, keyframe: keyframe, data: data)
+    }
+
+    func setCursorPosition(nx: Double, ny: Double, sourceLogicalW: Double, sourceLogicalH: Double, visible: Bool) {
+        cursorNX = min(max(nx, 0), 1)
+        cursorNY = min(max(ny, 0), 1)
+        if sourceLogicalW > 1 {
+            self.sourceLogicalW = sourceLogicalW
+        }
+        if sourceLogicalH > 1 {
+            self.sourceLogicalH = sourceLogicalH
+        }
+        cursorVisible = visible
+        updateCursorLayer()
+    }
+
+    func setCursorImage(png: Data, width: Double, height: Double, hotX: Double, hotY: Double, scale: Double, hidden: Bool) {
+        cursorHidden = hidden
+        if !hidden && !png.isEmpty, let img = UIImage(data: png, scale: CGFloat(max(scale, 1.0))), let cg = img.cgImage {
+            cursorLayer.contents = cg
+            cursorLayer.contentsScale = CGFloat(max(scale, 1.0))
+            if width >= 1 && height >= 1 {
+                cursorLogicalW = width
+                cursorLogicalH = height
+                cursorHotX = min(max(hotX, 0), width)
+                cursorHotY = min(max(hotY, 0), height)
+            }
+        }
+        updateCursorLayer()
+    }
+
+    private func updateCursorLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let w = bounds.width
+        let h = bounds.height
+        guard cursorVisible, !cursorHidden, w > 1, h > 1, cursorLogicalW > 0, cursorLogicalH > 0 else {
+            cursorLayer.isHidden = true
+            return
+        }
+        let displayScale = sourceLogicalW > 1 ? (w / CGFloat(sourceLogicalW)) : 1.0
+        var drawW = max(1, CGFloat(cursorLogicalW) * displayScale)
+        var drawH = max(1, CGFloat(cursorLogicalH) * displayScale)
+        if drawH < 18.0 {
+            let boost = 18.0 / drawH
+            drawW *= boost
+            drawH = 18.0
+        }
+        let anchorX = min(max(CGFloat(cursorHotX / cursorLogicalW), 0), 1)
+        let anchorY = min(max(CGFloat(cursorHotY / cursorLogicalH), 0), 1)
+        cursorLayer.anchorPoint = CGPoint(x: anchorX, y: anchorY)
+        cursorLayer.bounds = CGRect(x: 0, y: 0, width: drawW, height: drawH)
+        cursorLayer.position = CGPoint(x: CGFloat(cursorNX) * w, y: CGFloat(cursorNY) * h)
+        cursorLayer.isHidden = false
+    }
+
+    private static func makeDefaultArrowCursor() -> UIImage {
+        let size = CGSize(width: 22, height: 28)
+        let fmt = UIGraphicsImageRendererFormat.default()
+        fmt.scale = 3.0
+        fmt.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: size, format: fmt)
+        return renderer.image { ctx in
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: 3, y: 3))
+            path.addLine(to: CGPoint(x: 3, y: 21))
+            path.addLine(to: CGPoint(x: 8.2, y: 16.4))
+            path.addLine(to: CGPoint(x: 12.1, y: 24.5))
+            path.addLine(to: CGPoint(x: 15.2, y: 23.0))
+            path.addLine(to: CGPoint(x: 11.4, y: 15.0))
+            path.addLine(to: CGPoint(x: 17.8, y: 15.0))
+            path.close()
+            path.lineJoinStyle = .round
+            path.lineCapStyle = .round
+
+            ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 2, color: UIColor.black.withAlphaComponent(0.35).cgColor)
+            UIColor.white.setStroke()
+            path.lineWidth = 2.6
+            path.stroke()
+
+            ctx.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
+            UIColor.black.setFill()
+            path.fill()
+        }
     }
 
     func restartStream() {
@@ -122,11 +236,13 @@ private final class VideoLayerView: UIView {
 }
 
 private final class VideoRenderer: @unchecked Sendable {
+    private let decodeQueue = DispatchQueue(label: "dev.jijm.ioscast.decode", qos: .userInteractive)
     private let lock = NSLock()
     private weak var layer: AVSampleBufferDisplayLayer?
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
     private var waitingForKeyframe = true
+    private var stopped = false
     private var lastSeq: UInt64?
     private let onNeedsKeyFrame: @MainActor () -> Void
 
@@ -140,7 +256,17 @@ private final class VideoRenderer: @unchecked Sendable {
     }
 
     func enqueue(seq: UInt64, atMS: Int64, mediaType: String, keyframe: Bool, data: Data) {
+        decodeQueue.async { [weak self] in
+            self?.enqueueOnDecodeQueue(seq: seq, atMS: atMS, mediaType: mediaType, keyframe: keyframe, data: data)
+        }
+    }
+
+    private func enqueueOnDecodeQueue(seq: UInt64, atMS: Int64, mediaType: String, keyframe: Bool, data: Data) {
         lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
         if let lastSeq, seq <= lastSeq {
             lock.unlock()
             return
@@ -163,14 +289,18 @@ private final class VideoRenderer: @unchecked Sendable {
     }
 
     func restartStream() {
-        failAndFlush()
-        lock.lock()
-        lastSeq = nil
-        lock.unlock()
+        decodeQueue.async { [weak self] in
+            guard let self else { return }
+            self.failAndFlush()
+            self.lock.lock()
+            self.lastSeq = nil
+            self.lock.unlock()
+        }
     }
 
     func stop() {
         lock.lock()
+        stopped = true
         let oldSession = session
         session = nil
         format = nil
@@ -199,6 +329,10 @@ private final class VideoRenderer: @unchecked Sendable {
             return
         }
         lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
         let same = format.map { CMFormatDescriptionEqual($0, otherFormatDescription: description) } ?? false
         if session == nil || !same {
             if let old = session {
@@ -248,7 +382,8 @@ private final class VideoRenderer: @unchecked Sendable {
             return
         }
         var flags = VTDecodeInfoFlags()
-        if VTDecompressionSessionDecodeFrame(s, sampleBuffer: sample, flags: [], frameRefcon: nil, infoFlagsOut: &flags) != noErr {
+        let decodeFlags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression, ._EnableTemporalProcessing]
+        if VTDecompressionSessionDecodeFrame(s, sampleBuffer: sample, flags: decodeFlags, frameRefcon: nil, infoFlagsOut: &flags) != noErr {
             failAndFlush()
         }
     }
@@ -262,22 +397,20 @@ private final class VideoRenderer: @unchecked Sendable {
     private func handleOutput(status: OSStatus, imageBuffer: CVImageBuffer?, pts: CMTime, dur: CMTime) {
         guard status == noErr, let imageBuffer,
               let sample = SampleBufferBuilder.makeDecoded(imageBuffer: imageBuffer, pts: pts, dur: dur) else {
-            DispatchQueue.main.async { [weak self] in self?.failAndFlush() }
+            decodeQueue.async { [weak self] in self?.failAndFlush() }
             return
         }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let layer = self.layer
-            self.lock.unlock()
-            guard let layer else { return }
-            let r = layer.sampleBufferRenderer
-            if r.status == .failed {
-                self.failAndFlush()
-                return
-            }
-            r.enqueue(sample)
+        lock.lock()
+        let layer = self.layer
+        let isStopped = self.stopped
+        lock.unlock()
+        guard !isStopped, let layer else { return }
+        let r = layer.sampleBufferRenderer
+        if r.status == .failed {
+            decodeQueue.async { [weak self] in self?.failAndFlush() }
+            return
         }
+        r.enqueue(sample)
     }
 
     private func failAndFlush() {
@@ -287,14 +420,13 @@ private final class VideoRenderer: @unchecked Sendable {
         format = nil
         let wasWaiting = waitingForKeyframe
         waitingForKeyframe = true
+        let layer = self.layer
         lock.unlock()
         if !wasWaiting {
             let cb = onNeedsKeyFrame
             Task { @MainActor in cb() }
         }
-        DispatchQueue.main.async { [weak self] in
-            self?.layer?.sampleBufferRenderer.flush()
-        }
+        layer?.sampleBufferRenderer.flush()
     }
 }
 

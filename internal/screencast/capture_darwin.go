@@ -417,8 +417,8 @@ func (api *captureAPI) start(ctx context.Context, config Config, output *capture
 	streamConfig.Send(objc.RegisterName("setColorMatrix:"), objc.ID(objc.GetClass("NSString")).Send(
 		objc.RegisterName("stringWithUTF8String:"), "ITU_R_709_2"))
 
-	// The real system cursor rides in the stream; clients draw no fake cursor.
-	streamConfig.Send(objc.RegisterName("setShowsCursor:"), true)
+	// Hide the system cursor when the client renders a local cursor overlay.
+	streamConfig.Send(objc.RegisterName("setShowsCursor:"), !config.HideCursor)
 	if config.WindowID != 0 {
 		ignoreShadows := objc.RegisterName("setIgnoreShadowsSingleWindow:")
 		if objc.Send[bool](streamConfig, objc.RegisterName("respondsToSelector:"), ignoreShadows) {

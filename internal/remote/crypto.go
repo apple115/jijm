@@ -223,3 +223,48 @@ func (c *FrameCodec) Open(direction int, frame []byte) ([]byte, error) {
 	c.recvCount[direction] = counter + 1
 	return plaintext, nil
 }
+
+const (
+	directionDatagramC2S = 0x10
+	datagramHeaderSize   = 8
+)
+
+type datagramCoder interface {
+	SealDatagramC2S(seq uint64, plaintext []byte) []byte
+	OpenDatagramC2S(datagram []byte) (uint64, []byte, error)
+}
+
+func (c *FrameCodec) SealDatagramC2S(seq uint64, plaintext []byte) []byte {
+	if c == nil || len(c.keys[DirectionC2S]) != keySize || len(plaintext) > 1024 {
+		return nil
+	}
+	var nonce [12]byte
+	nonce[0] = directionDatagramC2S
+	binary.BigEndian.PutUint64(nonce[4:], seq)
+	sealed := sealAEAD(c.keys[DirectionC2S], nonce[:], []byte{directionDatagramC2S}, plaintext)
+	if sealed == nil {
+		return nil
+	}
+	out := make([]byte, datagramHeaderSize+len(sealed))
+	binary.BigEndian.PutUint64(out[:datagramHeaderSize], seq)
+	copy(out[datagramHeaderSize:], sealed)
+	return out
+}
+
+func (c *FrameCodec) OpenDatagramC2S(datagram []byte) (uint64, []byte, error) {
+	if c == nil || len(c.keys[DirectionC2S]) != keySize {
+		return 0, nil, ErrFrameMalformed
+	}
+	if len(datagram) < datagramHeaderSize+aeadTagSize {
+		return 0, nil, ErrFrameMalformed
+	}
+	seq := binary.BigEndian.Uint64(datagram[:datagramHeaderSize])
+	var nonce [12]byte
+	nonce[0] = directionDatagramC2S
+	binary.BigEndian.PutUint64(nonce[4:], seq)
+	plaintext, err := openAEAD(c.keys[DirectionC2S], nonce[:], []byte{directionDatagramC2S}, datagram[datagramHeaderSize:])
+	if err != nil {
+		return 0, nil, ErrFrameAuth
+	}
+	return seq, plaintext, nil
+}

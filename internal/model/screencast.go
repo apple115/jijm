@@ -77,16 +77,28 @@ func (c *FrameControl) nowTime() time.Time {
 }
 
 type Config struct {
-	WindowID  uint32
-	DisplayID uint32
-	FPS       int
-	MaxWidth  int
-	Bitrate   int
-	Viewport  *Viewport
+	WindowID   uint32
+	DisplayID  uint32
+	FPS        int
+	MaxWidth   int
+	Bitrate    int
+	Viewport   *Viewport
+	HideCursor bool
 
 	Control *FrameControl
 
 	Codec string
+}
+
+type CursorShape struct {
+	Seed   int32   `json:"seed,omitempty"`
+	PNG    []byte  `json:"png,omitempty"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+	HotX   float64 `json:"hot_x"`
+	HotY   float64 `json:"hot_y"`
+	Scale  float64 `json:"scale"`
+	Hidden bool    `json:"hidden,omitempty"`
 }
 
 type VirtualDisplaySpec struct {
@@ -167,6 +179,7 @@ type App struct {
 
 type Input struct {
 	Action    string    `json:"action"`
+	Seq       uint64    `json:"seq,omitempty"`
 	X         float64   `json:"x,omitempty"`
 	Y         float64   `json:"y,omitempty"`
 	DX        float64   `json:"dx,omitempty"`

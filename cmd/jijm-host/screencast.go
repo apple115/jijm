@@ -163,6 +163,10 @@ func (r *hostRuntime) NewScreenController(windowID uint32) screencast.Controller
 	return screencast.NewController(windowID)
 }
 
+func (r *hostRuntime) WatchScreenCastCursor(ctx context.Context, onChange func(screencast.CursorShape)) {
+	screencast.WatchCursor(ctx, onChange)
+}
+
 type reusableVirtualDisplay struct {
 	mu      sync.Mutex
 	current screencast.VirtualDisplay

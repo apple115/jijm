@@ -181,8 +181,31 @@ func castRound8(v float64, minV, maxV int) int {
 	return n
 }
 
-func castPortraitBottomReserve(totalH float64) float64 {
-	return min(320, max(250, totalH*0.35))
+const (
+	castPortraitStagePadX      = 16.0
+	castPortraitStagePadTop    = 4.0
+	castPortraitToolbarHeight  = 84.0
+	castPortraitToolbarRowH    = 38.0
+	castPortraitTrackpadStep   = 36.0
+	castPortraitTrackpadMinH   = 214.0
+	castPortraitTrackpadMaxH   = 320.0
+	castPortraitKeyboardHeight = 104.0
+)
+
+func castPortraitBottomReserve(availH float64) float64 {
+	return min(castPortraitTrackpadMaxH, max(castPortraitTrackpadMinH, availH*0.35-castPortraitTrackpadStep))
+}
+
+func castPortraitLayoutMetrics(winW, winH, safeTop, safeRight, safeBottom, safeLeft float64, keyboardOpen bool) (stageW, stageH, reserve float64) {
+	availW := max(1, winW-safeLeft-safeRight)
+	availH := max(180, winH-safeTop-safeBottom)
+	reserve = castPortraitBottomReserve(availH)
+	if keyboardOpen {
+		reserve = castPortraitKeyboardHeight
+	}
+	stageW = max(1, availW-castPortraitStagePadX)
+	stageH = max(180, availH-reserve-castPortraitToolbarHeight-castPortraitStagePadTop)
+	return stageW, stageH, reserve
 }
 
 func castAdaptiveVirtualSpec(stageW, stageH float64, isPad bool) screencast.VirtualDisplaySpec {

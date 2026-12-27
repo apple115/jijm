@@ -636,18 +636,48 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	a.castClient.camera = newCastCamera()
 	a.publishUI()
 	tt.Frame()
+	for _, want := range []string{"cast.trackpad", "cast.panHandle"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("expected portrait remote control element %q", want)
+		}
+	}
 	for _, want := range []string{
 		"cast.apps",
 		"cast.keyboardToggle",
 		"cast.lockToggle",
 		"cast.close",
-		"cast.trackpad",
-		"cast.panHandle",
+		"cast.cmdC",
+		"cast.cmdV",
+		"cast.esc",
+		"cast.rightClick",
+		"cast.reconnect",
 	} {
-		if _, ok := tt.Find(want); !ok {
+		rect, ok := tt.Find(want)
+		if !ok {
 			t.Fatalf("expected portrait remote control element %q", want)
 		}
+		if rect.X < 0 || rect.X+rect.W > 390.5 {
+			t.Fatalf("portrait remote control %q is clipped horizontally: %+v", want, rect)
+		}
 	}
+	appsRect, _ := tt.Find("cast.apps")
+	keysRect, _ := tt.Find("cast.cmdC")
+	if keysRect.Y <= appsRect.Y+appsRect.H {
+		t.Fatalf("expected shortcut row below main toolbar row: apps=%+v keys=%+v", appsRect, keysRect)
+	}
+	a.castClient.pipSupported = true
+	a.publishUI()
+	tt.Frame()
+	pipRect, ok := tt.Find("cast.pip")
+	if !ok {
+		t.Fatal("expected icon-only PiP control when PiP is supported")
+	}
+	if pipRect.W > 40 || pipRect.X+pipRect.W > 390.5 {
+		t.Fatalf("expected compact in-bounds PiP icon button, got %+v", pipRect)
+	}
+	a.castClient.pipSupported = false
+	a.publishUI()
+	tt.Frame()
 	if err := tt.Click("cast.keyboardToggle"); err != nil {
 		t.Fatalf("click cast.keyboardToggle: %v", err)
 	}

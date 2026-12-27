@@ -307,6 +307,7 @@ func (s *Server) Start() error {
 		MaxIdleTimeout:       120 * time.Second,
 		KeepAlivePeriod:      10 * time.Second,
 		MaxIncomingStreams:   int64(streamLimit),
+		EnableDatagrams:      true,
 	})
 	if err != nil {
 		s.mu.Unlock()
@@ -1032,6 +1033,7 @@ func (s *Server) serveQUICConn(qconn *quic.Conn) {
 	}
 	firstStream.Store(stream)
 	first.stream = stream
+	first.qconn = qconn
 
 	hello, ok := s.readHello(first, deadline)
 	switch {
@@ -1066,6 +1068,7 @@ func (s *Server) serveQUICConn(qconn *quic.Conn) {
 		}
 		extra := stream
 		c := s.newConn(extra, ip, func() { cancelQUICStream(extra) }, false)
+		c.qconn = qconn
 		go s.serveExtraStream(c)
 	}
 }
@@ -1259,11 +1262,13 @@ type streamConn = core.StreamConn
 type StreamConn = core.StreamConn
 
 type conn struct {
-	srv        *Server
-	id         string
-	stream     streamConn
-	remoteAddr string
-	closeFn    func()
+	srv         *Server
+	id          string
+	stream      streamConn
+	qconn       *quic.Conn
+	remoteAddr  string
+	closeFn     func()
+	castWriteMu sync.Mutex
 
 	castOnly        atomic.Bool
 	castSourceQuery atomic.Bool

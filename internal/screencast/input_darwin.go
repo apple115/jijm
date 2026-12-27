@@ -5,6 +5,7 @@ package screencast
 import (
 	"errors"
 	"jijm/internal/model"
+	"math"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -24,7 +25,6 @@ type inputAPI struct {
 	setInteger func(unsafe.Pointer, uint32, int64)
 	post       func(uint32, unsafe.Pointer)
 	source     func(uint32) unsafe.Pointer
-	warp       func(screenPoint) int32
 }
 
 var loadInput = sync.OnceValues(func() (*inputAPI, error) {
@@ -47,7 +47,6 @@ var loadInput = sync.OnceValues(func() (*inputAPI, error) {
 		{"CGEventSetIntegerValueField", &api.setInteger},
 		{"CGEventPost", &api.post},
 		{"CGEventSourceCreate", &api.source},
-		{"CGWarpMouseCursorPosition", &api.warp},
 	} {
 		if err := bindFunc(handle, binding.name, binding.target); err != nil {
 			return nil, err
@@ -99,17 +98,61 @@ func newController(windowID, displayID uint32) Controller {
 	return controller
 }
 
+const (
+	controlCheckCacheTTL = 2 * time.Second
+	boundsCacheTTL       = 500 * time.Millisecond
+	windowBoundsCacheTTL = 250 * time.Millisecond
+	multiClickWindow     = 500 * time.Millisecond
+	multiClickMaxDist    = 4.0
+	windowFocusSettle    = 30 * time.Millisecond
+)
+
+type clickTracker struct {
+	lastAt     time.Time
+	lastPos    screenPoint
+	lastButton uint32
+	count      int64
+}
+
+func (t *clickTracker) next(button uint32, pos screenPoint, now time.Time) int64 {
+	if !t.lastAt.IsZero() &&
+		t.lastButton == button &&
+		now.Sub(t.lastAt) <= multiClickWindow &&
+		math.Hypot(pos.X-t.lastPos.X, pos.Y-t.lastPos.Y) <= multiClickMaxDist {
+		t.count++
+		if t.count > 3 {
+			t.count = 1
+		}
+	} else {
+		t.count = 1
+	}
+	t.lastAt = now
+	t.lastPos = pos
+	t.lastButton = button
+	return t.count
+}
+
 type screenController struct {
 	api          *inputAPI
 	capture      *captureAPI
 	display      uint32
 	window       *windowInput
 	bounds       cgRect
+	boundsAt     time.Time
+	controlOK    bool
+	controlAt    time.Time
 	pressed      bool
 	last         screenPoint
 	source       unsafe.Pointer
 	moved        *movedWindow
 	targetWindow *windowInput
+	targetBounds cgRect
+	targetAt     time.Time
+	scrollWindow *windowInput
+	scrollBounds cgRect
+	scrollPos    screenPoint
+	scrollAt     time.Time
+	clicks       clickTracker
 }
 
 func (c *screenController) KeyboardAvailable() bool {
@@ -134,28 +177,67 @@ func (c *screenController) Close() {
 	}
 }
 
-func (c *screenController) Send(input Input) error {
-	if err := input.Validate(); err != nil {
-		return err
+func (c *screenController) canControlCached(now time.Time) bool {
+	if !c.controlAt.IsZero() && now.Sub(c.controlAt) < controlCheckCacheTTL {
+		return c.controlOK
 	}
-	if !CanControl() {
-		return errors.New("Mac GUI requires Accessibility permission")
+	c.controlOK = CanControl()
+	c.controlAt = now
+	return c.controlOK
+}
+
+func (c *screenController) displayBoundsCached(now time.Time) cgRect {
+	if c.window == nil && !c.boundsAt.IsZero() && now.Sub(c.boundsAt) < boundsCacheTTL &&
+		c.bounds.Width > 0 && c.bounds.Height > 0 {
+		return c.bounds
 	}
 	bounds := c.api.bounds(c.display)
 	if c.window != nil {
 		bounds = c.window.currentBounds()
-		if (input.Action == "text" || input.Action == "key") && !c.window.acceptsKeys() {
-			return errors.New("the selected window is not its application's key window")
-		}
-	}
-	if bounds.Width <= 0 || bounds.Height <= 0 {
-		return errors.New("screen cast source is unavailable")
 	}
 	c.bounds = bounds
+	c.boundsAt = now
+	return bounds
+}
+
+func (c *screenController) releaseIfPressed() {
+	if !c.pressed {
+		return
+	}
+	target := c.targetWindow
+	if target != nil && c.targetBounds.Width > 1 && c.targetBounds.Height > 1 {
+		_ = c.mouseToWithBounds(target, c.targetBounds, 2, 0, c.last, 1)
+	} else {
+		_ = c.mouse(2, 0, c.last, 1)
+	}
+	c.pressed = false
+	c.targetWindow = nil
+	c.targetBounds = cgRect{}
+}
+
+func (c *screenController) Send(input Input) error {
+	if err := input.Validate(); err != nil {
+		return err
+	}
+	now := time.Now()
+	if !c.canControlCached(now) {
+		return errors.New("Mac GUI requires Accessibility permission")
+	}
+	bounds := c.displayBoundsCached(now)
+	if c.window != nil && (input.Action == "text" || input.Action == "key") && !c.window.acceptsKeys() {
+		return errors.New("the selected window is not its application's key window")
+	}
+	if bounds.Width <= 0 || bounds.Height <= 0 {
+		c.boundsAt = time.Time{}
+		return errors.New("screen cast source is unavailable")
+	}
 	if input.Action == "show_window" {
 		if c.window != nil {
 			return errors.New("choosing an app requires a virtual display")
 		}
+		c.targetWindow = nil
+		c.targetBounds = cgRect{}
+		c.scrollWindow = nil
 		if c.moved != nil && c.moved.id == input.WindowID {
 			_, err := showWindowOnDisplay(input.WindowID, bounds)
 			return err
@@ -171,6 +253,9 @@ func (c *screenController) Send(input Input) error {
 		return err
 	}
 	if input.Action == "open_app" {
+		c.targetWindow = nil
+		c.targetBounds = cgRect{}
+		c.scrollWindow = nil
 		return c.openApp(input.BundleID)
 	}
 	switch input.Action {
@@ -200,112 +285,155 @@ func (c *screenController) Send(input Input) error {
 	case "move":
 		return c.mouse(5, 0, point, 0)
 	case "down":
-		target := c.routedWindow(point)
-		if err := c.mouseTo(target, 1, 0, point, 1); err != nil {
+		c.releaseIfPressed()
+		target, focusedNew := c.routedWindow(point)
+		if focusedNew {
+			time.Sleep(windowFocusSettle)
+		}
+		var targetBounds cgRect
+		if target != nil {
+			targetBounds = target.currentBounds()
+		}
+		if err := c.mouseToWithBounds(target, targetBounds, 1, 0, point, 1); err != nil {
 			return err
 		}
 		c.targetWindow = target
+		c.targetBounds = targetBounds
+		c.targetAt = now
 		c.pressed, c.last = true, point
 	case "drag":
 		if c.pressed {
 			c.last = point
-			return c.mouseTo(c.targetWindow, 6, 0, point, 1)
+			targetBounds := c.targetBounds
+			if c.targetWindow != nil && (targetBounds.Width <= 1 || now.Sub(c.targetAt) >= windowBoundsCacheTTL) {
+				targetBounds = c.targetWindow.currentBounds()
+				c.targetBounds = targetBounds
+				c.targetAt = now
+			}
+			return c.mouseToWithBounds(c.targetWindow, targetBounds, 6, 0, point, 1)
 		}
 	case "up":
 		if c.pressed {
 			target := c.targetWindow
+			targetBounds := c.targetBounds
 			if target == nil {
-				target = c.routedWindow(point)
+				target, _ = c.routedWindow(point)
+				if target != nil {
+					targetBounds = target.currentBounds()
+				}
 			}
-			if err := c.mouseTo(target, 2, 0, point, 1); err != nil {
+			if err := c.mouseToWithBounds(target, targetBounds, 2, 0, point, 1); err != nil {
 				return err
 			}
 			c.pressed = false
 			c.targetWindow = nil
+			c.targetBounds = cgRect{}
 		}
 	case "click", "click2", "double", "right":
+		c.releaseIfPressed()
 		down, up, button := uint32(1), uint32(2), uint32(0)
 		if input.Action == "right" {
 			down, up, button = 3, 4, 1
 		}
 		if input.Action == "click2" {
-
 			return c.click(down, up, button, point, 2)
 		}
-		clicks := int64(1)
 		if input.Action == "double" {
-			clicks = 2
-		}
-		for count := int64(1); count <= clicks; count++ {
-			if err := c.click(down, up, button, point, count); err != nil {
-				return err
+			for count := int64(1); count <= 2; count++ {
+				if err := c.click(down, up, button, point, count); err != nil {
+					return err
+				}
 			}
+			return nil
 		}
+		clicks := c.clicks.next(button, point, now)
+		return c.click(down, up, button, point, clicks)
 	case "scroll":
 		event := c.api.scroll(c.source, 0, 2, int32(input.DY), int32(input.DX), 0)
 		if event == nil {
 			return errors.New("cannot create macOS scroll event")
 		}
 		c.api.setPoint(event, point)
-		if target := c.routedWindow(point); target != nil {
-			bounds := target.currentBounds()
-			if bounds.Width > 1 && bounds.Height > 1 {
-				target.post(c.api, event, &point, bounds)
-				c.capture.release(event)
-				return nil
-			}
+		target, targetBounds := c.scrollTarget(point, now)
+		if target != nil && targetBounds.Width > 1 && targetBounds.Height > 1 {
+			target.post(c.api, event, &point, targetBounds)
+			c.capture.release(event)
+			return nil
 		}
 		c.post(event, &point)
 	}
 	return nil
 }
 
-func (c *screenController) click(down, up, button uint32, location screenPoint, clicks int64) error {
-
-	if c.api.warp != nil {
-		_ = c.api.warp(location)
+func (c *screenController) scrollTarget(point screenPoint, now time.Time) (*windowInput, cgRect) {
+	if c.scrollWindow != nil &&
+		now.Sub(c.scrollAt) < windowBoundsCacheTTL &&
+		math.Hypot(point.X-c.scrollPos.X, point.Y-c.scrollPos.Y) <= 8 &&
+		c.scrollBounds.Width > 1 && c.scrollBounds.Height > 1 {
+		return c.scrollWindow, c.scrollBounds
 	}
-	target := c.routedWindow(location)
+	target, _ := c.routedWindow(point)
 	if target == nil {
+		c.scrollWindow = nil
+		c.scrollBounds = cgRect{}
+		return nil, cgRect{}
+	}
+	bounds := target.currentBounds()
+	c.scrollWindow = target
+	c.scrollBounds = bounds
+	c.scrollPos = point
+	c.scrollAt = now
+	return target, bounds
+}
+
+func (c *screenController) click(down, up, button uint32, location screenPoint, clicks int64) error {
+	target, focusedNew := c.routedWindow(location)
+	if focusedNew {
+		time.Sleep(windowFocusSettle)
+	}
+	var targetBounds cgRect
+	if target != nil {
+		targetBounds = target.currentBounds()
+	} else {
 		if err := c.mouse(5, 0, location, 0); err != nil {
 			return err
 		}
 	}
-	time.Sleep(8 * time.Millisecond)
-	if err := c.mouseTo(target, down, button, location, clicks); err != nil {
+	if err := c.mouseToWithBounds(target, targetBounds, down, button, location, clicks); err != nil {
 		return err
 	}
-	time.Sleep(14 * time.Millisecond)
-	return c.mouseTo(target, up, button, location, clicks)
+	time.Sleep(4 * time.Millisecond)
+	return c.mouseToWithBounds(target, targetBounds, up, button, location, clicks)
 }
 
-func (c *screenController) routedWindow(location screenPoint) *windowInput {
+func (c *screenController) routedWindow(location screenPoint) (*windowInput, bool) {
 	if c.window != nil {
-		return c.window
+		return c.window, false
 	}
 	if c.capture != nil && c.display == c.capture.mainDisplayID() {
-		return nil
+		return nil, false
 	}
 	id, ok := windowAtPoint(cgPoint{X: location.X, Y: location.Y})
 	if !ok {
-		return nil
+		return nil, false
 	}
 	if c.targetWindow != nil && c.targetWindow.id == id {
-		return c.targetWindow
+		return c.targetWindow, false
 	}
 
 	c.targetWindow = newWindowInput(id)
 	if c.targetWindow != nil {
 		focusWindow(c.targetWindow.pid, c.targetWindow.id)
+		return c.targetWindow, true
 	}
-	return c.targetWindow
+	return nil, false
 }
 
 func (c *screenController) mouse(kind, button uint32, location screenPoint, clicks int64) error {
-	return c.mouseTo(nil, kind, button, location, clicks)
+	return c.mouseToWithBounds(nil, cgRect{}, kind, button, location, clicks)
 }
 
-func (c *screenController) mouseTo(target *windowInput, kind, button uint32, location screenPoint, clicks int64) error {
+func (c *screenController) mouseToWithBounds(target *windowInput, bounds cgRect, kind, button uint32, location screenPoint, clicks int64) error {
 	event := c.api.mouse(c.source, kind, location, button)
 	if event == nil {
 		return errors.New("cannot create macOS pointer event")
@@ -313,13 +441,10 @@ func (c *screenController) mouseTo(target *windowInput, kind, button uint32, loc
 	if clicks != 0 {
 		c.api.setInteger(event, 1, clicks)
 	}
-	if target != nil {
-		bounds := target.currentBounds()
-		if bounds.Width > 1 && bounds.Height > 1 {
-			target.post(c.api, event, &location, bounds)
-			c.capture.release(event)
-			return nil
-		}
+	if target != nil && bounds.Width > 1 && bounds.Height > 1 {
+		target.post(c.api, event, &location, bounds)
+		c.capture.release(event)
+		return nil
 	}
 	c.post(event, &location)
 	return nil

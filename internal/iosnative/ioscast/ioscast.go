@@ -13,6 +13,10 @@ type CastView interface {
 
 	EnqueueFrame(seq uint64, width, height int, atMS int64, mediaType string, keyframe bool, data []byte)
 
+	SetCursorPosition(nx, ny, sourceLogicalW, sourceLogicalH float64, visible bool)
+
+	SetCursorImage(png []byte, width, height, hotX, hotY, scale float64, hidden bool)
+
 	RestartStream()
 
 	TogglePiP()
