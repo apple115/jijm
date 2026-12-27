@@ -27,7 +27,8 @@ const usageText = `jijm-host runs the jijm host without its window.
 
 Usage:
   jijm-host [run] [--settings PATH] [--mobile PATH]
-  jijm-host pair [--name NAME] [--settings PATH] [--mobile PATH]
+  jijm-host pair [--name NAME] [--relay-only] [--settings PATH] [--mobile PATH]
+  jijm-host relay [--url URL] [--enable|--disable] [--only] [--settings PATH] [--mobile PATH]
   jijm-host status [--settings PATH] [--mobile PATH] [--json]
   jijm-host doctor [--settings PATH] [--mobile PATH]
   jijm-host workflow submit [--settings PATH] PLAN.json
@@ -40,7 +41,13 @@ Usage:
 Commands:
   run      run headless until SIGINT/SIGTERM (the default)
   pair     enable mobile access, pair one device, print its jijm:// URI and
-           a scannable QR (stderr)
+           a scannable QR (stderr); --relay-only turns on relay-only mode
+           first (no direct addresses in the link, no direct listener)
+  relay    show or configure the Cloudflare relay: --url URL sets the
+           relay address, --enable generates room/host key if needed,
+           --disable turns it off, --only toggles relay-only mode
+           (--only=false turns it back off); no flags just shows the state.
+           Relay-only changes apply on the next run/restart
   status   print enabled, port, listening and the paired devices; --json
            adds the last host-metrics.json snapshot
   doctor   report settings/docs, the docs lock, hc/claude/git/gh/python3,
@@ -66,6 +73,8 @@ Flags:
   --mobile PATH     mobile.json (default: $JIJM_MOBILE, then next to
                     settings.json)
   --name NAME       device name for pair (default: iPhone)
+  --relay-only      pair in relay-only mode (pair command)
+  --only            relay-only mode for the host (relay command)
   --qr              print a scannable QR on stderr (default)
   --no-qr           suppress the QR; stdout still carries the URI
 `
@@ -104,6 +113,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return boardMCPCommand(ctx, rest, os.Stdin, stdout, stderr)
 	case "pair":
 		return pairCommand(rest, stdout, stderr)
+	case "relay":
+		return relayCommand(rest, stdout, stderr)
 	case "status":
 		return statusCommand(rest, stdout, stderr)
 	case "doctor":
@@ -194,6 +205,10 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer runtime.stop()
 	switch {
+	case state.Listening && state.RelayOnly:
+		runtime.logInfo(fmt.Sprintf("serving through the relay only (no direct UDP listener), %d paired device(s)", len(state.Devices)), map[string]any{
+			"port": state.Port, "devices": len(state.Devices), "relay_only": true,
+		})
 	case state.Listening:
 		runtime.logInfo(fmt.Sprintf("listening on UDP %s, %d paired device(s)", state.Addr, len(state.Devices)), map[string]any{
 			"addr": state.Addr, "port": state.Port, "devices": len(state.Devices),
@@ -228,15 +243,17 @@ func pairCommand(args []string, stdout, stderr io.Writer) int {
 	var common commonFlags
 	name := "iPhone"
 	qr, noQR := true, false
+	relayOnly := false
 	fs := newFlagSet("pair", stderr, &common)
 	fs.StringVar(&name, "name", "iPhone", "device name")
 	fs.BoolVar(&qr, "qr", true, "print a scannable QR on stderr")
 	fs.BoolVar(&noQR, "no-qr", false, "suppress the scannable QR")
+	fs.BoolVar(&relayOnly, "relay-only", false, "enable relay-only mode (requires a complete relay) and pair through it only")
 	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
 		return code
 	}
 
-	uri, err := pairMobileDevice(name)
+	uri, err := pairMobileDevice(name, relayOnly)
 	if err != nil {
 		fmt.Fprintf(stderr, "jijm-host: pair: %v\n", err)
 		return 1
@@ -254,7 +271,7 @@ func pairCommand(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func pairMobileDevice(name string) (string, error) {
+func pairMobileDevice(name string, relayOnly bool) (string, error) {
 	docs, err := localstore.OpenService(core.LocalDocsDir())
 	if err != nil {
 		return "", hostcore.PairingDocumentError(err)
@@ -267,8 +284,73 @@ func pairMobileDevice(name string) (string, error) {
 			return docs.WorkspaceID(), docs.DeviceID(), core.LocalDocsHostKind()
 		},
 	})
+	if relayOnly {
+		// Persisted before pairing so this link — and every later one —
+		// carries no direct addresses; CreatePairingDevice reloads nothing
+		// (Loaded is set), it reads the mode from this same config.
+		h.LoadConfig()
+		if err := h.SetRelayOnly(true); err != nil {
+			return "", err
+		}
+	}
 	_, uri, err := h.CreatePairingDevice(name)
 	return uri, err
+}
+
+// relayCommand is the headless way to configure the relay on a box with no
+// GUI (e.g. a Linux host in a TCP-egress-only network). It only persists
+// mobile.json — run it while the host is stopped; a running host picks the
+// changes up on its next restart (relay-only binds/skips its listener at
+// Start either way).
+func relayCommand(args []string, stdout, stderr io.Writer) int {
+	var common commonFlags
+	var relayURL string
+	enable, disable, only := false, false, false
+	fs := newFlagSet("relay", stderr, &common)
+	fs.StringVar(&relayURL, "url", "", "Cloudflare relay URL (https://…workers.dev)")
+	fs.BoolVar(&enable, "enable", false, "enable the relay (generates room/host key if missing)")
+	fs.BoolVar(&disable, "disable", false, "disable the relay")
+	fs.BoolVar(&only, "only", false, "relay-only mode: no direct UDP listener, pairing carries no direct addresses")
+	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
+		return code
+	}
+	if enable && disable {
+		fmt.Fprintln(stderr, "jijm-host: relay: --enable and --disable cannot be combined")
+		return 2
+	}
+	onlySet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "only" {
+			onlySet = true
+		}
+	})
+
+	h := hostcore.NewHost(hostcore.Deps{Path: core.MobilePath})
+	h.LoadConfig()
+	apply := func(err error) bool {
+		if err != nil {
+			fmt.Fprintf(stderr, "jijm-host: relay: %v\n", err)
+		}
+		return err == nil
+	}
+	if relayURL != "" && !apply(h.SetRelayURL(relayURL)) {
+		return 1
+	}
+	if enable && !apply(h.SetRelayEnabled(true)) {
+		return 1
+	}
+	if disable && !apply(h.SetRelayEnabled(false)) {
+		return 1
+	}
+	if onlySet && !apply(h.SetRelayOnly(only)) {
+		return 1
+	}
+	relay := h.Config.Relay
+	fmt.Fprintf(stdout, "relay: enabled=%t only=%t url=%s\n", relay.Enabled, relay.Only, relay.URL)
+	if relay.Only {
+		fmt.Fprintln(stdout, "relay-only: pairing carries no direct addresses and the host binds no direct listener (applies on restart)")
+	}
+	return 0
 }
 
 func statusCommand(args []string, stdout, stderr io.Writer) int {
@@ -289,6 +371,7 @@ func statusCommand(args []string, stdout, stderr io.Writer) int {
 			Listening: state.Listening,
 			Addr:      state.Addr,
 			LastError: state.LastError,
+			RelayOnly: h.Config.Relay.Only,
 			Devices:   make([]statusDevice, 0, len(state.Devices)),
 			Metrics:   diag.EmptySnapshot(),
 		}
@@ -316,6 +399,9 @@ func statusCommand(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "enabled: %t\n", state.Enabled)
 	fmt.Fprintf(stdout, "port: %d\n", state.Port)
 	fmt.Fprintf(stdout, "listening: %t\n", state.Listening)
+	if h.Config.Relay.Only {
+		fmt.Fprintln(stdout, "relay-only: true")
+	}
 	if state.Addr != "" {
 		fmt.Fprintf(stdout, "addr: %s\n", state.Addr)
 	}
@@ -344,6 +430,7 @@ type statusReport struct {
 	Listening bool           `json:"listening"`
 	Addr      string         `json:"addr,omitempty"`
 	LastError string         `json:"last_error,omitempty"`
+	RelayOnly bool           `json:"relay_only,omitempty"`
 	Devices   []statusDevice `json:"devices"`
 	Metrics   diag.Snapshot  `json:"metrics"`
 }

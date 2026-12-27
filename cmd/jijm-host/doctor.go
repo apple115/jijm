@@ -162,6 +162,7 @@ func reportRelay(out io.Writer) {
 	var cfg struct {
 		Relay struct {
 			Enabled bool   `json:"enabled"`
+			Only    bool   `json:"only"`
 			URL     string `json:"url"`
 		} `json:"relay"`
 	}
@@ -170,7 +171,15 @@ func reportRelay(out io.Writer) {
 		return
 	}
 	if !cfg.Relay.Enabled {
+		if cfg.Relay.Only {
+			fmt.Fprintln(out, "relay: disabled (relay-only is set but the relay is not enabled; the host will refuse to start)")
+			return
+		}
 		fmt.Fprintln(out, "relay: disabled")
+		return
+	}
+	if cfg.Relay.Only {
+		fmt.Fprintf(out, "relay: enabled %s (relay-only: no direct UDP listener, pairing carries no direct addresses)\n", strings.TrimSpace(cfg.Relay.URL))
 		return
 	}
 	fmt.Fprintf(out, "relay: enabled %s\n", strings.TrimSpace(cfg.Relay.URL))

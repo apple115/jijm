@@ -89,6 +89,9 @@ var (
 	ErrPortLocked     = errors.New("已配对设备时不能修改端口，请先移除全部配对设备")
 	ErrRelayURLNeeded = errors.New("请先填写中转地址")
 	ErrRelayHTTPS     = errors.New("中转地址必须是 https:// 开头")
+	// ErrRelayOnlyNeedsRelay fails relay-only mode closed: with no direct
+	// listener to fall back on, an incomplete relay must not start the host.
+	ErrRelayOnlyNeedsRelay = errors.New("仅中转模式需要先启用完整的中转（relay 的 url、room 和 host_key 都不能缺）")
 )
 
 const (
@@ -262,12 +265,23 @@ func (h *Host) Start() error {
 			})
 		},
 	}, h.deps.Backend(), h.deps.Post)
-	if err := srv.Start(); err != nil {
+	// Relay-only hosts never bind the direct listener: in a TCP-only-egress
+	// environment that bind is at best wasted, at worst (UDP refused) the
+	// thing that keeps the relay from ever starting. ServeStream, which the
+	// relay feeds, does not depend on the listener having been bound.
+	var startErr error
+	switch {
+	case cfg.Relay.Only && !cfg.Relay.complete():
+		startErr = ErrRelayOnlyNeedsRelay
+	case !cfg.Relay.Only:
+		startErr = srv.Start()
+	}
+	if startErr != nil {
 		cfg.Enabled = false
 		h.Config = cfg
-		h.LastError = err.Error()
+		h.LastError = startErr.Error()
 		_ = h.SaveConfig()
-		return err
+		return startErr
 	}
 	cfg.Enabled = true
 	h.Config = cfg
@@ -637,6 +651,16 @@ func (h *Host) Hosts() []string {
 	return OrderHosts(addrs)
 }
 
+// PairingHosts is the address list a pairing link carries: none in relay-only
+// mode, where the phone must come through the relay (pairing validation
+// already accepts a relay-only link: hosts may be empty when relay is set).
+func (h *Host) PairingHosts() []string {
+	if h.Config.Relay.Only {
+		return nil
+	}
+	return h.Hosts()
+}
+
 func (h *Host) SetRelayURL(raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -678,6 +702,18 @@ func (h *Host) SetRelayEnabled(on bool) error {
 		}
 	}
 	next.Enabled = on
+	return h.ApplyRelayConfig(next)
+}
+
+// SetRelayOnly toggles relay-only mode and persists it. Enabling it
+// requires a complete relay (see ErrRelayOnlyNeedsRelay); the listener
+// change itself applies on the next Start, not to a running server.
+func (h *Host) SetRelayOnly(on bool) error {
+	next := h.Config.Relay
+	next.Only = on
+	if on && !next.complete() {
+		return ErrRelayOnlyNeedsRelay
+	}
 	return h.ApplyRelayConfig(next)
 }
 

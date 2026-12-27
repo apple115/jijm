@@ -27,7 +27,7 @@ func (h *Host) CreatePairingDevice(name string) (model.Device, string, error) {
 	if err != nil {
 		return model.Device{}, "", err
 	}
-	hosts := h.Hosts()
+	hosts := h.PairingHosts()
 	cfg := Normalize(h.Config)
 	var uri string
 	if srv := h.Server; srv != nil {

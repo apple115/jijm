@@ -253,6 +253,100 @@ func TestPairNoQRSuppressesQR(t *testing.T) {
 	}
 }
 
+func readRelayConfig(t *testing.T, path string) struct {
+	Enabled bool   `json:"enabled"`
+	Only    bool   `json:"only"`
+	URL     string `json:"url"`
+	Room    string `json:"room"`
+	HostKey string `json:"host_key"`
+} {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read mobile.json: %v", err)
+	}
+	var cfg struct {
+		Relay struct {
+			Enabled bool   `json:"enabled"`
+			Only    bool   `json:"only"`
+			URL     string `json:"url"`
+			Room    string `json:"room"`
+			HostKey string `json:"host_key"`
+		} `json:"relay"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parse mobile.json: %v", err)
+	}
+	return cfg.Relay
+}
+
+func TestRelayCommandAndPairRelayOnlyEndToEnd(t *testing.T) {
+	settings, mobile := tempHostPaths(t)
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{
+		"relay", "--settings", settings, "--mobile", mobile,
+		"--url", "https://relay.example.workers.dev", "--enable", "--only",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("relay exit = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "enabled=true only=true") {
+		t.Fatalf("relay output %q does not report the enabled relay-only state", stdout.String())
+	}
+	relay := readRelayConfig(t, mobile)
+	if !relay.Enabled || !relay.Only || relay.URL != "https://relay.example.workers.dev" {
+		t.Fatalf("saved relay = %+v, want enabled relay-only at the given URL", relay)
+	}
+	if relay.Room == "" || relay.HostKey == "" {
+		t.Fatalf("relay room/host_key were not generated: %+v", relay)
+	}
+	if strings.Contains(stdout.String(), relay.HostKey) || strings.Contains(stdout.String(), relay.Room) {
+		t.Fatal("relay output leaked the room or host key")
+	}
+
+	// Pairing after enabling relay-only (no flag needed now) carries no
+	// direct addresses and names the relay.
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{
+		"pair", "--settings", settings, "--mobile", mobile, "--no-qr",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("pair exit = %d, stderr = %q", code, stderr.String())
+	}
+	pairing, err := remote.ParsePairingURI(strings.TrimSpace(stdout.String()))
+	if err != nil {
+		t.Fatalf("parse printed pairing uri: %v", err)
+	}
+	if len(pairing.Hosts) != 0 {
+		t.Fatalf("pairing hosts = %v, want none in relay-only mode", pairing.Hosts)
+	}
+	// PairingURI canonicalizes https:// to wss://.
+	if pairing.Relay != "wss://"+strings.TrimPrefix(relay.URL, "https://") || pairing.Room != relay.Room {
+		t.Fatalf("pairing relay/room = %q/%q, want the configured relay", pairing.Relay, pairing.Room)
+	}
+}
+
+func TestPairRelayOnlyWithoutRelayFails(t *testing.T) {
+	settings, mobile := tempHostPaths(t)
+	writeMobileFile(t, mobile, false, freeUDPPort(t))
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{
+		"pair", "--settings", settings, "--mobile", mobile, "--no-qr", "--relay-only",
+	}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 {
+		t.Fatalf("pair exit=%d, stdout bytes=%d, stderr=%q", code, stdout.Len(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "仅中转模式") {
+		t.Fatalf("stderr %q does not explain relay-only needs a relay", stderr.String())
+	}
+	if relay := readRelayConfig(t, mobile); relay.Only {
+		t.Fatal("failed relay-only pairing latched relay.only")
+	}
+}
+
 func TestStatusWithoutConfigIsQuiet(t *testing.T) {
 	settings, mobile := tempHostPaths(t)
 	var stdout, stderr bytes.Buffer
@@ -346,7 +440,7 @@ done
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	port := freeUDPPort(t)
 	writeMobileFile(t, mobile, true, port)
-	uri, err := pairMobileDevice("iPhone")
+	uri, err := pairMobileDevice("iPhone", false)
 	if err != nil {
 		t.Fatal(err)
 	}
