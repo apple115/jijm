@@ -14,6 +14,11 @@ type RelayConfig struct {
 	URL     string `json:"url"`
 	Room    string `json:"room"`
 	HostKey string `json:"host_key"`
+	// Only is relay-only mode: the host binds no direct (QUIC) listener and
+	// pairing links carry no direct addresses, so the host needs nothing but
+	// outbound TCP to the relay. It takes effect on the next Host.Start;
+	// toggling it does not add or remove a listener on a running host.
+	Only bool `json:"only,omitempty"`
 }
 
 type Config struct {
@@ -44,6 +49,13 @@ func (cfg RelayConfig) endpoint() (string, string) {
 	return "", ""
 }
 
+// complete reports whether the relay can actually carry streams: an
+// endpoint plus the host key the relay host connection authenticates with.
+func (cfg RelayConfig) complete() bool {
+	_, room := cfg.endpoint()
+	return room != "" && cfg.HostKey != ""
+}
+
 var ErrPortRange = fmt.Errorf("端口必须在 %d–%d 之间", model.MinPort, model.MaxPort)
 
 type DeviceState struct {
@@ -57,6 +69,9 @@ type State struct {
 	Listening bool
 	Addr      string
 	LastError string
+	// RelayOnly marks a host serving solely through the relay: Listening is
+	// then the relay-fed ServeStream, not a bound direct (UDP) listener.
+	RelayOnly bool
 	Devices   []DeviceState
 }
 
@@ -113,6 +128,7 @@ func StateFor(cfg Config, listening bool, addr, lastError string, devices []mode
 		Listening: listening,
 		Addr:      addr,
 		LastError: lastError,
+		RelayOnly: cfg.Relay.Only,
 	}
 	if state.Listening && state.Addr == "" {
 		state.Addr = fmt.Sprintf(":%d", state.Port)

@@ -11,6 +11,7 @@
 jijm-host                 # 默认命令：无窗口运行，直到 SIGINT/SIGTERM
 jijm-host run             # 同上，显式写法
 jijm-host pair --name iPhone
+jijm-host relay --url https://…workers.dev --enable --only
 jijm-host status
 ```
 
@@ -20,6 +21,8 @@ jijm-host status
 | `--mobile PATH` | `mobile.json`，默认 `$JIJM_MOBILE`，再退到 `settings.json` 旁边 |
 | `--name NAME` | `pair` 配对的设备名，默认 `iPhone` |
 | `--qr` / `--no-qr` | `pair` 是否在 stderr 打印终端二维码，默认打开 |
+| `--relay-only` | `pair` 配对前先开启仅中转模式（relay 必须已完整配置） |
+| `--url` / `--enable` / `--disable` / `--only` | `relay` 命令的配置开关；`--only=false` 关闭仅中转模式 |
 
 `run` 启动后在 stderr 打印一行状态（监听的 UDP 地址/端口、已配对设备数），收到
 SIGINT/SIGTERM 后调用 `Stop()` 并以 0 退出。配置里移动端是启用的、但端口被占用
@@ -74,8 +77,8 @@ stdout 只有一行 `jijm://pair?...`，stderr 默认打印一个可直接用手
 - `claude`（Claude Code CLI）在 `PATH` 或常见安装目录中，或用 `JIJM_CLAUDE` /
   `settings.json` 的 `claude_path` 指定；chatengine 与 git review 直接驱动本地 Claude Code CLI（不依赖随包 Node sidecar）。
 - 已登录的 `~/.claude`：Claude Code CLI 使用本机的登录凭据。
-- 手机与 host 在同一 LAN 或 Tailscale 内；否则要在设置里启用 relay，配对 URI
-  会带上 relay 地址和房间。
+- 手机与 host 在同一 LAN 或 Tailscale 内；否则要用 relay（GUI 设置，或无窗口的
+  `jijm-host relay` 命令，见「仅中转模式」），配对 URI 会带上 relay 地址和房间。
 
 Linux 只验证了交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build
 ./cmd/jijm-host`），没有做运行时验证；上面这些依赖仍需在目标机器上安装。
@@ -91,6 +94,32 @@ Linux 只验证了交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build
 
 配对链接在手机从未连接过时 10 分钟后失效；重新运行 `pair` 即可。`mobile.json`
 里的设备在首次握手后不再过期。
+
+### 仅中转模式（relay-only，只出站 TCP）
+
+目标机器只有 TCP 出站（没有入站端口、UDP 出站被禁、或在 NAT 后面只连得上
+443）时，用 relay-only：host 不绑直连的 UDP 监听器，配对链接不带任何直连
+地址，手机只能经 Cloudflare relay 连进来；host 只发起出站的 WSS(443) 连接
+并自动重连。
+
+```sh
+# 1. 先部署 relay Worker（见 relay/README.md），拿到 https://…workers.dev
+# 2. 停着 host 时配置 relay 并开启仅中转（room/host_key 缺则自动生成，与 GUI 同一规则）
+jijm-host relay --url https://jijm-relay.<你的子域>.workers.dev --enable --only
+# 3. 配对（--only 已落盘后，普通 pair 也自动是 relay-only 链接）
+jijm-host pair --relay-only
+# 4. 启动（systemd 单元同理，重启后生效）
+jijm-host run
+```
+
+- `relay` 命令只写 `mobile.json`（`relay.only` 等字段）；停服执行、重启后
+  生效。运行中的 host 不会热切换监听器。
+- relay 配置不完整（缺 url/room/host_key 或未启用）时开启 `--only`、以及带
+  这种配置启动 host，都会被拒绝并报错——没有直连兜底时宁可不开。
+- `relay` 无参数只打印当前状态（enabled/only/url），不打印 room 和 host_key。
+- 仍需能解析 relay 域名：系统解析器通常走 UDP 53；若该也被禁，先配好
+  本地解析器或 `/etc/hosts`，再看 `doctor` 的 relay 一行与启动日志。
+- Linux 上原本就没有屏幕镜像，且 relay 模式默认关闭画面，不受影响。
 
 ## 数据位置
 
@@ -146,10 +175,12 @@ Linux/VPS 用 systemd 单元 [deploy/jijm-host.service](../deploy/jijm-host.serv
   `waiting_blob`，字节到达后继续执行；客户端丢图时按 offset 分页取回。
 - 双方都压缩掉对方缺失的 op 时，引擎返回 `ErrSnapshotDiverged`；v1 不合并，需要
   重置或重新配对。
-- 手机必须在 LAN/Tailscale 内，或启用 relay。headless 没有 relay 开关：只有
-  `mobile.json` 里已经有完整 `relay.url/room/host_key` 时，配对链接才会带 relay。
+- 手机必须在 LAN/Tailscale 内，或启用 relay。无窗口的 relay 配置用
+  `jijm-host relay` 命令（见「仅中转模式」）；只有 `mobile.json` 里已经有完整
+  `relay.url/room/host_key` 时，配对链接才会带 relay。
 - 每个文档目录有独占进程锁。打包版 GUI 只使用自己的 `gui-cache/` 投影缓存，可与 `jijm-host` 同时运行。`pair` 命令需要独占 host 的文档目录，运行中的 macOS host 可通过桌面设置配对。
 - 默认端口 47800。端口被占用时 `run` 打印失败原因并以 1 退出；`pair` 不绑定
   端口，所以仍可生成配对链接。端口当前只能在 GUI 设置或 `mobile.json` 里改，
   改后已配对设备要用新链接重新配对。
-- Linux 只验证了交叉编译和单元测试，没有在真实 Linux/VPS 上做运行时验证。
+- Linux 只验证了交叉编译、单元测试与 relay-only 的本机冒烟（darwin 二进制
+  确认不绑 UDP），没有在真实 Linux/VPS 上做运行时验证。

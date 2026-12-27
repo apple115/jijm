@@ -273,8 +273,10 @@ sudo systemctl start jijm-host
   为了省事对全网开放 47800/udp。无法限制来源时优先用 relay。
 - 手机连接是 PSK 握手 + 固定证书 + AEAD 加密，但监听端口本身会对未认证
   数据包做出反应，减少暴露面仍然值得。
-- relay 配置（`mobile.json` 的 `relay.url/room/host_key`）目前没有无窗口
-  的设置命令；通常先在 GUI 里启用再复制配置，或按第 10 节的说明处理。
+- relay 配置用无窗口命令设置（停服务时执行，重启后生效）：
+  `jijm-host relay --url https://…workers.dev --enable`。只有 TCP 出站、
+  放行不了 UDP 47800 的环境加 `--only` 开 relay-only 模式：不绑直连
+  监听器、配对链接不带直连地址。细节见 [headless-host 文档的「仅中转模式」](../docs/headless-host.md)。
   没有完整 relay 配置时，`pair` 生成的链接只带直连地址。
 
 ## 9. 卸载
@@ -349,4 +351,4 @@ LaunchDaemon，属于另一套凭据/钥匙串问题，这里不提供）。
 | `pair` 成功但手机连不上 | 检查防火墙/安全组 UDP、手机是否在 LAN/Tailscale 内；`status` 的 devices 看 last seen；旧链接要重新配对。 |
 | 手机能连，但聊天不执行 | host 只执行**绑定到自己**的 chat；项目根目录必须在 `ReadWritePaths` 里；`hc`、Node、sidecar 任一缺失都会让回合失败，journal 里有原因。 |
 | 日志里出现 workspace mismatch | 非空 host 不会加入另一个 workspace（设计如此）。要么用这台 host 的链接重新配对手机，要么换一个空数据目录重新部署。 |
-| 想启用 relay | 无窗口二进制没有 relay 开关。带完整 `relay.url/room/host_key` 的 `mobile.json` 才会把 relay 写进配对链接；先在 GUI 里启用并准备好配置，或手工准备后重新 `pair`。 |
+| 想启用 relay | 停服务后运行 `jijm-host relay --url https://…workers.dev --enable`（只有 TCP 出站时再加 `--only`），再 `pair` 并重启服务。带完整 `relay.url/room/host_key` 的 `mobile.json` 才会把 relay 写进配对链接。 |

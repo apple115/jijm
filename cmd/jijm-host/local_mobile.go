@@ -46,7 +46,7 @@ func (r *hostRuntime) LocalMobile(req remote.LocalMobileRequest) remote.LocalMob
 		err = errors.New("配对设备不可用，请重新新建设备")
 		for _, device := range h.Devices() {
 			if device.ID == req.DeviceID && !hostcore.PendingPairingExpired(device, time.Now()) {
-				out.URI, err = h.Server.PairingURI(device.ID, device.Name, h.Hosts())
+				out.URI, err = h.Server.PairingURI(device.ID, device.Name, h.PairingHosts())
 				out.DeviceID = device.ID
 				break
 			}
