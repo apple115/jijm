@@ -559,7 +559,7 @@ func TestRemoteHostWorkerAdoptsHostWorkspaceWhenEmpty(t *testing.T) {
 	}
 }
 
-func TestRemoteHostWorkerRefusesNonEmptyWorkspace(t *testing.T) {
+func TestRemoteHostWorkerNonEmptyWorkspaceDialsWithoutAdopting(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
 	localID := svc.WorkspaceID()
 	writeLocalChats(t, svc, []core.Chat{{ID: "c1c1c1c1", Title: "local chat", Created: 1, Updated: 1}})
@@ -583,37 +583,32 @@ func TestRemoteHostWorkerRefusesNonEmptyWorkspace(t *testing.T) {
 		Notice:         notices.add,
 	})
 	w := testRemoteHostWorker(mgr, rec)
-	startTestRemoteHostWorker(t, w)
 
-	deadline := time.Now().Add(5 * time.Second)
-	var lastErr string
-	for time.Now().Before(deadline) {
-		w.mu.Lock()
-		lastErr = w.lastErr
-		w.mu.Unlock()
-		if lastErr != "" {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	// The mismatched record must not block the dial: the id could
+	// belong to a brand-new empty host that adopts the local
+	// workspace at sync hello. What must stay impossible is the
+	// local workspace adopting the other id.
+	if err := w.workspaceReady(); err != nil {
+		t.Fatalf("workspaceReady refused the dial: %v", err)
 	}
-	if lastErr == "" {
-		t.Fatal("the refusal was not recorded")
+	if got := svc.WorkspaceID(); got != localID {
+		t.Fatalf("workspaceReady changed a non-empty workspace id: %q -> %q", localID, got)
 	}
-	if !strings.Contains(lastErr, "another workspace") {
-		t.Fatalf("last error = %q, want the workspace refusal", lastErr)
-	}
-	if len(dialed) != 0 {
-		t.Fatal("a client holding a chat dialed a host in another workspace")
+
+	startTestRemoteHostWorker(t, w)
+	select {
+	case <-dialed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the worker never dialed; it refused instead of letting sync hello negotiate")
 	}
 	if got := svc.WorkspaceID(); got != localID {
 		t.Fatalf("a non-empty workspace changed id: %q -> %q", localID, got)
 	}
 	if _, err := os.Stat(svc.JoinMarkerPath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the refusal left a join marker: %v", err)
+		t.Fatalf("the dial left a join marker: %v", err)
 	}
-	texts := notices.snapshot()
-	if len(texts) != 1 || !strings.Contains(texts[0], "另一个工作区") {
-		t.Fatalf("notices = %q, want one workspace refusal", texts)
+	if texts := notices.snapshot(); len(texts) != 0 {
+		t.Fatalf("a plain dial failure produced notices %q, want none", texts)
 	}
 }
 

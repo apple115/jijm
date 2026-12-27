@@ -329,6 +329,26 @@ func (r *HostRegistry) touch(hostID string, atMS int64) error {
 	return r.saveLocked()
 }
 
+func (r *HostRegistry) setWorkspaceID(hostID, workspaceID string) bool {
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.local != nil && r.local.HostID == hostID {
+		return false
+	}
+	rec, ok := r.hosts[hostID]
+	if !ok || rec.WorkspaceID == workspaceID {
+		return false
+	}
+	rec.WorkspaceID = workspaceID
+	r.hosts[hostID] = rec
+	_ = r.saveLocked()
+	return true
+}
+
 func (r *HostRegistry) saveLocked() error {
 	if r.path == "" {
 		return errors.New("app: no config directory for hosts.json")
@@ -1085,7 +1105,7 @@ func (w *PairedHostWorker) noticeMismatch() {
 	if name == "" {
 		name = w.record.HostID
 	}
-	w.mgr.cfg.Notice(fmt.Sprintf("远端 host %q 属于另一个工作区，本机工作区无法加入（只有空工作区可以加入），已跳过同步", name), true)
+	w.mgr.cfg.Notice(fmt.Sprintf("远端 host %q 的工作区与本机不一致（对方非空或已加入其它工作区），已拒绝同步", name), true)
 }
 
 func (w *PairedHostWorker) displayName() string {
@@ -1113,8 +1133,15 @@ func (w *PairedHostWorker) workspaceReady() error {
 			errRemoteWorkspaceMismatch, w.displayName(), hostWorkspace, err)
 	}
 	if !can {
-		return fmt.Errorf("%w: host %s workspace %s, local %s",
-			errRemoteWorkspaceMismatch, w.displayName(), hostWorkspace, local)
+		// The local workspace is already established, so it cannot adopt
+		// the record's workspace id. That alone is not a refusal: the
+		// record's id may belong to a brand-new empty host that will
+		// adopt this workspace during sync hello, while an established
+		// host in another workspace rejects the hello before any
+		// document is exchanged. Authentication already happened by
+		// the time sync starts, so let the dial proceed and let the
+		// sync layer negotiate workspace membership.
+		return nil
 	}
 
 	if err := w.mgr.svc.AdoptWorkspace(hostWorkspace); err != nil {
@@ -1125,6 +1152,25 @@ func (w *PairedHostWorker) workspaceReady() error {
 		return fmt.Errorf("app: adopt host %s workspace %s: %w", w.displayName(), hostWorkspace, err)
 	}
 	return nil
+}
+
+// rememberSyncedWorkspace records the workspace that a successful sync
+// session actually negotiated. A brand-new empty host adopts the local
+// workspace id during hello, so the pairing record's original
+// (freshly generated) id must be replaced or every later round would
+// compare against a workspace nobody belongs to anymore.
+func (w *PairedHostWorker) rememberSyncedWorkspace() {
+	if w.mgr.svc == nil {
+		return
+	}
+	local := w.mgr.svc.WorkspaceID()
+	if local == "" || local == w.record.WorkspaceID {
+		return
+	}
+	w.record.WorkspaceID = local
+	if !w.mgr.cfg.ReadOnlyRegistry {
+		w.mgr.registry.setWorkspaceID(w.record.HostID, local)
+	}
 }
 
 func (w *PairedHostWorker) clientConfig() (core.ClientConfig, error) {
@@ -1305,6 +1351,7 @@ func (w *PairedHostWorker) run(ctx context.Context) {
 			} else {
 				blobs.RunPass(ctx, client)
 			}
+			w.rememberSyncedWorkspace()
 			w.setSynced(docs)
 			ok, periodic := w.waitForReconcile(ctx, cfg.ReconcileEvery)
 			if !ok {
