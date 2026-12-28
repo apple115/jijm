@@ -300,24 +300,58 @@ type helperVirtualDisplay struct {
 	displayID uint32
 }
 
+const virtualDisplayCreateBudget = 20 * time.Second
+
+func displayBounds(displayID uint32) (cgRect, bool) {
+	inAPI, err := loadInput()
+	if err != nil || displayID == 0 {
+		return cgRect{}, false
+	}
+	return inAPI.bounds(displayID), true
+}
+
+func waitVirtualDisplayGone(displayID uint32, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for {
+		bounds, ok := displayBounds(displayID)
+		if !ok || (bounds.Width <= 1 && bounds.Height <= 1) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+}
+
 func newVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	spec = spec.Normalized()
 	if !spec.Valid() {
 		return nil, errors.New("invalid virtual display specification")
 	}
+	deadline := time.Now().Add(virtualDisplayCreateBudget)
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; time.Now().Before(deadline); attempt++ {
 		h, err := startVirtualDisplayHelper(spec)
 		if err == nil {
 			if waitVirtualDisplayUsable(h, 2*time.Second) {
 				return h, nil
 			}
-			lastErr = errors.New("virtual display did not become available")
+			bounds, _ := displayBounds(h.displayID)
+			lastErr = fmt.Errorf("virtual display %d did not become available (bounds %gx%g)", h.displayID, bounds.Width, bounds.Height)
+			goneID := h.displayID
 			h.Close()
+			waitVirtualDisplayGone(goneID, 2*time.Second)
 		} else {
 			lastErr = err
 		}
-		time.Sleep(time.Duration(150*(attempt+1)) * time.Millisecond)
+		backoff := time.Duration(250*(attempt+1)) * time.Millisecond
+		if backoff > 2*time.Second {
+			backoff = 2 * time.Second
+		}
+		if remaining := time.Until(deadline); remaining > 0 && backoff < remaining {
+			time.Sleep(backoff)
+		}
 	}
 	if lastErr != nil {
 		return nil, lastErr
