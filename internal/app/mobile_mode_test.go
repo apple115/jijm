@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1008,6 +1009,114 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 	if a.phoneTopRoute().kind != phoneRouteWorkbench || a.mobileUI.phoneWBTab != wbTabFiles {
 		t.Fatalf("expected navigation to Workbench Files, route=%+v wbTab=%v", a.phoneTopRoute(), a.mobileUI.phoneWBTab)
 	}
+}
+
+func TestMobileInlinePatchSnippetRendersAsDiff(t *testing.T) {
+	settingsFile(t)
+	root := t.TempDir()
+	a := NewMobile()
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: root}}
+	a.projectsLoaded = true
+	chat := newChatState("mobile patch snippet", "p1")
+	origin := a.chatFileOriginFor(chat)
+	patch := "--- a/design/note.md\n+++ b/design/note.md\n@@ -1,2 +1,3 @@\n # Title\n" +
+		"-old line that is quite long and should wrap nicely on a narrow phone screen\n" +
+		"+new line that is quite long and should wrap nicely on a narrow phone screen\n" +
+		"+| table | row | with | pipes |\n"
+	files := []chatFileRef{{
+		Path: filepath.Join(root, "design/note.md"), Tool: true, Counted: true, Added: 2, Deleted: 1,
+		BeforeSnapshot: "b1", AfterSnapshot: "a1",
+		Ops: []chatFileEdit{{Kind: "patch", Patch: patch}},
+	}}
+	chat.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "edit"},
+		{ID: "tool:batch", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true, FileOrigin: origin, Files: files},
+		{ID: "as:files", Kind: ChatAssistant, Text: "done", FileOrigin: origin},
+	}
+	chat.touchItems()
+	a.chats = []*chatState{chat}
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+	a.mobileOpenChat(chat.meta.ID)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if err := tt.Click("chat file design/note.md"); err != nil {
+		t.Fatalf("expand note.md inline: %v", err)
+	}
+	// DiffView draws hunk lines itself rather than as Text nodes, so its
+	// header is the observable sign that the patch rendered as a diff.
+	for i := 0; i < 20; i++ {
+		tt.Advance(100 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("@@ -1,2 +1,3 @@") {
+			break
+		}
+	}
+	if !tt.HasText("@@ -1,2 +1,3 @@") {
+		t.Fatalf("expected patch rendered as diff hunk, texts=%q", tt.Texts())
+	}
+	if rect, ok := tt.Find("agent change diff scroll design/note.md"); !ok || rect.W <= 0 || rect.H <= 0 {
+		t.Fatalf("expected sideways diff scroller, rect=%+v ok=%v", rect, ok)
+	}
+	if tt.HasText("+++ b/design/note.md") || tt.HasText("--- a/design/note.md") {
+		t.Fatalf("raw unified-diff headers leaked into snippet, texts=%q", tt.Texts())
+	}
+	if tt.HasExactText("+new line that is quite long and should wrap nicely on a narrow phone screen") {
+		t.Fatalf("patch sign prefix leaked into snippet text, texts=%q", tt.Texts())
+	}
+}
+
+func TestMobileInlinePatchSnippetShots(t *testing.T) {
+	if os.Getenv(shotEnv) != "1" {
+		t.Skip("set " + shotEnv + "=1 to write the mobile inline change screenshots")
+	}
+	settingsFile(t)
+	root := t.TempDir()
+	a := NewMobile()
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: root}}
+	a.projectsLoaded = true
+	chat := newChatState("mobile patch snippet shot", "p1")
+	origin := a.chatFileOriginFor(chat)
+	longOld := "-old line: the status icons are drawn in internal/ui/icons.go on a 24 canvas at 1.5 weight and stay single-colour so they sit quietly beside the conversation rows"
+	longNew := "+new line: the status icons are drawn in internal/ui/icons.go on a 24 canvas at 1.5 weight and stay single-colour so they sit quietly beside the conversation rows"
+	patch := "--- a/design/note.md\n+++ b/design/note.md\n@@ -1,2 +1,4 @@\n # Title\n" + longOld + "\n" + longNew + "\n+| group | count | added | reused |\n+| --- | --- | --- | --- |\n"
+	files := []chatFileRef{{
+		Path: filepath.Join(root, "design/note.md"), Tool: true, Counted: true, Added: 3, Deleted: 1,
+		BeforeSnapshot: "b1", AfterSnapshot: "a1",
+		Ops: []chatFileEdit{{Kind: "patch", Patch: patch}},
+	}}
+	chat.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "优化展开图"},
+		{ID: "tool:batch", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true, FileOrigin: origin, Files: files},
+		{ID: "as:files", Kind: ChatAssistant, Text: "done", FileOrigin: origin},
+	}
+	chat.touchItems()
+	a.chats = []*chatState{chat}
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.SetScale(4)
+	tt.Frame()
+	a.mobileOpenChat(chat.meta.ID)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if err := tt.Click("chat file design/note.md"); err != nil {
+		t.Fatalf("expand note.md inline: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		tt.Advance(100 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("@@ -1,2 +1,4 @@") {
+			break
+		}
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if rect, ok := tt.Find("agent change diff scroll design/note.md"); ok {
+		tt.Scroll(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2}, -200, 0)
+		tt.Frame()
+	}
+	dir := filepath.Join(shotRepoRoot(t), ".ryugi", "artifacts", "artboard", "mobile-change")
+	saveShot(t, filepath.Join(dir, "mobile-change-expanded.png"), tt)
 }
 
 func TestMobileRightEdgeHairlineScrubber(t *testing.T) {

@@ -428,7 +428,7 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 					if bErr != nil || aErr != nil || !bOK || !aOK {
 						st.files[key] = agentChangeContent{
 							sig: sig, snapshot: true, loaded: true,
-							err: i18n.T("File snapshot not available locally", "本地暂无完整文件快照"),
+							err: i18n.T("Full file is not on this device; showing only this edit", "完整文件不在本机，仅显示本次编辑"),
 						}
 					} else if len(bData) > agentChangeMaxBytes || len(aData) > agentChangeMaxBytes {
 						st.files[key] = agentChangeContent{
@@ -749,7 +749,24 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 				a.publishUI()
 			}).Style(s.Width(24), s.Height(24))
 		})
+		a.agentChangeDiffView(stt, f.Path)
+	})
+}
+
+// agentChangeDiffView renders a diff. On mobile the content is two
+// screen-widths wide inside a sideways scroller, so long lines wrap
+// later and the rest can be read by swiping instead of folding tight.
+func (a *App) agentChangeDiffView(stt *editor.DiffState, path string) {
+	if !a.mobileMode {
 		editor.DiffView(stt).Style(s.Width(s.Fill))
+		return
+	}
+	w := ui.Current().Size().Get().Width
+	if w <= 0 {
+		w = 390
+	}
+	ui.ScrollView().Label("agent change diff scroll "+path).Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).Children(func() {
+		editor.DiffView(stt).Style(s.Width(w * 2))
 	})
 }
 
@@ -759,32 +776,106 @@ func (a *App) agentChangeSnippets(f agentChangeFile, note string) {
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space8, jui.Space12, jui.Space8, jui.Space12)).Children(func() {
 		ui.Text(note).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
-		for i, op := range f.Ops {
-			_ = i
+		for _, op := range f.Ops {
 			switch op.Kind {
 			case "write":
 				ui.Text(i18n.T("Wrote the whole file", "写入了整个文件")).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
-				a.agentChangeSnippetText(op.NewText, s.Palette.Success)
+				a.agentChangeSnippetLines(core.SplitLines(op.NewText), '+')
 			case "replace":
 				if op.OldText != "" {
-					a.agentChangeSnippetText(op.OldText, s.Palette.Danger)
+					a.agentChangeSnippetLines(core.SplitLines(op.OldText), '-')
 				}
 				if op.NewText != "" {
-					a.agentChangeSnippetText(op.NewText, s.Palette.Success)
+					a.agentChangeSnippetLines(core.SplitLines(op.NewText), '+')
 				}
 			case "patch":
-				a.agentChangeSnippetText(strings.TrimSuffix(op.Patch, "\n"), s.Palette.TextMuted)
+				a.agentChangePatchSnippet(f, op.Patch)
 			}
 		}
 	})
 }
 
-func (a *App) agentChangeSnippetText(text string, color s.Color) {
-	if a.mobileMode {
-		ui.Text(text).Selectable().Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.Padding(jui.SpaceTight, jui.Space8))
+func (a *App) agentChangePatchSnippet(f agentChangeFile, patch string) {
+	if patches, err := editor.ParsePatch(patch); err == nil {
+		rendered := false
+		for _, p := range patches {
+			if len(p.Hunks) == 0 {
+				continue
+			}
+			stt := newGitDiffState()
+			stt.FitContent = true
+			stt.Theme = gitDiffTheme(ui.Current().Theme())
+			stt.SetPatch(p)
+			if lang := limnEditorLanguage(f.Path); lang != nil {
+				stt.Old.SetLanguage(lang)
+				stt.New.SetLanguage(lang)
+			}
+			a.agentChangeDiffView(stt, f.Path)
+			rendered = true
+		}
+		if rendered {
+			return
+		}
+	}
+	// Non-unified patches (e.g. Codex apply_patch): show each hunk line with
+	// its own sign gutter so wrapped lines stay aligned under the text.
+	hunks := core.ParsePatchHunks(patch)
+	if len(hunks) == 0 {
+		a.agentChangeSnippetLines(core.SplitLines(strings.TrimSuffix(patch, "\n")), ' ')
 		return
 	}
-	ui.TextArea(ui.NewSignal(text)).ReadOnly(true).Style(s.Width(s.Fill), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(color), s.BorderWidth(0), s.Background(s.Transparent), s.Padding(jui.SpaceTight, jui.Space8))
+	for _, h := range hunks {
+		if h.HasRange {
+			ui.Text(fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldLines, h.NewStart, h.NewLines)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, 0, jui.SpaceTight, 0))
+		}
+		for _, line := range h.Lines {
+			if line == "" || line[0] == '\\' {
+				continue
+			}
+			a.agentChangeDiffLine(line[0], line[1:])
+		}
+	}
+}
+
+func (a *App) agentChangeSnippetLines(lines []string, kind byte) {
+	if len(lines) == 0 {
+		return
+	}
+	rows := func(width s.Length) {
+		ui.Column().Style(s.Width(width), s.Gap(jui.SpaceTight)).Children(func() {
+			for _, line := range lines {
+				a.agentChangeDiffLine(kind, line)
+			}
+		})
+	}
+	if !a.mobileMode {
+		rows(s.Fill)
+		return
+	}
+	w := ui.Current().Size().Get().Width
+	if w <= 0 {
+		w = 390
+	}
+	ui.ScrollView().Label("agent change snippet scroll").Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).Children(func() {
+		rows(s.Length(w * 2))
+	})
+}
+
+func (a *App) agentChangeDiffLine(kind byte, text string) {
+	fg, bg, sign := s.Palette.TextMuted, s.Transparent, ""
+	switch kind {
+	case '+':
+		fg, bg, sign = s.Palette.Success, s.Palette.Success.Alpha(0.10), "+"
+	case '-':
+		fg, bg, sign = s.Palette.Danger, s.Palette.Danger.Alpha(0.10), "-"
+	}
+	if text == "" {
+		text = " "
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Background(bg), s.Radius(jui.RadiusXS), s.Padding(0, jui.Space4), s.Gap(jui.Space4)).Children(func() {
+		ui.Text(sign).Style(s.Width(12), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(fg), s.SingleLine(true), s.NoShrink(true))
+		ui.Text(text).Selectable().Style(s.Grow(1), s.MinWidth(0), s.Font("monospace"), s.FontSize(textSize(textCode, -0.5)), s.TextColor(s.Palette.Text))
+	})
 }
 
 func (a *App) openAgentChangeFile(f agentChangeFile) {

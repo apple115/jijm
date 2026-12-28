@@ -580,3 +580,19 @@ func TestTurnChangeRefsPrefersObservedAndNetSnapshotCounts(t *testing.T) {
 		t.Fatalf("mixed snapshot + non-snapshot must clear HasSnapshot: %+v", files)
 	}
 }
+
+func TestMobileInlineChangeFileShowsOnlyThisRefsOps(t *testing.T) {
+	a, _, origin, _ := chatChangeFixture(t, []ChatItem{
+		{ID: "tool:write", ToolName: "Write", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/internal/app/view.go","content":"one\ntwo\n"}`)},
+		{ID: "tool:edit", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			ToolInput: json.RawMessage(`{"file_path":"/srv/project/internal/app/view.go","old_string":"two\n","new_string":"three\n"}`)},
+	},
+	)
+	ref := chatFileRef{Path: "internal/app/view.go", Tool: true,
+		Ops: []chatFileEdit{{Kind: "replace", OldText: "two\n", NewText: "three\n"}}}
+	f, _ := a.mobileInlineChangeFile(origin, ref)
+	if len(f.Ops) != 1 || f.Ops[0].Kind != "replace" || f.Ops[0].NewText != "three\n" {
+		t.Fatalf("mobile inline change ops = %+v, want only this ref's replace", f.Ops)
+	}
+}

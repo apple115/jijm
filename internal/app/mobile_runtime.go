@@ -585,12 +585,8 @@ func (a *App) mobileRevealFilesPanel() {
 }
 
 func (a *App) mobileInlineChangeFile(origin chatFileOrigin, ref chatFileRef) (agentChangeFile, string) {
-	key := agentChangeKeyFor(origin, ref.Path)
-	for _, f := range a.agentChangeFiles() {
-		if f.key() == key || (f.Path == ref.Path && f.Origin.ChatID == origin.ChatID) {
-			return f, f.key()
-		}
-	}
+	// The inline row is one turn's change (+3/−3 in its counts), so expand
+	// only this ref's ops, not every edit to the file in the conversation.
 	abs := ref.Path
 	if !isRemoteFilesTarget(origin.Target) {
 		abs = resolvedChatFile(origin.Target.Root, ref.Path)
