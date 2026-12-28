@@ -533,10 +533,6 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 		}
 		return historyGroup{projectID: projectID}
 	}, sameHistoryGroup)
-	isFirst := sel(a, func() bool {
-		ids := groupIDs.Get()
-		return len(ids) == 0 || ids[0] == projectID
-	})
 	collapsed := sel(a, func() bool { return a.sidebarView().collapsed[projectID] })
 	expanded := sel(a, func() bool {
 		if cleanName(a.sidebarFilter) != "" || cleanName(a.workbenchChatFilter) != "" {
@@ -553,11 +549,7 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 		g := group.Get()
 		isCollapsed := collapsed.Get()
 		open := expanded.Get()
-		topMargin := jui.Space12
-		if isFirst.Get() {
-			topMargin = 0
-		}
-		ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(26), s.Margin(topMargin, 0, 0, 0), s.Gap(jui.SpaceTight), s.Padding(jui.SpaceTight, jui.Space4, 0, jui.Space4), s.Align(s.Center)).Children(func() {
+		ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(32), s.Gap(jui.SpaceTight), s.Padding(0, jui.Space4, 0, jui.Space4), s.Align(s.Center)).Children(func() {
 			toggle := ui.ButtonBase().Label("project toggle "+g.projectID).
 				Tooltip(func() string {
 					if isCollapsed {
@@ -565,28 +557,68 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 					}
 					return i18n.Tf("Collapse %s", "折叠 %s", g.name)
 				}).
-				Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, jui.Space4), s.Gap(jui.Space4), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Start),
+				Style(s.Position(s.Relative), s.Grow(1), s.MinWidth(0), s.Height(30), s.Padding(0, jui.Space4), s.Gap(jui.Space4), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Start),
 					s.Hover(s.Background(s.Palette.SurfaceHover)))
+			toggle.Group()
 			toggle.Children(func() {
-				chevron := jui.IconChevronDown
-				if !open {
-					chevron = jui.IconChevronRight
-				}
-				ui.Icon(chevron).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
-				ui.Text(g.name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(160), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
+				// Leading slot: a folder at rest (open folder when expanded),
+				// swapped for a chevron while the whole row is hovered/focused.
+				slotFade := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})
+				rest := s.Of(s.Opacity(1), s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0)), slotFade)
+				hoveredIcon := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), slotFade)
+				slot := ui.Box().Label("project leading "+g.projectID).Style(s.Position(s.Relative), s.Width(18), s.Height(18), s.NoShrink(true))
+				slot.Children(func() {
+					if g.projectID != "" {
+						folder := jui.IconFolder
+						if open {
+							folder = jui.IconFolderOpen
+						}
+						ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), rest).Children(func() {
+							ui.Icon(folder).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+						})
+					}
+					chevron := jui.IconChevronDown
+					if !open {
+						chevron = jui.IconChevronRight
+					}
+					ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), hoveredIcon).Children(func() {
+						ui.Icon(chevron).Style(s.FontSize(12), s.TextColor(jui.InkTertiaryColor(t)))
+					})
+				})
+				ui.Text(g.name).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(176), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
 				if len(g.chats) > 0 {
-					ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(textSize(textInterface, 0)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
 				}
+				// Row-end actions stay hidden until this row is hovered/focused;
+				// a gradient scrim in the hover color melts them into the row
+				// instead of seating them in a solid block (same as chat rows).
+				reveal := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(a.mobileMode, s.Opacity(1)), slotFade)
+				end := s.Palette.SurfaceHover
+				fade := ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+					{Color: end.Alpha(0), At: 0},
+					{Color: end.Alpha(0), At: .35},
+					{Color: end, At: .7},
+					{Color: end, At: 1},
+				}}
+				ui.Box().Label("project row scrim "+g.projectID).Style(
+					s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0), s.Width(96), s.Radius(0, jui.RadiusSM, jui.RadiusSM, 0),
+					ui.GradientFill(fade), reveal,
+				).PassThrough(true).AccessHidden(true)
+				ui.Row().Label("project row actions "+g.projectID).Style(
+					s.Position(s.Absolute), s.Right(6), s.Top(0), s.Bottom(0),
+					s.Align(s.Center), s.Gap(jui.SpaceTight), reveal,
+				).Children(func() {
+					if g.schedules {
+						a.projectSchedulesButton(g.projectID)
+					}
+					a.historyChatActions(g.projectID, func() string { return name.Get() })
+				})
 			})
 			toggle.OnClick(func() {
 				sv := a.sidebarView()
 				sv.collapsed[g.projectID] = !sv.collapsed[g.projectID]
 				a.publishUI()
 			})
-			if g.schedules {
-				a.projectSchedulesButton(g.projectID)
-			}
-			a.historyChatActions(g.projectID, func() string { return name.Get() })
 		})
 	})
 	ui.Show(expanded, func() {
@@ -667,9 +699,9 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 
 func (a *App) historyChatActions(projectID string, name func() string) {
 	button := func(label string, tip func() string, icon *ui.SVG) ui.Element {
-		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(s.Width(20), s.Height(20), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
 		b.Children(func() {
-			ui.Icon(icon).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Icon(icon).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 		})
 		return b
 	}

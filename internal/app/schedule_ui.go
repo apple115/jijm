@@ -40,12 +40,12 @@ func (a *App) projectSchedulesButton(projectID string) {
 	}
 	active := a.workbenchPage == pageSchedules && a.schedules != nil && a.schedules.project.ID == project.ID
 	b := ui.ButtonBase().Label("project schedules "+projectID).
-		Style(s.Width(18), s.Height(18), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+		Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			s.When(active, s.Background(s.Palette.SurfacePressed)),
 			s.Hover(s.Background(s.Palette.SurfaceHover))).
 		Tooltip(i18n.T("Scheduled runs", i18n.T("Scheduled tasks", "定时任务")))
 	b.Children(func() {
-		ui.Icon(jui.IconClock).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(ui.Current().Theme())))
+		ui.Icon(jui.IconClock).Style(s.FontSize(14), s.TextColor(jui.InkTertiaryColor(ui.Current().Theme())))
 	})
 	b.OnClick(func() {
 		a.selectedProjectID = project.ID
