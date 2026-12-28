@@ -1718,6 +1718,10 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 		}).
 		OnPaste(a.pasteDraftImage)
 
+	if a.mobileMode {
+		// 只用键盘右下角的发送：回车键标成「发送」，按下走下面 Enter 发送。
+		in.ReturnKey(ui.ReturnSend)
+	}
 	in.OnTextKey(func(k ui.TextKey) bool {
 		chat := a.active()
 		if in.Composing() && k.Mods == 0 {

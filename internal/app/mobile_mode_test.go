@@ -1647,3 +1647,46 @@ func TestIPadChatStatusLineAboveComposer(t *testing.T) {
 		t.Fatal("phone composer must not grow an iPad status line")
 	}
 }
+
+func TestMobileSendButtonHiddenWhileKeyboardOpen(t *testing.T) {
+	a := NewMobile()
+	c := newChatState("Chat", "")
+	c.modelsLoaded = true
+	c.models = []claude.ModelInfo{{Value: "claude-sonnet-4-5", DisplayName: "Sonnet"}}
+	c.meta.Model = "claude-sonnet-4-5"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: c.meta.ID})
+	a.draft = "hello"
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	tt.Frame()
+	if _, ok := tt.Find("send"); !ok {
+		t.Fatal("expected send button while keyboard is closed")
+	}
+
+	// 键盘打开（输入框聚焦）时只留键盘右下角的「发送」，圆钮藏起来。
+	if err := tt.Click("message"); err != nil {
+		t.Fatalf("click message: %v", err)
+	}
+	tt.Frame()
+	if !tt.Focused("message") {
+		t.Fatal("expected composer to take focus")
+	}
+	if _, ok := tt.Find("send"); ok {
+		t.Fatal("send button must hide while the keyboard is open")
+	}
+
+	// 焦点离开输入框（键盘收起）后圆钮再出现，草稿仍可一击发送。
+	if err := tt.Click("composer.mobile.options"); err != nil {
+		t.Fatalf("click options: %v", err)
+	}
+	tt.Frame()
+	if tt.Focused("message") {
+		t.Fatal("expected composer to lose focus to the options button")
+	}
+	if _, ok := tt.Find("send"); !ok {
+		t.Fatal("expected send button back once keyboard closes")
+	}
+}

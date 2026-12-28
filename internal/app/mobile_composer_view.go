@@ -130,7 +130,7 @@ func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 		tip = tip + "（" + note + "）"
 	}
 	disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || (len(a.draftImages) == 0 && len(a.draftAttachments) == 0)))
-	b := ui.ButtonBase().Style(
+	b := ui.ButtonBase().KeepFocus().Style(
 		s.Width(34), s.Height(34), s.Radius(jui.RadiusPill), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Palette.Text),
@@ -233,6 +233,9 @@ func (a *App) mobileComposer() {
 			)
 		})
 
+		// 键盘开着时只用键盘右下角的「发送」键：应用内圆钮先收键盘、要点
+		// 第二次才发，故此时藏起来；键盘收起后它再出现。
+		var composerField *ui.TextAreaElement
 		capsule.Children(func() {
 
 			ui.Dynamic(func() {
@@ -284,12 +287,13 @@ func (a *App) mobileComposer() {
 					}),
 					s.MinWidth(0), s.Padding(0, 0, 0, jui.Space8), s.Align(s.Center),
 				).Children(func() {
-					a.composerInput(capsule, 34, 7)
+					composerField = a.composerInput(capsule, 34, 7)
 				})
 			})
 
 			ui.Dynamic(func() {
 				rightSig.Get()
+				keyboardOpen := composerField != nil && composerField.Focused()
 				chat := a.active()
 				btwOpen := chat != nil && chat.btw.open
 
@@ -391,7 +395,9 @@ func (a *App) mobileComposer() {
 						ready, tip := a.composerStopReady(chat)
 						workbenchStopButton(tip, !ready, a.stopActiveChatTurn)
 					}
-					a.mobileComposerSendButton(chat, btwOpen)
+					if !keyboardOpen {
+						a.mobileComposerSendButton(chat, btwOpen)
+					}
 				})
 			})
 		})
