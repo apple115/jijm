@@ -474,7 +474,7 @@ func (a *App) chatEmptyGuide() {
 			if host == "" {
 				host = i18n.T("Local", "本地")
 			}
-			contextLabel = p.Name + " · " + host
+			contextLabel = p.Name + " " + host
 		} else if a.chatIsRemote(chat) {
 			contextLabel = a.restartHostName(chat)
 		}

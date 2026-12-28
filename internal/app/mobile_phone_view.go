@@ -871,7 +871,7 @@ func (a *App) mobilePhoneChatView() {
 		summary := a.mobileComposerSummary(chat)
 		switch {
 		case proj != "" && summary != "":
-			return proj + " · " + summary
+			return proj + " " + summary
 		case proj != "":
 			return proj
 		default:
@@ -898,7 +898,7 @@ func (a *App) mobilePhoneChatView() {
 						})
 						ui.Text(title).Style(mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 					})
-					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 						ui.Show(sel(a, func() bool { return termSummary.Get().count > 0 }), func() {
 							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(s.Palette.Success), s.NoShrink(true))
 						})
@@ -908,17 +908,11 @@ func (a *App) mobilePhoneChatView() {
 								if chat == nil {
 									return
 								}
-								sep := func() { ui.Text("·").Style(mobileFontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)) }
 								seg := func(text string) {
 									ui.Text(text).Style(mobileFontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 								}
-								shown := 0
-								join := func() {
-									if shown > 0 {
-										sep()
-									}
-									shown++
-								}
+								// Segments are separated by the row gap alone, no dot glyph.
+								join := func() {}
 								if chat.meta.ProjectID != "" {
 									if p, ok := a.projectByID(chat.meta.ProjectID); ok && p.Name != "" {
 										join()

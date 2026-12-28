@@ -65,6 +65,11 @@ func TestMobileChatHeaderShowsEngineIcon(t *testing.T) {
 	if _, ok := tt.Find("effort level icon"); !ok {
 		t.Fatalf("phone subtitle shows no effort bars icon: %q", tt.Texts())
 	}
+	for _, text := range tt.Texts() {
+		if text == "·" {
+			t.Fatalf("phone subtitle still separates segments with a dot: %q", tt.Texts())
+		}
+	}
 	it := ui.NewTester(a.MobileView, 1180, 820)
 	it.Frame()
 	if _, ok := it.Find("chat engine icon"); !ok {
