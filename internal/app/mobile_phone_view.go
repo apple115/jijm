@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/chatengine"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -627,9 +628,9 @@ func (a *App) mobilePhoneProjectHeader(projID string) {
 }
 
 type mobileChatDot struct {
-	show  bool
-	ring  bool
-	color s.Color
+	show   bool
+	unread bool
+	view   chatStatusView
 }
 
 func (a *App) mobilePhoneChatRow(chatID string, index int) {
@@ -660,14 +661,18 @@ func (a *App) mobilePhoneChatRow(chatID string, index int) {
 		if chat == nil {
 			return mobileChatDot{}
 		}
-		if chat.sending || a.remoteChatWorking(chat) {
-			return mobileChatDot{show: true, color: s.Hex("#2563eb")}
+		activity, _ := a.chatActivityFor(chat)
+		view := chatStatusView{activity: activity, tool: chatRowToolIconNone}
+		if activity == chatRowWorking || chat.sending || a.remoteChatWorking(chat) {
+			view.working = true
+			view.tool = runningChatToolIcon(chat)
+			return mobileChatDot{show: true, view: view}
 		}
-		if group, clr, _ := a.workbenchActivityGroupFor(chat); group == activityNeedYou {
-			return mobileChatDot{show: true, color: clr}
+		if activity != chatRowIdle {
+			return mobileChatDot{show: true, view: view}
 		}
 		if a.chatUnread(chatID) {
-			return mobileChatDot{show: true, ring: true, color: s.Palette.Text}
+			return mobileChatDot{show: true, unread: true, view: view}
 		}
 		return mobileChatDot{}
 	}, func(x, y mobileChatDot) bool { return x == y })
@@ -694,10 +699,13 @@ func (a *App) mobilePhoneChatRow(chatID string, index int) {
 					})
 				})
 				ui.Show(sel(a, func() bool { return dot.Get().show }), func() {
-					ui.Show(sel(a, func() bool { return dot.Get().ring }), func() {
-						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.BorderWidth(1.2), s.BorderColor(func() s.Color { return dot.Get().color }))
-					}, func() {
-						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color { return dot.Get().color }))
+					ui.Dynamic(func() {
+						st := dot.Get()
+						if st.unread {
+							ui.Box().Label("phone.chat.status "+chatID).Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.BorderWidth(1.2), s.BorderColor(s.Palette.Text))
+							return
+						}
+						chatStatusIndicator("phone.chat.status "+chatID, st.view, "")
 					})
 				})
 			})
@@ -753,7 +761,14 @@ func (a *App) mobilePhoneActivityList() {
 					s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
 				)
 				card.Children(func() {
-					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color { return dot.Get().dot }))
+					ui.Dynamic(func() {
+						r := dot.Get()
+						if r.ring {
+							ui.Box().Label("phone.activity.status "+chatID).Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.BorderWidth(1.2), s.BorderColor(r.dot))
+							return
+						}
+						chatStatusIndicator("phone.activity.status "+chatID, chatStatusView{activity: r.activity, working: r.working, tool: r.tool}, r.preview)
+					})
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 						ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Baseline)).Children(func() {
 							ui.Text(title).Style(mobileFontSize(15), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
@@ -836,6 +851,12 @@ func (a *App) mobilePhoneBotList() {
 }
 func (a *App) mobilePhoneChatView() {
 	title := sel(a, func() string { return mobileChatTitle(a.active()) })
+	engine := sel(a, func() string {
+		if chat := a.active(); chat != nil {
+			return string(chatEngineID(chat.meta))
+		}
+		return ""
+	})
 	subtitle := sel(a, func() string {
 		chat := a.active()
 		if chat == nil {
@@ -869,13 +890,57 @@ func (a *App) mobilePhoneChatView() {
 				s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 			).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
-					ui.Text(title).Style(mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+						ui.DynamicOn(engine.Get, func(id string) {
+							if id != "" {
+								chatEngineIcon(chatengine.ID(id), 15)
+							}
+						})
+						ui.Text(title).Style(mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					})
 					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 						ui.Show(sel(a, func() bool { return termSummary.Get().count > 0 }), func() {
 							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.Background(s.Palette.Success), s.NoShrink(true))
 						})
 						ui.Show(sel(a, func() bool { return subtitle.Get() != "" }), func() {
-							ui.Text(subtitle).Style(mobileFontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							ui.DynamicOn(subtitle.Get, func(string) {
+								chat := a.active()
+								if chat == nil {
+									return
+								}
+								sep := func() { ui.Text("·").Style(mobileFontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)) }
+								seg := func(text string) {
+									ui.Text(text).Style(mobileFontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								}
+								shown := 0
+								join := func() {
+									if shown > 0 {
+										sep()
+									}
+									shown++
+								}
+								if chat.meta.ProjectID != "" {
+									if p, ok := a.projectByID(chat.meta.ProjectID); ok && p.Name != "" {
+										join()
+										seg(p.Name)
+									}
+								}
+								if model := a.mobileShortModelLabel(chat); model != "" {
+									join()
+									seg(model)
+								}
+								if effort := strings.TrimSpace(chat.meta.Effort); effort != "" {
+									join()
+									effortBarsIcon(effort, 12)
+								} else if ChatRoleOf(chat.meta) != ChatRoleBot {
+									join()
+									if permissionModeForChat(chat.meta) == "auto" {
+										ui.Icon(jui.IconSparkles).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).Label("permission auto icon")
+									} else {
+										seg(mobileShortPermission(permissionModeForChat(chat.meta)))
+									}
+								}
+							})
 						})
 					})
 				})

@@ -202,7 +202,7 @@ func TestUserTurnKeepsOneTimestamp(t *testing.T) {
 	if stamps != 1 {
 		t.Fatalf("turn has %d timestamps, want one: %q", stamps, tt.Texts())
 	}
-	if !tt.HasText("可以了") || !tt.HasText("2 steps executed") {
+	if !tt.HasText("可以了") || !tt.HasExactText("2 steps") {
 		t.Fatalf("turn or process summary missing: %q", tt.Texts())
 	}
 }
@@ -318,7 +318,7 @@ func TestAssistantChangeListFoldKeyboard(t *testing.T) {
 	}
 	a, tt, _, _ := chatChangeFixture(t, []ChatItem{{ID: "tool:batch", ToolDone: true, ToolOK: true, Files: files}})
 	const label = "chat changes as:files"
-	if !tt.HasText("改动 8 个文件") {
+	if !tt.HasExactText("8 个文件") {
 		t.Fatalf("summary missing: %q", tt.Texts())
 	}
 	if err := tt.Click(label); err != nil {

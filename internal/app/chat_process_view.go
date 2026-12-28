@@ -32,7 +32,9 @@ func chatProcessTools(steps []ChatItem) []ChatItem {
 }
 
 func chatProcessChipRunning(toolCount int) string {
-	return fmt.Sprintf(i18n.T("Running · %d steps", "执行中 · %d 步"), toolCount)
+	// The chip's dot already carries the state (pulsing is running, grey is
+	// done); the word only repeats it, so the chip just counts the steps.
+	return fmt.Sprintf(i18n.T("%d steps", "%d 步"), toolCount)
 }
 
 func chatProcessChipInterrupted(unfinished int) string {
@@ -287,7 +289,7 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 					case processStatusInterrupted:
 						return chatProcessChipInterrupted(st.unfinished)
 					default:
-						return fmt.Sprintf(i18n.T("%d steps executed", "已执行 %d 个步骤"), st.count)
+						return fmt.Sprintf(i18n.T("%d steps", "%d 步"), st.count)
 					}
 				}).Style(s.FontSize(textSize(textInterface, 0)), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 				ui.Show(durationVisible, func() {
@@ -336,12 +338,30 @@ func (a *App) turnProcessWindowView(key string, lookup func() chatRow) {
 					rowC := ui.Current()
 					rowTheme := rowC.Theme()
 					ui.Row().Style(
-						s.Width(s.Fill), s.Padding(jui.SpaceTight, 0), s.Align(s.Center), s.Overflow(s.Clip),
+						s.Width(s.Fill), s.Padding(jui.SpaceTight, 0), s.Gap(jui.Space4), s.Align(s.Center), s.Overflow(s.Clip),
 						s.Enter(s.Collapse(true), s.Opacity(0)),
 						s.Exit(s.Collapse(true), s.Opacity(0)),
 						ui.Animate(processPresenceTransition(rowC, 170*time.Millisecond, 170*time.Millisecond)),
-					).Children(func() {
-						ui.Text(func() string { return line.Get().Text }).Style(
+					).Label(func() string { return line.Get().Text }).Children(func() {
+						if glyph, brandColor, size, ok := chatToolGlyph(line.Get().Tool); ok {
+							kind := line.Get().Tool
+							ui.Icon(glyph).Style(s.FontSize(size), s.NoShrink(true), s.TextColor(func() s.Color {
+								switch line.Get().Tone {
+								case processToneFailed:
+									return rowTheme.Danger
+								case processToneTertiary:
+									return jui.InkTertiaryColor(rowTheme)
+								case processToneMuted:
+									return rowTheme.TextMuted
+								}
+								switch kind {
+								case chatRowToolIconPython, chatRowToolIconGo, chatRowToolIconRust, chatRowToolIconSwift:
+									return brandColor
+								}
+								return rowTheme.Text
+							}))
+						}
+						ui.Text(func() string { return line.Get().Display }).Style(
 							s.Width(s.Fill), s.FontSize(textSize(textInterface, 0)),
 							s.TextColor(func() s.Color {
 								switch line.Get().Tone {
@@ -544,9 +564,22 @@ func processPreviewLine(item ChatItem) string {
 }
 
 type processPreviewLineItem struct {
-	Key  string
-	Text string
-	Tone uint8
+	Key string
+	// Text is the full "verb argument" line, kept as the row label;
+	// Display is what the row actually shows: the argument on its own,
+	// with the tool glyph (Tool) carrying the verb.
+	Text    string
+	Display string
+	Tool    chatRowToolIconKind
+	Tone    uint8
+}
+
+func processPreviewDisplay(item ChatItem) string {
+	name := chatToolVerbName(item)
+	if arg := chatToolTarget(item); arg != "" && !strings.EqualFold(arg, name) {
+		return arg
+	}
+	return name
 }
 
 const (
@@ -590,7 +623,11 @@ func chatProcessPreviewLines(tools []ChatItem) []processPreviewLineItem {
 		if key == "" {
 			key = fmt.Sprintf("preview:%d", start)
 		}
-		lines = append(lines, processPreviewLineItem{Key: key, Text: line, Tone: tone})
+		display := processPreviewDisplay(item)
+		if i > start {
+			display = fmt.Sprintf("×%d", i-start+1)
+		}
+		lines = append(lines, processPreviewLineItem{Key: key, Text: line, Display: display, Tool: chatToolIconKind(item), Tone: tone})
 	}
 	return lines
 }

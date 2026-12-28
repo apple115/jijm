@@ -71,7 +71,9 @@ func (a *App) chatGitToggle() {
 				s.When(canPick, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 			Children(func() {
 				ui.DynamicOn(summary.Get, func(v chatGitSummary) {
-					ui.Icon(jui.IconBranch).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					ui.Box().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+						ui.Icon(jui.IconBranch).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					})
 					repo := v.repo
 					if repo == "" {
 						repo = v.name
@@ -131,7 +133,9 @@ func (a *App) chatGitToggle() {
 					}
 					ui.Spans(spans).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MaxWidth(272)).Tooltip(tip)
 					if canPick {
-						ui.Icon(jui.IconChevronDown).Style(s.FontSize(8), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						ui.Box().Style(s.Padding(1, 0, 0, 0), s.NoShrink(true)).Children(func() {
+							ui.Icon(jui.IconChevronDown).Style(s.FontSize(8), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						})
 					}
 				})
 			})

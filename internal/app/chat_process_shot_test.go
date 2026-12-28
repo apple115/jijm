@@ -44,7 +44,7 @@ func TestRunningProcessPreviewAndInlineToggle(t *testing.T) {
 	a, tt := runningProcessFixture(t)
 	const chip = "turn process 3 steps"
 	step, ok := tt.Find(chip)
-	if !ok || !tt.HasText("Running · 3 steps") {
+	if !ok || !tt.HasExactText("3 steps") {
 		t.Fatalf("missing running state: %q", tt.Texts())
 	}
 	prev := step
@@ -77,7 +77,7 @@ func TestRunningProcessPreviewAndInlineToggle(t *testing.T) {
 	a.remoteChats["host-1"].snapshot.Items = nil
 	a.remoteChats["host-1"].hostChats = map[string]remote.ChatSummary{c.meta.ID: {Status: "idle", TurnRunning: boolPtr(false)}}
 	tt.Frame()
-	if !tt.HasText("4 steps executed") || !tt.HasText("bash go build .") {
+	if !tt.HasExactText("4 steps") || !tt.HasText("bash go build .") {
 		t.Fatalf("settling closed the timeline: %q", tt.Texts())
 	}
 	if err := tt.Click(next); err != nil {
@@ -95,7 +95,7 @@ func TestProcessPreviewBetweenCalls(t *testing.T) {
 	c.items[3].ToolDone, c.items[3].ToolOK = true, true
 	c.touchItems()
 	tt.Frame()
-	if !tt.HasText("Running · 3 steps") || !tt.HasText("edit chat_process_view.go") {
+	if !tt.HasExactText("3 steps") || !tt.HasText("edit chat_process_view.go") {
 		t.Fatalf("preview vanished while the host was between calls: %q", tt.Texts())
 	}
 	c.items = append(c.items,
@@ -163,7 +163,7 @@ func TestChatProcessShots(t *testing.T) {
 	a.remoteChats["host-1"].snapshot.Items = nil
 	a.remoteChats["host-1"].hostChats = map[string]remote.ChatSummary{c.meta.ID: {Status: "idle", TurnRunning: boolPtr(false)}}
 	tt.Frame()
-	if !tt.HasText("3 steps executed") || tt.HasText("edit chat_process_view.go") {
+	if !tt.HasExactText("3 steps") || tt.HasText("edit chat_process_view.go") {
 		t.Fatalf("the settled frame did not drop its step line: %q", tt.Texts())
 	}
 	saveShot(t, filepath.Join(dir, "settled.png"), tt)
@@ -178,7 +178,7 @@ func TestProcessWindowNamesAnInterruptedStep(t *testing.T) {
 	if !tt.HasText("Interrupted · 1 step unfinished") {
 		t.Fatalf("interrupted step not named: %q", tt.Texts())
 	}
-	if tt.HasText("Running · 3 steps") {
+	if tt.HasExactText("3 steps") {
 		t.Fatalf("dead turn still reads as running: %q", tt.Texts())
 	}
 }

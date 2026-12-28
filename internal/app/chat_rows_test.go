@@ -156,7 +156,7 @@ func TestTurnProcessRendersInlineStepsAndDetails(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
-	if !tt.HasText("2 steps executed") || !tt.HasText("· 1 failed") {
+	if !tt.HasExactText("2 steps") || !tt.HasText("· 1 failed") {
 		t.Fatalf("process summary missing: %q", tt.Texts())
 	}
 	if tt.HasText("先看下仓库状态") || tt.HasText("git status") {

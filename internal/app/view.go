@@ -547,7 +547,7 @@ func (a *App) chatHeader() {
 			return fmt.Sprint(archived)
 		}
 		activity, _ := a.chatActivityFor(chat)
-		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta), "|", archived, "|", a.remoteChatHibernated(chat))
+		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta), "|", archived, "|", a.remoteChatHibernated(chat), "|", chatEngineID(chat.meta))
 	})
 	headerHeight := func() float32 {
 		sig.Get()
@@ -567,21 +567,10 @@ func (a *App) chatHeader() {
 				a.botChatHeaderContent(chat)
 			} else if chat != nil {
 
-				var color s.Color
-				activity, _ := a.chatActivityFor(chat)
-				switch activity {
-				case chatRowWorking:
-					color = s.Palette.Success
-				case chatRowBlocked, chatRowApproval, chatRowQuestion, chatRowError:
-					color = s.Palette.Danger
-				}
 				title := sidebarChatTitle(chat.meta.Title)
+				chatEngineIcon(chatEngineID(chat.meta), 14)
 				ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(280)).Tooltip(title)
-				if color != (s.Color{}) {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true),
-						s.Background(color)).
-						Label("chat header status")
-				}
+				chatStatusIndicator("chat header status", a.chatStatusViewFor(chat), runningToolText(chat))
 				if chatArchived(chat) {
 					ui.Text(i18n.T("Archived", "已归档")).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(i18n.T("This chat is archived; restore it from Archive", "此对话已归档；可从归档中恢复"))
 				}
@@ -1106,7 +1095,10 @@ func (a *App) userMessageMetaRow(foldID string, open *ui.Signal[bool], cut ui.Re
 	ui.Dynamic(func() {
 		isOpen := open != nil && open.Get()
 		showFold := (foldID != "" || cut != nil) && (isOpen || (cut != nil && cut.Get()))
-		if !showFold && age == "" {
+		// On phone/iPad the lone age word hugs the screen edge under the own
+		// bubble and reads as clutter; the fold control still shows when needed.
+		showAge := age != "" && !a.mobileMode
+		if !showFold && !showAge {
 			return
 		}
 		ui.Row().Label("user message meta "+foldID).Style(s.Justify(s.End), s.Align(s.Center), s.Gap(jui.Space8), s.Padding(0, jui.Space4, 0, 0)).Children(func() {
@@ -1139,7 +1131,7 @@ func (a *App) userMessageMetaRow(foldID string, open *ui.Signal[bool], cut ui.Re
 					a.publishUI()
 				})
 			}
-			if age != "" {
+			if showAge {
 				ui.Text(age).Style(
 					s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"),
 					s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true),

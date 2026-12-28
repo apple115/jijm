@@ -204,12 +204,15 @@ type workbenchChatRowKey struct {
 
 	hibernated bool
 
-	dot     s.Color
-	ring    bool
-	title   string
-	botTag  string
-	age     string
-	preview string
+	dot      s.Color
+	ring     bool
+	working  bool
+	toolIcon chatRowToolIconKind
+	activity chatRowActivity
+	title    string
+	botTag   string
+	age      string
+	preview  string
 
 	workspace   string
 	status      string
@@ -247,10 +250,13 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 			deleting: a.chatDeleting(chat.meta.ID),
 		}
 		activity, run := a.chatActivityFor(chat)
+		key.activity = activity
 		attention := false
 		switch activity {
 		case chatRowWorking:
 			key.dot = s.Palette.Success
+			key.working = true
+			key.toolIcon = runningChatToolIcon(chat)
 		case chatRowBlocked, chatRowApproval:
 			key.dot = s.Palette.Warning
 			attention = true
@@ -262,6 +268,8 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 			switch {
 			case a.remoteChatWorking(chat):
 				key.dot = s.Palette.Success
+				key.working = true
+				key.toolIcon = runningChatToolIcon(chat)
 			case a.chatUnreadState(chat):
 				key.dot = t.Text
 				key.ring = true
@@ -354,10 +362,8 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 							ui.Text(row.age).Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 						}
 					}
-					if row.dot != (s.Color{}) && !row.ring {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true),
-							s.Background(row.dot)).
-							Label("chat status " + chat.meta.ID)
+					if !row.ring && !row.deleting {
+						chatStatusIndicator("chat status "+chat.meta.ID, chatStatusView{activity: row.activity, working: row.working, tool: row.toolIcon}, row.subText)
 					}
 				})
 				if row.subLabel != "" || row.subText != "" {

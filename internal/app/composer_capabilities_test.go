@@ -183,6 +183,17 @@ func TestComposerShowsSettingChipsOnly(t *testing.T) {
 	if bounds, ok := tt.Find("send"); !ok || bounds.X < composer.X || bounds.X+bounds.W > composer.X+composer.W {
 		t.Fatalf("send missing or outside composer: %+v composer=%+v", bounds, composer)
 	}
+	chat.meta.Mode = "auto"
+	tt.Frame()
+	if _, ok := tt.Find("chat engine icon"); !ok {
+		t.Fatalf("engine chip shows no engine icon: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("effort level icon"); !ok {
+		t.Fatalf("effort chip shows no bars icon: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("permission auto icon"); !ok {
+		t.Fatalf("permission chip shows no auto icon: %q", tt.Texts())
+	}
 }
 
 func TestComposerModelNamesAndDefaultChoice(t *testing.T) {

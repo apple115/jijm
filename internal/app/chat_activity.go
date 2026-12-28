@@ -24,14 +24,17 @@ const (
 )
 
 type workbenchActivityRow struct {
-	chatID  string
-	group   chatActivityGroup
-	active  bool
-	dot     s.Color
-	ring    bool
-	title   string
-	age     string
-	preview string
+	chatID   string
+	group    chatActivityGroup
+	active   bool
+	dot      s.Color
+	ring     bool
+	activity chatRowActivity
+	working  bool
+	tool     chatRowToolIconKind
+	title    string
+	age      string
+	preview  string
 }
 
 func sameWorkbenchActivityRows(x, y []workbenchActivityRow) bool {
@@ -90,15 +93,19 @@ func (a *App) workbenchActivityFeed(t *ui.Theme) []workbenchActivityRow {
 		if ring {
 			dot = jui.InkTertiaryColor(t)
 		}
+		view := a.chatStatusViewFor(chat)
 		rows = append(rows, workbenchActivityRow{
-			chatID:  chat.meta.ID,
-			group:   group,
-			active:  active == chat,
-			dot:     dot,
-			ring:    ring,
-			title:   sidebarChatTitle(chat.meta.Title),
-			age:     sidebarChatAge(chat, now),
-			preview: a.workbenchActivityPreview(chat, group),
+			chatID:   chat.meta.ID,
+			group:    group,
+			active:   active == chat,
+			dot:      dot,
+			activity: view.activity,
+			working:  view.working,
+			tool:     view.tool,
+			ring:     ring,
+			title:    sidebarChatTitle(chat.meta.Title),
+			age:      sidebarChatAge(chat, now),
+			preview:  a.workbenchActivityPreview(chat, group),
 		})
 	}
 	return rows
@@ -278,15 +285,12 @@ func (a *App) drawWorkbenchActivityRow(row workbenchActivityRow, t *ui.Theme, hl
 					ui.Text(row.age).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2.5)),
 						s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
 				}
-				if row.dot != (s.Color{}) {
-					if row.ring {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(0, 0, 0, 1),
-							s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot)).
-							Label("activity status " + row.chatID)
-					} else {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(0, 0, 0, 1),
-							s.Background(row.dot)).Label("activity status " + row.chatID)
-					}
+				if row.ring {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(0, 0, 0, 1),
+						s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot)).
+						Label("activity status " + row.chatID)
+				} else {
+					chatStatusIndicator("activity status "+row.chatID, chatStatusView{activity: row.activity, working: row.working, tool: row.tool}, row.preview)
 				}
 			})
 			ui.Text(row.preview).Style(s.FontSize(textSize(textInterface, -1.5)), s.LineHeight(1.45), s.TextColor(t.TextMuted),

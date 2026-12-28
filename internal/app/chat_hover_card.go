@@ -101,14 +101,11 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 				s.TextColor(jui.InkTertiaryColor(t)))
 		}
 
-		if row.dot != (s.Color{}) {
-			if row.ring {
-				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
-					s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot))
-			} else {
-				ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
-					s.Background(row.dot))
-			}
+		if row.ring {
+			ui.Box().Label("chat hover status dot").Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Margin(6.5, 0, 0, 0),
+				s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(row.dot))
+		} else {
+			chatStatusIndicator("chat hover status dot", chatStatusView{activity: row.activity, working: row.working, tool: row.toolIcon}, row.subText)
 		}
 	})
 
@@ -128,8 +125,14 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 
 	if row.status != "" {
 		ui.Row().Label("chat hover status").Style(s.Width(s.Fill), s.Margin(12, 0, 0, 0), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
-			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.NoShrink(true),
-				s.Background(row.statusColor))
+			if glyph, _, ok := chatStatusGlyph(row.activity); ok && !row.working {
+				ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(row.statusColor), s.NoShrink(true))
+			} else if row.working {
+				ui.Icon(jui.IconLoader).Style(s.FontSize(12), s.TextColor(row.statusColor), s.NoShrink(true))
+			} else {
+				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.NoShrink(true),
+					s.Background(row.statusColor))
+			}
 			ui.Text(row.status).Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1)), s.LineHeight(1.4), s.TextColor(row.statusColor))
 		})
 	}

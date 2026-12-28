@@ -57,6 +57,34 @@ func sidebarSameColor(px color.RGBA, c s.Color) bool {
 	return px.R == c.R && px.G == c.G && px.B == c.B && px.A == c.A
 }
 
+// sidebarHasGreen reports whether any pixel inside r carries the running
+// green hue (antialiased line icons rarely hit the exact brand colour).
+func sidebarHasGreen(tt *ui.Tester, r ui.Rect) bool {
+	img := tt.Image()
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			px := img.RGBAAt(x, y)
+			if int(px.G)-int(px.R) > 20 && int(px.G)-int(px.B) > 10 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sidebarHasRed(tt *ui.Tester, r ui.Rect) bool {
+	img := tt.Image()
+	for y := int(r.Y); y < int(r.Y+r.H); y++ {
+		for x := int(r.X); x < int(r.X+r.W); x++ {
+			px := img.RGBAAt(x, y)
+			if int(px.R)-int(px.G) > 25 && int(px.R)-int(px.B) > 25 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func requireSidebarRect(t *testing.T, tt *ui.Tester, label string) ui.Rect {
 	t.Helper()
 	r, ok := tt.Find(label)
@@ -109,7 +137,7 @@ func TestSidebarUXToolGroupShowsFailuresAndAge(t *testing.T) {
 	if _, ok := tt.Find(header); !ok {
 		t.Fatalf("%s missing: %q", header, tt.Texts())
 	}
-	if !tt.HasText("2 steps executed") || !tt.HasText("· 1 failed") {
+	if !tt.HasExactText("2 steps") || !tt.HasText("· 1 failed") {
 		t.Fatalf("process failure summary missing: %q", tt.Texts())
 	}
 	if tt.HasText("true-cmd") {

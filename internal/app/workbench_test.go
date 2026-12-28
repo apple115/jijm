@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/memory"
@@ -121,7 +120,7 @@ func TestWorkbenchComposerEngineChipOnHostChat(t *testing.T) {
 	}
 }
 
-func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
+func TestWorkbenchChatRowRingTurnsGreenForAHostRun(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	chat := a.active()
 	chat.meta.HostID = "host-1"
@@ -132,15 +131,14 @@ func TestWorkbenchChatRowDotTurnsGreenForAHostRun(t *testing.T) {
 	tt.Frame()
 	dot, ok := tt.Find("chat status " + chat.meta.ID)
 	if !ok {
-		t.Fatalf("the host chat row has no status dot: %q", tt.Texts())
+		t.Fatalf("the host chat row has no status ring: %q", tt.Texts())
 	}
-	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
-		t.Fatalf("host run dot = %v, want %v", px, s.Hex(jui.JadeApple))
+	if !sidebarHasGreen(tt, dot) {
+		t.Fatalf("host run ring %+v drew no running green", dot)
 	}
 }
 
-func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
+func TestWorkbenchChatRowRingTurnsGreenForTheOpenHostChat(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	chat := a.active()
 	chat.meta.HostID = "host-1"
@@ -152,15 +150,14 @@ func TestWorkbenchChatRowDotTurnsGreenForTheOpenHostChat(t *testing.T) {
 	tt.Frame()
 	dot, ok := tt.Find("chat status " + chat.meta.ID)
 	if !ok {
-		t.Fatalf("the open host chat row has no status dot: %q", tt.Texts())
+		t.Fatalf("the open host chat row has no status ring: %q", tt.Texts())
 	}
-	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
-		t.Fatalf("open host chat dot = %v, want %v", px, s.Hex(jui.JadeApple))
+	if !sidebarHasGreen(tt, dot) {
+		t.Fatalf("open host chat ring %+v drew no running green", dot)
 	}
 }
 
-func TestWorkbenchChatRowHibernatedDrawsNoDot(t *testing.T) {
+func TestWorkbenchChatRowHibernatedDrawsNoStatus(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	chat := a.active()
 	chat.meta.HostID = "host-1"
@@ -183,10 +180,10 @@ func TestWorkbenchChatRowHibernatedDrawsNoDot(t *testing.T) {
 	tt.Frame()
 	dot, ok := tt.Find(label)
 	if !ok {
-		t.Fatalf("the running chat row lost its status dot: %q", tt.Texts())
+		t.Fatalf("the running chat row lost its status ring: %q", tt.Texts())
 	}
-	if running := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2)); !sidebarSameColor(running, s.Hex(jui.JadeApple)) {
-		t.Fatalf("a running chat with a reclaimed engine drew %v, want the running green %v", running, s.Hex(jui.JadeApple))
+	if !sidebarHasGreen(tt, dot) {
+		t.Fatalf("a running chat with a reclaimed engine drew no running green in %+v", dot)
 	}
 }
 
@@ -269,17 +266,17 @@ func TestWorkbenchActivityChipGroupsChatsAndNeedsCount(t *testing.T) {
 	}
 	questionDot, ok := tt.Find("activity status " + question.meta.ID)
 	if !ok {
-		t.Fatalf("the question row has no trailing dot: %q", tt.Texts())
+		t.Fatalf("the question row has no trailing status icon: %q", tt.Texts())
 	}
-	if px := tt.Image().RGBAAt(int(questionDot.X+questionDot.W/2), int(questionDot.Y+questionDot.H/2)); !sidebarSameColor(px, s.Hex(jui.CrimsonMuji)) {
-		t.Fatalf("question dot = %v, want danger crimson", px)
+	if !sidebarHasRed(tt, questionDot) {
+		t.Fatalf("question status icon %+v drew no danger red", questionDot)
 	}
 	runDot, ok := tt.Find("activity status " + running.meta.ID)
 	if !ok {
-		t.Fatalf("the running row has no trailing dot: %q", tt.Texts())
+		t.Fatalf("the running row has no trailing status ring: %q", tt.Texts())
 	}
-	if px := tt.Image().RGBAAt(int(runDot.X+runDot.W/2), int(runDot.Y+runDot.H/2)); !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
-		t.Fatalf("running dot = %v, want running green", px)
+	if !sidebarHasGreen(tt, runDot) {
+		t.Fatalf("running ring %+v drew no running green", runDot)
 	}
 	ringDot, ok := tt.Find("activity status " + unread.meta.ID)
 	if !ok {
@@ -445,10 +442,10 @@ func TestWorkbenchErroredChatStaysInActivityUntilAnswered(t *testing.T) {
 	}
 	dot, ok := tt.Find("activity status " + errored.meta.ID)
 	if !ok {
-		t.Fatalf("the errored row has no status dot: %q", tt.Texts())
+		t.Fatalf("the errored row has no status icon: %q", tt.Texts())
 	}
-	if px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2)); !sidebarSameColor(px, s.Hex(jui.CrimsonMuji)) {
-		t.Fatalf("the errored row's dot = %v, want the danger crimson %v", px, s.Hex(jui.CrimsonMuji))
+	if !sidebarHasRed(tt, dot) {
+		t.Fatalf("the errored row's status icon %+v drew no danger red", dot)
 	}
 
 	errored.items = append(errored.items, ChatItem{ID: "u3", Kind: ChatUser, Text: "retry on the cheaper model"})
@@ -537,16 +534,14 @@ func TestChatHeaderDrawsNoMarkWhileIdle(t *testing.T) {
 	if !ok {
 		t.Fatalf("the running chat header has no state mark: %q", tt.Texts())
 	}
-	cx, cy := int(dot.X+dot.W/2), int(dot.Y+dot.H/2)
-	running := tt.Image().RGBAAt(cx, cy)
+	if !sidebarHasGreen(tt, dot) {
+		t.Fatalf("the running chat header ring %+v drew no running green", dot)
+	}
 	a.remoteChats = nil
 	a.publishUI()
 	tt.Frame()
 	if _, ok := tt.Find("chat header status"); ok {
 		t.Fatalf("an idle chat header drew a state mark: %q", tt.Texts())
-	}
-	if px := tt.Image().RGBAAt(cx, cy); px == running {
-		t.Fatalf("an idle chat header still paints the running mark: %v", px)
 	}
 }
 
@@ -898,7 +893,7 @@ func TestWorkbenchRailShowsMultipleBotsWithAvatarsAndSwitches(t *testing.T) {
 	}
 }
 
-func TestWorkbenchChatRowStatusDotTrailsAtRightEdge(t *testing.T) {
+func TestWorkbenchChatRowStatusRingTrailsAtRightEdge(t *testing.T) {
 	a, tt := workbenchFixture(t)
 	tt.Frame()
 	chat := a.active()
@@ -920,15 +915,15 @@ func TestWorkbenchChatRowStatusDotTrailsAtRightEdge(t *testing.T) {
 	if !ok {
 		t.Fatalf("the working chat row has no status dot: %q", tt.Texts())
 	}
-	if dot.W != 6 || dot.H != 6 {
-		t.Fatalf("status dot = %vx%v, want 6x6", dot.W, dot.H)
+	if dot.W != 20 || dot.H != 20 {
+		t.Fatalf("status ring = %vx%v, want 20x20", dot.W, dot.H)
 	}
 	if dot.X < row.X+row.W/2 || dot.X+dot.W > row.X+row.W {
-		t.Fatalf("status dot %+v is not at the row's right edge %+v", dot, row)
+		t.Fatalf("status ring %+v is not at the row's right edge %+v", dot, row)
 	}
 }
 
-func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
+func TestWorkbenchChatRowRunningRingStaysGreenOverUnread(t *testing.T) {
 	settingsFile(t)
 	a, tt := workbenchFixture(t)
 	chat := a.active()
@@ -941,11 +936,10 @@ func TestWorkbenchChatRowRunningDotStaysGreenOverUnread(t *testing.T) {
 	tt.Frame()
 	dot, ok := tt.Find("chat status " + chat.meta.ID)
 	if !ok {
-		t.Fatalf("the chat row has no status dot: %q", tt.Texts())
+		t.Fatalf("the chat row has no status ring: %q", tt.Texts())
 	}
-	px := tt.Image().RGBAAt(int(dot.X+dot.W/2), int(dot.Y+dot.H/2))
-	if !sidebarSameColor(px, s.Hex(jui.JadeApple)) {
-		t.Fatalf("running dot = %v, want the running green %v", px, s.Hex(jui.JadeApple))
+	if !sidebarHasGreen(tt, dot) {
+		t.Fatalf("running ring %+v drew no running green", dot)
 	}
 	waitSettings()
 }

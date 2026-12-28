@@ -339,7 +339,7 @@ func (a *App) composerModelView(chat *chatState, box ui.Element) {
 							}
 							row := ui.ButtonBase().Key(model.Value).KeepFocus().Style(rowStyle...).Label("chat model " + model.Value)
 							row.Children(func() {
-								name := model.DisplayName
+								name := stripRoutingGroup(model.DisplayName)
 								if name == "" {
 									name = model.Value
 								}
@@ -391,7 +391,7 @@ func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 	chip := ui.ButtonBase().Key("engine chip").KeepFocus().Label("chat engine").
 		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
-		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+		ui.DynamicOn(label.Get, func(string) { chatEngineIcon(chatEngineID(chat.meta), 12) })
 		ui.Dynamic(func() {
 			switch {
 			case chat.enginePending:
@@ -497,7 +497,7 @@ func (a *App) composerEffortView(chat *chatState, box ui.Element) {
 	chip := ui.ButtonBase().Key("effort chip").KeepFocus().Label("chat effort").
 		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
-		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+		ui.DynamicOn(label.Get, func(string) { effortBarsIcon(chat.meta.Effort, 15) })
 		ui.Dynamic(func() {
 			switch {
 			case chat.effortPending:

@@ -86,6 +86,16 @@ func (a *App) mobileIPadStageHeader() {
 				a.mobileUI.ipadSidebarOpen = !a.mobileUI.ipadSidebarOpen
 				a.publishUI()
 			})
+			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
+				a.chatGitToggle()
+			})
+			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
+				ui.Dynamic(func() {
+					if chat := a.active(); chat != nil {
+						chatEngineIcon(chatEngineID(chat.meta), 15)
+					}
+				})
+			})
 			ui.Text(title).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
 				a.mobileIconButton(jui.IconSearch, "pad.searchChat", i18n.T("Search", "查找"), nil, a.openChatSearch)

@@ -303,7 +303,8 @@ func (a *App) chatChangeList(id string, origin chatFileOrigin, refs []chatFileRe
 		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
 			s.Rotate(func() float32 { return chatDisclosureAngle(openSig.Get()) }),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: jui.ScaledMs(jui.Motion().AccordionDuration), Ease: jui.FastOut()}, Pose: true})).Label("chat changes disclosure")
-		ui.Textf("改动 %d 个文件", len(refs)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
+		ui.Icon(iconChatDiff).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Textf("%d 个文件", len(refs)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.
 			TextMuted), s.SingleLine(true), s.NoShrink(true))
 		ui.Spacer()
 		if added, deleted, ok := chatChangeTotals(refs); ok {

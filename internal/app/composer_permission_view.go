@@ -38,7 +38,13 @@ func (a *App) composerPermissionView(chat *chatState, box ui.Element) {
 	chip := ui.ButtonBase().Key("permission chip").KeepFocus().Label("chat permission").
 		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
-		ui.Text(func() string { return label.Get() }).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+		ui.DynamicOn(label.Get, func(l string) {
+			if permissionModeForChat(chat.meta) == "auto" {
+				ui.Icon(jui.IconSparkles).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted), style.NoShrink(true)).Label("permission auto icon")
+			} else {
+				ui.Text(l).Style(style.FontSize(textSize(textInterface, 0)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			}
+		})
 		ui.Dynamic(func() {
 			switch {
 			case chat.modePending:

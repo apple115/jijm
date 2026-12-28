@@ -391,7 +391,7 @@ func TestAssistantChangeListFoldsLongTurns(t *testing.T) {
 		})
 	}
 	a, tt, _, _ := chatChangeFixture(t, []ChatItem{{ID: "tool:batch", ToolDone: true, ToolOK: true, Files: files}})
-	if !tt.HasText("改动 7 个文件") || !tt.HasText("+28") || !tt.HasText("−7") {
+	if !tt.HasExactText("7 个文件") || !tt.HasText("+28") || !tt.HasText("−7") {
 		t.Fatalf("summary missing: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("chat file f1.go"); ok {
@@ -437,7 +437,7 @@ func TestAssistantChangeListSingleFileRow(t *testing.T) {
 	if !tt.HasText("internal/app/view.go") || !tt.HasText("+12") || !tt.HasText("−3") {
 		t.Fatalf("single row lost its path or counts: %q", tt.Texts())
 	}
-	if tt.HasText("改动 1 个文件") {
+	if tt.HasExactText("1 个文件") {
 		t.Fatalf("single row kept a summary header: %q", tt.Texts())
 	}
 }

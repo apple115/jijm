@@ -953,7 +953,7 @@ func TestMobileChatChangedFilesInlineExpand(t *testing.T) {
 	tt.Frame()
 	tt.Advance(time.Second)
 
-	if !tt.HasText("改动 7 个文件") {
+	if !tt.HasExactText("7 个文件") {
 		t.Fatalf("expected collapsed 7-file summary, texts=%q", tt.Texts())
 	}
 	if _, ok := tt.Find("chat file f1.go"); ok {

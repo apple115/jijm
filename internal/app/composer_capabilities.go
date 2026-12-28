@@ -115,6 +115,13 @@ func (a *App) modelStatus(chat *chatState) (string, string) {
 	return label, tip
 }
 
+// stripRoutingGroup drops the catalog's " · routing group" suffix from a
+// model display name: which routing group served it is not worth a
+// permanent place in the composer line.
+func stripRoutingGroup(name string) string {
+	return strings.TrimSpace(strings.ReplaceAll(name, " · routing group", ""))
+}
+
 func (a *App) composerModelName(chat *chatState) string {
 
 	value := chat.currentModel
@@ -123,7 +130,7 @@ func (a *App) composerModelName(chat *chatState) string {
 	}
 	for _, model := range chat.models {
 		if model.DisplayName != "" && (model.Value == value || model.ResolvedModel != "" && model.ResolvedModel == value) {
-			return model.DisplayName
+			return stripRoutingGroup(model.DisplayName)
 		}
 	}
 	if value != "" && isCatalogEngine(chat.meta) {
