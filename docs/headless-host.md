@@ -121,6 +121,29 @@ jijm-host run
   本地解析器或 `/etc/hosts`，再看 `doctor` 的 relay 一行与启动日志。
 - Linux 上原本就没有屏幕镜像，且 relay 模式默认关闭画面，不受影响。
 
+### 引擎凭据（engine-env，按机器）
+
+远程机器上没有 magpie 这类本机管理时，Claude Code / Pi / Codex 需要自己的
+凭据。凭据按**单台 host** 管理，编辑形态是一份 export 文本：每行一条
+`export KEY=值`，`#` 开头停用该条，`[pi]` / `[claude]` / `[codex]` /
+`[agy]` 分段表示只对该引擎生效（`[all]` 为全部）。host 按当前行内容判定
+启用和适用引擎，适用才注入引擎子进程环境；没有条目就等于没启用，行为与
+以前一样（桌面版由其他手段管理的机器不需要它）。
+
+管理方式有两种，写的是同一份结构化条目：
+
+- **client 发起**：手机设置 → 打开某台已配对主机的详情 → 「环境变量」，
+  里面是一个多行文本框，直接写 export 行后保存。请求走现有的成对连接
+  （`engine.env` RPC 的 `get_text`/`set_text`），值只在这条加密连接上传输。
+- **本机 CLI**：`jijm-host env show` 打印当前 export 文本；
+  `jijm-host env load` 从 stdin 读整份文本替换；`set`/`list`/`enable`/
+  `disable`/`unset` 管理单条。改完对下一个新启动的引擎会话生效，不必
+  重启 host。`doctor` 会列出已配置的变量名。
+
+条目存在该 host 的 `engine-env.json`（0600），只在那台机器生效。路径
+可用 `--engine-env` 或 `JIJM_ENGINE_ENV` 覆盖，默认在 `settings.json`
+旁边。
+
 ## 数据位置
 
 - macOS：`~/Library/Application Support/jijm/`

@@ -29,6 +29,7 @@ Usage:
   jijm-host [run] [--settings PATH] [--mobile PATH]
   jijm-host pair [--name NAME] [--relay-only] [--settings PATH] [--mobile PATH]
   jijm-host relay [--url URL] [--enable|--disable] [--only] [--settings PATH] [--mobile PATH]
+  jijm-host env [list|set KEY|unset KEY] [--settings PATH] [--engine-env PATH]
   jijm-host status [--settings PATH] [--mobile PATH] [--json]
   jijm-host doctor [--settings PATH] [--mobile PATH]
   jijm-host workflow submit [--settings PATH] PLAN.json
@@ -43,6 +44,14 @@ Commands:
   pair     enable mobile access, pair one device, print its jijm:// URI and
            a scannable QR (stderr); --relay-only turns on relay-only mode
            first (no direct addresses in the link, no direct listener)
+  env      manage this host's engine credential env vars (e.g.
+           OPENCODE_API_KEY, ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN)
+           in the per-host engine-env file; set reads the value from
+           stdin unless given as KEY=VALUE, list shows names only,
+           show prints the export-format text, load replaces the store
+           from stdin in that format ([engine] sections, '#' disables).
+           Hosts without the file are unaffected; engines pick changes
+           up at their next start
   relay    show or configure the Cloudflare relay: --url URL sets the
            relay address, --enable generates room/host key if needed,
            --disable turns it off, --only toggles relay-only mode
@@ -115,6 +124,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return pairCommand(rest, stdout, stderr)
 	case "relay":
 		return relayCommand(rest, stdout, stderr)
+	case "env":
+		return envCommand(rest, stdout, stderr)
 	case "status":
 		return statusCommand(rest, stdout, stderr)
 	case "doctor":
@@ -351,6 +362,220 @@ func relayCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "relay-only: pairing carries no direct addresses and the host binds no direct listener (applies on restart)")
 	}
 	return 0
+}
+
+// envCommand manages the per-host engine-env file (see core.EngineEnvPath).
+// Values are never printed; set prefers stdin so secrets stay out of shell
+// history and process lists.
+func envCommand(args []string, stdout, stderr io.Writer) int {
+	return runEnvCommand(os.Stdin, args, stdout, stderr)
+}
+
+func runEnvCommand(stdin io.Reader, args []string, stdout, stderr io.Writer) int {
+	sub := "list"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub, rest = args[0], args[1:]
+	}
+	var common commonFlags
+	engineEnvPath := ""
+	enginesFlag := ""
+	fs := newFlagSet("env", stderr, &common)
+	fs.StringVar(&engineEnvPath, "engine-env", "", "engine-env path (default: engine-env.json next to settings.json)")
+	fs.StringVar(&enginesFlag, "engines", "", "comma-separated engine names this entry applies to (default: all)")
+	if err := fs.Parse(rest); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if err := common.apply(); err != nil {
+		fmt.Fprintf(stderr, "jijm-host: %v\n", err)
+		return 1
+	}
+	if engineEnvPath != "" {
+		if err := os.Setenv("JIJM_ENGINE_ENV", engineEnvPath); err != nil {
+			fmt.Fprintf(stderr, "jijm-host: env: %v\n", err)
+			return 1
+		}
+	}
+	path := core.EngineEnvPath()
+	if path == "" {
+		fmt.Fprintln(stderr, "jijm-host: env: cannot resolve the engine-env path (no settings path)")
+		return 1
+	}
+	pos := fs.Args()
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "jijm-host: env: %v\n", err)
+		return 1
+	}
+	load := func() ([]core.EngineEnvEntry, bool) {
+		entries, err := core.LoadEngineEnvStore(path)
+		if err != nil {
+			fail(err)
+			return nil, false
+		}
+		return entries, true
+	}
+	save := func(entries []core.EngineEnvEntry) bool {
+		if err := core.SaveEngineEnvStore(path, entries); err != nil {
+			fail(err)
+			return false
+		}
+		// Reflect the change in this process too: a CLI invocation exits
+		// right after, but the store is the source of truth either way.
+		_ = hostcore.ApplyEngineEnv()
+		return true
+	}
+	printList := func(entries []core.EngineEnvEntry) {
+		if len(entries) == 0 {
+			fmt.Fprintln(stdout, "engine env: not configured")
+			return
+		}
+		fmt.Fprintln(stdout, "engine env (values hidden):")
+		for _, view := range core.EngineEnvViews(entries, hostcore.HostEngineApplicable) {
+			state := "disabled"
+			if view.Enabled {
+				state = "enabled"
+			}
+			applied := "not-applied"
+			if view.Applied {
+				applied = "applied"
+			}
+			engines := "all engines"
+			if len(view.Engines) > 0 {
+				engines = strings.Join(view.Engines, ",")
+			}
+			fmt.Fprintf(stdout, "  %s %s engines=%s %s\n", view.Key, state, engines, applied)
+		}
+	}
+	switch sub {
+	case "list":
+		if len(pos) > 0 {
+			fmt.Fprintf(stderr, "jijm-host: env: unexpected arguments: %s\n", strings.Join(pos, " "))
+			return 2
+		}
+		entries, ok := load()
+		if !ok {
+			return 1
+		}
+		printList(entries)
+		return 0
+	case "set":
+		if len(pos) != 1 {
+			fmt.Fprintln(stderr, "jijm-host: env: usage: env set KEY   (value read from stdin), or env set KEY=VALUE")
+			return 2
+		}
+		key, value, hasValue := strings.Cut(pos[0], "=")
+		key = strings.TrimSpace(key)
+		if !core.ValidEngineEnvKey(key) {
+			return fail(core.ErrInvalidEngineEnvKey)
+		}
+		if !hasValue {
+			raw, err := io.ReadAll(stdin)
+			if err != nil {
+				return fail(err)
+			}
+			value = strings.TrimSpace(string(raw))
+		}
+		if strings.TrimSpace(value) == "" {
+			fmt.Fprintf(stderr, "jijm-host: env: empty value for %s; pipe it in, e.g. printf %%s \"$%s\" | jijm-host env set %s\n", key, key, key)
+			return 1
+		}
+		entries, ok := load()
+		if !ok {
+			return 1
+		}
+		entry := core.EngineEnvEntry{Key: key, Value: value, Enabled: true}
+		if existing, found := core.FindEngineEnvEntry(entries, key); found {
+			entry.Engines = existing.Engines
+		}
+		if enginesFlag != "" {
+			entry.Engines = nil
+			for _, name := range strings.Split(enginesFlag, ",") {
+				if name = strings.TrimSpace(name); name != "" {
+					entry.Engines = append(entry.Engines, name)
+				}
+			}
+		}
+		if !save(core.UpsertEngineEnvEntry(entries, entry)) {
+			return 1
+		}
+		fmt.Fprintf(stdout, "engine env: set %s (value hidden)\n", key)
+		return 0
+	case "unset":
+		if len(pos) != 1 {
+			fmt.Fprintln(stderr, "jijm-host: env: usage: env unset KEY")
+			return 2
+		}
+		key := strings.TrimSpace(pos[0])
+		entries, ok := load()
+		if !ok {
+			return 1
+		}
+		if _, present := core.FindEngineEnvEntry(entries, key); !present {
+			fmt.Fprintf(stdout, "engine env: %s is not set\n", key)
+			return 0
+		}
+		if !save(core.RemoveEngineEnvEntry(entries, key)) {
+			return 1
+		}
+		fmt.Fprintf(stdout, "engine env: unset %s\n", key)
+		return 0
+	case "show":
+		if len(pos) > 0 {
+			fmt.Fprintf(stderr, "jijm-host: env: unexpected arguments: %s\n", strings.Join(pos, " "))
+			return 2
+		}
+		entries, ok := load()
+		if !ok {
+			return 1
+		}
+		fmt.Fprint(stdout, core.RenderEngineEnvText(entries))
+		return 0
+	case "load":
+		if len(pos) > 0 {
+			fmt.Fprintf(stderr, "jijm-host: env: unexpected arguments: %s\n", strings.Join(pos, " "))
+			return 2
+		}
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			return fail(err)
+		}
+		parsed, err := core.ParseEngineEnvText(string(raw))
+		if err != nil {
+			return fail(err)
+		}
+		if !save(parsed) {
+			return 1
+		}
+		fmt.Fprintf(stdout, "engine env: loaded %d entries (values hidden)\n", len(parsed))
+		return 0
+	case "enable", "disable":
+		if len(pos) != 1 {
+			fmt.Fprintf(stderr, "jijm-host: env: usage: env %s KEY\n", sub)
+			return 2
+		}
+		key := strings.TrimSpace(pos[0])
+		entries, ok := load()
+		if !ok {
+			return 1
+		}
+		entry, present := core.FindEngineEnvEntry(entries, key)
+		if !present {
+			fmt.Fprintf(stdout, "engine env: %s is not set\n", key)
+			return 0
+		}
+		entry.Enabled = sub == "enable"
+		if !save(core.UpsertEngineEnvEntry(entries, entry)) {
+			return 1
+		}
+		fmt.Fprintf(stdout, "engine env: %s %s\n", sub+"d", key)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "jijm-host: env: unknown subcommand %q (want list, set, unset, enable, disable, show or load)\n", sub)
+		return 2
+	}
 }
 
 func statusCommand(args []string, stdout, stderr io.Writer) int {

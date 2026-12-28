@@ -203,6 +203,13 @@ type LocalMobileBackend interface {
 	LocalMobile(model.LocalMobileRequest) model.LocalMobileResult
 }
 
+// EngineEnvBackend is optional: hosts that manage engine credentials for
+// paired clients implement it; others report unsupported. It is separate
+// from Backend so existing backends keep compiling.
+type EngineEnvBackend interface {
+	EngineEnv(model.EngineEnvRequest) model.EngineEnvResult
+}
+
 type ProjectCommandsBackend interface {
 	ProjectCommandsSnapshot(projectID, engine string) (model.ChatCommandsResult, error)
 	RefreshProjectCommands(projectID, engine string) error

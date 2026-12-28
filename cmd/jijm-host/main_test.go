@@ -613,3 +613,141 @@ func TestRunIsTheDefaultCommand(t *testing.T) {
 		t.Fatalf("default run status = %q, want it to say not listening", stderr.String())
 	}
 }
+
+func TestEnvCommandSetListUnsetNeverPrintsValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "engine-env.json")
+	setArgs := []string{"set", "--engine-env", path}
+	listArgs := []string{"list", "--engine-env", path}
+
+	var stdout, stderr bytes.Buffer
+	code := runEnvCommand(strings.NewReader("oc-secret-value\n"), append(append([]string{}, setArgs...), "OPENCODE_API_KEY"), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("env set exit = %d, stderr = %q", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "oc-secret-value") {
+		t.Fatal("env set printed the secret value")
+	}
+	entries, err := core.LoadEngineEnvStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := core.FindEngineEnvEntry(entries, "OPENCODE_API_KEY")
+	if !ok || entry.Value != "oc-secret-value" || !entry.Enabled {
+		t.Fatalf("stored entry = %+v ok=%v, want enabled secret", entry, ok)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = runEnvCommand(strings.NewReader(""), listArgs, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "OPENCODE_API_KEY enabled") {
+		t.Fatalf("env list exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "oc-secret-value") {
+		t.Fatal("env list leaked the secret value")
+	}
+
+	// Disable hides it from application; enable brings it back.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runEnvCommand(strings.NewReader(""), []string{"disable", "--engine-env", path, "OPENCODE_API_KEY"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("env disable exit=%d stderr=%q", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runEnvCommand(strings.NewReader(""), listArgs, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "OPENCODE_API_KEY disabled") {
+		t.Fatalf("env list after disable exit=%d stdout=%q", code, stdout.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runEnvCommand(strings.NewReader(""), []string{"enable", "--engine-env", path, "OPENCODE_API_KEY"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("env enable exit=%d stderr=%q", code, stderr.String())
+	}
+
+	// KEY=VALUE form.
+	stdout.Reset()
+	stderr.Reset()
+	code = runEnvCommand(strings.NewReader(""), append(append([]string{}, setArgs...), "ANTHROPIC_API_KEY=sk-ant-123"), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("env set KEY=VALUE exit = %d, stderr = %q", code, stderr.String())
+	}
+
+	for _, key := range []string{"OPENCODE_API_KEY", "ANTHROPIC_API_KEY"} {
+		stdout.Reset()
+		stderr.Reset()
+		code = runEnvCommand(strings.NewReader(""), []string{"unset", "--engine-env", path, key}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("env unset %s exit = %d, stderr = %q", key, code, stderr.String())
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("engine-env.json should be removed after removing the last key, stat err = %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = runEnvCommand(strings.NewReader(""), listArgs, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "not configured") {
+		t.Fatalf("env list after unset exit=%d stdout=%q", code, stdout.String())
+	}
+}
+
+func TestEnvCommandRejectsBadUsage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "engine-env.json")
+
+	var stdout, stderr bytes.Buffer
+	if code := runEnvCommand(strings.NewReader(""), []string{"set", "--engine-env", path, "1BAD=x"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("env set invalid key exit = %d, want 1 (stderr=%q)", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runEnvCommand(strings.NewReader("  \n"), []string{"set", "--engine-env", path, "OPENCODE_API_KEY"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("env set empty stdin exit = %d, want 1", code)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runEnvCommand(strings.NewReader(""), []string{"bogus", "--engine-env", path}, &stdout, &stderr); code != 2 {
+		t.Fatalf("env bogus exit = %d, want 2", code)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("rejected env commands must not create the file")
+	}
+}
+
+func TestEnvCommandLoadAndShowText(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "engine-env.json")
+
+	var stdout, stderr bytes.Buffer
+	text := "[pi]\nexport OPENCODE_API_KEY=loaded-secret\n"
+	code := runEnvCommand(strings.NewReader(text), []string{"load", "--engine-env", path}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("env load exit = %d, stderr = %q", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "loaded-secret") {
+		t.Fatal("env load printed the secret value")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = runEnvCommand(strings.NewReader(""), []string{"show", "--engine-env", path}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("env show exit = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "[pi]") || !strings.Contains(stdout.String(), "export OPENCODE_API_KEY=loaded-secret") {
+		t.Fatalf("env show output = %q", stdout.String())
+	}
+
+	// Bad input is rejected and leaves the store unchanged.
+	stdout.Reset()
+	stderr.Reset()
+	if code := runEnvCommand(strings.NewReader("garbage line\n"), []string{"load", "--engine-env", path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("env load bad exit = %d, want 1", code)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runEnvCommand(strings.NewReader(""), []string{"show", "--engine-env", path}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "loaded-secret") {
+		t.Fatalf("store changed after rejected load: exit=%d stdout=%q", code, stdout.String())
+	}
+}

@@ -2170,6 +2170,8 @@ func (c *conn) handleRequest(req request) {
 	switch req.Method {
 	case LocalMobileMethod:
 		c.handleLocalMobile(req)
+	case EngineEnvMethod:
+		c.handleEngineEnv(req)
 
 	case "git.watch":
 		c.serveGitWatch(req)

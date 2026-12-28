@@ -83,6 +83,7 @@ func (a *App) mobileSettingsBody() {
 													a.mobileUI.expandedHostID = ""
 												} else {
 													a.mobileUI.expandedHostID = host.HostID
+													a.mobileFetchEngineEnv(host.HostID)
 												}
 												a.publishUI()
 											})
@@ -125,6 +126,7 @@ func (a *App) mobileSettingsBody() {
 												ui.Text(host.LastError).Style(mobileFontSize(12.5), s.TextColor(s.Palette.Text))
 											})
 										}
+										a.mobileEngineEnvSection(host.HostID)
 									})
 								}
 								if a.mobileUI.confirmRemoveHostID == host.HostID {

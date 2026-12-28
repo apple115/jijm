@@ -79,6 +79,7 @@ func doctorCommand(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	reportRelay(stdout)
+	reportEngineEnv(stdout)
 	if failed {
 		return 1
 	}
@@ -150,6 +151,22 @@ func checkIndex(out io.Writer, docs string) {
 		return
 	}
 	fmt.Fprintln(out, "chat index: ok")
+}
+
+// reportEngineEnv lists configured engine credential names (never values).
+// Absence is fine: engines then fall back to their own stored login.
+func reportEngineEnv(out io.Writer) {
+	path := core.EngineEnvPath()
+	entries, err := core.LoadEngineEnvStore(path)
+	if err != nil {
+		fmt.Fprintf(out, "engine env: unreadable (%v)\n", err)
+		return
+	}
+	if len(entries) == 0 {
+		fmt.Fprintln(out, "engine env: not configured (optional; engines use their own login)")
+		return
+	}
+	fmt.Fprintf(out, "engine env: %s (values hidden)\n", strings.Join(core.SortedEngineEnvKeys(entries), ", "))
 }
 
 func reportRelay(out io.Writer) {

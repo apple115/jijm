@@ -214,6 +214,10 @@ func (h *Host) Start() error {
 	if h.Server != nil {
 		return nil
 	}
+	// Engine credentials stored on this host, if any, join the process
+	// environment before any engine subprocess spawns. Absent store is a
+	// no-op; a corrupt one must not block serving.
+	_ = ApplyEngineEnv()
 	cfg := h.Config
 	if cfg.Port == 0 {
 		cfg.Port = model.DefaultPort

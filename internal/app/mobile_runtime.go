@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+	"jijm/internal/model"
 	jui "jijm/internal/ui"
 )
 
@@ -97,7 +98,16 @@ type mobileUIState struct {
 	confirmRemoveHostID    string
 
 	expandedHostID string
-	scrubber       mobileScrubState
+
+	// Engine credential entries for the expanded host (values never held
+	// on the client after the add call returns).
+	engineEnvHostID  string
+	engineEnvEntries []model.EngineEnvEntryView
+	engineEnvErr     string
+	engineEnvLoading bool
+	engineEnvText    string // export-format text being edited for the expanded host
+
+	scrubber mobileScrubState
 
 	linkOpen         bool
 	linkURL          string
