@@ -53,7 +53,7 @@ func (a *App) View() {
 		}
 	})
 	a.startHousekeeping()
-	ui.Column().Label("window").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	ui.Column().Label("window").Style(s.Width(s.Fill), s.Height(s.Fill), s.BorderWidth(0.5), s.BorderColor(c.Theme().Border.Mix(c.Theme().TextMuted, 0.25)), s.Overflow(s.Clip)).Children(func() {
 		a.installMotionToasts(c)
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), jui.RecedeMotion(a.overlayRecede)).Children(func() {
 			a.workbenchView()
