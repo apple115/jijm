@@ -274,7 +274,8 @@ func (t *BotTools) chatNew(ctx context.Context, scope botToolScope, raw json.Raw
 		return nil, err
 	}
 	title := args.Title
-	brief := args.Brief
+	userQuote := t.resolveForwardedUserQuote(scope.BotChatID, args.ForwardUser, args.UserQuote, true)
+	brief := bottools.ComposeWorkMessage(userQuote, args.Brief, "Bot 理解与任务要求")
 	images, err := t.toolImages(args.Images)
 	if err != nil {
 		return nil, err
@@ -347,11 +348,31 @@ func (t *BotTools) chatSend(ctx context.Context, scope botToolScope, raw json.Ra
 	if t.cfg.Send == nil {
 		return nil, ErrBotToolUnavailable
 	}
-	queued, err := t.cfg.Send(ctx, meta.ID, scope.BotID, args.Text, images)
+	userQuote := t.resolveForwardedUserQuote(scope.BotChatID, args.ForwardUser, args.UserQuote, false)
+	text := bottools.ComposeWorkMessage(userQuote, args.Text, "Bot 理解与补充")
+	queued, err := t.cfg.Send(ctx, meta.ID, scope.BotID, text, images)
 	if err != nil {
 		return nil, err
 	}
 	return botToolChatSendResult{ChatID: meta.ID, Sent: true, Queued: queued}, nil
+}
+
+func (t *BotTools) resolveForwardedUserQuote(botChatID string, forward *bool, explicitQuote string, defaultForward bool) string {
+	if forward != nil && !*forward {
+		return ""
+	}
+	if q := strings.TrimSpace(explicitQuote); q != "" {
+		return q
+	}
+	explicit := forward != nil && *forward
+	if !explicit && !defaultForward {
+		return ""
+	}
+	items, err := t.docs.LoadChatItems(botChatID)
+	if err != nil {
+		return ""
+	}
+	return bottools.LatestActiveUserQuote(items, explicit, t.now())
 }
 
 func (t *BotTools) chatRename(scope botToolScope, raw json.RawMessage) (any, error) {

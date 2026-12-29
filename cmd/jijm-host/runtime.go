@@ -157,9 +157,13 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		BotTool: func(ctx context.Context, botChatID, op string, args json.RawMessage) (any, error) {
 			return r.botTools.Handle(ctx, botChatID, op, args)
 		},
-		ChatTurnEnded: func(meta core.Chat, turnID, state, sourceBotID string) {
+		ChatTurnEnded: func(meta core.Chat, turnID, state, sourceBotID, summary string) {
 			r.counters.Inc(diag.CounterBotEvents)
-			r.bot.ChatTurnEnded(meta, turnID, state, sourceBotID)
+			r.bot.ChatTurnEnded(meta, turnID, state, sourceBotID, summary)
+		},
+		ChatWaiting: func(meta core.Chat, waitID, waitKind, summary string) {
+			r.counters.Inc(diag.CounterBotEvents)
+			r.bot.ChatWaiting(meta, waitID, waitKind, summary)
 		},
 		TurnCompleted: r.turnCompleted,
 		ChatArchived:  r.closeChatTerminalsAsync,

@@ -1299,9 +1299,9 @@ func TestChatRuntimeSendBotWorkQueuesBehindEarlierTurn(t *testing.T) {
 		Docs: svc, Context: context.Background(), Post: loop.post,
 		Cwd: t.TempDir(), Settings: filepath.Join(t.TempDir(), "settings.json"),
 		Notice:        func(string, bool) {},
-		ChatTurnEnded: func(core.Chat, string, string, string) {},
+		ChatTurnEnded: func(core.Chat, string, string, string, string) {},
 	})
-	r.cfg.ChatTurnEnded = func(m core.Chat, itemID, state, source string) {
+	r.cfg.ChatTurnEnded = func(m core.Chat, itemID, state, source, _ string) {
 		mu.Lock()
 		defer mu.Unlock()
 		ended = append(ended, struct {

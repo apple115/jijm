@@ -34,7 +34,8 @@ type SessionConfig struct {
 	Settings      string
 	BotPrompt     func(core.Chat) (string, string)
 	BotTool       func(context.Context, string, string, json.RawMessage) (any, error)
-	ChatTurnEnded func(meta core.Chat, turnID, state, sourceBotID string)
+	ChatTurnEnded func(meta core.Chat, turnID, state, sourceBotID, summary string)
+	ChatWaiting   func(meta core.Chat, waitID, waitKind, summary string)
 	TurnCompleted func(meta core.Chat, turnID, state, lastText string, idle bool)
 
 	SuggestTitle func(ctx context.Context, input core.ChatTitleInput) (title string, changed bool, err error)
@@ -714,9 +715,6 @@ func (r *ChatRuntime) discoverOnOpen(c *runtimeSession) {
 	if c == nil || c.modelsOK || c.modelsErr != "" || c.modelProbe != nil {
 		return
 	}
-	if core.ChatRoleOf(c.meta) != core.ChatRoleUser {
-		return
-	}
 	r.seedEngineModels(c)
 	if c.modelsOK {
 		return
@@ -934,7 +932,7 @@ func (r *ChatRuntime) ChatSettings(chatID string) (model.ChatSettings, error) {
 		ModelError:     c.modelsErr,
 		ModelPending:   c.starting || (c.orch == nil && c.sending) || c.modelPending,
 	}
-	if core.ChatRoleOf(c.meta) == core.ChatRoleUser {
+	if core.ChatRoleOf(c.meta) != core.ChatRoleBot {
 		settings.Engines = make([]model.ChatSettingsChoice, 0, len(runtimeEngineChoices))
 		for _, choice := range runtimeEngineChoices {
 			settings.Engines = append(settings.Engines, model.ChatSettingsChoice{Value: string(choice), Name: choice.Name()})
@@ -1094,7 +1092,7 @@ func (r *ChatRuntime) SetChatEngine(chatID, value string) error {
 	if id == "" {
 		id = model.Claude
 	}
-	if core.ChatRoleOf(c.meta) != core.ChatRoleUser {
+	if core.ChatRoleOf(c.meta) == core.ChatRoleBot {
 		return model.ErrUnsupported
 	}
 	current := runtimeEngine(c.meta)
@@ -2416,7 +2414,12 @@ func (r *ChatRuntime) finishTurn(c *runtimeSession, ev model.TurnEvent) {
 		if c.botWait == turn.pending.bot {
 			c.botWait = nil
 		}
-		result := core.BotTurnResult{Reply: strings.TrimSpace(turn.pending.bot.reply.String()), SessionID: c.meta.SessionID}
+		result := core.BotTurnResult{
+			Reply:     strings.TrimSpace(turn.pending.bot.reply.String()),
+			SessionID: c.meta.SessionID,
+			Silence:   strings.TrimSpace(ev.Silence),
+			HoldNote:  strings.TrimSpace(ev.HoldNote),
+		}
 		if state == "error" {
 			r.finishBotWait(turn.pending.bot, result, errors.New("bot turn failed: "+errText))
 		} else {
@@ -2975,6 +2978,22 @@ func (r *ChatRuntime) addPermission(c *runtimeSession, ev model.TurnEvent) {
 	c.docIDs[id] = docID
 	c.rev++
 	r.changed()
+	if r.cfg.ChatWaiting != nil && core.ChatRoleOf(c.meta) != core.ChatRoleBot {
+		waitKind := "permission"
+		summary := strings.TrimSpace(row.ToolDetail)
+		if summary == "" {
+			summary = tool
+		}
+		if len(questions) > 0 {
+			waitKind = "question"
+			if q := strings.TrimSpace(questions[0].Question); q != "" {
+				summary = q
+			} else if h := strings.TrimSpace(questions[0].Header); h != "" {
+				summary = h
+			}
+		}
+		r.cfg.ChatWaiting(c.meta, id, waitKind, summary)
+	}
 }
 
 func (r *ChatRuntime) expirePermission(c *runtimeSession, requestID int) {
@@ -4299,7 +4318,16 @@ func (r *ChatRuntime) chatTurnEnded(c *runtimeSession, itemID, state, sourceBotI
 		state = "error"
 	}
 	if r.cfg.ChatTurnEnded != nil {
-		r.cfg.ChatTurnEnded(c.meta, itemID, state, core.NormalizeChatRef(sourceBotID))
+		summary := core.LastAssistantText(c.items)
+		if summary == "" && state == "error" {
+			for i := len(c.items) - 1; i >= 0; i-- {
+				if c.items[i].Kind == core.ChatNotice && c.items[i].IsErr && strings.TrimSpace(c.items[i].Text) != "" {
+					summary = strings.TrimSpace(c.items[i].Text)
+					break
+				}
+			}
+		}
+		r.cfg.ChatTurnEnded(c.meta, itemID, state, core.NormalizeChatRef(sourceBotID), summary)
 	}
 	r.turnCompleted(c, itemID, state, sourceBotID)
 }

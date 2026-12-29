@@ -249,6 +249,13 @@ func TestParseBotEnvelope(t *testing.T) {
 			wantCalls: 1,
 			wantReply: "",
 		},
+		{
+			name:      "leading prose with earlier json snippet before envelope",
+			input:     `我查到日志 {"timestamp":1798510080} 了，现在开一个 Chat。{"calls":[{"tool":"chat_new","args":{"title":"SlotsStatsLogTask 慢调用","brief":"定位 30s 慢调用"}}],"reply":""}`,
+			wantOK:    true,
+			wantCalls: 1,
+			wantReply: "",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -288,8 +295,18 @@ func TestParseBotEnvelope(t *testing.T) {
 	if !LooksLikeBrokenBotEnvelope(`<{"calls":[{"tool":"chat_new","args":{"title":"x","brief":"truncated`) {
 		t.Fatal("expected LooksLikeBrokenBotEnvelope to detect truncated <{\"calls\":...")
 	}
+	brokenWithProse := `已确认之前没有这条慢调用的记录，我现在为它开一个单独的工作 Chat 去定位根因并修复。{"calls":[{"tool":"chat_new","args":{"project_id":"6af8fec1","title":"SlotsStatsLogTask","brief":"慢日志原文：\n{"@timestamp":"2026-12-29T10:08:30.001+08"}\n"}}],"reply":""}`
+	if !LooksLikeBrokenBotEnvelope(brokenWithProse) {
+		t.Fatal("expected LooksLikeBrokenBotEnvelope to detect leading prose + broken JSON envelope")
+	}
+	if errText := botEnvelopeParseError(brokenWithProse); !strings.Contains(errText, "prose before JSON") || !strings.Contains(errText, "invalid character") {
+		t.Fatalf("botEnvelopeParseError = %q, want prose + JSON syntax reason", errText)
+	}
 	if LooksLikeBrokenBotEnvelope("普通的中文回复") {
 		t.Fatal("plain prose should not look like a broken bot envelope")
+	}
+	if LooksLikeBrokenBotEnvelope(`接口返回的 JSON 是 {"calls": 3}`) {
+		t.Fatal("ordinary JSON mentioning numeric calls should not look like a broken bot envelope")
 	}
 }
 
@@ -304,6 +321,17 @@ func TestParseBotEnvelopeImages(t *testing.T) {
 	env, ok = ParseBotEnvelope(`{"calls":[],"reply":"没有图"}`)
 	if !ok || env.Images != nil {
 		t.Fatalf("imageless envelope = %+v, ok = %v", env, ok)
+	}
+}
+
+func TestParseBotEnvelopeSilence(t *testing.T) {
+	env, ok := ParseBotEnvelope(`{"calls":[],"reply":"","silence":"holding_updates","hold_note":"等任务 B 完成"}`)
+	if !ok || env.Reply != "" || env.Silence != "holding_updates" || env.HoldNote != "等任务 B 完成" {
+		t.Fatalf("silence envelope = %+v, ok = %v", env, ok)
+	}
+	env, ok = ParseBotEnvelope(`{"silence":"nothing_to_add"}`)
+	if !ok || env.Silence != "nothing_to_add" {
+		t.Fatalf("silence-only envelope = %+v, ok = %v", env, ok)
 	}
 }
 
@@ -632,6 +660,152 @@ done
 	}
 	if len(assistantTexts) != 1 || assistantTexts[0] != "我已经看过会话记录了，是 TLS 证书问题。" {
 		t.Fatalf("assistantTexts = %#v, want only clean final reply with no DSML", assistantTexts)
+	}
+}
+
+func TestClaudeModelBotBrokenJSONWithProseRetriesAndRecovers(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	promptsFile := filepath.Join(t.TempDir(), "prompts.log")
+
+	fake := writeFakeClaude(t, `
+round=0
+while IFS= read -r line; do
+  round=$((round + 1))
+  printf '%s\n' "$line" >> "`+promptsFile+`"
+  if [ "$round" -eq 1 ]; then
+    printf '%s\n' '{"type":"system","subtype":"init","model":"sonnet","tools":[]}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"已确认之前没有记录，我现在开一个工作 Chat。{\"calls\":[{\"tool\":\"chat_new\",\"args\":{\"title\":\"SlotsStatsLogTask\",\"brief\":\"日志：{\"@timestamp\":\"2026-12-29\"}\"}}],\"reply\":\"\"}"}'
+  elif [ "$round" -eq 2 ]; then
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"calls\":[{\"tool\":\"chat_new\",\"args\":{\"title\":\"SlotsStatsLogTask\",\"brief\":\"定位 30s 慢调用\"}}],\"reply\":\"\"}"}'
+  else
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"calls\":[],\"reply\":\"已开新 Chat c123 跟进修复。\"}"}'
+  fi
+done
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := StartBot(ctx, Options{
+		ClaudePath:   fake,
+		Cwd:          t.TempDir(),
+		BotChat:      true,
+		SystemPrompt: "bot system prompt",
+	})
+	if err != nil {
+		t.Fatalf("Start bot: %v", err)
+	}
+	defer sess.Close()
+
+	if err := sess.Turn(ctx, "查一下这条慢调用日志"); err != nil {
+		t.Fatalf("Turn: %v", err)
+	}
+
+	var assistantTexts []string
+	var toolOps []string
+	var endMsg Message
+	for m := range sess.Events() {
+		switch m.Type {
+		case "bot_request":
+			toolOps = append(toolOps, m.Op)
+			if err := sess.BotResult(m.RequestID, true, json.RawMessage(`{"chat_id":"c123"}`), ""); err != nil {
+				t.Fatalf("BotResult: %v", err)
+			}
+		case "event":
+			var ev struct {
+				Type    string `json:"type"`
+				Message struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(m.Event, &ev) == nil && ev.Type == "assistant" {
+				for _, c := range ev.Message.Content {
+					assistantTexts = append(assistantTexts, c.Text)
+				}
+			}
+		case "turn_end":
+			endMsg = m
+			_ = sess.Close()
+		}
+	}
+
+	if endMsg.Type != "turn_end" || endMsg.IsError {
+		t.Fatalf("turn_end = %+v, want clean success", endMsg)
+	}
+	if !slices.Equal(toolOps, []string{"chat_new"}) {
+		t.Fatalf("toolOps = %v, want [chat_new]", toolOps)
+	}
+	if !slices.Equal(assistantTexts, []string{"已开新 Chat c123 跟进修复。"}) {
+		t.Fatalf("assistantTexts = %#v, want no leaked broken JSON", assistantTexts)
+	}
+	rawPrompts, err := os.ReadFile(promptsFile)
+	if err != nil {
+		t.Fatalf("read prompts: %v", err)
+	}
+	if !strings.Contains(string(rawPrompts), "prose before JSON") || !strings.Contains(string(rawPrompts), "escape all double quotes") {
+		t.Fatalf("retry prompt missing JSON diagnostic: %s", string(rawPrompts))
+	}
+}
+
+func TestClaudeModelBotBrokenJSONExhaustedErrorsInsteadOfLeaking(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+
+	fake := writeFakeClaude(t, `
+while IFS= read -r line; do
+  printf '%s\n' '{"type":"system","subtype":"init","model":"sonnet","tools":[]}'
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"已确认。{\"calls\":[{\"tool\":\"chat_new\",\"args\":{\"brief\":\"{\"bad\":1}\"}}],\"reply\":\"\"}"}'
+done
+`)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := StartBot(ctx, Options{
+		ClaudePath:   fake,
+		Cwd:          t.TempDir(),
+		BotChat:      true,
+		SystemPrompt: "bot system prompt",
+	})
+	if err != nil {
+		t.Fatalf("Start bot: %v", err)
+	}
+	defer sess.Close()
+
+	if err := sess.Turn(ctx, "开个 chat"); err != nil {
+		t.Fatalf("Turn: %v", err)
+	}
+
+	var assistantTexts []string
+	var endMsg Message
+	for m := range sess.Events() {
+		switch m.Type {
+		case "event":
+			var ev struct {
+				Type    string `json:"type"`
+				Message struct {
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(m.Event, &ev) == nil && ev.Type == "assistant" {
+				for _, c := range ev.Message.Content {
+					assistantTexts = append(assistantTexts, c.Text)
+				}
+			}
+		case "turn_end":
+			endMsg = m
+			_ = sess.Close()
+		}
+	}
+
+	if len(assistantTexts) != 0 {
+		t.Fatalf("broken JSON leaked to assistantTexts: %#v", assistantTexts)
+	}
+	if !endMsg.IsError || len(endMsg.Errors) == 0 || !strings.Contains(endMsg.Errors[0], "invalid JSON envelope") {
+		t.Fatalf("turn_end = %+v, want error turn_end explaining invalid JSON envelope", endMsg)
 	}
 }
 

@@ -82,6 +82,8 @@ type TurnEvent struct {
 	Op            string
 	Args          json.RawMessage
 	Usage         json.RawMessage
+	Silence       string
+	HoldNote      string
 }
 
 type EngineCapabilities struct {

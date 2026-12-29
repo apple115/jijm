@@ -348,9 +348,6 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 						titleWeight = 600
 					}
 					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(titleWeight), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-					if row.botTag != "" && !row.deleting {
-						a.workbenchChatBotTag(chat, row.botTag)
-					}
 					ui.Box().Style(s.Grow(1))
 					if row.deleting {
 						ui.Text("Deleting…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
@@ -457,32 +454,6 @@ func (a *App) chatRowAction(t *ui.Theme, label string, ic *ui.SVG, tip string, h
 		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	})
 	b.OnClick(fn)
-}
-
-func (a *App) workbenchChatBotTag(chat *chatState, name string) {
-	c := ui.Current()
-	t := c.Theme()
-	projectID := strings.TrimSpace(chat.meta.ProjectID)
-	botID := normalizeChatRef(chat.meta.BotID)
-	if homeID, resolvedBotID, _, ok := a.botHomeForChat(chat); ok {
-		projectID, botID = homeID, resolvedBotID
-	}
-	src, custom := a.botAvatarSource(t, projectID, botID)
-	ui.Row().Style(s.Gap(jui.Space4), s.Padding(jui.SpaceTight, jui.Space4), s.Radius(jui.RadiusXS), s.Background(s.Palette.SurfaceHover), s.NoShrink(true), s.Align(s.Center)).Label("chat bot tag " + name).Children(func() {
-		face := ui.Row().Style(s.Width(12), s.Height(12), s.NoShrink(true))
-		face.Children(func() {
-			switch {
-			case src == nil:
-				ui.Icon(jui.IconBot).Style(s.FontSize(8), s.TextColor(s.Palette.TextMuted))
-			case custom:
-				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(11), s.Height(11), s.Radius(jui.RadiusXS))
-			default:
-				ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.Width(10), s.Height(10), s.Radius(jui.RadiusXS))
-			}
-		})
-		ui.Text(botCapRunes(name, 8)).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.
-			TextMuted), s.SingleLine(true))
-	})
 }
 
 func (a *App) workbenchChatPage() {

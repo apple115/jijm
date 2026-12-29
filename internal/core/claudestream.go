@@ -47,6 +47,8 @@ func ParseClaudeMessage(message model.ClaudeMessage) []model.StreamFact {
 			IsError:   message.IsError,
 			Subtype:   message.Subtype,
 			Errors:    append([]string(nil), message.Errors...),
+			Silence:   strings.TrimSpace(message.Silence),
+			HoldNote:  strings.TrimSpace(message.HoldNote),
 		}}
 	case "bot_request":
 		return []model.StreamFact{{Kind: model.StreamBotRequest, RequestID: message.RequestID, Op: message.Op, Args: message.Args}}

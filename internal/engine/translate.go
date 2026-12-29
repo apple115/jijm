@@ -140,6 +140,8 @@ func endedEvent(fact model.StreamFact) Event {
 		IsError:   fact.IsError,
 		Subtype:   fact.Subtype,
 		Errors:    fact.Errors,
+		Silence:   fact.Silence,
+		HoldNote:  fact.HoldNote,
 	}
 }
 

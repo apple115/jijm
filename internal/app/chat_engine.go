@@ -265,7 +265,7 @@ func (a *App) switchChatEngine(c *chatState, id chatengine.ID, carry bool) error
 	default:
 		return fmt.Errorf("未知引擎 %q", string(id))
 	}
-	if ChatRoleOf(c.meta) != ChatRoleUser {
+	if ChatRoleOf(c.meta) == ChatRoleBot {
 		return errChatEngineBot
 	}
 	if id == chatEngineID(c.meta) {

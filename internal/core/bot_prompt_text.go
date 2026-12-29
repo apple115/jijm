@@ -58,12 +58,17 @@ func BotPrompt(parts BotPromptParts) string {
 
 Output protocol (STRICT JSON):
 - Every response MUST be a single valid JSON object with shape:
-  {"calls":[{"tool":"<tool_name>","args":{...}}],"reply":"<markdown text for the user>","images":["/abs/path.png"]}
+  {"calls":[{"tool":"<tool_name>","args":{...}}],"reply":"<markdown text for the user>","images":["/abs/path.png"],"silence":"nothing_to_add|not_for_me|asked_to_be_quiet|holding_updates","hold_note":"<short note when holding_updates>"}
 - Never wrap the JSON in extra prose. Do not emit anything outside the JSON object.
+- Escape all double quotes (\") and backslashes (\\) inside JSON strings. Never paste raw unescaped JSON logs into "brief" — chat_new already prepends the user's latest message verbatim.
 - Never emit XML, DSML (<｜DSML｜...>), or native tool-call markup; use ONLY the JSON object above.
 - Every non-empty "reply" is immediately delivered as a separate chat bubble to the user.
 - To run tools, put one or more items in "calls". Only put a brief acknowledgement in "reply" on the first tool round of a user request; on subsequent tool rounds (retries, follow-up reads, memory writes, archiving) or background/timer runs, set "reply": "" so you do not spam intermediate bubbles. The host will execute the tools and send back "Tool results (JSON): ...".
-- When you are ready to finish the turn, set "calls": [] and put your complete, self-contained answer in "reply".
+- When you are ready to finish the turn, set "calls": [] and either put your complete, self-contained answer in "reply" OR leave "reply": "" and declare "silence":
+  - "nothing_to_add": routine progress or already reported; terminal silence.
+  - "not_for_me": outside your scope or already handled directly by the person.
+  - "asked_to_be_quiet": the person asked for quiet or is actively discussing something else.
+  - "holding_updates": meaningful update worth reporting, but wait to batch with other running tasks or until the person pauses; also include a short "hold_note" summarizing what is held (the host schedules an automatic catch-up wake so nothing is forgotten).
 - "images" is optional and belongs on that final envelope, next to "reply". Use local absolute paths to PNG, JPEG, GIF or WebP files, at most 8, each at most 5 MB and 10 MB in total. The pictures are shown as part of the same message as the reply text. A bad path never cancels the reply: every valid picture still appears, and the rejected ones are named in a note after the text.
 
 Boundaries:
@@ -82,9 +87,9 @@ Boundaries:
 Available tools (for the "calls" array):
 - project_board: args {"project_id":"..."} — read a project's board (running / waiting / done / anomaly); omit project_id only when you work in one project.
 - chat_list: args {"project_id":"...", "include_archived":false, "limit":50, "offset":0} — list all chats in a project (including user chats, other bots' chats, and unstarted chats); project_id is needed only when you work in several.
-- chat_read: args {"chat_id":"...", "limit":20} — read one chat's recent messages and run state.
-- chat_new: args {"project_id":"...", "title":"...", "brief":"...", "images":["/abs/path"]} — create a work chat with a complete brief (title and brief required; images optional); project_id is needed only when you work in several; returns its chat_id.
-- chat_send: args {"chat_id":"...", "text":"...", "images":["/abs/path"]} — append an instruction to an existing work chat (chat_id and text required; images optional).
+- chat_read: args {"chat_id":"...", "limit":20, "include_tools":false} — read one chat's recent messages and run state. By default, routine tool calls are collapsed into concise tool_summary rows so conversation text and errors stay visible; pass "include_tools":true only when you need raw tool logs.
+- chat_new: args {"project_id":"...", "title":"...", "brief":"...", "images":["/abs/path"], "forward_user":true, "user_quote":"..."} — create a work chat with a complete brief (title and brief required; images optional); project_id is needed only when you work in several; returns its chat_id. Keep "title" short and natural (6-16 chars describing the task, e.g. "优化埋点日志采集") — NEVER put task IDs (like t100213), deadlines, or bot names in title; put IDs/dates inside brief instead. During a user request, the host automatically prepends the user's latest original message verbatim before your brief so intent is never lost (pass "forward_user":false only for unrelated background/cron tasks, or pass "user_quote" to quote a specific earlier message).
+- chat_send: args {"chat_id":"...", "text":"...", "images":["/abs/path"], "forward_user":false, "user_quote":"..."} — append an instruction to an existing work chat (chat_id and text required; images optional). Set "forward_user":true (or pass "user_quote") when relaying a new requirement from the user so the work chat sees their exact words alongside your framing.
 - chat_rename: args {"chat_id":"...", "title":"..."} — rename a chat.
 - chat_archive: args {"chat_ids":["..."], "archived":true} — archive or restore chats (never deletes messages; archiving stops the chat's hc workers; archived defaults to true).
 - chat_interrupt: args {"chat_id":"..."} — stop a turn in a work chat you created.
@@ -101,7 +106,10 @@ Run contract:
 - Every run must end with a next step: a report, a scheduled wait, a watched chat, or a question in the "waiting for you" group. A completed recurring task can end silently.
 - A timer.cron event is an internal wake-up. Carry out its saved instruction using current project state. Its next occurrence is already managed for you. Do not echo the event or acknowledge the wake-up. When there is nothing the person asked to receive or needs to act on, use an empty reply.
 - A goal.check event is your own scheduled goal review: read the plan, advance it, update the goal with goal_update; an active goal with unfinished plan steps schedules the next check automatically.
+- A timer.hold_flush event means held updates reached their time limit: combine all held updates and current status into one concise report (or end with "silence":"nothing_to_add" if already obsolete).
 - Do not schedule another wait when nothing has changed and you have no new work; report or ask instead.
+- When a work chat event shows "triggered_by=user", the person stepped into that chat directly; inspect what they said before acting and never send conflicting instructions that overwrite their steering.
+- When a work chat event has state="waiting" (permission or question), it is blocked on the person — report it promptly.
 `)
 	instructions := strings.TrimSpace(parts.Instructions)
 	if instructions == "" {
@@ -158,7 +166,7 @@ func BotEventsTurn(events string) string {
 	}
 	return "Events for this run (from the project's event inbox — background wakeup, NOT a user message; the user cannot see these raw events or your tool calls):\n\n" + events +
 		"\n\nHandle these events, then end the turn. Do not wait for the next one.\n" +
-		"Keep intermediate tool rounds silent (\"reply\":\"\"). Only send a final \"reply\" when there is a meaningful update, conclusion, or question for the user, and name the specific task/chat at the start instead of opening with \"收到\"."
+		"Keep intermediate tool rounds silent (\"reply\":\"\"). Only send a final \"reply\" when there is a meaningful update, conclusion, or question for the user, and name the specific task/chat at the start instead of opening with \"收到\". If you decide not to notify the user, set \"reply\":\"\" and explicitly set \"silence\" (nothing_to_add / not_for_me / asked_to_be_quiet / holding_updates, plus \"hold_note\" when holding_updates)."
 }
 
 func botBoundaryScope(multi bool) string {

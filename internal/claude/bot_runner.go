@@ -351,7 +351,6 @@ func (r *BotRunner) executeTurn(turn botQueuedTurn) bool {
 	}
 
 	const maxFormatRetries = 2
-	const botFormatRetryPrompt = "Invalid output format: do NOT use DSML or XML tool-call tags. Return ONLY a single valid JSON object: {\"calls\":[...],\"reply\":\"...\"}."
 	formatRetries := 0
 
 	for round := 1; round <= MaxBotToolRounds+1; round++ {
@@ -395,25 +394,43 @@ func (r *BotRunner) executeTurn(turn botQueuedTurn) bool {
 		}
 
 		env, parsed := ParseBotEnvelope(res.text)
+		brokenEnvelope := !parsed && LooksLikeBrokenBotEnvelope(res.text)
 		if !parsed && len(env.Calls) == 0 && formatRetries < maxFormatRetries && round <= MaxBotToolRounds &&
-			((ContainsDSML(res.text) && strings.TrimSpace(env.Reply) == "") || LooksLikeBrokenBotEnvelope(res.text)) {
+			((ContainsDSML(res.text) && strings.TrimSpace(env.Reply) == "") || brokenEnvelope) {
 			formatRetries++
-			if err := r.writeUserMessage(botFormatRetryPrompt, nil); err != nil {
+			if err := r.writeUserMessage(botFormatRetryMessage(res.text), nil); err != nil {
 				r.emit(Message{Type: "error", Error: err.Error()})
 				r.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
 				return !r.isClosed()
 			}
 			continue
 		}
+		if brokenEnvelope {
+			errMsg := "bot tool call failed: invalid JSON envelope"
+			if reason := botEnvelopeParseError(res.text); reason != "" {
+				errMsg += " (" + reason + ")"
+			}
+			r.emit(Message{
+				Type:    "turn_end",
+				Subtype: "error",
+				IsError: true,
+				Errors:  []string{errMsg},
+			})
+			return true
+		}
 		if !parsed || len(env.Calls) == 0 || round > MaxBotToolRounds {
 			reply := strings.TrimSpace(StripDSML(env.Reply))
+			endMsg := Message{Type: "turn_end", Subtype: "success"}
 			if reply != "" || len(env.Images) > 0 {
 				r.emit(Message{
 					Type:  "event",
 					Event: SynthesizeAssistantEvent(reply, res.model, env.Images),
 				})
+			} else {
+				endMsg.Silence = strings.TrimSpace(env.Silence)
+				endMsg.HoldNote = strings.TrimSpace(env.HoldNote)
 			}
-			r.emit(Message{Type: "turn_end", Subtype: "success"})
+			r.emit(endMsg)
 			return true
 		}
 

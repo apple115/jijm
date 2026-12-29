@@ -120,6 +120,13 @@ func chatHoverCardBody(row workbenchChatRowKey, t *ui.Theme) {
 			s.FontSize(textSize(textCode, -1.5)), s.LineHeight(1.4), s.TextColor(jui.InkTertiaryColor(t)))
 	}
 
+	if row.botTag != "" {
+		ui.Row().Label("chat hover bot "+row.botTag).Style(s.Width(s.Fill), s.Margin(6, 0, 0, 0), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
+			ui.Icon(jui.IconBot).Style(s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Text(row.botTag).Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -1.5)), s.LineHeight(1.4), s.TextColor(t.TextMuted), s.SingleLine(true))
+		})
+	}
+
 	ui.Text(row.preview).Style(s.Width(s.Fill), s.Margin(9, 0, 0, 0), s.MaxLines(3),
 		s.FontSize(textSize(textInterface, 0)), s.LineHeight(1.5), s.TextColor(previewColor))
 

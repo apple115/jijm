@@ -910,3 +910,143 @@ func TestBotCronToolManagesOnlyItsOwnSchedules(t *testing.T) {
 		t.Fatalf("owner list after cancel = %s, error = %v", encoded, err)
 	}
 }
+
+func TestBotToolsChatNewForwardsActiveUserQuote(t *testing.T) {
+	var sentTexts []string
+	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
+		cfg.Send = func(_ context.Context, _ string, _ string, text string, _ []core.ChatImage) (bool, error) {
+			sentTexts = append(sentTexts, text)
+			return false, nil
+		}
+	})
+	if _, err := f.docs.AppendChatItem(botToolsBotChatID, core.ChatItem{
+		Kind:      core.ChatUser,
+		Text:      "帮我查一下审批页 H5 地址，不要改旧接口",
+		ExecState: "running",
+		Time:      time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := f.handle(bottools.OpChatNew, map[string]any{
+		"title": "修复审批页 H5 地址",
+		"brief": "排查审批页 H5 地址问题并保留旧接口兼容",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := raw.(botToolChatNewResult)
+	if res.Title != "修复审批页 H5 地址" {
+		t.Fatalf("title = %q, want %q", res.Title, "修复审批页 H5 地址")
+	}
+	if len(sentTexts) != 1 {
+		t.Fatalf("sent count = %d, want 1", len(sentTexts))
+	}
+	if !strings.Contains(sentTexts[0], "【用户原话】\n帮我查一下审批页 H5 地址，不要改旧接口") ||
+		!strings.Contains(sentTexts[0], "【Bot 理解与任务要求】\n排查审批页 H5 地址问题并保留旧接口兼容") {
+		t.Fatalf("brief did not compose user quote + bot framing:\n%s", sentTexts[0])
+	}
+
+	// Explicit forward_user: false disables forwarding even on an active user turn.
+	if _, err := f.handle(bottools.OpChatNew, map[string]any{
+		"title":        "后台巡检任务",
+		"brief":        "仅执行例行检查",
+		"forward_user": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sentTexts[1] != "仅执行例行检查" {
+		t.Fatalf("forward_user=false still forwarded quote: %q", sentTexts[1])
+	}
+
+	// chat_send forwards when forward_user: true.
+	if _, err := f.handle(bottools.OpChatSend, map[string]any{
+		"chat_id":      res.ChatID,
+		"text":         "顺便补充回归测试",
+		"forward_user": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sentTexts[2], "【用户原话】\n帮我查一下审批页 H5 地址，不要改旧接口") ||
+		!strings.Contains(sentTexts[2], "【Bot 理解与补充】\n顺便补充回归测试") {
+		t.Fatalf("chat_send forward_user=true did not compose quote:\n%s", sentTexts[2])
+	}
+}
+
+func TestBotToolsChatNewSkipsForwardingOnSettledTurn(t *testing.T) {
+	var sent string
+	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
+		cfg.Send = func(_ context.Context, _ string, _ string, text string, _ []core.ChatImage) (bool, error) {
+			sent = text
+			return false, nil
+		}
+	})
+	if _, err := f.docs.AppendChatItem(botToolsBotChatID, core.ChatItem{
+		Kind:      core.ChatUser,
+		Text:      "昨天聊过的旧需求",
+		ExecState: "done",
+		Time:      time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.handle(bottools.OpChatNew, map[string]any{
+		"title": "定时巡检",
+		"brief": "检查今天的构建状态",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sent != "检查今天的构建状态" {
+		t.Fatalf("settled user turn leaked into background chat_new: %q", sent)
+	}
+}
+
+func TestBotToolsChatReadCollapsesRoutineToolsAndKeepsFailures(t *testing.T) {
+	f := newBotToolsFixture(t, nil)
+	for i := 0; i < 6; i++ {
+		if _, err := f.docs.AppendChatItem(botToolsWorkChatID, core.ChatItem{
+			Kind: core.ChatTool, ToolName: "Read", ToolDone: true, ToolOK: true, Time: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.docs.AppendChatItem(botToolsWorkChatID, core.ChatItem{
+		Kind: core.ChatTool, ToolName: "Bash", ToolDetail: "go test ./...", ToolDone: true, ToolOK: false, Time: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.docs.AppendChatItem(botToolsWorkChatID, core.ChatItem{
+		Kind: core.ChatAssistant, Text: "测试失败了，缺少依赖", Time: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := f.handle(bottools.OpChatRead, map[string]any{"chat_id": botToolsWorkChatID, "limit": 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := raw.(botToolChatReadResult).Messages
+	sawSummary, sawFailedBash, sawFinalReply := false, false, false
+	for _, m := range msgs {
+		if m.Kind == "tool_summary" && strings.Contains(m.Text, "ran 6 tool call(s)") {
+			sawSummary = true
+		}
+		if m.Kind == string(core.ChatTool) && m.Tool == "Bash" && m.IsError {
+			sawFailedBash = true
+		}
+		if m.Kind == string(core.ChatAssistant) && m.Text == "测试失败了，缺少依赖" {
+			sawFinalReply = true
+		}
+	}
+	if !sawSummary || !sawFailedBash || !sawFinalReply {
+		t.Fatalf("filtered chat_read = %+v (summary=%v failed=%v final=%v)", msgs, sawSummary, sawFailedBash, sawFinalReply)
+	}
+
+	rawFull, err := f.handle(bottools.OpChatRead, map[string]any{"chat_id": botToolsWorkChatID, "limit": 20, "include_tools": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawFull.(botToolChatReadResult).Messages) <= len(msgs) {
+		t.Fatalf("include_tools=true did not expand tools: full=%d filtered=%d",
+			len(rawFull.(botToolChatReadResult).Messages), len(msgs))
+	}
+}

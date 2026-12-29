@@ -50,11 +50,22 @@ func TestWorkbenchChatRowShowsBotSourceAndPreviewInHoverCard(t *testing.T) {
 	empty := newChatState("empty chat", "")
 	empty.meta.ProjectID = "p1"
 	a.chats = append(a.chats, other, empty)
-	tt.Frame()
+	openProjectRail(t, tt)
 
-	if !tt.HasText("chat bot tag iOS Bot") {
-		t.Fatalf("work chat is missing its bot source tag: %q", tt.Texts())
+	if tt.HasText("chat bot tag iOS Bot") {
+		t.Fatalf("resting work chat row should not draw inline bot tag: %q", tt.Texts())
 	}
+	if err := tt.Hover("chat row " + chat.meta.ID); err != nil {
+		t.Fatalf("hovering the work chat row: %v", err)
+	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("chat hover bot iOS Bot") {
+		t.Fatalf("work chat hover card is missing its bot source: %q", tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: 1100, Y: 700})
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
 	if tt.HasText("只在悬停卡里出现的消息") {
 		t.Fatalf("the resting row still shows a message preview: %q", tt.Texts())
 	}

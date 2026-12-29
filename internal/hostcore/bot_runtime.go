@@ -25,8 +25,10 @@ type BotRuntimeConfig struct {
 }
 
 type botRuntimeTrigger struct {
-	running bool
-	pending bool
+	running    bool
+	pending    bool
+	quietUntil time.Time
+	quietTimer *time.Timer
 }
 
 type BotRuntime struct {
@@ -114,10 +116,16 @@ func (r *BotRuntime) Stop() {
 	r.wg.Wait()
 	r.mu.Lock()
 	runtimes := r.runtimes
+	triggers := r.triggers
 	r.runtimes = nil
 	r.triggers = nil
 	r.observed = nil
 	r.mu.Unlock()
+	for _, tr := range triggers {
+		if tr != nil && tr.quietTimer != nil {
+			tr.quietTimer.Stop()
+		}
+	}
 	for _, rt := range runtimes {
 		if rt == nil {
 			continue

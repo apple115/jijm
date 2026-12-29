@@ -15,6 +15,10 @@ const (
 	BotProactiveNormal = "normal"
 	BotProactiveActive = "active"
 
+	BotPresenceActiveWindow = 1 * time.Minute
+	BotPresenceAwayWindow   = 30 * time.Minute
+	BotQuietWakeDelay       = 60 * time.Second
+
 	BotDefaultName = "Bot"
 
 	BotNameMaxRunes        = 60

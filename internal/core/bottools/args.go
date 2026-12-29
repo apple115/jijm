@@ -78,8 +78,9 @@ func ParseChatListArgs(raw json.RawMessage) (ChatListArgs, error) {
 }
 
 type ChatReadArgs struct {
-	ChatID string `json:"chat_id"`
-	Limit  int    `json:"limit"`
+	ChatID       string `json:"chat_id"`
+	Limit        int    `json:"limit"`
+	IncludeTools bool   `json:"include_tools,omitempty"`
 }
 
 func ParseChatReadArgs(raw json.RawMessage) (ChatReadArgs, error) {
@@ -96,10 +97,12 @@ func ParseChatReadArgs(raw json.RawMessage) (ChatReadArgs, error) {
 }
 
 type ChatNewArgs struct {
-	Title   string   `json:"title"`
-	Brief   string   `json:"brief"`
-	Message string   `json:"message,omitempty"`
-	Images  []string `json:"images"`
+	Title       string   `json:"title"`
+	Brief       string   `json:"brief"`
+	Message     string   `json:"message,omitempty"`
+	Images      []string `json:"images"`
+	ForwardUser *bool    `json:"forward_user,omitempty"`
+	UserQuote   string   `json:"user_quote,omitempty"`
 }
 
 func ParseChatNewArgs(raw json.RawMessage) (ChatNewArgs, error) {
@@ -122,14 +125,22 @@ func ParseChatNewArgs(raw json.RawMessage) (ChatNewArgs, error) {
 	if err != nil {
 		return ChatNewArgs{}, err
 	}
-	return ChatNewArgs{Title: title, Brief: brief, Images: images}, nil
+	return ChatNewArgs{
+		Title:       title,
+		Brief:       brief,
+		Images:      images,
+		ForwardUser: args.ForwardUser,
+		UserQuote:   strings.TrimSpace(args.UserQuote),
+	}, nil
 }
 
 type ChatSendArgs struct {
-	ChatID  string   `json:"chat_id"`
-	Text    string   `json:"text"`
-	Message string   `json:"message,omitempty"`
-	Images  []string `json:"images"`
+	ChatID      string   `json:"chat_id"`
+	Text        string   `json:"text"`
+	Message     string   `json:"message,omitempty"`
+	Images      []string `json:"images"`
+	ForwardUser *bool    `json:"forward_user,omitempty"`
+	UserQuote   string   `json:"user_quote,omitempty"`
 }
 
 func ParseChatSendArgs(raw json.RawMessage) (ChatSendArgs, error) {
@@ -153,7 +164,59 @@ func ParseChatSendArgs(raw json.RawMessage) (ChatSendArgs, error) {
 		return ChatSendArgs{}, err
 	}
 	args.Images = images
+	args.UserQuote = strings.TrimSpace(args.UserQuote)
 	return args, nil
+}
+
+func LatestActiveUserQuote(items []core.ChatItem, explicitForward bool, now time.Time) string {
+	lastUserIdx := -1
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Subagent || item.Kind != core.ChatUser {
+			continue
+		}
+		if strings.TrimSpace(item.Text) == "" {
+			continue
+		}
+		lastUserIdx = i
+		break
+	}
+	if lastUserIdx < 0 {
+		return ""
+	}
+	userItem := items[lastUserIdx]
+	text := core.TruncateRunes(strings.TrimSpace(userItem.Text), MessageMaxRunes)
+	if explicitForward {
+		return text
+	}
+	switch strings.TrimSpace(userItem.ExecState) {
+	case "running", "queued":
+		return text
+	case "done", "error", "interrupted":
+		return ""
+	default:
+		for i := lastUserIdx + 1; i < len(items); i++ {
+			if !items[i].Subagent && items[i].Kind == core.ChatAssistant && strings.TrimSpace(items[i].Text) != "" {
+				return ""
+			}
+		}
+		if !userItem.Time.IsZero() && !now.IsZero() && now.Sub(userItem.Time) > 10*time.Minute {
+			return ""
+		}
+		return text
+	}
+}
+
+func ComposeWorkMessage(userQuote, body, bodyHeading string) string {
+	userQuote = strings.TrimSpace(userQuote)
+	body = strings.TrimSpace(body)
+	if userQuote == "" || strings.Contains(body, userQuote) {
+		return body
+	}
+	if strings.TrimSpace(bodyHeading) == "" {
+		bodyHeading = "Bot 理解与任务要求"
+	}
+	return "【用户原话】\n" + userQuote + "\n\n【" + bodyHeading + "】\n" + body
 }
 
 type ChatRenameArgs struct {

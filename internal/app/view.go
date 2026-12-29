@@ -1555,7 +1555,7 @@ func (a *App) composer() {
 						TextMuted), s.SingleLine(true), s.NoShrink(true))
 				} else if chat != nil {
 					ui.Row().Style(s.Gap(jui.Space12), s.MinWidth(0), s.Shrink(1), s.Align(s.Center)).Children(func() {
-						if ChatRoleOf(chat.meta) == ChatRoleUser {
+						if ChatRoleOf(chat.meta) != ChatRoleBot {
 							a.composerEngineView(chat, box)
 						}
 						a.composerModelView(chat, box)

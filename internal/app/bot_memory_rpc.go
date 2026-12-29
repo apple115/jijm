@@ -82,7 +82,11 @@ func (a *App) loadHostedBotMemory() {
 	s.memoryRequest++
 	request, homeID, botID := s.memoryRequest, s.memoryProjectID, s.memoryBotID
 	var view remote.BotMemoryResult
-	a.requestBotData(homeID, botID, "bot.memory", map[string]string{"project_id": homeID}, &view, func(err error) {
+	params := map[string]string{"project_id": homeID}
+	if botID != "" {
+		params["bot_id"] = botID
+	}
+	a.requestBotData(homeID, botID, "bot.memory", params, &view, func(err error) {
 		if request != s.memoryRequest || !s.memoryOpen {
 			return
 		}

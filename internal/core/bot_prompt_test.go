@@ -158,3 +158,45 @@ func TestBotCronEventPreservesFullInstruction(t *testing.T) {
 		t.Fatal("bot turn truncated the cron instruction")
 	}
 }
+
+func TestBotSceneIncludesRecentUserChatsWithoutLeakingOtherBots(t *testing.T) {
+	iosBot := Bot{ID: "bot-ios", ProjectID: "p1", Name: "iOS Bot"}
+	snap := BotRunSnapshot{
+		ProjectID:   "p1",
+		ProjectName: "jijm",
+		Bot:         iosBot,
+		Chats: []BoardChat{
+			{ID: "u1", Title: "我自己排查缓存问题", ProjectID: "p1", Role: ChatRoleUser, Turns: 4, UpdatedMS: 2000},
+			{ID: "b2", Title: "别的 Bot 的任务", ProjectID: "p1", Role: ChatRoleWork, BotID: "bot-be", Turns: 3, UpdatedMS: 3000},
+		},
+	}
+	scene := BotPromptPartsFor(snap, bot.RunRequest{}).Scene
+	if !strings.Contains(scene, "Recent user chats") || !strings.Contains(scene, "我自己排查缓存问题") {
+		t.Fatalf("scene missing recent user chat:\n%s", scene)
+	}
+	if strings.Contains(scene, "别的 Bot 的任务") {
+		t.Fatalf("scene leaked other bot work chat:\n%s", scene)
+	}
+}
+
+func TestClassifyUserPresenceAndEventsText(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 30, 0, 0, time.UTC)
+	if got := ClassifyUserPresence(now.Add(-20*time.Second), now); got != PresenceActive {
+		t.Fatalf("20s ago = %q, want active", got)
+	}
+	if got := ClassifyUserPresence(now.Add(-5*time.Minute), now); got != PresenceNormal {
+		t.Fatalf("5m ago = %q, want normal", got)
+	}
+	if got := ClassifyUserPresence(now.Add(-45*time.Minute), now); got != PresenceAway {
+		t.Fatalf("45m ago = %q, want away", got)
+	}
+	snap := BotRunSnapshot{Now: now, LastUserAt: now.Add(-15 * time.Second)}
+	req := bot.RunRequest{
+		ID:     "run-2",
+		Groups: []bot.EventGroup{{ChatID: "c1", Events: []bot.Event{{ID: "e1", Type: "chat_state", State: "done"}}}},
+	}
+	text := BotEventsText(snap, req)
+	if !strings.Contains(text, "User presence: active") {
+		t.Fatalf("BotEventsText missing active presence:\n%s", text)
+	}
+}

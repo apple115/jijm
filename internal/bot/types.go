@@ -75,9 +75,39 @@ func (r RunRequest) EventIDs() []string {
 	return ids
 }
 
+type SilenceReason string
+
+const (
+	SilenceNothingToAdd   SilenceReason = "nothing_to_add"
+	SilenceNotForMe       SilenceReason = "not_for_me"
+	SilenceAskedToBeQuiet SilenceReason = "asked_to_be_quiet"
+	SilenceHoldingUpdates SilenceReason = "holding_updates"
+
+	HoldTimerID        = "hold-flush"
+	HoldFlushEventType = "timer.hold_flush"
+	HoldFlushDelay     = 10 * time.Minute
+)
+
+func NormalizeSilenceReason(raw string) SilenceReason {
+	switch SilenceReason(strings.ToLower(strings.TrimSpace(raw))) {
+	case SilenceNothingToAdd:
+		return SilenceNothingToAdd
+	case SilenceNotForMe:
+		return SilenceNotForMe
+	case SilenceAskedToBeQuiet:
+		return SilenceAskedToBeQuiet
+	case SilenceHoldingUpdates:
+		return SilenceHoldingUpdates
+	default:
+		return ""
+	}
+}
+
 type RunResult struct {
-	SessionID string `json:"session_id,omitempty"`
-	Summary   string `json:"summary,omitempty"`
+	SessionID string        `json:"session_id,omitempty"`
+	Summary   string        `json:"summary,omitempty"`
+	Silence   SilenceReason `json:"silence,omitempty"`
+	HoldNote  string        `json:"hold_note,omitempty"`
 }
 
 const (

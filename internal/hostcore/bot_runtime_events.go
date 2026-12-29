@@ -26,6 +26,9 @@ type botRuntimeEventPayload struct {
 	TurnID      string `json:"turn_id,omitempty"`
 	State       string `json:"state,omitempty"`
 	SourceBotID string `json:"source_bot_id,omitempty"`
+	TriggeredBy string `json:"triggered_by,omitempty"`
+	WaitKind    string `json:"wait_kind,omitempty"`
+	Summary     string `json:"summary,omitempty"`
 	Address     string `json:"address,omitempty"`
 	Terminal    string `json:"terminal,omitempty"`
 	Text        string `json:"text,omitempty"`
@@ -91,7 +94,7 @@ func (r *BotRuntime) RunsChanged(before, after []core.Run) {
 			text += ": " + message
 		}
 		for _, owner := range owners {
-			r.enqueueChatState(owner, meta, turnID, state, "", text,
+			r.enqueueChatState(owner, meta, turnID, state, "", "", "", "", text,
 				strings.TrimSpace(run.Terminal), strings.TrimSpace(run.Terminal))
 		}
 	}
@@ -145,11 +148,11 @@ func (r *BotRuntime) chatChanged(chatID string) {
 	}
 	text := fmt.Sprintf("chat %s ended its turn (%s)", title, state)
 	for _, owner := range owners {
-		r.enqueueChatState(owner, meta, turnID, state, "", text, "", "")
+		r.enqueueChatState(owner, meta, turnID, state, "", "", "", "", text, "", "")
 	}
 }
 
-func (r *BotRuntime) ChatTurnEnded(meta core.Chat, turnID, state, sourceBotID string) {
+func (r *BotRuntime) ChatTurnEnded(meta core.Chat, turnID, state, sourceBotID, summary string) {
 	if r == nil || r.cfg.Docs == nil {
 		return
 	}
@@ -170,13 +173,55 @@ func (r *BotRuntime) ChatTurnEnded(meta core.Chat, turnID, state, sourceBotID st
 		turnID = fmt.Sprintf("chat#%d", meta.Updated)
 	}
 	source := core.NormalizeChatRef(sourceBotID)
+	triggeredBy := "user"
+	if source != "" {
+		triggeredBy = "bot"
+	}
+	summary = core.BotCapRunes(strings.TrimSpace(summary), 240)
 	title := strings.TrimSpace(meta.Title)
 	if title == "" {
 		title = meta.ID
 	}
-	text := fmt.Sprintf("chat %s ended its turn (%s)", title, state)
+	text := fmt.Sprintf("chat %s ended its turn (%s, triggered_by=%s)", title, state, triggeredBy)
+	if summary != "" {
+		text += ": " + summary
+	}
 	for _, owner := range owners {
-		r.enqueueChatState(owner, meta, turnID, state, source, text, "", "")
+		r.enqueueChatState(owner, meta, turnID, state, source, triggeredBy, "", summary, text, "", "")
+	}
+}
+
+func (r *BotRuntime) ChatWaiting(meta core.Chat, waitID, waitKind, summary string) {
+	if r == nil || r.cfg.Docs == nil {
+		return
+	}
+	meta.ID = strings.TrimSpace(meta.ID)
+	if meta.ID == "" || core.ChatRoleOf(meta) == core.ChatRoleBot {
+		return
+	}
+	owners := r.chatOwners(meta)
+	if len(owners) == 0 {
+		return
+	}
+	waitKind = strings.TrimSpace(waitKind)
+	if waitKind == "" {
+		waitKind = "permission"
+	}
+	waitID = strings.TrimSpace(waitID)
+	if waitID == "" {
+		waitID = fmt.Sprintf("wait#%d", time.Now().UnixMilli())
+	}
+	summary = core.BotCapRunes(strings.TrimSpace(summary), 240)
+	title := strings.TrimSpace(meta.Title)
+	if title == "" {
+		title = meta.ID
+	}
+	text := fmt.Sprintf("chat %s is waiting for user (%s)", title, waitKind)
+	if summary != "" {
+		text += ": " + summary
+	}
+	for _, owner := range owners {
+		r.enqueueChatState(owner, meta, waitID, "waiting", "", "", waitKind, summary, text, "", "")
 	}
 }
 
@@ -363,7 +408,7 @@ func (r *BotRuntime) resolveOwner(projectID, botID string) (string, string, bool
 	return "", "", false
 }
 
-func (r *BotRuntime) enqueueChatState(owner botRuntimeOwner, meta core.Chat, turnID, state, sourceBotID, text, address, terminal string) {
+func (r *BotRuntime) enqueueChatState(owner botRuntimeOwner, meta core.Chat, turnID, state, sourceBotID, triggeredBy, waitKind, summary, text, address, terminal string) {
 	sourceBotID = core.NormalizeChatRef(sourceBotID)
 	if sourceBotID != "" && sourceBotID == core.NormalizeChatRef(owner.BotID) &&
 		!botRuntimeChatChildOf(meta, owner.BotID) {
@@ -377,6 +422,9 @@ func (r *BotRuntime) enqueueChatState(owner botRuntimeOwner, meta core.Chat, tur
 		TurnID:      turnID,
 		State:       state,
 		SourceBotID: sourceBotID,
+		TriggeredBy: strings.TrimSpace(triggeredBy),
+		WaitKind:    strings.TrimSpace(waitKind),
+		Summary:     strings.TrimSpace(summary),
 		Address:     strings.TrimSpace(address),
 		Terminal:    strings.TrimSpace(terminal),
 		Text:        strings.TrimSpace(text),
@@ -404,6 +452,28 @@ func (r *BotRuntime) enqueueChatState(owner botRuntimeOwner, meta core.Chat, tur
 		return
 	}
 	if appended {
+		if isUrgentChatState(state) {
+			r.trigger(owner.ProjectID, owner.BotID)
+			return
+		}
+		now := time.Now()
+		if presence, lastUserAt := r.userPresence(owner.ProjectID, owner.BotID, now); presence == core.PresenceActive {
+			fireAt := lastUserAt.Add(core.BotQuietWakeDelay)
+			if minFire := now.Add(5 * time.Second); fireAt.Before(minFire) {
+				fireAt = minFire
+			}
+			r.triggerAfter(owner.ProjectID, owner.BotID, fireAt)
+			return
+		}
 		r.trigger(owner.ProjectID, owner.BotID)
+	}
+}
+
+func isUrgentChatState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "waiting", "blocked", "error", "failed", "lost", "removed":
+		return true
+	default:
+		return false
 	}
 }

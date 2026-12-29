@@ -85,11 +85,6 @@ func (r *BotRuntime) runtimeFor(projectID, botID string) (*core.BotRuntime, erro
 	if err != nil {
 		return nil, err
 	}
-	rt.Engine().SetSender(bot.SenderFunc(func(_ context.Context, msg bot.Outbound) error {
-		r.appendOutbound(msg)
-		return nil
-	}))
-	rt.Engine().SetBoardSink(r.appendOutbound)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if existing := r.runtimes[key]; existing != nil {
@@ -142,21 +137,6 @@ func (r *BotRuntime) turn(ctx context.Context, snap core.BotRunSnapshot, text st
 	return r.cfg.Turn(ctx, snap, text)
 }
 
-func (r *BotRuntime) appendOutbound(msg bot.Outbound) {
-	text := strings.TrimSpace(msg.Text)
-	chatID := strings.TrimSpace(msg.ChatID)
-	if text == "" || chatID == "" {
-		return
-	}
-	if _, err := r.cfg.Docs.AppendChatItem(chatID, core.ChatItem{
-		Kind: core.ChatAssistant,
-		Text: text,
-		Time: time.Now(),
-	}); err != nil {
-		r.notice("Bot 消息写入失败："+err.Error(), true)
-	}
-}
-
 func (r *BotRuntime) trigger(projectID, botID string) {
 	if !r.running() {
 		return
@@ -176,6 +156,11 @@ func (r *BotRuntime) trigger(projectID, botID string) {
 		trigger = &botRuntimeTrigger{}
 		r.triggers[key] = trigger
 	}
+	if trigger.quietTimer != nil {
+		trigger.quietTimer.Stop()
+		trigger.quietTimer = nil
+	}
+	trigger.quietUntil = time.Time{}
 	if trigger.running {
 		trigger.pending = true
 		r.mu.Unlock()
@@ -185,6 +170,56 @@ func (r *BotRuntime) trigger(projectID, botID string) {
 	r.wg.Add(1)
 	r.mu.Unlock()
 	go r.runBot(projectID, botID)
+}
+
+func (r *BotRuntime) triggerAfter(projectID, botID string, fireAt time.Time) {
+	if !r.running() {
+		return
+	}
+	delay := time.Until(fireAt)
+	if delay <= 0 {
+		r.trigger(projectID, botID)
+		return
+	}
+	projectID = strings.TrimSpace(projectID)
+	botID = core.NormalizeChatRef(botID)
+	if botID == "" {
+		botID = core.NormalizeChatRef(projectID)
+	}
+	key := botRuntimeKey(projectID, botID)
+	r.mu.Lock()
+	if r.triggers == nil {
+		r.triggers = make(map[string]*botRuntimeTrigger)
+	}
+	trigger := r.triggers[key]
+	if trigger == nil {
+		trigger = &botRuntimeTrigger{}
+		r.triggers[key] = trigger
+	}
+	if trigger.quietTimer != nil {
+		trigger.quietTimer.Stop()
+	}
+	trigger.quietUntil = fireAt
+	trigger.quietTimer = time.AfterFunc(delay, func() {
+		r.trigger(projectID, botID)
+	})
+	r.mu.Unlock()
+}
+
+func (r *BotRuntime) userPresence(projectID, botID string, now time.Time) (core.UserPresence, time.Time) {
+	botChat, ok := r.findBotChat(projectID, botID)
+	if !ok || r.cfg.Docs == nil {
+		return core.PresenceNormal, time.Time{}
+	}
+	items, err := r.cfg.Docs.LoadChatItems(botChat.ID)
+	if err != nil {
+		return core.PresenceNormal, time.Time{}
+	}
+	lastUserAt := core.LatestUserMessageTime(items)
+	if lastUserAt.IsZero() {
+		return core.PresenceNormal, time.Time{}
+	}
+	return core.ClassifyUserPresence(lastUserAt, now), lastUserAt
 }
 
 func (r *BotRuntime) runBot(projectID, botID string) {
@@ -274,10 +309,22 @@ func (r *BotRuntime) tickDue(now time.Time) {
 		if engine == nil {
 			continue
 		}
-		if len(engine.Due(now)) > 0 || len(engine.Inbox().Pending(1)) > 0 {
+		if len(engine.Due(now)) > 0 {
+			r.trigger(ref.projectID, ref.botID)
+			continue
+		}
+		if len(engine.Inbox().Pending(1)) > 0 && !r.isQuietDeferred(ref.projectID, ref.botID, now) {
 			r.trigger(ref.projectID, ref.botID)
 		}
 	}
+}
+
+func (r *BotRuntime) isQuietDeferred(projectID, botID string, now time.Time) bool {
+	key := botRuntimeKey(projectID, botID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tr := r.triggers[key]
+	return tr != nil && !tr.quietUntil.IsZero() && now.Before(tr.quietUntil)
 }
 
 func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, error) {
@@ -317,9 +364,13 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 			CreatedMS: run.CreatedMS, FinishedMS: run.FinishedMS,
 		})
 	}
-	modelName := strings.TrimSpace(record.Model)
+	modelName := strings.TrimSpace(botChat.Model)
 	if modelName == "" {
-		modelName = strings.TrimSpace(botChat.Model)
+		modelName = strings.TrimSpace(record.Model)
+	}
+	effort := strings.TrimSpace(botChat.Effort)
+	if effort == "" {
+		effort = strings.TrimSpace(record.Effort)
 	}
 	cwd := strings.TrimSpace(project.Path)
 	if cwd == "" {
@@ -339,6 +390,15 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 			work = append(work, local)
 		}
 	}
+	now := time.Now()
+	var lastUserAt time.Time
+	var presence core.UserPresence
+	if botItems, err := r.cfg.Docs.LoadChatItems(botChat.ID); err == nil {
+		lastUserAt = core.LatestUserMessageTime(botItems)
+		if !lastUserAt.IsZero() {
+			presence = core.ClassifyUserPresence(lastUserAt, now)
+		}
+	}
 	return core.BotRunSnapshot{
 		ProjectID:      projectID,
 		ProjectName:    project.Name,
@@ -349,9 +409,11 @@ func (r *BotRuntime) snapshot(projectID, botID string) (core.BotRunSnapshot, err
 		BotChat:        botChat,
 		Cwd:            cwd,
 		Model:          modelName,
-		Effort:         strings.TrimSpace(record.Effort),
+		Effort:         effort,
 		PermissionMode: core.NormalizePermissionMode(botChat.Mode),
-		Now:            time.Now(),
+		Now:            now,
+		LastUserAt:     lastUserAt,
+		UserPresence:   presence,
 		Board:          core.BuildBotBoard(r.cfg.Docs.ProjectList(), projectID, botID, chats, boardRuns),
 		Chats:          chats,
 		Goals:          goals,

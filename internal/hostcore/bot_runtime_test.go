@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,7 +238,7 @@ func TestBotRuntimeChatTurnEndedDelegatesChildAndDeduplicates(t *testing.T) {
 		ID: "11111111", Title: "delegated", ProjectID: "p1",
 		Role: core.ChatRoleWork, BotID: "p1", ParentChat: botChat.ID,
 	}
-	rt.ChatTurnEnded(child, "turn-1", "done", "p1")
+	rt.ChatTurnEnded(child, "turn-1", "done", "p1", "all checks green")
 	pending := engine.Engine().Inbox().Pending(10)
 	if len(pending) != 1 {
 		t.Fatalf("delegated child pending = %d, want 1", len(pending))
@@ -249,7 +250,7 @@ func TestBotRuntimeChatTurnEndedDelegatesChildAndDeduplicates(t *testing.T) {
 	if payload.SourceBotID != "p1" || payload.ChatID != child.ID || payload.State != "done" {
 		t.Fatalf("delegated payload = %+v", payload)
 	}
-	rt.ChatTurnEnded(child, "turn-1", "done", "p1")
+	rt.ChatTurnEnded(child, "turn-1", "done", "p1", "all checks green")
 	if pending := engine.Engine().Inbox().Pending(10); len(pending) != 1 {
 		t.Fatalf("duplicate delegated pending = %d, want 1", len(pending))
 	}
@@ -283,7 +284,7 @@ func TestBotRuntimeChatTurnEndedSuppressesWatchedSourceButRoutesOtherBot(t *test
 		}
 	}
 	watched := core.Chat{ID: chatID, Title: "watched", ProjectID: "p1", Role: core.ChatRoleWork}
-	rt.ChatTurnEnded(watched, "turn-1", "done", "p1")
+	rt.ChatTurnEnded(watched, "turn-1", "done", "p1", "")
 	primary, err := rt.runtimeFor("p1", "p1")
 	if err != nil {
 		t.Fatalf("runtimeFor primary: %v", err)
@@ -297,6 +298,58 @@ func TestBotRuntimeChatTurnEndedSuppressesWatchedSourceButRoutesOtherBot(t *test
 	}
 	if pending := second.Engine().Inbox().Pending(10); len(pending) != 1 {
 		t.Fatalf("other watcher pending = %d, want 1", len(pending))
+	}
+}
+
+func TestBotRuntimeDefersNonUrgentTurnWhenUserActiveButWakesOnWaiting(t *testing.T) {
+	docs := openBotRuntimeTestDocs(t)
+	addBotRuntimeTestProject(t, docs)
+	triggered := make(chan string, 4)
+	rt := NewBotRuntime(BotRuntimeConfig{
+		Docs: docs,
+		Turn: func(_ context.Context, _ core.BotRunSnapshot, text string) (core.BotTurnResult, error) {
+			triggered <- text
+			return core.BotTurnResult{Silence: "nothing_to_add"}, nil
+		},
+	})
+	if err := rt.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(rt.Stop)
+
+	botChat, ok := rt.findBotChat("p1", "p1")
+	if !ok {
+		t.Fatal("missing bot chat")
+	}
+	if _, err := docs.AppendChatItem(botChat.ID, core.ChatItem{
+		Kind: core.ChatUser, Text: "我们正在聊架构", Time: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	child := core.Chat{
+		ID: "33333333", Title: "后台任务", ProjectID: "p1",
+		Role: core.ChatRoleWork, BotID: "p1", ParentChat: botChat.ID,
+	}
+	rt.ChatTurnEnded(child, "turn-done", "done", "p1", "构建已通过")
+	select {
+	case got := <-triggered:
+		t.Fatalf("non-urgent done event interrupted active user immediately: %s", got)
+	case <-time.After(120 * time.Millisecond):
+	}
+	if !rt.isQuietDeferred("p1", "p1", time.Now()) {
+		t.Fatal("expected bot runtime to be quiet-deferred while user is active")
+	}
+
+	// Urgent waiting event must wake immediately despite active user.
+	rt.ChatWaiting(child, "perm-1", "permission", "Bash: rm -rf tmp")
+	select {
+	case got := <-triggered:
+		if !strings.Contains(got, "waiting") || !strings.Contains(got, "Bash: rm -rf tmp") {
+			t.Fatalf("urgent waiting wakeup missing details:\n%s", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("urgent waiting event did not wake bot immediately")
 	}
 }
 

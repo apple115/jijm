@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"jijm/internal/core"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -31,9 +32,11 @@ type BotToolCall struct {
 }
 
 type BotEnvelope struct {
-	Calls  []BotToolCall `json:"calls,omitempty"`
-	Reply  string        `json:"reply,omitempty"`
-	Images []string      `json:"images,omitempty"`
+	Calls    []BotToolCall `json:"calls,omitempty"`
+	Reply    string        `json:"reply,omitempty"`
+	Images   []string      `json:"images,omitempty"`
+	Silence  string        `json:"silence,omitempty"`
+	HoldNote string        `json:"hold_note,omitempty"`
 }
 
 type BotToolCallResult struct {
@@ -64,10 +67,8 @@ func ParseBotEnvelope(raw string) (BotEnvelope, bool) {
 	if ContainsDSML(trimmed) {
 		return parseDSMLBotEnvelope(trimmed)
 	}
-	if obj := extractOutermostJSONObject(trimmed); obj != "" && obj != trimmed {
-		if env, ok := decodeBotEnvelope(obj); ok {
-			return env, true
-		}
+	if env, ok := decodeEmbeddedBotEnvelope(trimmed); ok {
+		return env, true
 	}
 	return BotEnvelope{Reply: trimmed}, false
 }
@@ -185,10 +186,8 @@ func parseDSMLBotEnvelope(raw string) (BotEnvelope, bool) {
 		if env, ok := decodeBotEnvelope(reply); ok {
 			return env, true
 		}
-		if obj := extractOutermostJSONObject(reply); obj != "" && obj != reply {
-			if env, ok := decodeBotEnvelope(obj); ok {
-				return env, true
-			}
+		if env, ok := decodeEmbeddedBotEnvelope(reply); ok {
+			return env, true
 		}
 	}
 	return BotEnvelope{Reply: reply}, false
@@ -244,6 +243,14 @@ func decodeBotEnvelope(candidate string) (BotEnvelope, bool) {
 	return BotEnvelope{}, false
 }
 
+type rawBotEnvelope struct {
+	Calls    []rawBotToolCall `json:"calls"`
+	Reply    string           `json:"reply"`
+	Images   []string         `json:"images"`
+	Silence  string           `json:"silence"`
+	HoldNote string           `json:"hold_note"`
+}
+
 func decodeBotEnvelopeStrict(candidate string) (BotEnvelope, bool) {
 	if arr, ok := decodeBotToolCallArray(candidate); ok {
 		return BotEnvelope{Calls: arr}, true
@@ -258,23 +265,22 @@ func decodeBotEnvelopeStrict(candidate string) (BotEnvelope, bool) {
 	_, hasCalls := probe["calls"]
 	_, hasReply := probe["reply"]
 	_, hasImages := probe["images"]
-	if !hasCalls && !hasReply && !hasImages {
+	_, hasSilence := probe["silence"]
+	if !hasCalls && !hasReply && !hasImages && !hasSilence {
 		return BotEnvelope{}, false
 	}
 
-	var raw struct {
-		Calls  []rawBotToolCall `json:"calls"`
-		Reply  string           `json:"reply"`
-		Images []string         `json:"images"`
-	}
+	var raw rawBotEnvelope
 	if err := json.Unmarshal([]byte(candidate), &raw); err != nil {
 		return BotEnvelope{}, false
 	}
 
 	return BotEnvelope{
-		Calls:  normalizeRawBotToolCalls(raw.Calls),
-		Reply:  raw.Reply,
-		Images: raw.Images,
+		Calls:    normalizeRawBotToolCalls(raw.Calls),
+		Reply:    raw.Reply,
+		Images:   raw.Images,
+		Silence:  strings.TrimSpace(raw.Silence),
+		HoldNote: strings.TrimSpace(raw.HoldNote),
 	}, true
 }
 
@@ -324,13 +330,74 @@ func escapeControlCharsInJSONStrings(s string) string {
 	return b.String()
 }
 
+var (
+	reBrokenEnvelopeCalls = regexp.MustCompile(`\{\s*"calls"\s*:\s*\[`)
+	reBrokenEnvelopeTool  = regexp.MustCompile(`\{\s*"(?:tool|name|op)"\s*:\s*"[^"]+"\s*,\s*"args"\s*:`)
+	reBrokenEnvelopeStart = regexp.MustCompile(`^\{\s*"(?:calls|reply|silence)"\s*:`)
+)
+
+func brokenBotEnvelopeStart(trimmed string) int {
+	if loc := reBrokenEnvelopeCalls.FindStringIndex(trimmed); loc != nil {
+		return loc[0]
+	}
+	if loc := reBrokenEnvelopeTool.FindStringIndex(trimmed); loc != nil {
+		return loc[0]
+	}
+	if loc := reBrokenEnvelopeStart.FindStringIndex(trimmed); loc != nil {
+		return loc[0]
+	}
+	return -1
+}
+
 func LooksLikeBrokenBotEnvelope(raw string) bool {
 	trimmed := strings.TrimSpace(StripDSML(raw))
 	if unfenced := stripJSONFence(trimmed); unfenced != "" {
 		trimmed = unfenced
 	}
 	trimmed = strings.TrimLeft(trimmed, "< \t\r\n")
-	return strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, `"calls"`)
+	return brokenBotEnvelopeStart(trimmed) >= 0
+}
+
+func botEnvelopeParseError(raw string) string {
+	trimmed := strings.TrimSpace(StripDSML(raw))
+	if unfenced := stripJSONFence(trimmed); unfenced != "" {
+		trimmed = unfenced
+	}
+	trimmed = strings.TrimLeft(trimmed, "< \t\r\n")
+	start := brokenBotEnvelopeStart(trimmed)
+	if start < 0 {
+		return ""
+	}
+	var reasons []string
+	if start > 0 {
+		reasons = append(reasons, "prose before JSON")
+	}
+	candidate := strings.TrimSpace(trimmed[start:])
+	if idx := strings.LastIndex(candidate, "```"); idx > 0 {
+		candidate = strings.TrimSpace(candidate[:idx])
+	}
+	candidate = escapeControlCharsInJSONStrings(candidate)
+	var env rawBotEnvelope
+	if err := json.Unmarshal([]byte(candidate), &env); err != nil {
+		reasons = append(reasons, err.Error())
+	} else {
+		reasons = append(reasons, "unexpected envelope shape")
+	}
+	return strings.Join(reasons, "; ")
+}
+
+func botFormatRetryMessage(raw string) string {
+	if LooksLikeBrokenBotEnvelope(raw) {
+		reason := botEnvelopeParseError(raw)
+		if reason != "" {
+			return fmt.Sprintf(
+				"Invalid JSON envelope (%s). Return ONLY a single valid JSON object {\"calls\":[...],\"reply\":\"...\"} with NO prose before or after it. Properly escape all double quotes (\\\") and backslashes (\\\\) inside string values; do not paste raw unescaped JSON logs into \"brief\" (chat_new already forwards the user's message verbatim).",
+				reason,
+			)
+		}
+		return "Invalid JSON envelope. Return ONLY a single valid JSON object {\"calls\":[...],\"reply\":\"...\"} with NO prose before or after it. Properly escape all double quotes (\\\") and backslashes (\\\\) inside string values."
+	}
+	return "Invalid output format: do NOT use DSML or XML tool-call tags. Return ONLY a single valid JSON object: {\"calls\":[...],\"reply\":\"...\"}."
 }
 
 func bytesTrimSpace(b []byte) []byte {
@@ -355,10 +422,36 @@ func stripJSONFence(s string) string {
 	return strings.TrimSpace(body[:end])
 }
 
-func extractOutermostJSONObject(s string) string {
-	start := strings.IndexByte(s, '{')
-	if start < 0 {
-		return ""
+func decodeEmbeddedBotEnvelope(s string) (BotEnvelope, bool) {
+	const maxStarts = 32
+	offset := 0
+	for attempts := 0; offset < len(s) && attempts < maxStarts; attempts++ {
+		rel := strings.IndexByte(s[offset:], '{')
+		if rel < 0 {
+			return BotEnvelope{}, false
+		}
+		start := offset + rel
+		obj, end, ok := scanJSONObject(s, start)
+		if ok {
+			if obj != s {
+				if env, decoded := decodeBotEnvelope(obj); decoded {
+					if ContainsDSML(env.Reply) {
+						env.Reply = StripDSML(env.Reply)
+					}
+					return env, true
+				}
+			}
+			offset = end
+			continue
+		}
+		offset = start + 1
+	}
+	return BotEnvelope{}, false
+}
+
+func scanJSONObject(s string, start int) (string, int, bool) {
+	if start < 0 || start >= len(s) || s[start] != '{' {
+		return "", start, false
 	}
 	depth := 0
 	inString := false
@@ -385,11 +478,11 @@ func extractOutermostJSONObject(s string) string {
 		case '}':
 			depth--
 			if depth == 0 {
-				return s[start : i+1]
+				return s[start : i+1], i + 1, true
 			}
 		}
 	}
-	return ""
+	return "", start, false
 }
 
 func FormatBotToolResults(results []BotToolCallResult, finalRound bool) string {

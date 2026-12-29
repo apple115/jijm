@@ -42,6 +42,8 @@ type ClaudeMessage struct {
 	Args        json.RawMessage      `json:"args,omitempty"`
 	Payload     json.RawMessage      `json:"payload,omitempty"`
 	OK          bool                 `json:"ok,omitempty"`
+	Silence     string               `json:"silence,omitempty"`
+	HoldNote    string               `json:"hold_note,omitempty"`
 }
 
 type ClaudeImage struct {
@@ -113,4 +115,6 @@ type StreamFact struct {
 	ToolID        string
 	Structured    json.RawMessage
 	ControlID     string
+	Silence       string
+	HoldNote      string
 }

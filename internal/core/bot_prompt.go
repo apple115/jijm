@@ -127,6 +127,18 @@ func botSceneText(snap BotRunSnapshot) string {
 		fmt.Fprintf(&b, "- ... showing %d of %d chats owned by this bot; call chat_list for all chats\n", len(chats), totalOwnedChats)
 	}
 
+	if userChats := botSceneRecentUserChats(snap); len(userChats) > 0 {
+		b.WriteString("\nRecent user chats in your project(s) (read-only context; call chat_read if relevant):\n")
+		for _, chat := range userChats {
+			line := fmt.Sprintf("- %s (chat %s, %s turns, %s",
+				chat.Title, chat.ID, botSceneCount(chat.Turns), botSceneChatStatus(chat))
+			if at := botSceneMillis(chat.UpdatedMS); at != "" {
+				line += ", last activity " + at
+			}
+			b.WriteString(line + ")\n")
+		}
+	}
+
 	b.WriteString("\nDue goals:\n")
 	goals := botSceneGoals(snap)
 	if len(goals) == 0 {
@@ -212,6 +224,46 @@ func botSceneChats(snap BotRunSnapshot) []BoardChat {
 	return out
 }
 
+const botSceneUserChatLimit = 5
+
+func botSceneRecentUserChats(snap BotRunSnapshot) []BoardChat {
+	allowed := map[string]bool{}
+	if id := strings.TrimSpace(snap.ProjectID); id != "" && !snap.BotHome {
+		allowed[id] = true
+	}
+	for _, p := range snap.WorkProjects {
+		if id := strings.TrimSpace(p.ID); id != "" {
+			allowed[id] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	out := make([]BoardChat, 0, botSceneUserChatLimit)
+	for _, chat := range snap.Chats {
+		if !allowed[strings.TrimSpace(chat.ProjectID)] {
+			continue
+		}
+		if NormalizeChatRole(chat.Role) != ChatRoleUser {
+			continue
+		}
+		if chat.Turns == 0 && !chat.Running && !chat.Waiting && chat.Error == "" {
+			continue
+		}
+		out = append(out, chat)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].UpdatedMS != out[j].UpdatedMS {
+			return out[i].UpdatedMS > out[j].UpdatedMS
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > botSceneUserChatLimit {
+		out = out[:botSceneUserChatLimit]
+	}
+	return out
+}
+
 func botSceneChatRank(chat BoardChat) int {
 	switch {
 	case chat.Waiting:
@@ -278,6 +330,10 @@ func BotEventsText(snap BotRunSnapshot, req bot.RunRequest) string {
 		now = time.Now()
 	}
 	fmt.Fprintf(&b, "Current time: %s\n", now.Format(time.RFC3339))
+	if presenceLine := botPresenceLine(snap, now); presenceLine != "" {
+		b.WriteString(presenceLine)
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "Run %s claimed %d event(s) in %d group(s).\n",
 		strings.TrimSpace(req.ID), len(events), len(req.Groups))
 	for _, group := range req.Groups {
@@ -301,6 +357,69 @@ func BotEventsText(snap BotRunSnapshot, req bot.RunRequest) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+type UserPresence string
+
+const (
+	PresenceActive UserPresence = "active"
+	PresenceNormal UserPresence = "normal"
+	PresenceAway   UserPresence = "away"
+)
+
+func ClassifyUserPresence(lastUserAt, now time.Time) UserPresence {
+	if lastUserAt.IsZero() {
+		return PresenceAway
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	elapsed := now.Sub(lastUserAt)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	switch {
+	case elapsed <= BotPresenceActiveWindow:
+		return PresenceActive
+	case elapsed >= BotPresenceAwayWindow:
+		return PresenceAway
+	default:
+		return PresenceNormal
+	}
+}
+
+func LatestUserMessageTime(items []ChatItem) time.Time {
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Subagent || item.Kind != ChatUser {
+			continue
+		}
+		if strings.TrimSpace(item.Text) == "" && len(item.Images) == 0 && len(item.Attachments) == 0 {
+			continue
+		}
+		if !item.Time.IsZero() {
+			return item.Time
+		}
+	}
+	return time.Time{}
+}
+
+func botPresenceLine(snap BotRunSnapshot, now time.Time) string {
+	presence := snap.UserPresence
+	if presence == "" && !snap.LastUserAt.IsZero() {
+		presence = ClassifyUserPresence(snap.LastUserAt, now)
+	}
+	if presence == "" {
+		return ""
+	}
+	switch presence {
+	case PresenceActive:
+		return "User presence: active (person just spoke in this chat — avoid interrupting with non-urgent updates; use silence=\"holding_updates\" unless blocked/urgent)"
+	case PresenceAway:
+		return "User presence: away (person has been inactive for >30m — prefer silence=\"holding_updates\" for routine completions so they get one catch-up summary on return; use notify only if urgent)"
+	default:
+		return "User presence: normal"
+	}
 }
 
 func botEventLine(event bot.Event) string {

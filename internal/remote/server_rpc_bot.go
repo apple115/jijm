@@ -248,12 +248,12 @@ func (c *conn) handleBotRPC(req request) bool {
 			c.respondError(req.ID, "unsupported", "the host does not serve the project bot")
 			return true
 		}
-		projectID, ok := c.botProjectParam(req)
+		projectID, botID, ok := c.botScopeParam(req)
 		if !ok {
 			return true
 		}
 		runUIResult(c, req.ID, func() (BotBoardResult, error) {
-			result, err := backend.BotBoard(projectID)
+			result, err := backend.BotBoard(projectID, botID)
 			return normalizeBotBoard(result), err
 		})
 
@@ -263,12 +263,12 @@ func (c *conn) handleBotRPC(req request) bool {
 			c.respondError(req.ID, "unsupported", "the host does not serve the project bot")
 			return true
 		}
-		projectID, ok := c.botProjectParam(req)
+		projectID, botID, ok := c.botScopeParam(req)
 		if !ok {
 			return true
 		}
 		runUIResult(c, req.ID, func() (BotGoalsResult, error) {
-			result, err := backend.BotGoals(projectID)
+			result, err := backend.BotGoals(projectID, botID)
 			return clampBotGoals(result), err
 		})
 
@@ -278,12 +278,12 @@ func (c *conn) handleBotRPC(req request) bool {
 			c.respondError(req.ID, "unsupported", "the host does not serve the project bot")
 			return true
 		}
-		projectID, ok := c.botProjectParam(req)
+		projectID, botID, ok := c.botScopeParam(req)
 		if !ok {
 			return true
 		}
 		runUIResult(c, req.ID, func() (BotMemoryResult, error) {
-			result, err := backend.BotMemory(projectID)
+			result, err := backend.BotMemory(projectID, botID)
 			return clampBotMemory(result), err
 		})
 
@@ -423,20 +423,21 @@ func previewErrorCode(err error) string {
 	}
 }
 
-func (c *conn) botProjectParam(req request) (string, bool) {
+func (c *conn) botScopeParam(req request) (string, string, bool) {
 	var params struct {
 		ProjectID string `json:"project_id"`
+		BotID     string `json:"bot_id"`
 	}
 	if err := decodeParams(req.Params, &params); err != nil {
 		c.respondError(req.ID, "bad_request", "malformed params")
-		return "", false
+		return "", "", false
 	}
 	projectID := strings.TrimSpace(params.ProjectID)
 	if projectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
-		return "", false
+		return "", "", false
 	}
-	return projectID, true
+	return projectID, strings.TrimSpace(params.BotID), true
 }
 
 func (c *conn) botCreateParam(req request) (projectID, name, instructions, model string, ok bool) {

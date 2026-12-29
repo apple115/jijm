@@ -434,7 +434,7 @@ func (a *App) mobileComposerOptionsPalette(box ui.Element) {
 							}
 							sectionSep = true
 						}
-						if ChatRoleOf(chat.meta) == ChatRoleUser {
+						if ChatRoleOf(chat.meta) != ChatRoleBot {
 							addDivider()
 							curEngine := chatEngineID(chat.meta)
 							a.mobileOptionSection(i18n.T("Engine", "引擎"), func() {

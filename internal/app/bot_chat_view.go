@@ -356,6 +356,12 @@ func (a *App) botComposerBody(box ui.Element) {
 		})
 		a.botComposerSendButton(a.active())
 	})
+	if chat := a.active(); chat != nil {
+		ui.Row().Label("bot composer controls").Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
+			a.composerModelView(chat, box)
+			a.composerEffortView(chat, box)
+		})
+	}
 }
 
 type composerSendView struct {

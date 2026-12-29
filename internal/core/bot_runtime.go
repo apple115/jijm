@@ -57,6 +57,8 @@ type BotRunSnapshot struct {
 	Effort         string
 	PermissionMode string
 	Now            time.Time
+	LastUserAt     time.Time
+	UserPresence   UserPresence
 	Board          ProjectBoard
 	Chats          []BoardChat
 	Goals          []memory.Goal
@@ -66,6 +68,8 @@ type BotRunSnapshot struct {
 type BotTurnResult struct {
 	Reply     string
 	SessionID string
+	Silence   string
+	HoldNote  string
 }
 
 type BotRuntime struct {
@@ -173,6 +177,9 @@ func (rt *BotRuntime) run(ctx context.Context, req bot.RunRequest) (bot.RunResul
 	rt.applyProactiveLevel(snap.Bot)
 
 	turnText := BotEventsTurn(BotEventsText(snap, req))
+	if held := rt.pendingHoldNotes(); len(held) > 0 {
+		turnText += "\n\nHeld updates from earlier silent turns (include these when you report, or keep holding if still waiting):\n- " + strings.Join(held, "\n- ")
+	}
 	result, turnErr := rt.turn(ctx, snap, turnText)
 	sessionID := strings.TrimSpace(result.SessionID)
 	if sessionID == "" {
@@ -186,7 +193,82 @@ func (rt *BotRuntime) run(ctx context.Context, req bot.RunRequest) (bot.RunResul
 	}
 
 	reply := strings.TrimSpace(result.Reply)
-	return bot.RunResult{SessionID: sessionID, Summary: BotCapRunes(firstLine(reply), botRunSummaryRunes)}, nil
+	silence := bot.NormalizeSilenceReason(result.Silence)
+	holdNote := strings.TrimSpace(result.HoldNote)
+	if reply != "" {
+		_, _ = rt.engine.Timers().Cancel(bot.HoldTimerID)
+		return bot.RunResult{SessionID: sessionID, Summary: BotCapRunes(firstLine(reply), botRunSummaryRunes)}, nil
+	}
+	if silence == bot.SilenceHoldingUpdates {
+		rt.scheduleHoldFlush(snap.BotChat.ID, holdNote)
+	}
+	summary := ""
+	if silence != "" {
+		summary = "[silence: " + string(silence) + "]"
+		if holdNote != "" {
+			summary += " " + firstLine(holdNote)
+		}
+		summary = BotCapRunes(summary, botRunSummaryRunes)
+	}
+	return bot.RunResult{
+		SessionID: sessionID,
+		Summary:   summary,
+		Silence:   silence,
+		HoldNote:  holdNote,
+	}, nil
+}
+
+type holdFlushPayload struct {
+	Notes []string `json:"notes,omitempty"`
+}
+
+func (rt *BotRuntime) pendingHoldNotes() []string {
+	if rt == nil || rt.engine == nil {
+		return nil
+	}
+	for _, timer := range rt.engine.Timers().All() {
+		if timer.ID != bot.HoldTimerID {
+			continue
+		}
+		var payload holdFlushPayload
+		if len(timer.Payload) > 0 && json.Unmarshal(timer.Payload, &payload) == nil {
+			return payload.Notes
+		}
+		return nil
+	}
+	return nil
+}
+
+func (rt *BotRuntime) scheduleHoldFlush(botChatID, note string) {
+	if rt == nil || rt.engine == nil {
+		return
+	}
+	notes := append([]string(nil), rt.pendingHoldNotes()...)
+	if note = BotCapRunes(strings.TrimSpace(note), 200); note != "" {
+		dup := false
+		for _, existing := range notes {
+			if existing == note {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			notes = append(notes, note)
+		}
+	}
+	const maxHoldNotes = 5
+	if len(notes) > maxHoldNotes {
+		notes = notes[len(notes)-maxHoldNotes:]
+	}
+	payload, _ := json.Marshal(holdFlushPayload{Notes: notes})
+	fireAt := rt.engine.Clock().Now().Add(bot.HoldFlushDelay)
+	_, _ = rt.engine.Timers().Upsert(bot.Timer{
+		ID:        bot.HoldTimerID,
+		ChatID:    strings.TrimSpace(botChatID),
+		EventType: bot.HoldFlushEventType,
+		FireAt:    fireAt,
+		Payload:   payload,
+	})
 }
 
 func (rt *BotRuntime) applyProactiveLevel(b Bot) {

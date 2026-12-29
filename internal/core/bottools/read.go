@@ -154,37 +154,115 @@ func ChatRead(r Reader, scope Scope, raw json.RawMessage) (ChatReadResult, error
 	}
 	return ChatReadResult{
 		Chat:     summary,
-		Messages: ChatMessages(items, args.Limit),
+		Messages: ChatMessagesFiltered(items, args.Limit, args.IncludeTools),
 		Runs:     ChatRunStates(r.Runs(), meta.ID),
 	}, nil
 }
 
 func ChatMessages(items []core.ChatItem, limit int) []ChatMessage {
+	return ChatMessagesFiltered(items, limit, false)
+}
+
+func ChatMessagesFiltered(items []core.ChatItem, limit int, includeTools bool) []ChatMessage {
 	limit = NormalizeLimit(limit, ChatReadDefaultLimit, ChatReadMaxLimit)
 	rows := make([]ChatMessage, 0, limit)
+	var toolCount int
+	var toolNames []string
+	toolSeen := map[string]bool{}
+	flushTools := func() {
+		if toolCount == 0 || len(rows) >= limit {
+			toolCount = 0
+			toolNames = nil
+			clear(toolSeen)
+			return
+		}
+		text := fmt.Sprintf("ran %d tool call(s)", toolCount)
+		if len(toolNames) > 0 {
+			for a, b := 0, len(toolNames)-1; a < b; a, b = a+1, b-1 {
+				toolNames[a], toolNames[b] = toolNames[b], toolNames[a]
+			}
+			shown := toolNames
+			suffix := ""
+			if len(shown) > 4 {
+				shown = shown[:4]
+				suffix = ", …"
+			}
+			text += ": " + strings.Join(shown, ", ") + suffix
+		}
+		rows = append(rows, ChatMessage{
+			Kind: "tool_summary",
+			Text: text,
+		})
+		toolCount = 0
+		toolNames = nil
+		clear(toolSeen)
+	}
+
 	for i := len(items) - 1; i >= 0 && len(rows) < limit; i-- {
 		item := items[i]
 		if item.Kind == core.ChatRun {
 			continue
 		}
+		isFailedTool := item.Kind == core.ChatTool && item.ToolDone && !item.ToolOK
+		if !includeTools && item.Kind == core.ChatTool && !isFailedTool {
+			toolCount++
+			if name := strings.TrimSpace(item.ToolName); name != "" && !toolSeen[name] {
+				toolSeen[name] = true
+				toolNames = append(toolNames, name)
+			}
+			continue
+		}
+		flushTools()
+		if len(rows) >= limit {
+			break
+		}
+		text := item.Text
+		if item.Kind == core.ChatPermission && strings.TrimSpace(text) == "" {
+			text = permissionSummaryText(item)
+		}
 		rows = append(rows, ChatMessage{
 			ID:              item.ID,
 			Kind:            string(item.Kind),
-			Text:            core.TruncateRunes(item.Text, MessageMaxRunes),
+			Text:            core.TruncateRunes(text, MessageMaxRunes),
 			Time:            Time(item.Time),
 			Tool:            item.ToolName,
 			ToolDetail:      core.TruncateRunes(item.ToolDetail, MessageMaxRunes),
 			ToolDone:        item.ToolDone,
 			ToolOK:          item.ToolOK,
-			IsError:         item.IsErr || (item.Kind == core.ChatTool && item.ToolDone && !item.ToolOK),
+			IsError:         item.IsErr || isFailedTool,
 			PermissionState: item.PermissionState,
 		})
 	}
+	flushTools()
 
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
 	return rows
+}
+
+func permissionSummaryText(item core.ChatItem) string {
+	if len(item.Questions) > 0 {
+		parts := make([]string, 0, len(item.Questions))
+		for _, q := range item.Questions {
+			if s := strings.TrimSpace(q.Question); s != "" {
+				parts = append(parts, s)
+			} else if s := strings.TrimSpace(q.Header); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if len(parts) > 0 {
+			return "Waiting for answer: " + strings.Join(parts, "; ")
+		}
+		return "Waiting for user answer"
+	}
+	if detail := strings.TrimSpace(item.ToolDetail); detail != "" {
+		return fmt.Sprintf("Waiting for approval (%s): %s", item.ToolName, detail)
+	}
+	if name := strings.TrimSpace(item.ToolName); name != "" {
+		return "Waiting for approval: " + name
+	}
+	return "Waiting for approval"
 }
 
 func ChatRunStates(runs []core.Run, chatID string) []RunState {
