@@ -26,6 +26,7 @@ func (a *App) openArchive() {
 		}
 	}
 	a.archive.open = true
+	a.clearActiveWebAsset()
 	a.publishUI()
 }
 

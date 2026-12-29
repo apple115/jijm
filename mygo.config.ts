@@ -89,5 +89,5 @@ const config = {
 
 export default () => ({
   ...config,
-  buildCommand: `sh scripts/build-bundled-host.sh ${config.version}`,
+  buildCommand: `sh scripts/build-bundled-host.sh ${config.version} && sh scripts/build-bundled-rdp.sh`,
 });

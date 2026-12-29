@@ -21,28 +21,37 @@ func (a *App) View() {
 
 	c.SetMenuPresentation(ui.PopoverMenus)
 
-	ui.Shortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
+	guardRD := func(fn func()) func() {
+		return func() {
+			if a.remoteDesktopFocused() {
+				return
+			}
+			fn()
+		}
+	}
 
-	ui.Shortcut(ui.Cmd, ui.KeyF, a.openChatSearch)
+	ui.Shortcut(ui.Cmd, ui.KeyV, guardRD(a.pasteClipboardImageKey))
 
-	ui.Shortcut(ui.Cmd, ui.KeyK, a.openSidebarSearch)
+	ui.Shortcut(ui.Cmd, ui.KeyF, guardRD(a.openChatSearch))
+
+	ui.Shortcut(ui.Cmd, ui.KeyK, guardRD(a.openSidebarSearch))
 
 	ui.Shortcut(ui.Cmd, ui.KeyComma, a.openSettings)
-	ui.Shortcut(ui.Cmd, ui.KeyN, a.newChatOrDeny)
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, a.openCommandPalette)
+	ui.Shortcut(ui.Cmd, ui.KeyN, guardRD(a.newChatOrDeny))
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, guardRD(a.openCommandPalette))
 	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
 		a.toggleSidebar()
 		a.publishUI()
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyJ, a.toggleChatTerminalDock)
-	ui.Shortcut(ui.Cmd, ui.KeyT, a.newChatTerminal)
+	ui.Shortcut(ui.Cmd, ui.KeyJ, guardRD(a.toggleChatTerminalDock))
+	ui.Shortcut(ui.Cmd, ui.KeyT, guardRD(a.newChatTerminal))
 
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyN, a.newChat)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyN, guardRD(a.newChat))
 
 	a.pendingPromptShortcuts()
 
-	ui.Shortcut(0, ui.KeyEscape, func() {
+	ui.Shortcut(0, ui.KeyEscape, guardRD(func() {
 		switch {
 		case a.commandPalette.open:
 			a.closeCommandPalette()

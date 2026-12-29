@@ -98,6 +98,7 @@ func (a *App) openSettings() {
 		a.leaveProjectSettings()
 	}
 	a.settingsOpen = true
+	a.clearActiveWebAsset()
 	a.closeArchive()
 	f := &a.settingsForm
 	f.section = settingsSectionAppearance

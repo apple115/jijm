@@ -641,6 +641,7 @@ func (a *App) selectChat(id string) {
 		a.settingsOpen = false
 	}
 	a.workbenchPage = pageChat
+	a.clearActiveWebAsset()
 	a.clearChatUnread(id)
 
 	if a.archive.open {
@@ -1000,6 +1001,7 @@ func (a *App) deleteChat(id string) {
 	a.closeBtw(c)
 	a.stopChat(c)
 	a.forgetChatPanels(c)
+	a.cleanupChatWebAssets(id)
 	delete(a.historyTried, id)
 
 	neighbour := a.liveChatNeighbour(id)

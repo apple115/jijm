@@ -140,5 +140,10 @@ func (a *App) ensureWorkbenchChat() {
 }
 
 func (a *App) registerWorkbenchShortcuts() {
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleSidebar)
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyI, func() {
+		if a.remoteDesktopFocused() {
+			return
+		}
+		a.toggleSidebar()
+	})
 }

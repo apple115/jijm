@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -28,7 +29,7 @@ func (a *App) chatDeskVisible() bool {
 }
 
 func (a *App) chatToolsVisible() bool {
-	if a.workbenchPage == pageGit {
+	if a.workbenchPage == pageGit || a.assets.activeID != "" {
 		return false
 	}
 	if chat := a.activeBotChat(); chat != nil {
@@ -41,6 +42,7 @@ type deskSurface uint8
 
 const (
 	deskChat deskSurface = iota
+	deskAsset
 	deskSettings
 	deskArchive
 	deskSchedules
@@ -48,11 +50,12 @@ const (
 )
 
 type deskSurfaceKey struct {
-	mode   deskSurface
-	chatID string
-	botID  string
-	bot    bool
-	memory bool
+	mode    deskSurface
+	assetID string
+	chatID  string
+	botID   string
+	bot     bool
+	memory  bool
 }
 
 func (a *App) deskSurfaceMode() deskSurface {
@@ -65,6 +68,8 @@ func (a *App) deskSurfaceMode() deskSurface {
 		return deskSchedules
 	case a.workbenchPage == pageGit:
 		return deskGit
+	case a.assets.activeID != "":
+		return deskAsset
 	}
 	return deskChat
 }
@@ -286,7 +291,7 @@ func (a *App) deskRail() {
 func (a *App) deskSurface() {
 
 	key := sel(a, func() deskSurfaceKey {
-		k := deskSurfaceKey{mode: a.deskSurfaceMode()}
+		k := deskSurfaceKey{mode: a.deskSurfaceMode(), assetID: a.assets.activeID}
 		if chat := a.active(); chat != nil {
 			k.chatID = chat.meta.ID
 			k.bot = ChatRoleOf(chat.meta) == ChatRoleBot
@@ -297,6 +302,8 @@ func (a *App) deskSurface() {
 	})
 	ui.DynamicOn(key.Get, func(k deskSurfaceKey) {
 		switch k.mode {
+		case deskAsset:
+			a.assetPage(k.assetID)
 		case deskSettings:
 			a.settingsFrame()
 		case deskArchive:
@@ -353,6 +360,8 @@ type historyGroup struct {
 	schedules       bool
 	bots            []sidebarBotEntry
 	chats           []*chatState
+	assets          []core.Asset
+	inlineKey       string
 }
 
 func (a *App) historyGroups() []historyGroup {
@@ -360,14 +369,19 @@ func (a *App) historyGroups() []historyGroup {
 	for _, g := range a.sidebarGroupsForFrame() {
 		chats := a.workbenchVisibleChats(g.chats)
 		bots := a.sidebarBotEntriesForProject(g.project.ID)
-		if len(chats) == 0 && len(bots) == 0 {
+		assets := a.projectAllWebAssetsSnapshot(g.project.ID, chats)
+		inlineKey := ""
+		if a.assets.inline.open && a.assets.inline.projectID == g.project.ID {
+			inlineKey = a.assets.inline.anchorKey + ":" + a.assets.inline.editingID
+		}
+		if len(chats) == 0 && len(bots) == 0 && len(assets) == 0 && inlineKey == "" {
 			continue
 		}
 		name := g.project.Name
 		if name == "" {
 			name = generalChatName()
 		}
-		groups = append(groups, historyGroup{projectID: g.project.ID, name: name, schedules: a.projectHasSchedules(g.project), bots: bots, chats: chats})
+		groups = append(groups, historyGroup{projectID: g.project.ID, name: name, schedules: a.projectHasSchedules(g.project), bots: bots, chats: chats, assets: assets, inlineKey: inlineKey})
 	}
 	return groups
 }
@@ -378,7 +392,10 @@ func sameHistoryGroups(x, y []historyGroup) bool {
 
 func sameHistoryGroup(a, b historyGroup) bool {
 	return a.projectID == b.projectID && a.name == b.name && a.schedules == b.schedules &&
-		slices.Equal(a.chats, b.chats) && slices.EqualFunc(a.bots, b.bots, sameSidebarBot)
+		a.inlineKey == b.inlineKey &&
+		slices.Equal(a.chats, b.chats) &&
+		slices.Equal(a.assets, b.assets) &&
+		slices.EqualFunc(a.bots, b.bots, sameSidebarBot)
 }
 
 func sameSidebarBot(a, b sidebarBotEntry) bool {
@@ -621,6 +638,7 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 		})
 	})
 	ui.Show(expanded, func() {
+		a.webAssetProjectSection(projectID)
 		ui.Dynamic(func() {
 			entries := bots.Get()
 			if len(entries) == 0 {
@@ -638,6 +656,7 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 				index = 0
 			}
 			a.workbenchChatRow(chat, tr, historyHighlight, index)
+			a.webAssetChatSection(chat.meta.ID)
 		})
 	})
 }
@@ -707,6 +726,20 @@ func (a *App) historyChatActions(projectID string, name func() string) {
 	key := projectID
 	if projectID == "" {
 		key = "general"
+	}
+	if projectID != "" {
+		addDesktop := button("history add remote desktop "+key, func() string {
+			return i18n.Tf("New remote desktop (RDP / VNC) in %s", "在%s中新建远程桌面 (RDP / VNC)", name())
+		}, jui.IconMonitor)
+		addDesktop.OnClick(func() {
+			a.openAssetInlineAddForProject(projectID, core.AssetKindRDP)
+		})
+		addWeb := button("history add web "+key, func() string {
+			return i18n.Tf("New webpage in %s", "在%s中新建网页", name())
+		}, jui.IconGlobe)
+		addWeb.OnClick(func() {
+			a.createQuickWebAssetForProject(projectID)
+		})
 	}
 	plus := button("history new chat "+key, func() string {
 		if projectID == "" {

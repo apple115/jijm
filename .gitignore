@@ -2,6 +2,8 @@
 /build/
 /resources/darwin-*/jijm-host
 /resources/darwin-*/jijm-host.app/
+/resources/darwin-*/jijm-rdp
+/tools/jijm-rdp/target/
 /.cache/
 /jijm
 *.app

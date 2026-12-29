@@ -151,5 +151,8 @@ func chatHighlightKey(id string) string {
 }
 
 func (a *App) activeChatHighlightKey() string {
+	if a.assets.activeID != "" {
+		return ""
+	}
 	return chatHighlightKey(a.activeChatID)
 }

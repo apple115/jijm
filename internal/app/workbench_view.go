@@ -233,7 +233,7 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 	c := ui.Current()
 	t := c.Theme()
 	deleting := sel(a, func() bool { return a.chatDeleting(chat.meta.ID) })
-	active := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.active() == chat })
+	active := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.assets.activeID == "" && a.active() == chat })
 	fresh := sel(a, func() bool { return !a.chatDeleting(chat.meta.ID) && a.chatUnreadState(chat) })
 	backdrop := sel(a, func() chatRowBackdropKey {
 		return chatRowBackdropKey{active: active.Get(), fresh: fresh.Get() && !active.Get(), deleting: deleting.Get()}
@@ -410,6 +410,12 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 				s.Align(s.Center), s.Gap(jui.SpaceTight), reveal,
 			).Children(func() {
 				if ChatRoleOf(chat.meta) != ChatRoleBot {
+					a.chatRowAction(t, "chat add remote desktop "+chat.meta.ID, jui.IconMonitor, i18n.T("New remote desktop (RDP / VNC)", "新建远程桌面 (RDP / VNC)"), hovered, func() {
+						a.openAssetInlineAddForChat(chat.meta.ID, core.AssetKindRDP)
+					})
+					a.chatRowAction(t, "chat add web "+chat.meta.ID, jui.IconGlobe, i18n.T("New webpage", "新建网页"), hovered, func() {
+						a.createQuickWebAssetForChat(chat.meta.ID)
+					})
 					a.chatRowAction(t, "chat archive "+chat.meta.ID, jui.IconArchive, i18n.T("Archive", "归档"), hovered, func() {
 						a.archiveChatFromSidebar(chat)
 						a.publishUI()

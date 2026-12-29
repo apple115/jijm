@@ -1,0 +1,28 @@
+[package]
+name = "jijm-rdp"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+ironrdp-connector = "0.14"
+ironrdp-displaycontrol = "0.12"
+ironrdp-dvc = "0.11"
+ironrdp-graphics = "0.12"
+ironrdp-input = "0.10"
+ironrdp-pdu = "0.12"
+ironrdp-session = "0.15"
+ironrdp-tokio = { version = "0.14", features = ["reqwest-rustls-ring"] }
+memmap2 = "0.9"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+x509-cert = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

@@ -197,6 +197,7 @@ type App struct {
 
 	linkWeb        *mygo.WebView
 	linkWebFactory func() (*mygo.WebView, error)
+	assets         webAssetsState
 	uiBlocks       uiBlockState
 	uiBlockViews   *uiBlockViewState
 	projectMemory  projectMemoryPanelState
@@ -387,6 +388,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 	w.OnResize(a.noteWindowSize)
 	a.attachDiagrams(w)
 	a.attachLinkWeb(w)
+	a.attachWebAssets(w)
 
 	a.applyPendingReveal()
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"jijm/internal/bark"
+	"jijm/internal/core"
 	"jijm/internal/platform"
 )
 
@@ -50,6 +51,10 @@ type settingsState struct {
 	DeveloperMode bool `json:"developer_mode,omitempty"`
 
 	Bark *bark.Config `json:"bark,omitempty"`
+
+	Assets []core.Asset `json:"assets,omitempty"`
+
+	TrustedRDPCerts map[string]string `json:"trusted_rdp_certs,omitempty"`
 }
 
 type settingsTerminalName struct {
@@ -98,6 +103,8 @@ func (a *App) restoreSettings(s settingsState) {
 	if s.ActiveChat != "" {
 		a.restoreChatID = s.ActiveChat
 	}
+	a.restoreWebAssets(s.Assets)
+	a.restoreTrustedRDPCerts(s.TrustedRDPCerts)
 	if s.Window == nil || a.win == nil {
 		return
 	}
