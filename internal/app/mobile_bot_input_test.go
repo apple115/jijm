@@ -64,7 +64,7 @@ func TestMobileBotComposerTouchTargets(t *testing.T) {
 	if field.W < 180 {
 		t.Fatalf("bot composer field squeezed to W=%v on a 390pt phone", field.W)
 	}
-	for _, label := range []string{"bot composer attach image", "bot composer attach file", "bot composer send"} {
+	for _, label := range []string{"bot composer plus", "bot composer send"} {
 		rect, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("expected %q on the bot page", label)

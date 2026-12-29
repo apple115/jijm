@@ -48,7 +48,6 @@ func (a *App) mobileIPadView() {
 func (a *App) mobileIPadStageHeader() {
 	activeMod := sel(a, func() mobileModule { return a.mobileUI.activeMod })
 	sidebarOpen := sel(a, func() bool { return a.mobileUI.ipadSidebarOpen })
-	showTools := sel(a, func() bool { return a.mobileUI.ipadShowTools })
 	title := sel(a, func() string {
 		switch a.mobileUI.activeMod {
 		case mobileModBot:
@@ -106,19 +105,10 @@ func (a *App) mobileIPadStageHeader() {
 					a.mobileUI.sketchOpen = true
 					a.publishUI()
 				})
-				a.mobileIconButton(jui.IconPanelRight, "pad.toggleTools", i18n.T("Inspector", "工具栏"), showTools.Get, func() {
-					a.mobileUI.ipadShowTools = !a.mobileUI.ipadShowTools
-					if a.mobileUI.ipadShowTools {
-						a.git.open = true
-						if a.inspector.tab == inspectorFiles {
-							a.loadFiles()
-						} else {
-							a.inspector.tab = inspectorGit
-							a.loadGit()
-						}
-					}
-					a.publishUI()
-				})
+				a.agentChangeToggle()
+				a.paperToolsToggle()
+				a.chatToolsToggle()
+				a.chatTerminalToggle()
 			})
 			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModTerminal }), func() {
 				a.mobileIconButton(jui.IconPlus, "pad.newTerminal", i18n.T("New terminal", "新建终端"), nil, a.newChatTerminal)
@@ -128,6 +118,12 @@ func (a *App) mobileIPadStageHeader() {
 					}
 				})
 			})
+			ui.Show(sel(a, func() bool { return activeMod.Get() != mobileModChat }), func() {
+				a.mobileIconButton(jui.IconClose, "pad.closeModule", i18n.T("Close", "关闭"), nil, func() {
+					a.mobileUI.activeMod = mobileModChat
+					a.publishUI()
+				})
+			})
 		})
 	})
 }
@@ -135,7 +131,6 @@ func (a *App) mobileIPadStageHeader() {
 func (a *App) mobileIPadSidebar() {
 	connected := sel(a, a.mobileConnectedHostCount)
 	paired := sel(a, a.mobileHasPairedHosts)
-	activeMod := sel(a, func() mobileModule { return a.mobileUI.activeMod })
 	showArchive := sel(a, func() bool { return a.mobileUI.ipadShowArchive })
 	filterSig := a.bindString(&a.mobileUI.ipadFilter)
 
@@ -183,78 +178,6 @@ func (a *App) mobileIPadSidebar() {
 				OnChange(a.publishUI)
 		})
 
-		primaryMods := []mobileChoice{
-			{"chat", i18n.T("Chat", "对话")},
-			{"bot", "Bot"},
-			{"git", i18n.T("Git", "变更")},
-			{"terminal", i18n.T("Term", "终端")},
-		}
-		modFromKey := func(k string) mobileModule {
-			switch k {
-			case "bot":
-				return mobileModBot
-			case "git":
-				return mobileModGit
-			case "terminal":
-				return mobileModTerminal
-			default:
-				return mobileModChat
-			}
-		}
-		keyFromMod := func(mod mobileModule) string {
-			switch mod {
-			case mobileModBot:
-				return "bot"
-			case mobileModGit:
-				return "git"
-			case mobileModTerminal:
-				return "terminal"
-			case mobileModChat:
-				return "chat"
-			default:
-				return ""
-			}
-		}
-		moreActive := func() bool {
-			return keyFromMod(activeMod.Get()) == ""
-		}
-		ui.Row().Label("pad.moduleBar").Style(
-			s.Width(s.Fill), s.Padding(0, jui.Space12, jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
-		).Children(func() {
-			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				mobileSegmentedTrack("pad.mod", primaryMods, func() string {
-					return keyFromMod(activeMod.Get())
-				}, func(k string) {
-					a.mobileOpenModule(modFromKey(k))
-				})
-			})
-			more := ui.ButtonBase().Label("pad.mod.more").Tooltip(i18n.T("More modules", "更多功能")).Style(
-				s.Width(36), s.Height(36), s.Radius(jui.RadiusMD), s.NoShrink(true),
-				s.Align(s.Center), s.Justify(s.Center),
-				s.Background(func() s.Color {
-					if moreActive() {
-						return s.Palette.Text
-					}
-					return jui.ControlSurface(ui.Current().Theme())
-				}),
-			).PopoverMenuButton(func(m *ui.Menu) {
-				m.Style(jui.MenuStyleForPlacement(ui.Placement{Align: s.End}))
-				m.Item(i18n.T("Files", "文件")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() { a.mobileOpenModule(mobileModFiles) })
-				m.Item(i18n.T("Schedules", "定时任务")).Icon(jui.MenuIcon(jui.IconClock)).OnClick(func() { a.mobileOpenModule(mobileModCron) })
-				m.Item(i18n.T("Screen Cast", "投屏")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() { a.mobileOpenModule(mobileModScreenCast) })
-				m.Item(i18n.T("Sketch", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() { a.mobileOpenModule(mobileModSketch) })
-				m.Separator()
-				m.Item(i18n.T("Settings", "设置")).Icon(jui.MenuIcon(jui.IconGear)).OnClick(func() { a.mobileOpenModule(mobileModSettings) })
-			}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
-			more.Children(func() {
-				ui.Icon(jui.IconMore).Style(s.FontSize(15), s.TextColor(func() s.Color {
-					if moreActive() {
-						return s.Palette.Background
-					}
-					return s.Palette.Text
-				}))
-			})
-		})
 		mobileHairline(0)
 
 		rev := a.mobileUIRev()
@@ -277,10 +200,70 @@ func (a *App) mobileIPadSidebar() {
 					}
 					return
 				}
+				botRow := func(entry sidebarBotEntry, label string) {
+					row := ui.ButtonBase().Label(label).Style(
+						s.Width(s.Fill), s.Height(38), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+					)
+					row.Children(func() {
+						ui.Icon(jui.IconBot).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						ui.Text(entry.name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					})
+					row.OnClick(func() {
+						a.openBot(entry.project.ID, entry.bot.Key())
+						a.mobileUI.activeMod = mobileModBot
+						a.publishUI()
+					})
+				}
+				var matchedStandalone []sidebarBotEntry
+				for _, b := range a.standaloneBotEntries() {
+					if q == "" || strings.Contains(strings.ToLower(b.name), q) {
+						matchedStandalone = append(matchedStandalone, b)
+						continue
+					}
+					for _, pn := range b.projects {
+						if strings.Contains(strings.ToLower(pn), q) {
+							matchedStandalone = append(matchedStandalone, b)
+							break
+						}
+					}
+				}
 				groups := a.historyGroups()
-				if len(groups) == 0 {
+				if len(groups) == 0 && len(matchedStandalone) == 0 {
 					ui.Text(i18n.T("No conversations yet", "暂无对话")).Style(s.Padding(jui.Space12, jui.Space8), mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 					return
+				}
+				botsCollapsed := a.sidebarView().collapsedBots["_standalone"]
+				ui.Row().Label("pad.botsTray").Style(s.Width(s.Fill), s.Height(32), s.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8), s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
+					ui.Text(i18n.T("Bots", "Bot")).Style(mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					if len(matchedStandalone) > 0 {
+						ui.Text(strconv.Itoa(len(matchedStandalone))).Style(mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					}
+					ui.Spacer()
+					if len(matchedStandalone) > 0 {
+						chevron := jui.IconChevronDown
+						if botsCollapsed && q == "" {
+							chevron = jui.IconChevronRight
+						}
+						toggle := ui.ButtonBase().Label("pad.bots.toggle").Tooltip(i18n.T("Collapse Bots", "收起 Bot 列表")).Style(s.Width(32), s.Height(32), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+						toggle.Children(func() { ui.Icon(chevron).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted)) })
+						toggle.OnClick(func() {
+							sv := a.sidebarView()
+							sv.collapsedBots["_standalone"] = !sv.collapsedBots["_standalone"]
+							a.publishUI()
+						})
+					}
+					plusBot := ui.ButtonBase().Label("pad.bots.new").Tooltip(i18n.T("New Bot", "新建 Bot")).Style(s.Width(32), s.Height(32), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+					plusBot.Children(func() { ui.Icon(jui.IconPlus).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted)) })
+					plusBot.OnClick(func() {
+						a.openNewBotDialog("")
+						a.publishUI()
+					})
+				})
+				if !botsCollapsed || q != "" {
+					for _, b := range matchedStandalone {
+						botRow(b, "pad.trayBot."+b.name)
+					}
 				}
 				for _, g := range groups {
 					var matchedChats []*chatState
@@ -299,30 +282,49 @@ func (a *App) mobileIPadSidebar() {
 						continue
 					}
 					projID := g.projectID
+					collapsed := a.sidebarView().collapsed[projID] && q == ""
 					ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8), s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
-						ui.Text(g.name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						toggle := ui.ButtonBase().Label("pad.projectToggle."+projID).Tooltip(func() string {
+							if collapsed {
+								return i18n.Tf("Expand %s", "展开 %s", g.name)
+							}
+							return i18n.Tf("Collapse %s", "折叠 %s", g.name)
+						}).Style(s.Grow(1), s.MinWidth(0), s.Height(32), s.Padding(0, jui.Space4), s.Gap(jui.Space4), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Start), s.Hover(s.Background(s.Palette.SurfaceHover)))
+						toggle.Children(func() {
+							chevron := jui.IconChevronDown
+							if collapsed {
+								chevron = jui.IconChevronRight
+							}
+							ui.Icon(chevron).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+							ui.Text(g.name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(g.name)
+							if len(g.chats) > 0 {
+								ui.Text(strconv.Itoa(len(g.chats))).Style(mobileFontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+							}
+						})
+						toggle.OnClick(func() {
+							sv := a.sidebarView()
+							sv.collapsed[projID] = !sv.collapsed[projID]
+							a.publishUI()
+						})
+						if g.schedules {
+							clock := ui.ButtonBase().Label("pad.projectSchedules."+projID).Tooltip(i18n.T("Scheduled tasks", "定时任务")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+							clock.Children(func() { ui.Icon(jui.IconClock).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
+							clock.OnClick(func() {
+								a.selectedProjectID = projID
+								a.mobileOpenModule(mobileModCron)
+							})
+						}
 						plus := ui.ButtonBase().Label("pad.projectNewChat").Tooltip(i18n.T("New chat", "新建对话")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 						plus.Children(func() { ui.Icon(jui.IconPlus).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
 						plus.OnClick(func() { a.mobileNewChat(projID) })
 					})
-					for _, b := range matchedBots {
-						entry := b
-						row := ui.ButtonBase().Label("pad.bot."+entry.name).Style(
-							s.Width(s.Fill), s.Height(34), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
-							s.Hover(s.Background(s.Palette.SurfaceHover)),
-						)
-						row.Children(func() {
-							ui.Icon(jui.IconBot).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-							ui.Text(entry.name).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
-						})
-						row.OnClick(func() {
-							a.openBot(entry.project.ID, entry.bot.Key())
-							a.mobileUI.activeMod = mobileModBot
-							a.publishUI()
-						})
-					}
-					for _, ch := range matchedChats {
-						a.mobileSidebarChatItem(ch)
+					if !collapsed {
+						for _, b := range matchedBots {
+							botRow(b, "pad.bot."+b.name)
+						}
+						for _, ch := range matchedChats {
+							a.mobileSidebarChatItem(ch)
+						}
 					}
 				}
 			})
@@ -379,14 +381,14 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 		})
 	})
 	row.Children(func() {
-		dotColor := s.Transparent
-		if chat.sending || a.remoteChatWorking(chat) {
-			dotColor = s.Hex("#2563eb")
-		} else if group, clr, _ := a.workbenchActivityGroupFor(chat); group == activityNeedYou {
-			dotColor = clr
-		}
 		ui.Text(mobileChatTitle(chat)).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(13), s.TextColor(s.Palette.Text), s.SingleLine(true))
-		mobileStatusDot(dotColor)
+		activity, _ := a.chatActivityFor(chat)
+		view := chatStatusView{activity: activity, tool: chatRowToolIconNone}
+		if activity == chatRowWorking || chat.sending || a.remoteChatWorking(chat) {
+			view.working = true
+			view.tool = runningChatToolIcon(chat)
+		}
+		chatStatusIndicator("pad.chat.status "+id, view, runningToolText(chat))
 	})
 	row.OnClick(func() {
 		a.mobileOpenChat(id)
@@ -435,6 +437,51 @@ type mobileBotKey struct {
 	tab    int
 	picker string
 	memory bool
+}
+
+func (a *App) mobileBotQuietTabs(choices []mobileChoice, tab ui.Reader[int], pick func(string)) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Gap(jui.Space24), s.Align(s.End),
+		s.Padding(0, jui.Space16),
+	).Children(func() {
+		for _, ch := range choices {
+			entry := ch
+			selected := func() bool { return strconv.Itoa(tab.Get()) == entry.value }
+			btn := ui.ButtonBase().Label("bot.tab." + entry.value).Style(
+				s.Height(40), s.Padding(0, jui.SpaceTight), s.Align(s.Center), s.Justify(s.Center),
+			)
+			btn.Children(func() {
+				ui.Column().Style(s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
+					ui.Text(entry.label).Style(
+						mobileFontSize(14),
+						s.FontWeight(func() s.Weight {
+							if selected() {
+								return s.Weight(650)
+							}
+							return s.Weight(480)
+						}),
+						s.TextColor(func() s.Color {
+							if selected() {
+								return s.Palette.Text
+							}
+							return s.Palette.TextMuted
+						}),
+						s.SingleLine(true),
+					)
+					ui.Row().Label("bot.tab.underline").Style(
+						s.Width(18), s.Height(2), s.Radius(1),
+						s.Background(func() s.Color {
+							if selected() {
+								return s.Palette.Accent
+							}
+							return s.Transparent
+						}),
+					)
+				})
+			})
+			btn.OnClick(func() { pick(entry.value) })
+		}
+	})
 }
 
 func (a *App) mobileBotBody(tabPtr *int) {
@@ -499,25 +546,18 @@ func (a *App) mobileBotBody(tabPtr *int) {
 				{"2", i18n.T("Goals", "目标")},
 				{"3", i18n.T("Memory", "记忆")},
 			}
-			ui.Row().Style(
-				s.Width(s.Fill), s.NoShrink(true),
-				s.Padding(jui.Space8, jui.Space12), s.Align(s.Center),
-			).Children(func() {
-				mobileSegmentedTrack("bot.tab", choices, func() string {
-					return strconv.Itoa(tab.Get())
-				}, func(val string) {
-					i, err := strconv.Atoi(val)
-					if err != nil {
-						return
-					}
-					*tabPtr = i
-					if i == 2 {
-						a.ensureBotGoalsLoaded(botChat.meta.ProjectID, botChat.meta.BotID)
-					} else if i == 3 {
-						a.openBotMemory(botChat.meta.ProjectID, botChat.meta.BotID)
-					}
-					a.publishUI()
-				})
+			a.mobileBotQuietTabs(choices, tab, func(val string) {
+				i, err := strconv.Atoi(val)
+				if err != nil {
+					return
+				}
+				*tabPtr = i
+				if i == 2 {
+					a.ensureBotGoalsLoaded(botChat.meta.ProjectID, botChat.meta.BotID)
+				} else if i == 3 {
+					a.openBotMemory(botChat.meta.ProjectID, botChat.meta.BotID)
+				}
+				a.publishUI()
 			})
 			mobileHairline(0)
 

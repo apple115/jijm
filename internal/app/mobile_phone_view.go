@@ -1352,6 +1352,15 @@ func (a *App) mobilePhoneChatActionSheet() {
 
 func (a *App) mobilePhoneTerminalView() {
 	ui.Column().Label("phone.terminal").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
+			s.Padding(0, jui.Space12), s.Gap(jui.Space4), s.Align(s.Center),
+			s.Background(s.Palette.Surface),
+		).Children(func() {
+			a.mobileIconButton(jui.IconChevronLeft, "term.back", i18n.T("Back", "返回"), nil, a.phonePop)
+			ui.Text(i18n.T("Terminal", "终端")).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
+		})
+		mobileHairline(0)
 		ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(a.chatTerminalDockBody)
 		a.mobileTerminalAccessoryBar()
 	})
@@ -1436,7 +1445,13 @@ func (a *App) mobilePhoneBotView() {
 			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 		).Children(func() {
 			a.mobileIconButton(jui.IconChevronLeft, "bot.back", i18n.T("Back", "返回"), nil, a.phonePop)
-			ui.Text("Bot").Style(s.Grow(1), s.MinWidth(0), mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
+			title := "Bot"
+			if botChat := a.activeBotChat(); botChat != nil {
+				if p, ok := a.projectByID(botChat.meta.ProjectID); ok && strings.TrimSpace(p.Name) != "" {
+					title = p.Name + " · Bot"
+				}
+			}
+			ui.Text(title).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
 		})
 		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
 			a.mobileBotBody(&a.mobileUI.phoneBotTab)

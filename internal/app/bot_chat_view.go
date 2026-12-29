@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
 
@@ -95,6 +96,15 @@ func botDayLabel(at, now time.Time) string {
 	}
 }
 
+func botComposerTailLabels(onSurface bool) []string {
+	if !onSurface {
+		return nil
+	}
+	return []string{"Claude Code", "高"}
+}
+
+func botQuietTabKeepsLabel(label string) bool { return strings.TrimSpace(label) != "" }
+
 func (a *App) botBubbleMaxWidth() float32 {
 	return a.chatColumnWidth() * botBubbleMaxFraction
 }
@@ -129,6 +139,12 @@ func (a *App) botTranscriptRow(rows []chatRow, i int) {
 }
 
 func (a *App) botDayCapsule(label string) {
+	if a.mobileMode {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, 0, botBubbleSenderGap, 0)).Children(func() {
+			ui.Text(label).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		})
+		return
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, 0, botBubbleSenderGap, 0)).Children(func() {
 		ui.Row().Label("bot day capsule").Style(s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
@@ -154,6 +170,10 @@ func (a *App) botIncomingBubble(item ChatItem) {
 		}
 		a.assistantImages(item, origin, 0)
 	}
+	if a.mobileMode {
+		ui.Column().Label("bot text incoming "+item.ID).Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(body)
+		return
+	}
 	bg := s.Hex("#FAFAF8")
 	if t.Dark {
 		bg = s.Palette.Surface
@@ -168,16 +188,25 @@ func (a *App) botIncomingBubble(item ChatItem) {
 }
 
 func (a *App) botOutgoingRow(item ChatItem) {
+	quiet := a.mobileMode
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(jui.Space8), s.Align(s.Start)).Children(func() {
 		ui.Column().Style(s.Align(s.End), s.Shrink(1), s.MinWidth(0), s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() })).Children(func() {
 			ui.Column().Group().Style(s.Align(s.End), s.Gap(jui.Space4)).Children(func() {
 				foldID, open := a.userMessageFold(item)
 				var cut ui.Reader[bool]
+				bubbleBg := s.Palette.Accent
+				bubbleInk := s.Palette.AccentText
+				bubbleRadius := jui.RadiusMD
+				if quiet {
+					bubbleBg = s.Palette.Surface
+					bubbleInk = s.Palette.Text
+					bubbleRadius = botBubbleRadius
+				}
 				bubble := ui.Column().Label("bot bubble outgoing "+item.ID).
-					Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.Accent), s.Gap(jui.Space8))
+					Style(s.Padding(jui.Space8, jui.Space12), s.Radius(bubbleRadius), s.Background(bubbleBg), s.Gap(jui.Space8))
 				bubble.Children(func() {
 					if item.Text != "" {
-						cut = a.userMessagePartialText(item, s.Palette.AccentText, open)
+						cut = a.userMessagePartialText(item, bubbleInk, open)
 					}
 					if len(item.Images) > 0 {
 						ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(jui.Space8)).Children(func() {
@@ -189,7 +218,7 @@ func (a *App) botOutgoingRow(item ChatItem) {
 					a.userMessageAttachments(item, 1)
 				})
 				timeText, timeLabel := "", ""
-				if !item.Time.IsZero() {
+				if !quiet && !item.Time.IsZero() {
 					timeText = item.Time.Local().Format("15:04")
 					timeLabel = "bot time " + item.ID
 				}
@@ -262,6 +291,12 @@ func (a *App) botToolCall(item ChatItem) {
 }
 
 func (a *App) botSystemCapsule(label string, fn func()) {
+	if a.mobileMode {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+			ui.Column().Label(label).Style(s.MaxWidth(func() float32 { return a.botSystemMaxWidth() })).Children(fn)
+		})
+		return
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 		ui.Column().Label(label).Style(s.MaxWidth(func() float32 { return a.botSystemMaxWidth() }), s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.
 			Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
@@ -318,50 +353,90 @@ func (a *App) botComposerBody(box ui.Element) {
 
 	radius := botComposerRadius
 	if a.mobileMode {
-		radius = 22
+		radius = 26
 	}
-	container := ui.Row().Label("bot composer container").Style(s.Width(s.Fill), s.Padding(jui.Space8), s.Radius(radius), s.Background(s.Palette.
-		Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-		Border), s.Gap(botComposerGap), s.Align(s.Center))
+	container := ui.Column().Label("bot composer container").Style(s.Width(s.Fill), s.Radius(radius), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 	container.Children(func() {
-		btn := a.botComposerButtonSize()
-		imageAttach := ui.ButtonBase().Style(s.Width(btn), s.Height(btn), s.Radius(btn/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
-			Label("bot composer attach image").Tooltip("添加图片")
-		imageAttach.Children(func() {
-			ui.Icon(jui.IconImage).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(botComposerGap), s.Align(s.Center), s.Padding(jui.Space8)).Children(func() {
+			btn := a.botComposerButtonSize()
+			if a.mobileMode {
+				a.botComposerPlusButton(btn)
+			} else {
+				a.botComposerAttachButton(btn, jui.IconImage, "bot composer attach image", "添加图片", a.pickImages)
+				a.botComposerAttachButton(btn, jui.IconPaperclip, "bot composer attach file", "添加文件", a.pickAttachments)
+			}
+			fieldMin := float32(36)
+			if a.mobileMode {
+				fieldMin = 40
+			}
+			a.composerInput(box, fieldMin, 10)
+			working := sel(a, func() bool {
+				return a.remoteChatWorking(a.active())
+			})
+			ui.Show(working, func() {
+				chat := a.active()
+				ready, tip := a.composerStopReady(chat)
+				if a.mobileMode {
+					a.botComposerStopButton(tip, !ready)
+				} else {
+					workbenchStopButton(tip, !ready, a.stopActiveChatTurn)
+				}
+			}, func() {
+				a.botComposerSendButton(a.active())
+			})
 		})
-		imageAttach.OnClick(func() {
-			a.pickImages()
-		})
-		fileAttach := ui.ButtonBase().Style(s.Width(btn), s.Height(btn), s.Radius(btn/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
-			Label("bot composer attach file").Tooltip("添加文件")
-		fileAttach.Children(func() {
-			ui.Icon(jui.IconPaperclip).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
-		})
-		fileAttach.OnClick(func() {
-			a.pickAttachments()
-		})
-		fieldMin := float32(36)
-		if a.mobileMode {
-			fieldMin = 40
+		if chat := a.active(); chat != nil {
+			controls := ui.Row().Label("bot composer controls").Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center))
+			if a.mobileMode {
+				controls.Style(s.Padding(jui.SpaceTight, jui.Space12, jui.Space8, jui.Space12))
+			} else {
+				controls.Style(s.Padding(jui.Space4, jui.Space8, 0, jui.Space8))
+			}
+			controls.Children(func() {
+				a.composerModelView(chat, box)
+				a.composerEffortView(chat, box)
+			})
 		}
-		a.composerInput(box, fieldMin, 10)
-		working := sel(a, func() bool {
-			return a.remoteChatWorking(a.active())
-		})
-		ui.Show(working, func() {
-			chat := a.active()
-			ready, tip := a.composerStopReady(chat)
-			workbenchStopButton(tip, !ready, a.stopActiveChatTurn)
-		})
-		a.botComposerSendButton(a.active())
 	})
-	if chat := a.active(); chat != nil {
-		ui.Row().Label("bot composer controls").Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
-			a.composerModelView(chat, box)
-			a.composerEffortView(chat, box)
-		})
-	}
+}
+
+func (a *App) botComposerAttachButton(btn float32, glyph *ui.SVG, label, tip string, fn func()) {
+	b := ui.ButtonBase().Style(s.Width(btn), s.Height(btn), s.Radius(btn/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Label(label).Tooltip(tip)
+	b.Children(func() {
+		ui.Icon(glyph).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+	})
+	b.OnClick(fn)
+}
+
+func (a *App) botComposerPlusButton(btn float32) {
+	b := ui.ButtonBase().Style(s.Width(btn), s.Height(btn), s.Radius(btn/2), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
+		Label("bot composer plus").Tooltip(i18n.T("Add", "添加"))
+	b.Children(func() {
+		ui.Icon(jui.IconPlus).Style(s.FontSize(16), s.TextColor(s.Palette.Text))
+	})
+	b.PopoverMenuButton(func(m *ui.Menu) {
+		m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideTop, Align: s.Start}))
+		m.Item(i18n.T("Add image", "添加图片")).Icon(jui.MenuIcon(jui.IconImage)).OnClick(a.pickImages)
+		m.Item(i18n.T("Add file", "添加文件")).Icon(jui.MenuIcon(jui.IconPaperclip)).OnClick(a.pickAttachments)
+		m.Item(i18n.T("New worker", "启动新 Worker")).Icon(jui.MenuIcon(jui.IconPlus)).OnClick(a.openNewWorker)
+	}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: s.Start}})
+}
+
+func (a *App) botComposerStopButton(tip string, disabled bool) {
+	b := ui.ButtonBase().Style(
+		s.Width(36), s.Height(36), s.Radius(jui.RadiusPill), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Palette.Text), s.Hover(s.Background(s.Palette.TextMuted)),
+		s.Disabled(s.Opacity(0.35)),
+	).Label("bot composer stop").Tooltip(tip).Disabled(disabled)
+	b.Children(func() {
+		ui.Icon(jui.IconStop).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
+	})
+	b.OnClick(func() {
+		if !disabled {
+			a.stopActiveChatTurn()
+		}
+	})
 }
 
 type composerSendView struct {
@@ -406,6 +481,9 @@ func (a *App) botComposerSendButton(chat *chatState) {
 }
 
 func (a *App) botLaunchRow(chat *chatState) {
+	if a.mobileMode {
+		return
+	}
 	width := sel(a, func() float32 { return a.chatColumnWidth() })
 	margin := sel(a, func() s.Edges {
 		m := a.chatColumnMargin(6)
