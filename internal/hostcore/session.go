@@ -606,6 +606,21 @@ func (r *ChatRuntime) WorkChatState(chatID string) (BotToolChatState, bool) {
 	return state, true
 }
 
+func (r *ChatRuntime) ActiveBotUserText(chatID string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	c := r.chat(chatID)
+	if c == nil || c.turn == nil || c.turn.pending.bot != nil {
+		return "", false
+	}
+	text := strings.TrimSpace(c.turn.pending.text)
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
 func (r *ChatRuntime) Chat(chatID string) (model.ChatSnapshot, error) {
 	snapshot, resolve, err := r.CaptureChat(chatID)
 	if resolve != nil {

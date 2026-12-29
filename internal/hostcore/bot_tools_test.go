@@ -1000,6 +1000,44 @@ func TestBotToolsChatNewSkipsForwardingOnSettledTurn(t *testing.T) {
 	}
 }
 
+func TestBotToolsChatNewForwardsUserQuoteAcrossMultiRoundToolTurn(t *testing.T) {
+	var sent string
+	f := newBotToolsFixture(t, func(cfg *BotToolConfig) {
+		cfg.ActiveUserText = func(chatID string) (string, bool) {
+			if chatID == botToolsBotChatID {
+				return "看下这条 slowcall：{\"duration\":\"30000.0ms\"}", true
+			}
+			return "", false
+		}
+		cfg.Send = func(_ context.Context, _ string, _ string, text string, _ []core.ChatImage) (bool, error) {
+			sent = text
+			return false, nil
+		}
+	})
+	// Simulate round 1 already having appended a user message (empty ExecState on desktop) + an assistant ack bubble.
+	if _, err := f.docs.AppendChatItem(botToolsBotChatID, core.ChatItem{
+		Kind: core.ChatUser, Text: "看下这条 slowcall：{\"duration\":\"30000.0ms\"}", Time: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.docs.AppendChatItem(botToolsBotChatID, core.ChatItem{
+		Kind: core.ChatAssistant, Text: "收到，我先查一下历史记录。", Time: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.handle(bottools.OpChatNew, map[string]any{
+		"title": "排查慢调用根因",
+		"brief": "定位并修复 30s slowcall",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sent, "【用户原话】\n看下这条 slowcall：{\"duration\":\"30000.0ms\"}") ||
+		!strings.Contains(sent, "【Bot 理解与任务要求】\n定位并修复 30s slowcall") {
+		t.Fatalf("multi-round chat_new missed live user quote:\n%s", sent)
+	}
+}
+
 func TestBotToolsChatReadCollapsesRoutineToolsAndKeepsFailures(t *testing.T) {
 	f := newBotToolsFixture(t, nil)
 	for i := 0; i < 6; i++ {

@@ -42,9 +42,10 @@ type BotToolChatState struct {
 type BotToolConfig struct {
 	Runs          func() []core.Run
 	Send          func(ctx context.Context, chatID, sourceBotID, text string, images []core.ChatImage) (queued bool, err error)
-	Interrupt     func(ctx context.Context, chatID string) (runs []string, err error)
-	WorkChatState func(chatID string) (BotToolChatState, bool)
-	ChatArchived  func(chatID string)
+	Interrupt      func(ctx context.Context, chatID string) (runs []string, err error)
+	WorkChatState  func(chatID string) (BotToolChatState, bool)
+	ActiveUserText func(botChatID string) (string, bool)
+	ChatArchived   func(chatID string)
 	Memory        func() (*memory.Store, error)
 	Now           func() time.Time
 	Stopping      func() bool
@@ -367,6 +368,14 @@ func (t *BotTools) resolveForwardedUserQuote(botChatID string, forward *bool, ex
 	explicit := forward != nil && *forward
 	if !explicit && !defaultForward {
 		return ""
+	}
+	if t.cfg.ActiveUserText != nil {
+		if text, ok := t.cfg.ActiveUserText(botChatID); ok {
+			return core.TruncateRunes(strings.TrimSpace(text), bottools.MessageMaxRunes)
+		}
+		if !explicit {
+			return ""
+		}
 	}
 	items, err := t.docs.LoadChatItems(botChatID)
 	if err != nil {

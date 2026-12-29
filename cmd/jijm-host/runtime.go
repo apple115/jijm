@@ -196,9 +196,10 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	r.botTools = hostcore.NewBotTools(docs, hostcore.BotToolConfig{
 		Runs:          r.runsSnapshot,
 		Send:          r.botSendWork,
-		Interrupt:     r.botInterruptChat,
-		WorkChatState: r.botWorkChatState,
-		ChatArchived:  r.closeChatTerminalsAsync,
+		Interrupt:      r.botInterruptChat,
+		WorkChatState:  r.botWorkChatState,
+		ActiveUserText: r.botActiveUserText,
+		ChatArchived:   r.closeChatTerminalsAsync,
 		Memory:        r.botMemoryStore,
 		Stopping:      func() bool { return r.ctx.Err() != nil },
 		UpsertTimer: func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error {
@@ -754,6 +755,17 @@ func (r *hostRuntime) botWorkChatState(chatID string) (hostcore.BotToolChatState
 		return hostcore.BotToolChatState{}, false
 	}
 	return state, ok
+}
+
+func (r *hostRuntime) botActiveUserText(chatID string) (string, bool) {
+	var text string
+	var ok bool
+	if err := r.callLoop(r.ctx, func() {
+		text, ok = r.ChatRuntime.ActiveBotUserText(chatID)
+	}); err != nil {
+		return "", false
+	}
+	return text, ok
 }
 
 func (r *hostRuntime) stop() {
