@@ -164,7 +164,7 @@ func (a *App) mobilePhoneListView() {
 					filterKey := strings.TrimPrefix(mode, "filter:")
 					name := filterKey
 					if filterKey == "general" {
-						name = i18n.T("General", "通用")
+						name = generalChatName()
 					} else if p, ok := a.projectByID(filterKey); ok {
 						name = p.Name
 					}
@@ -435,7 +435,7 @@ func (a *App) mobileChatGroupName(projID string) string {
 		}
 	}
 	if projID == "" {
-		return i18n.T("General", "通用")
+		return generalChatName()
 	}
 	if p, ok := a.projectByID(projID); ok {
 		return p.Name
@@ -528,7 +528,7 @@ func (a *App) mobilePhoneOneUIHeader() {
 			return i18n.T("Chats", "对话")
 		}
 		if fk == "general" {
-			return i18n.T("General", "通用")
+			return generalChatName()
 		}
 		if p, ok := a.projectByID(fk); ok {
 			return p.Name

@@ -223,7 +223,7 @@ func (a *App) chatDeskBar(compact bool) {
 	})
 }
 
-func generalChatName() string { return i18n.T("General", "通用对话") }
+func generalChatName() string { return i18n.T("Chat", "对话") }
 
 func (a *App) newChatButton() {
 	t := ui.Current().Theme()
@@ -232,11 +232,10 @@ func (a *App) newChatButton() {
 		hover := s.Hover(s.Background(t.Background.Alpha(.15)))
 		b := ui.ButtonBase().Label("new chat").Style(s.Height(26), s.Padding(0, jui.Space8, 0, jui.Space12), s.Gap(jui.Space4), s.Radius(jui.RadiusMD, 0, 0, jui.RadiusMD), s.Align(s.Center), hover)
 		b.Tooltip(func() string {
-			name := generalChatName()
 			if p, ok := a.projectByID(a.newChatProjectID()); ok {
-				name = p.Name
+				return i18n.Tf("New chat in %s (⌘N)", "在%s中新建对话 (⌘N)", p.Name)
 			}
-			return i18n.Tf("New chat in %s (⌘N)", "在%s中新建对话 (⌘N)", name)
+			return i18n.T("New chat (⌘N)", "新建对话 (⌘N)")
 		})
 		b.Children(func() {
 			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
@@ -710,6 +709,9 @@ func (a *App) historyChatActions(projectID string, name func() string) {
 		key = "general"
 	}
 	plus := button("history new chat "+key, func() string {
+		if projectID == "" {
+			return i18n.T("New chat", "新建对话")
+		}
 		return i18n.Tf("New chat in %s", "在%s中新建对话", name())
 	}, jui.IconPlus)
 	plus.OnClick(func() {

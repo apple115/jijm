@@ -57,7 +57,7 @@ func TestNewChatDestinations(t *testing.T) {
 		}
 	}
 	click("new chat destinations")
-	create(i18n.T("General", "通用对话"), "")
+	create(i18n.T("Chat", "对话"), "")
 	create("new chat", "")
 	create("history new chat p1", "p1")
 	click("new chat destinations")
@@ -77,7 +77,7 @@ func TestNewChatGeneralFromProjectAsksForHost(t *testing.T) {
 	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "VPS"))
 	tt.Frame()
 	prev, count := a.activeChatID, len(a.chats)
-	for _, label := range []string{"new chat destinations", i18n.T("General", "通用对话"), "new chat host option VPS"} {
+	for _, label := range []string{"new chat destinations", i18n.T("Chat", "对话"), "new chat host option VPS"} {
 		if len(a.chats) != count || a.activeChatID != prev {
 			t.Fatal("created or switched chats before choosing the host")
 		}

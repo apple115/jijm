@@ -415,7 +415,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 					}
 					label := g.name
 					if label == "" {
-						label = i18n.T("General", "通用")
+						label = generalChatName()
 					}
 					subs = append(subs, mobileScrubItem{
 						id:    "p:" + gk,
