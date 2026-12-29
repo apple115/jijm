@@ -1004,36 +1004,41 @@ func (a *App) userMessage(item ChatItem) {
 		ink, imageOpacity = t.Text.Alpha(0.68), 0.65
 	}
 	foldID, open := a.userMessageFold(item)
-	age := chatHeaderAge(item.Time, time.Now())
+	age := ""
+	if !a.mobileMode {
+		age = chatHeaderAge(item.Time, time.Now())
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 		ui.Column().Style(s.Align(s.End), s.Shrink(1), s.MinWidth(0), s.MaxWidth(func() float32 {
 			return min(userMessageMaxWidth, a.chatColumnWidth())
 		}), s.Gap(jui.Space4)).Children(func() {
-			row := ui.Row().Style(
-				s.MinHeight(30), s.Radius(jui.RadiusLG),
-				s.Background(jui.UserBubbleSurface(t)),
-				s.BorderWidth(0.5), s.BorderColor(jui.UserBubbleBorder(t)),
-				s.Gap(jui.Space12), s.Padding(10, 14), s.Align(s.Start),
-			).Label("user turn")
-			if waiting {
-				row.Tooltip(i18n.T("Waiting for the model", "等待模型读取"))
-			}
-
-			var cut ui.Reader[bool]
-			row.Children(func() {
-				if item.Text != "" {
-					cut = a.userMessagePartialText(item, ink, open)
+			ui.Column().Group().Style(s.Align(s.End), s.Gap(jui.Space4)).Children(func() {
+				row := ui.Row().Style(
+					s.MinHeight(30), s.Radius(jui.RadiusLG),
+					s.Background(jui.UserBubbleSurface(t)),
+					s.BorderWidth(0.5), s.BorderColor(jui.UserBubbleBorder(t)),
+					s.Gap(jui.Space12), s.Padding(10, 14), s.Align(s.Start),
+				).Label("user turn")
+				if waiting {
+					row.Tooltip(i18n.T("Waiting for the model", "等待模型读取"))
 				}
-			})
-			a.userMessageMetaRow(foldID, open, cut, age, item.Time)
-			if len(item.Images) > 0 {
-				ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(jui.Space8), s.Padding(jui.Space8, 0, 0, 0), s.Opacity(imageOpacity)).Children(func() {
-					for i := range item.Images {
-						a.userMessageImage(item, i).Tooltip(item.Images[i].Name)
+
+				var cut ui.Reader[bool]
+				row.Children(func() {
+					if item.Text != "" {
+						cut = a.userMessagePartialText(item, ink, open)
 					}
 				})
-			}
-			a.userMessageAttachments(item, imageOpacity)
+				if len(item.Images) > 0 {
+					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(jui.Space8), s.Padding(jui.Space8, 0, 0, 0), s.Opacity(imageOpacity)).Children(func() {
+						for i := range item.Images {
+							a.userMessageImage(item, i).Tooltip(item.Images[i].Name)
+						}
+					})
+				}
+				a.userMessageAttachments(item, imageOpacity)
+				a.userMessageMetaRow(item, foldID, open, cut, age, "")
+			})
 			a.userMessageStateRows(item, s.End)
 		})
 	})
@@ -1088,99 +1093,6 @@ func (a *App) userMessagePartialText(item ChatItem, ink s.Color, open *ui.Signal
 	}
 	text := ui.Text(item.Text).Style(attrs...).Selectable()
 	return text.Truncated()
-}
-
-func (a *App) userMessageMetaRow(foldID string, open *ui.Signal[bool], cut ui.Reader[bool], age string, at time.Time) {
-	t := ui.Current().Theme()
-	ui.Dynamic(func() {
-		isOpen := open != nil && open.Get()
-		showFold := (foldID != "" || cut != nil) && (isOpen || (cut != nil && cut.Get()))
-		// On phone/iPad the lone age word hugs the screen edge under the own
-		// bubble and reads as clutter; the fold control still shows when needed.
-		showAge := age != "" && !a.mobileMode
-		if !showFold && !showAge {
-			return
-		}
-		ui.Row().Label("user message meta "+foldID).Style(s.Justify(s.End), s.Align(s.Center), s.Gap(jui.Space8), s.Padding(0, jui.Space4, 0, 0)).Children(func() {
-			if showFold {
-				toggle := ui.ButtonBase().Key("user-fold:"+foldID).Label("toggle user message "+foldID).Style(
-					s.Gap(jui.Space4), s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Align(s.Center),
-					s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
-				).Tooltip(func() string {
-					if isOpen {
-						return "收起消息"
-					}
-					return "展开完整消息"
-				})
-				toggle.Children(func() {
-					label := "展开全文"
-					if isOpen {
-						label = "收起"
-					}
-					ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-					ui.Icon(jui.IconDown).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true),
-						s.Rotate(func() float32 { return chatDisclosureAngle(isOpen) }))
-				})
-				toggle.OnClick(func() {
-					next := !open.Peek()
-					open.Set(next)
-					a.toolFoldChanged("msg:"+foldID, toolFoldMessage, next)
-					if !next {
-						a.holdChatList = true
-					}
-					a.publishUI()
-				})
-			}
-			if showAge {
-				ui.Text(age).Style(
-					s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"),
-					s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true),
-				).Tooltip(chatAgeTip(at))
-			}
-		})
-	})
-}
-
-func (a *App) userMessageFoldControl(foldID string, open *ui.Signal[bool], cut ui.Reader[bool]) {
-	if foldID == "" && cut == nil {
-		return
-	}
-	t := ui.Current().Theme()
-	ui.Dynamic(func() {
-		isOpen := open.Get()
-		if !isOpen && (cut == nil || !cut.Get()) {
-			return
-		}
-		ui.Row().Label("user message fold " + foldID).Style(s.Justify(s.End)).Children(func() {
-			toggle := ui.ButtonBase().Key("user-fold:"+foldID).Label("toggle user message "+foldID).Style(
-				s.Gap(jui.Space4), s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Align(s.Center),
-				s.Cursor(s.CursorPointer), s.Hover(s.Background(s.Palette.SurfaceHover)),
-			).Tooltip(func() string {
-				if isOpen {
-					return "收起消息"
-				}
-				return "展开完整消息"
-			})
-			toggle.Children(func() {
-				label := "展开全文"
-				if isOpen {
-					label = "收起"
-				}
-				ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				ui.Icon(jui.IconDown).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true),
-					s.Rotate(func() float32 { return chatDisclosureAngle(isOpen) }))
-			})
-			toggle.OnClick(func() {
-				next := !open.Peek()
-				open.Set(next)
-				a.toolFoldChanged("msg:"+foldID, toolFoldMessage, next)
-				if !next {
-					a.holdChatList = true
-				}
-				a.publishUI()
-			})
-		})
-	})
 }
 
 func (a *App) userMessageStateRows(item ChatItem, align s.Alignment) {
@@ -1599,6 +1511,7 @@ func (a *App) composer() {
 	)
 
 	box.Children(func() {
+		a.stashedDraftBanner()
 
 		ui.Show(sel(a, func() bool {
 			c := a.active()
@@ -1743,9 +1656,13 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 		in.AutoFocus()
 	}
 	if !a.mobileMode {
-		if chat := a.active(); chat != nil {
-			focusComposer(in, &chat.composer, draft)
-		}
+		a.initUIRev()
+		ui.Effect(func() {
+			a.uiRev.Get()
+			if chat := a.active(); chat != nil && (chat.composer.restoreFocus || chat.composer.caretEnd || chat.composer.setCaret) {
+				focusComposer(in, &chat.composer, draft)
+			}
+		})
 	}
 
 	restore := sel(a, func() bool { return a.chatSearch.restoreComposer || a.chatTerm.restoreComposer })

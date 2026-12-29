@@ -168,32 +168,33 @@ func (a *App) botIncomingBubble(item ChatItem) {
 }
 
 func (a *App) botOutgoingRow(item ChatItem) {
-	c := ui.Current()
-	t := c.Theme()
 	ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(jui.Space8), s.Align(s.Start)).Children(func() {
 		ui.Column().Style(s.Align(s.End), s.Shrink(1), s.MinWidth(0), s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() })).Children(func() {
-			foldID, open := a.userMessageFold(item)
-			var cut ui.Reader[bool]
-			bubble := ui.Column().Label("bot bubble outgoing "+item.ID).
-				Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.Accent), s.Gap(jui.Space8))
-			bubble.Children(func() {
-				if item.Text != "" {
-					cut = a.userMessagePartialText(item, s.Palette.AccentText, open)
+			ui.Column().Group().Style(s.Align(s.End), s.Gap(jui.Space4)).Children(func() {
+				foldID, open := a.userMessageFold(item)
+				var cut ui.Reader[bool]
+				bubble := ui.Column().Label("bot bubble outgoing "+item.ID).
+					Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Background(s.Palette.Accent), s.Gap(jui.Space8))
+				bubble.Children(func() {
+					if item.Text != "" {
+						cut = a.userMessagePartialText(item, s.Palette.AccentText, open)
+					}
+					if len(item.Images) > 0 {
+						ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(jui.Space8)).Children(func() {
+							for i := range item.Images {
+								a.userMessageImage(item, i).Tooltip(item.Images[i].Name)
+							}
+						})
+					}
+					a.userMessageAttachments(item, 1)
+				})
+				timeText, timeLabel := "", ""
+				if !item.Time.IsZero() {
+					timeText = item.Time.Local().Format("15:04")
+					timeLabel = "bot time " + item.ID
 				}
-				if len(item.Images) > 0 {
-					ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Gap(jui.Space8)).Children(func() {
-						for i := range item.Images {
-							a.userMessageImage(item, i).Tooltip(item.Images[i].Name)
-						}
-					})
-				}
-				a.userMessageAttachments(item, 1)
+				a.userMessageMetaRow(item, foldID, open, cut, timeText, timeLabel)
 			})
-			a.userMessageFoldControl(foldID, open, cut)
-			if !item.Time.IsZero() {
-				ui.Text(item.Time.Local().Format("15:04")).Label("bot time "+item.ID).
-					Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true)).Tooltip(chatAgeTip(item.Time))
-			}
 			a.userMessageStateRows(item, s.End)
 		})
 	})
@@ -311,6 +312,7 @@ func (a *App) botComposerButtonSize() float32 {
 }
 
 func (a *App) botComposerBody(box ui.Element) {
+	a.stashedDraftBanner()
 	a.draftImageView()
 	a.draftAttachmentView()
 

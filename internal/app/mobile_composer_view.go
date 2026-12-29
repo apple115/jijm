@@ -152,6 +152,7 @@ func (a *App) mobileComposer() {
 		s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center),
 		s.Padding(0, 0, jui.Space4, 0), s.Gap(jui.Space8), s.NoShrink(true),
 	).Children(func() {
+		a.stashedDraftBanner()
 		ui.Show(sel(a, func() bool {
 			c := a.active()
 			return c == nil || !c.btw.open

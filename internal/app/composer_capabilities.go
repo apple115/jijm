@@ -32,6 +32,11 @@ type composerState struct {
 	restoreFocus     bool
 	caretEnd         bool
 
+	stashedDraft       string
+	stashedImages      []ChatImage
+	stashedAttachments []ChatAttachment
+	hasStashedDraft    bool
+
 	questionComposing bool
 }
 

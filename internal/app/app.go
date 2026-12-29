@@ -855,6 +855,7 @@ func (a *App) send(text string) {
 	}
 	c.busyNotified = false
 	a.clearDraft(c)
+	a.restoreStashedDraftAfterSend(c)
 	a.chatSessionFor(c).Send(text, images, attachments)
 	a.noteSentWhileLinkOpen(c, text)
 }
