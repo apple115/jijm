@@ -107,6 +107,7 @@ func (a *App) loadLocalHostDocsOnOpen(hostID string) {
 	}
 	a.loadChats()
 	a.loadProjects()
+	a.loadWebAssets()
 }
 
 func (s *localHostDocStore) effectiveEndpoint() remote.LocalEndpoint {
@@ -678,6 +679,37 @@ func (s *localHostDocStore) RepairChatProjectBindings() (int, error) { return 0,
 func (s *localHostDocStore) RepairChatSessionHosts() (int, error)    { return 0, nil }
 
 func (s *localHostDocStore) BlobRange(blobID string, offset, length int64) ([]byte, int64, bool, error) {
+func (s *localHostDocStore) Assets() []core.Asset {
+	var result struct {
+		Assets []core.Asset `json:"assets"`
+	}
+	if err := s.call("asset.doc_list", map[string]any{}, &result); err != nil {
+		s.logReadError("asset.doc_list", err)
+		return nil
+	}
+	out := core.NormalizeAssets(result.Assets)
+	if out == nil {
+		return []core.Asset{}
+	}
+	return out
+}
+
+func (s *localHostDocStore) UpsertAsset(asset core.Asset) error {
+	if err := s.call("asset.doc_upsert", map[string]any{"asset": asset}, nil); err != nil {
+		return err
+	}
+	s.notifyDocChanged(syncWorkspaceDoc)
+	return nil
+}
+
+func (s *localHostDocStore) DeleteAsset(id string) error {
+	if err := s.call("asset.doc_delete", map[string]any{"asset_id": id}, nil); err != nil {
+		return err
+	}
+	s.notifyDocChanged(syncWorkspaceDoc)
+	return nil
+}
+
 	if offset < 0 || length < 0 {
 		return nil, 0, false, fmt.Errorf("localhostdoc: negative blob range offset=%d length=%d", offset, length)
 	}

@@ -45,6 +45,9 @@ type localDocsAPI interface {
 	UpsertTerminalPreset(core.TerminalPreset) error
 	DeleteTerminalPreset(string) error
 	BlobRange(string, int64, int64) ([]byte, int64, bool, error)
+	Assets() []core.Asset
+	UpsertAsset(core.Asset) error
+	DeleteAsset(string) error
 	RepairChatProjectBindings() (int, error)
 	RepairChatSessionHosts() (int, error)
 }

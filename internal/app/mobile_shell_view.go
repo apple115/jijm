@@ -37,6 +37,7 @@ func (a *App) MobileView() {
 		a.mobileQRScannerView()
 		a.mobileScreenCastView()
 		a.mobileSketchView()
+		a.mobileAssetEditSheetView()
 
 		a.diagramView()
 		a.imagePreviewView()

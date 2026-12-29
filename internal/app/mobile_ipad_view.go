@@ -74,7 +74,7 @@ func (a *App) mobileIPadStageHeader() {
 		}
 	})
 
-	ui.Show(sel(a, func() bool { return !a.mobileUI.linkOpen }), func() {
+	ui.Show(sel(a, func() bool { return !a.mobileUI.linkOpen && a.mobileUI.activeMod != mobileModAsset }), func() {
 		ui.Row().Label("ipad stage header").Style(
 			s.Width(s.Fill), s.Height(46), s.NoShrink(true),
 			s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
@@ -314,16 +314,33 @@ func (a *App) mobileIPadSidebar() {
 								a.mobileOpenModule(mobileModCron)
 							})
 						}
+						if projID != "" {
+							globe := ui.ButtonBase().Label("pad.projectNewWebAsset."+projID).Tooltip(i18n.T("New web page", "快捷新建网页")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+							globe.Children(func() { ui.Icon(jui.IconGlobe).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
+							globe.OnClick(func() { a.mobileQuickCreateWebAssetForProject(projID) })
+						}
 						plus := ui.ButtonBase().Label("pad.projectNewChat").Tooltip(i18n.T("New chat", "新建对话")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 						plus.Children(func() { ui.Icon(jui.IconPlus).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
 						plus.OnClick(func() { a.mobileNewChat(projID) })
 					})
 					if !collapsed {
+						if projID != "" {
+							for _, it := range a.mobileProjectWebAssets(projID) {
+								if q == "" || strings.Contains(strings.ToLower(a.webAssetLiveTitle(it)), q) || strings.Contains(strings.ToLower(a.webAssetLiveURL(it)), q) || strings.Contains(strings.ToLower(g.name), q) {
+									a.mobileIPadWebAssetRow(it, false)
+								}
+							}
+						}
 						for _, b := range matchedBots {
 							botRow(b, "pad.bot."+b.name)
 						}
 						for _, ch := range matchedChats {
 							a.mobileSidebarChatItem(ch)
+							for _, it := range a.mobileChatWebAssets(ch.meta.ID) {
+								if q == "" || strings.Contains(strings.ToLower(a.webAssetLiveTitle(it)), q) || strings.Contains(strings.ToLower(a.webAssetLiveURL(it)), q) || strings.Contains(strings.ToLower(g.name), q) {
+									a.mobileIPadWebAssetRow(it, true)
+								}
+							}
 						}
 					}
 				}
@@ -369,6 +386,9 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Menu(func(m *ui.Menu) {
 		m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideRight, Align: s.Center}))
+		m.Item(i18n.T("New web page", "快捷新建网页")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
+			a.mobileQuickCreateWebAssetForChat(id)
+		})
 		m.Item(i18n.T("Rename", "重命名")).OnClick(func() {
 			a.openRename("chat", id, chat.meta.Title)
 		})
@@ -401,6 +421,22 @@ func (a *App) mobileIPadStageBody() {
 	ui.DynamicOn(activeMod.Get, func(mod mobileModule) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip), jui.PageInMotion()).Children(func() {
 			switch mod {
+			case mobileModAsset:
+				activeID := sel(a, func() string { return a.assets.activeID })
+				sidebarOpen := sel(a, func() bool { return a.mobileUI.ipadSidebarOpen })
+				ui.DynamicOn(func() string {
+					if sidebarOpen.Get() {
+						return activeID.Get() + "|open"
+					}
+					return activeID.Get() + "|closed"
+				}, func(string) {
+					id := activeID.Peek()
+					showPill := !sidebarOpen.Peek()
+					a.mobileWebAssetCanvas(id, showPill, func() {
+						a.mobileUI.ipadSidebarOpen = true
+						a.publishUI()
+					})
+				})
 			case mobileModBot:
 				a.mobileBotBody(&a.mobileUI.ipadBotTab)
 			case mobileModGit:

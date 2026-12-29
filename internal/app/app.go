@@ -489,6 +489,7 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 func (a *App) loadConfig() {
 	cfg, err := readSettings()
 	a.applyConfig(cfg, err)
+		a.loadWebAssets()
 }
 
 func (a *App) submit(fn func()) {

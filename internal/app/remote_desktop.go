@@ -378,7 +378,7 @@ func (a *App) retryRemoteDesktopWithPassword(id string) {
 			asset.Username = user
 			asset.Domain = domain
 			a.assets.items[idx] = asset
-			a.persistWebAssets()
+			a.syncUpsertWebAsset(asset)
 		}
 	}
 	if draft := entry.passwordDraft; draft != "" {

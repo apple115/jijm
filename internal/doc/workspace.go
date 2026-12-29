@@ -16,6 +16,7 @@ type Workspace struct {
 	Hosts           map[string]*Host            `json:"hosts"`
 	TerminalPresets map[string]*TerminalPreset  `json:"terminal_presets,omitempty"`
 	BotMemory       map[string]*BotMemoryRecord `json:"bot_memory,omitempty"`
+	Assets          map[string]*Asset           `json:"assets,omitempty"`
 	VV              VV                          `json:"vv"`
 	pending         pendingOps                  `json:"-"`
 }
@@ -117,6 +118,24 @@ type TerminalPreset struct {
 	Fields       map[string]Stamp  `json:"fields,omitempty"`
 }
 
+// Asset stores synced user-facing asset metadata (web, rdp, vnc).
+// Passwords are never stored or synced in Workspace.
+type Asset struct {
+	ID        string           `json:"-"`
+	Kind      string           `json:"kind,omitempty"`
+	Title     string           `json:"title,omitempty"`
+	URL       string           `json:"url,omitempty"`
+	Host      string           `json:"host,omitempty"`
+	Port      int              `json:"port,omitempty"`
+	Username  string           `json:"username,omitempty"`
+	Domain    string           `json:"domain,omitempty"`
+	ProjectID string           `json:"project_id,omitempty"`
+	ChatID    string           `json:"chat_id,omitempty"`
+	CreatedAt int64            `json:"created_at,omitempty"`
+	Deleted   bool             `json:"deleted,omitempty"`
+	Fields    map[string]Stamp `json:"fields,omitempty"`
+}
+
 func NewWorkspace(id string, createdAt int64) *Workspace {
 	return &Workspace{
 		Schema:          Schema,
@@ -127,6 +146,7 @@ func NewWorkspace(id string, createdAt int64) *Workspace {
 		Hosts:           make(map[string]*Host),
 		TerminalPresets: make(map[string]*TerminalPreset),
 		BotMemory:       make(map[string]*BotMemoryRecord),
+		Assets:          make(map[string]*Asset),
 		VV:              VV{},
 	}
 }
@@ -158,6 +178,9 @@ func NormalizeWorkspace(w *Workspace) {
 	}
 	if w.BotMemory == nil {
 		w.BotMemory = make(map[string]*BotMemoryRecord)
+	}
+	if w.Assets == nil {
+		w.Assets = make(map[string]*Asset)
 	}
 	for id, record := range w.BotMemory {
 		if record == nil {
@@ -205,6 +228,16 @@ func NormalizeWorkspace(w *Workspace) {
 		preset.ID = id
 		if preset.Fields == nil {
 			preset.Fields = make(map[string]Stamp)
+		}
+	}
+	for id, asset := range w.Assets {
+		if asset == nil {
+			delete(w.Assets, id)
+			continue
+		}
+		asset.ID = id
+		if asset.Fields == nil {
+			asset.Fields = make(map[string]Stamp)
 		}
 	}
 }
@@ -259,6 +292,15 @@ func (w *Workspace) CloneSnapshot() *Workspace {
 			}
 		}
 	}
+	var assets map[string]*Asset
+	if len(w.Assets) > 0 {
+		assets = make(map[string]*Asset, len(w.Assets))
+		for id, row := range w.Assets {
+			if row != nil {
+				assets[id] = cloneAssetRow(row)
+			}
+		}
+	}
 	return &Workspace{
 		Schema:          w.Schema,
 		WorkspaceID:     w.WorkspaceID,
@@ -268,6 +310,7 @@ func (w *Workspace) CloneSnapshot() *Workspace {
 		Hosts:           hosts,
 		TerminalPresets: presets,
 		BotMemory:       botMemory,
+		Assets:          assets,
 		VV:              vv,
 	}
 }
@@ -341,6 +384,17 @@ func (w *Workspace) OverlayLocalState(local *Workspace) {
 			continue
 		}
 		overlayBotMemory(dst, src)
+	}
+	for id, src := range local.Assets {
+		if src == nil {
+			continue
+		}
+		dst := w.Assets[id]
+		if dst == nil {
+			w.Assets[id] = cloneAssetRow(src)
+			continue
+		}
+		overlayAsset(dst, src)
 	}
 }
 
@@ -551,6 +605,41 @@ func overlayTerminalPreset(dst, src *TerminalPreset) {
 	mergeTombstone(dst.Fields, src.Fields, &dst.Deleted, src.Deleted)
 }
 
+func cloneAssetRow(src *Asset) *Asset {
+	out := *src
+	out.Fields = cloneStamps(src.Fields)
+	return &out
+}
+
+func overlayAsset(dst, src *Asset) {
+	if dst.Fields == nil {
+		dst.Fields = make(map[string]Stamp)
+	}
+	mergeString := func(name string, dstValue *string, srcValue string) {
+		if localFieldWins(dst.Fields, src.Fields, name, *dstValue == "", srcValue == "") {
+			*dstValue = srcValue
+			copyStamp(dst.Fields, src.Fields, name)
+		}
+	}
+	mergeString("kind", &dst.Kind, src.Kind)
+	mergeString("title", &dst.Title, src.Title)
+	mergeString("url", &dst.URL, src.URL)
+	mergeString("host", &dst.Host, src.Host)
+	if localFieldWins(dst.Fields, src.Fields, "port", dst.Port == 0, src.Port == 0) {
+		dst.Port = src.Port
+		copyStamp(dst.Fields, src.Fields, "port")
+	}
+	mergeString("username", &dst.Username, src.Username)
+	mergeString("domain", &dst.Domain, src.Domain)
+	mergeString("project_id", &dst.ProjectID, src.ProjectID)
+	mergeString("chat_id", &dst.ChatID, src.ChatID)
+	if dst.CreatedAt == 0 && src.CreatedAt != 0 {
+		dst.CreatedAt = src.CreatedAt
+		copyStamp(dst.Fields, src.Fields, "created_at")
+	}
+	mergeTombstone(dst.Fields, src.Fields, &dst.Deleted, src.Deleted)
+}
+
 func cloneBotRows(bots []Bot) []Bot {
 	if bots == nil {
 		return nil
@@ -634,6 +723,12 @@ type upsertPayload struct {
 	LastSeenMS   *int64             `json:"last_seen_ms"`
 	Command      *string            `json:"command"`
 	HostCommands *map[string]string `json:"host_commands"`
+	URL          *string            `json:"url"`
+	Host         *string            `json:"host"`
+	Port         *int               `json:"port"`
+	Username     *string            `json:"username"`
+	Domain       *string            `json:"domain"`
+	ChatID       *string            `json:"chat_id"`
 }
 
 func decodeUpsert(op Op) (upsertPayload, error) {
@@ -671,7 +766,8 @@ func decodeBotMemory(op Op) (BotMemoryChange, error) {
 func decodeWorkspaceOp(op Op) (upsertPayload, error) {
 	switch op.Type {
 	case "project.upsert", "project.delete", "chat.upsert", "chat.delete", "host.upsert",
-		"terminal_preset.upsert", "terminal_preset.delete":
+		"terminal_preset.upsert", "terminal_preset.delete",
+		"asset.upsert", "asset.delete":
 		return decodeUpsert(op)
 	case "chat.session":
 		p, err := decodeUpsert(op)
@@ -717,6 +813,10 @@ func (w *Workspace) applyOne(op Op) error {
 		w.applyTerminalPresetUpsert(*p.ID, op, p)
 	case "terminal_preset.delete":
 		w.applyTerminalPresetDelete(*p.ID, op)
+	case "asset.upsert":
+		w.applyAssetUpsert(*p.ID, op, p)
+	case "asset.delete":
+		w.applyAssetDelete(*p.ID, op)
 	}
 	return nil
 }
@@ -781,6 +881,9 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 func (w *Workspace) applyBotMemory(p BotMemoryChange, op Op) {
 	if w.BotMemory == nil {
 		w.BotMemory = make(map[string]*BotMemoryRecord)
+	}
+	if w.Assets == nil {
+		w.Assets = make(map[string]*Asset)
 	}
 	stamp := Stamp{HLC: op.HLC, Device: op.Device}
 	if current := w.BotMemory[p.ID]; current != nil && !stamp.After(current.Stamp) {
@@ -965,4 +1068,69 @@ func (w *Workspace) applyTerminalPresetDelete(id string, op Op) {
 	}
 	preset.Deleted = true
 	preset.Fields["deleted"] = Stamp{HLC: op.HLC, Device: op.Device}
+}
+
+func (w *Workspace) applyAssetUpsert(id string, op Op, p upsertPayload) {
+	if w.Assets == nil {
+		w.Assets = make(map[string]*Asset)
+	}
+	asset := w.Assets[id]
+	if asset == nil {
+		asset = &Asset{ID: id, Fields: make(map[string]Stamp)}
+		w.Assets[id] = asset
+	}
+	if asset.Deleted {
+		return
+	}
+	if asset.Fields == nil {
+		asset.Fields = make(map[string]Stamp)
+	}
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if p.Kind != nil && setField(asset.Fields, "kind", stamp) {
+		asset.Kind = *p.Kind
+	}
+	if p.Title != nil && setField(asset.Fields, "title", stamp) {
+		asset.Title = *p.Title
+	}
+	if p.URL != nil && setField(asset.Fields, "url", stamp) {
+		asset.URL = *p.URL
+	}
+	if p.Host != nil && setField(asset.Fields, "host", stamp) {
+		asset.Host = *p.Host
+	}
+	if p.Port != nil && setField(asset.Fields, "port", stamp) {
+		asset.Port = *p.Port
+	}
+	if p.Username != nil && setField(asset.Fields, "username", stamp) {
+		asset.Username = *p.Username
+	}
+	if p.Domain != nil && setField(asset.Fields, "domain", stamp) {
+		asset.Domain = *p.Domain
+	}
+	if p.ProjectID != nil && setField(asset.Fields, "project_id", stamp) {
+		asset.ProjectID = *p.ProjectID
+	}
+	if p.ChatID != nil && setField(asset.Fields, "chat_id", stamp) {
+		asset.ChatID = *p.ChatID
+	}
+	if asset.CreatedAt == 0 && p.CreatedAt != nil {
+		asset.CreatedAt = *p.CreatedAt
+		asset.Fields["created_at"] = stamp
+	}
+}
+
+func (w *Workspace) applyAssetDelete(id string, op Op) {
+	if w.Assets == nil {
+		w.Assets = make(map[string]*Asset)
+	}
+	asset := w.Assets[id]
+	if asset == nil {
+		asset = &Asset{ID: id, Fields: make(map[string]Stamp)}
+		w.Assets[id] = asset
+	}
+	if asset.Deleted {
+		return
+	}
+	asset.Deleted = true
+	asset.Fields["deleted"] = Stamp{HLC: op.HLC, Device: op.Device}
 }

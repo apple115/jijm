@@ -528,6 +528,72 @@ func (s *Server) handleChatDocChannel(c *conn, req request) {
 			Projects []core.ProjectWire `json:"projects"`
 		}{Projects: core.ProjectWireList(projects)})
 
+	case "asset.doc_list":
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		ab, ok := b.(core.AssetDocBackend)
+		if !ok {
+			c.respond(req.ID, struct {
+				Assets []core.Asset `json:"assets"`
+			}{Assets: []core.Asset{}})
+			return
+		}
+		assets := ab.AssetDocList()
+		if assets == nil {
+			assets = []core.Asset{}
+		}
+		c.respond(req.ID, struct {
+			Assets []core.Asset `json:"assets"`
+		}{Assets: assets})
+
+	case "asset.doc_upsert":
+		var params struct {
+			Asset core.Asset `json:"asset"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || !core.ValidAssetID(params.Asset.ID) {
+			badRequest("valid asset required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		ab, ok := b.(core.AssetDocBackend)
+		if !ok {
+			c.respondError(req.ID, "unavailable", "asset doc backend unavailable")
+			return
+		}
+		if err := ab.UpsertAsset(params.Asset); err != nil {
+			c.respondError(req.ID, "internal_error", err.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "asset.doc_delete":
+		var params struct {
+			AssetID string `json:"asset_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || !core.ValidAssetID(params.AssetID) {
+			badRequest("valid asset_id required")
+			return
+		}
+		b, ok := backend()
+		if !ok {
+			return
+		}
+		ab, ok := b.(core.AssetDocBackend)
+		if !ok {
+			c.respondError(req.ID, "unavailable", "asset doc backend unavailable")
+			return
+		}
+		if err := ab.DeleteAsset(params.AssetID); err != nil {
+			c.respondError(req.ID, "internal_error", err.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
 	case "chat.doc_host_binding":
 		var params struct {
 			ProjectID string `json:"project_id"`

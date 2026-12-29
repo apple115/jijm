@@ -12,6 +12,7 @@ type WorkspaceProjection struct {
 	HostNames           map[string]string
 	ProjectHostBindings map[string]string
 	TerminalPresets     []doc.TerminalPreset
+	Assets              []doc.Asset
 }
 
 type WorkspaceView struct {
@@ -82,10 +83,36 @@ func (v *WorkspaceView) Update(ws *doc.Workspace) {
 		}
 		return presets[i].Name < presets[j].Name
 	})
+	assets := make([]doc.Asset, 0, len(ws.Assets))
+	for id, row := range ws.Assets {
+		if row == nil || row.Deleted {
+			continue
+		}
+		assets = append(assets, doc.Asset{
+			ID:        id,
+			Kind:      row.Kind,
+			Title:     row.Title,
+			URL:       row.URL,
+			Host:      row.Host,
+			Port:      row.Port,
+			Username:  row.Username,
+			Domain:    row.Domain,
+			ProjectID: row.ProjectID,
+			ChatID:    row.ChatID,
+			CreatedAt: row.CreatedAt,
+		})
+	}
+	sort.SliceStable(assets, func(i, j int) bool {
+		if assets[i].CreatedAt != assets[j].CreatedAt {
+			return assets[i].CreatedAt < assets[j].CreatedAt
+		}
+		return assets[i].ID < assets[j].ID
+	})
 	v.snap.Store(&WorkspaceProjection{
 		HostNames:           hosts,
 		ProjectHostBindings: bindings,
 		TerminalPresets:     presets,
+		Assets:              assets,
 	})
 }
 
@@ -138,5 +165,18 @@ func (v *WorkspaceView) TerminalPresets() []doc.TerminalPreset {
 		}
 		out[i] = cp
 	}
+	return out
+}
+
+func (v *WorkspaceView) Assets() []doc.Asset {
+	if v == nil {
+		return nil
+	}
+	p := v.snap.Load()
+	if p == nil || len(p.Assets) == 0 {
+		return nil
+	}
+	out := make([]doc.Asset, len(p.Assets))
+	copy(out, p.Assets)
 	return out
 }

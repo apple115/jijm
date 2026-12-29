@@ -161,6 +161,7 @@ func (a *App) onLocalDocumentChanged(docID string) {
 		if docID == "" || docID == syncWorkspaceDoc {
 			a.refreshProjects()
 			a.refreshChats()
+			a.refreshWebAssets()
 		} else if chatID, ok := syncChatID(docID); ok {
 			a.refreshChatDocProjection(chatID)
 		}

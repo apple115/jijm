@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/chatengine"
+	"jijm/internal/core"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -21,6 +22,7 @@ func (a *App) mobilePhoneView() {
 	overlayOpen := sel(a, func() bool {
 		return a.mobileUI.castOpen || a.mobileUI.sketchOpen || a.mobileUI.qrOpen ||
 			a.mobileUI.phoneProjectSheet || a.mobileUI.phoneChatActionID != "" ||
+			a.mobileUI.phoneAssetActionID != "" || a.mobileUI.assetEditOpen ||
 			a.mobileUI.scrubber.expanded
 	})
 	ui.Effect(func() {
@@ -36,6 +38,9 @@ func (a *App) mobilePhoneView() {
 				case rt.Match("/chat/{id}"), rt.Match("/chat"):
 					rt.KeepAlive(false)
 					a.mobilePhoneChatView()
+				case rt.Match("/asset/{id}"), rt.Match("/asset"):
+					rt.KeepAlive(false)
+					a.mobilePhoneWebAssetView(rt.Param("id"))
 				case rt.Match("/terminal/{id}"), rt.Match("/terminal"):
 					rt.KeepAlive(false)
 					a.mobilePhoneTerminalView()
@@ -62,6 +67,7 @@ func (a *App) mobilePhoneView() {
 		a.mobilePhoneScrubberOverlay()
 		a.mobilePhoneProjectSheet()
 		a.mobilePhoneChatActionSheet()
+		a.mobilePhoneAssetActionSheet()
 	})
 }
 
@@ -362,10 +368,14 @@ func (a *App) mobilePhoneListView() {
 }
 
 type mobileChatListEntry struct {
-	key    string
-	header bool
-	projID string
-	chatID string
+	key             string
+	header          bool
+	asset           bool
+	chatSub         bool
+	trailingDivider bool
+	projID          string
+	chatID          string
+	assetID         string
 }
 
 func (a *App) mobileChatListEntries() []mobileChatListEntry {
@@ -396,6 +406,14 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 			filterKey = ""
 		}
 	}
+	matchAsset := func(it core.Asset, groupName string) bool {
+		if q == "" {
+			return true
+		}
+		return strings.Contains(strings.ToLower(a.webAssetLiveTitle(it)), q) ||
+			strings.Contains(strings.ToLower(a.webAssetLiveURL(it)), q) ||
+			strings.Contains(strings.ToLower(groupName), q)
+	}
 	var out []mobileChatListEntry
 	for _, g := range groups {
 		projID := g.projectID
@@ -406,13 +424,30 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 		if q == "" && filterKey != "" && key != filterKey {
 			continue
 		}
+		var matchedProjAssets []core.Asset
+		if projID != "" {
+			for _, it := range a.mobileProjectWebAssets(projID) {
+				if matchAsset(it, g.name) {
+					matchedProjAssets = append(matchedProjAssets, it)
+				}
+			}
+		}
 		var matched []*chatState
 		for _, ch := range g.chats {
-			if q == "" || strings.Contains(strings.ToLower(mobileChatTitle(ch)), q) || strings.Contains(strings.ToLower(g.name), q) {
+			chatMatched := q == "" || strings.Contains(strings.ToLower(mobileChatTitle(ch)), q) || strings.Contains(strings.ToLower(g.name), q)
+			if !chatMatched {
+				for _, it := range a.mobileChatWebAssets(ch.meta.ID) {
+					if matchAsset(it, g.name) {
+						chatMatched = true
+						break
+					}
+				}
+			}
+			if chatMatched {
 				matched = append(matched, ch)
 			}
 		}
-		if len(matched) == 0 {
+		if len(matched) == 0 && len(matchedProjAssets) == 0 {
 			continue
 		}
 		if filterKey == "" {
@@ -421,8 +456,39 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 		if q == "" && filterKey == "" && a.mobileUI.phoneCollapsed[key] {
 			continue
 		}
+		for i, it := range matchedProjAssets {
+			out = append(out, mobileChatListEntry{
+				key:             "a:" + it.ID,
+				asset:           true,
+				projID:          projID,
+				assetID:         it.ID,
+				trailingDivider: i == len(matchedProjAssets)-1 && len(matched) > 0,
+			})
+		}
 		for _, ch := range matched {
-			out = append(out, mobileChatListEntry{key: "c:" + ch.meta.ID, projID: projID, chatID: ch.meta.ID})
+			var chatAssets []core.Asset
+			for _, it := range a.mobileChatWebAssets(ch.meta.ID) {
+				if matchAsset(it, g.name) {
+					chatAssets = append(chatAssets, it)
+				}
+			}
+			out = append(out, mobileChatListEntry{
+				key:             "c:" + ch.meta.ID,
+				projID:          projID,
+				chatID:          ch.meta.ID,
+				trailingDivider: len(chatAssets) == 0,
+			})
+			for i, it := range chatAssets {
+				out = append(out, mobileChatListEntry{
+					key:             "a:" + it.ID,
+					asset:           true,
+					chatSub:         true,
+					projID:          projID,
+					chatID:          ch.meta.ID,
+					assetID:         it.ID,
+					trailingDivider: i == len(chatAssets)-1,
+				})
+			}
 		}
 	}
 	return out
@@ -507,6 +573,10 @@ func (a *App) mobilePhoneChatList() {
 					a.mobilePhoneProjectHeader(e.projID)
 					return
 				}
+				if e.asset {
+					a.mobilePhoneWebAssetRow(e.assetID, e.chatSub, e.trailingDivider)
+					return
+				}
 				idx := 0
 				for i, other := range entries.Peek() {
 					if other.key == e.key {
@@ -514,7 +584,7 @@ func (a *App) mobilePhoneChatList() {
 						break
 					}
 				}
-				a.mobilePhoneChatRow(e.chatID, idx)
+				a.mobilePhoneChatRow(e.chatID, idx, e.trailingDivider)
 			})
 		})
 	})
@@ -603,24 +673,42 @@ func (a *App) mobilePhoneProjectHeader(projID string) {
 	collapsed := sel(a, func() bool {
 		return strings.TrimSpace(a.mobileUI.phoneSearch) == "" && a.mobileUI.phoneCollapsed[key]
 	})
-	row := ui.ButtonBase().Label("phone.group."+key).Tooltip(i18n.T("Collapse or expand group", "折叠或展开分组")).Style(
-		s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16, jui.Space8, jui.Space16), s.Gap(jui.Space8),
-		s.Align(s.Center), s.Justify(s.Start),
-		s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
-	)
-	row.Children(func() {
-		ui.Show(collapsed, func() {
-			ui.Icon(jui.IconChevronRight).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-		}, func() {
-			ui.Icon(jui.IconChevronDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	ui.Row().Style(
+		s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, jui.Space8, jui.Space16), s.Gap(jui.Space4),
+		s.Align(s.Center),
+	).Children(func() {
+		row := ui.ButtonBase().Label("phone.group."+key).Tooltip(i18n.T("Collapse or expand group", "折叠或展开分组")).Style(
+			s.Grow(1), s.MinWidth(0), s.Gap(jui.Space8),
+			s.Align(s.Center), s.Justify(s.Start), s.Radius(jui.RadiusSM),
+			s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
+		)
+		row.Children(func() {
+			ui.Show(collapsed, func() {
+				ui.Icon(jui.IconChevronRight).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			}, func() {
+				ui.Icon(jui.IconChevronDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			})
+			ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Baseline)).Children(func() {
+				ui.Text(name).Style(mobileFontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Textf("%d", count).Style(s.Font("monospace"), s.FontFeatures("tnum"), mobileMonoFontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			})
 		})
-		ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Baseline)).Children(func() {
-			ui.Text(name).Style(mobileFontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			ui.Textf("%d", count).Style(s.Font("monospace"), s.FontFeatures("tnum"), mobileMonoFontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		row.OnClick(func() {
+			a.mobileTogglePhoneGroup(key)
 		})
-	})
-	row.OnClick(func() {
-		a.mobileTogglePhoneGroup(key)
+		if projID != "" {
+			globe := ui.ButtonBase().Label("phone.group.newAsset."+key).Tooltip(i18n.T("New web page", "快捷新建网页")).Style(
+				s.Width(28), s.Height(28), s.Radius(jui.RadiusSM), s.NoShrink(true),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
+			)
+			globe.Children(func() {
+				ui.Icon(jui.IconGlobe).Style(s.FontSize(14), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
+			})
+			globe.OnClick(func() {
+				a.mobileQuickCreateWebAssetForProject(projID)
+			})
+		}
 	})
 	ui.Show(collapsed, func() {
 		mobileHairline(16)
@@ -633,7 +721,7 @@ type mobileChatDot struct {
 	view   chatStatusView
 }
 
-func (a *App) mobilePhoneChatRow(chatID string, index int) {
+func (a *App) mobilePhoneChatRow(chatID string, index int, trailingDivider bool) {
 	title := sel(a, func() string {
 		if chat := a.chatByID(chatID); chat != nil {
 			return mobileChatTitle(chat)
@@ -722,7 +810,9 @@ func (a *App) mobilePhoneChatRow(chatID string, index int) {
 		a.mobileOpenChat(chatID)
 	})
 	row.OnLongPress(func() { a.openPhoneChatActionSheet(chatID, row.Bounds()) })
-	mobileHairline(16)
+	if trailingDivider {
+		mobileHairline(16)
+	}
 }
 
 func (a *App) mobilePhoneActivityList() {
@@ -938,6 +1028,7 @@ func (a *App) mobilePhoneChatView() {
 						})
 					})
 				})
+				a.mobilePhoneChatWebAssetsButton()
 				more := ui.ButtonBase().Label("chat.more").Style(
 					s.Width(34), s.Height(34), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
 				).Menu(func(m *ui.Menu) {

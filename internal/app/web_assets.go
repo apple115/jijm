@@ -14,21 +14,25 @@ import (
 )
 
 const (
-	webAssetIdleSleepAfter = 10 * time.Minute
-	webAssetMaxLiveViews   = 3
+	webAssetIdleSleepAfter     = 10 * time.Minute
+	webAssetMaxLiveViews       = 3
+	webAssetMaxLiveViewsMobile = 2
 )
 
 type webAssetView struct {
-	web      *mygo.WebView
-	baseURL  string
-	url      string
-	title    string
-	snapshot []byte
-	lastUsed time.Time
-	loaded   bool
-	loading  bool
-	sleeping bool
-	err      string
+	web         *mygo.WebView
+	baseURL     string
+	url         string
+	tunnelURL   string
+	tunnelHost  string
+	tunnelSeq   uint64
+	title       string
+	snapshot    []byte
+	lastUsed    time.Time
+	loaded      bool
+	loading     bool
+	sleeping    bool
+	err         string
 }
 
 type webAssetInlineForm struct {
@@ -51,6 +55,7 @@ type webAssetInlineForm struct {
 
 type webAssetsState struct {
 	items           []core.Asset
+	migrated        bool
 	activeID        string
 	views           map[string]*webAssetView
 	favicons        map[string]*webAssetFaviconEntry
@@ -144,6 +149,192 @@ func (a *App) persistWebAssets() {
 	queueSettings(func(s *settingsState) {
 		s.Assets = snapshot
 	})
+}
+
+func (a *App) syncUpsertWebAsset(asset core.Asset) {
+	a.persistWebAssets()
+	store := a.localDocs
+	if store == nil {
+		return
+	}
+	if _, proxied := store.(*localHostDocStore); proxied {
+		go func(s localDocsAPI, item core.Asset) {
+			_ = s.UpsertAsset(item)
+		}(store, asset)
+		return
+	}
+	_ = store.UpsertAsset(asset)
+}
+
+func (a *App) syncDeleteWebAsset(id string) {
+	a.persistWebAssets()
+	store := a.localDocs
+	if store == nil {
+		return
+	}
+	if _, proxied := store.(*localHostDocStore); proxied {
+		go func(s localDocsAPI, assetID string) {
+			_ = s.DeleteAsset(assetID)
+		}(store, id)
+		return
+	}
+	_ = store.DeleteAsset(id)
+}
+
+func (a *App) loadWebAssets() {
+	if a.localDocs == nil {
+		return
+	}
+	synced := a.localDocs.Assets()
+	if synced == nil {
+		// Remote host RPC unavailable right now; keep local settings cache until online.
+		return
+	}
+	if !a.assets.migrated && !a.mobileMode && len(a.assets.items) > 0 {
+		have := make(map[string]bool, len(synced))
+		for _, it := range synced {
+			have[it.ID] = true
+		}
+		migratedAny := false
+		for _, localItem := range a.assets.items {
+			if !have[localItem.ID] {
+				if err := a.localDocs.UpsertAsset(localItem); err == nil {
+					migratedAny = true
+				}
+			}
+		}
+		if migratedAny {
+			if refreshed := a.localDocs.Assets(); refreshed != nil {
+				synced = refreshed
+			}
+		}
+	}
+	a.assets.migrated = true
+	a.applySyncedWebAssets(synced)
+}
+
+func (a *App) refreshWebAssets() {
+	if a.localDocs == nil {
+		return
+	}
+	synced := a.localDocs.Assets()
+	if synced == nil {
+		return
+	}
+	a.assets.migrated = true
+	a.applySyncedWebAssets(synced)
+}
+
+func (a *App) applySyncedWebAssets(synced []core.Asset) {
+	norm := core.NormalizeAssets(synced)
+	if slices.Equal(a.assets.items, norm) {
+		return
+	}
+	alive := make(map[string]bool, len(norm))
+	for _, it := range norm {
+		alive[it.ID] = true
+	}
+	for _, old := range a.assets.items {
+		if !alive[old.ID] {
+			a.destroyWebAssetView(old.ID)
+			a.destroyRemoteDesktopSession(old.ID)
+			if a.assets.activeID == old.ID {
+				a.assets.activeID = ""
+			}
+			if a.assets.inline.editingID == old.ID {
+				a.assets.inline = webAssetInlineForm{}
+			}
+		}
+	}
+	a.assets.items = norm
+	a.persistWebAssets()
+	a.publishUI()
+}
+
+func (a *App) mobileProjectWebAssets(projectID string) []core.Asset {
+	projectID = strings.TrimSpace(projectID)
+	var out []core.Asset
+	for _, item := range a.assets.items {
+		if item.EffectiveKind() != core.AssetKindWeb {
+			continue
+		}
+		if item.ChatID == "" && item.ProjectID == projectID {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (a *App) mobileChatWebAssets(chatID string) []core.Asset {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return nil
+	}
+	var out []core.Asset
+	for _, item := range a.assets.items {
+		if item.EffectiveKind() != core.AssetKindWeb {
+			continue
+		}
+		if item.ChatID == chatID {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (a *App) webAssetMaxLiveLimit() int {
+	if a.mobileMode {
+		return webAssetMaxLiveViewsMobile
+	}
+	return webAssetMaxLiveViews
+}
+
+func (a *App) sleepAllWebAssetViews() {
+	changed := false
+	for _, view := range a.assets.views {
+		if view == nil || view.web == nil {
+			continue
+		}
+		page := view.web.Page()
+		if strings.TrimSpace(view.url) == "" {
+			view.url = strings.TrimSpace(page.URL())
+		}
+		if snap, err := page.SessionState(); err == nil && len(snap) > 0 {
+			view.snapshot = snap
+		}
+		view.web.Destroy()
+		view.web = nil
+		view.loaded = false
+		view.loading = false
+		view.sleeping = true
+		changed = true
+	}
+	if a.assets.sleepTimer != nil {
+		a.assets.sleepTimer.Stop()
+		a.assets.sleepTimer = nil
+	}
+	if changed {
+		a.publishUI()
+	}
+}
+
+func (a *App) mobileWebAssetHostID(asset core.Asset) string {
+	if asset.ChatID != "" {
+		if chat := a.chatByID(asset.ChatID); chat != nil && strings.TrimSpace(chat.meta.HostID) != "" {
+			return strings.TrimSpace(chat.meta.HostID)
+		}
+	}
+	if asset.ProjectID != "" && a.localDocs != nil {
+		if hid := strings.TrimSpace(a.localDocs.ProjectHostBinding(asset.ProjectID)); hid != "" {
+			return hid
+		}
+	}
+	if asset.ProjectID != "" {
+		if p, ok := a.projectByID(asset.ProjectID); ok && strings.TrimSpace(p.HostID) != "" {
+			return strings.TrimSpace(p.HostID)
+		}
+	}
+	return a.mobilePrimaryHostID()
 }
 
 func (a *App) webAssetByID(id string) (core.Asset, int, bool) {
@@ -275,8 +466,9 @@ func (a *App) reclaimWebAssetViews(now time.Time) bool {
 	})
 
 	changed := false
+	maxLive := a.webAssetMaxLiveLimit()
 	for _, entry := range inactive {
-		overCap := liveCount > webAssetMaxLiveViews
+		overCap := liveCount > maxLive
 		idleTooLong := !entry.lastUsed.IsZero() && now.Sub(entry.lastUsed) >= webAssetIdleSleepAfter
 		if !overCap && !idleTooLong {
 			continue
@@ -373,12 +565,61 @@ func (a *App) ensureWebAssetView(asset core.Asset) *webAssetView {
 		view.sleeping = false
 		view.baseURL = asset.URL
 		view.url = target
+		view.tunnelURL = ""
+		view.tunnelHost = ""
+		if a.mobileMode {
+			if pt, ok := chatPreviewURL(target); ok {
+				a.loadMobileTunneledWebAsset(asset, view, target, pt)
+				return view
+			}
+			if problem := previewURLProblem(target); problem != "" {
+				view.loading = false
+				view.err = problem
+				return view
+			}
+		}
 		if err := view.web.Page().LoadURL(target); err != nil {
 			view.loading = false
 			view.err = err.Error()
 		}
 	}
 	return view
+}
+
+func (a *App) loadMobileTunneledWebAsset(asset core.Asset, view *webAssetView, rawURL string, target previewTarget) {
+	hostID := a.mobileWebAssetHostID(asset)
+	hostName := a.previewHostName(hostID)
+	if reason := previewTunnelRefusal(a.previewHostState(hostID)); reason != "" {
+		view.loading = false
+		view.err = reason
+		return
+	}
+	view.tunnelSeq++
+	seq := view.tunnelSeq
+	view.tunnelHost = hostName
+	a.resolveRemotePreviewURL(hostID, hostName, rawURL, target, func(localURL, errMsg string) {
+		a.submit(func() {
+			cur := a.assets.views[asset.ID]
+			if cur == nil || cur.tunnelSeq != seq {
+				return
+			}
+			if errMsg != "" {
+				cur.loading = false
+				cur.err = errMsg
+				a.publishUI()
+				return
+			}
+			cur.tunnelURL = localURL
+			cur.err = ""
+			if cur.web != nil {
+				if err := cur.web.Page().LoadURL(localURL); err != nil {
+					cur.loading = false
+					cur.err = err.Error()
+				}
+			}
+			a.publishUI()
+		})
+	})
 }
 
 func (a *App) webAssetLiveURL(asset core.Asset) string {
@@ -419,6 +660,25 @@ func (a *App) webAssetLiveHostHint(asset core.Asset) string {
 	return core.AssetHostHint(a.webAssetLiveURL(asset))
 }
 
+func normalizeWebAssetDisplayURL(view *webAssetView, rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" || view == nil || view.tunnelURL == "" || view.baseURL == "" {
+		return rawURL
+	}
+	tu, err1 := url.Parse(view.tunnelURL)
+	gu, err2 := url.Parse(rawURL)
+	bu, err3 := url.Parse(view.baseURL)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return rawURL
+	}
+	if strings.EqualFold(tu.Host, gu.Host) && bu.Scheme != "" && bu.Host != "" {
+		gu.Scheme = bu.Scheme
+		gu.Host = bu.Host
+		return gu.String()
+	}
+	return rawURL
+}
+
 func (a *App) watchWebAssetView(id string, v *mygo.WebView) {
 	page := v.Page()
 	// Untrusted pages block cross-origin navigation, popups, and downloads
@@ -428,7 +688,19 @@ func (a *App) watchWebAssetView(id string, v *mygo.WebView) {
 			e.PreventDefault()
 		}
 	})
-	page.SetWindowOpenHandler(webAssetPopupOptions)
+	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
+		if a.mobileMode {
+			if webAssetNavigationAllowed(req.URL) && strings.TrimSpace(req.URL) != "" {
+				a.submit(func() {
+					if cur := a.assets.views[id]; cur != nil && cur.web == v {
+						_ = cur.web.Page().LoadURL(req.URL)
+					}
+				})
+			}
+			return nil
+		}
+		return webAssetPopupOptions(req)
+	})
 	page.OnWillDownload(func(*mygo.DownloadEvent) {})
 	page.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
 		if e == nil {
@@ -457,10 +729,11 @@ func (a *App) watchWebAssetView(id string, v *mygo.WebView) {
 			if view == nil || view.web != v {
 				return
 			}
+			displayURL := normalizeWebAssetDisplayURL(view, rawURL)
 			prevHost := core.AssetHostHint(view.url)
-			nextHost := core.AssetHostHint(rawURL)
-			changed := view.url != rawURL
-			view.url = rawURL
+			nextHost := core.AssetHostHint(displayURL)
+			changed := view.url != displayURL
+			view.url = displayURL
 			if prevHost != "" && nextHost != "" && prevHost != nextHost {
 				view.title = ""
 				changed = true
@@ -479,7 +752,7 @@ func (a *App) watchWebAssetView(id string, v *mygo.WebView) {
 			view.loading = false
 			view.err = ""
 			if got := page.URL(); got != "" {
-				view.url = got
+				view.url = normalizeWebAssetDisplayURL(view, got)
 			}
 			a.probeWebAssetFavicon(v, view.url)
 			a.publishUI()
@@ -549,7 +822,7 @@ func (a *App) saveCurrentWebAsset(id string) {
 	view.baseURL = normURL
 	view.url = normURL
 	a.assets.items[idx] = asset
-	a.persistWebAssets()
+	a.syncUpsertWebAsset(asset)
 	a.notify(i18n.T("Saved current page", "已保存当前页"), false)
 	a.publishUI()
 }
@@ -643,10 +916,24 @@ func (a *App) refreshWebAsset(id string) {
 		view.loaded = true
 		view.baseURL = asset.URL
 		view.url = asset.URL
+		if a.mobileMode {
+			if pt, ok := chatPreviewURL(asset.URL); ok {
+				a.loadMobileTunneledWebAsset(asset, view, asset.URL, pt)
+				a.publishUI()
+				return
+			}
+		}
 		if err := view.web.Page().LoadURL(asset.URL); err != nil {
 			view.loading = false
 			view.err = err.Error()
 		}
+	} else if a.mobileMode && view.tunnelURL == "" {
+		if pt, ok := chatPreviewURL(view.url); ok {
+			a.loadMobileTunneledWebAsset(asset, view, view.url, pt)
+			a.publishUI()
+			return
+		}
+		view.web.Page().Reload()
 	} else {
 		view.web.Page().Reload()
 	}
@@ -682,7 +969,7 @@ func (a *App) promoteWebAssetToProject(id string) {
 	asset.ProjectID = projectID
 	asset.ChatID = ""
 	a.assets.items[idx] = asset
-	a.persistWebAssets()
+	a.syncUpsertWebAsset(asset)
 	a.publishUI()
 }
 
@@ -701,7 +988,7 @@ func (a *App) deleteWebAsset(id string) {
 	if a.assets.inline.editingID == id {
 		a.assets.inline = webAssetInlineForm{}
 	}
-	a.persistWebAssets()
+	a.syncDeleteWebAsset(id)
 	a.publishUI()
 }
 
@@ -712,6 +999,7 @@ func (a *App) cleanupChatWebAssets(chatID string) {
 	}
 	kept := a.assets.items[:0]
 	changed := false
+	var deletedIDs []string
 	for _, item := range a.assets.items {
 		if item.ChatID == chatID {
 			a.destroyWebAssetView(item.ID)
@@ -720,6 +1008,7 @@ func (a *App) cleanupChatWebAssets(chatID string) {
 			if a.assets.activeID == item.ID {
 				a.assets.activeID = ""
 			}
+			deletedIDs = append(deletedIDs, item.ID)
 			changed = true
 			continue
 		}
@@ -728,6 +1017,9 @@ func (a *App) cleanupChatWebAssets(chatID string) {
 	if changed {
 		a.assets.items = kept
 		a.persistWebAssets()
+		for _, id := range deletedIDs {
+			a.syncDeleteWebAsset(id)
+		}
 	}
 }
 
@@ -764,7 +1056,7 @@ func (a *App) createQuickWebAssetForChat(chatID string) {
 		Created:   time.Now().Unix(),
 	}
 	a.assets.items = append(a.assets.items, item)
-	a.persistWebAssets()
+	a.syncUpsertWebAsset(item)
 	a.openWebAsset(item.ID)
 }
 
@@ -784,7 +1076,7 @@ func (a *App) createQuickWebAssetForProject(projectID string) {
 		Created:   time.Now().Unix(),
 	}
 	a.assets.items = append(a.assets.items, item)
-	a.persistWebAssets()
+	a.syncUpsertWebAsset(item)
 	a.openWebAsset(item.ID)
 }
 
@@ -967,7 +1259,11 @@ func (a *App) submitWebAssetInline() {
 			}
 		}
 		a.assets.inline = webAssetInlineForm{}
-		a.persistWebAssets()
+		if saved, _, ok := a.webAssetByID(savedID); ok {
+			a.syncUpsertWebAsset(saved)
+		} else {
+			a.persistWebAssets()
+		}
 		if savedID != "" {
 			if reconnect {
 				a.reconnectRemoteDesktopAsset(savedID)
@@ -1031,7 +1327,11 @@ func (a *App) submitWebAssetInline() {
 	}
 
 	a.assets.inline = webAssetInlineForm{}
-	a.persistWebAssets()
+	if saved, _, ok := a.webAssetByID(savedID); ok {
+		a.syncUpsertWebAsset(saved)
+	} else {
+		a.persistWebAssets()
+	}
 	if savedID != "" {
 		a.openWebAsset(savedID)
 		return

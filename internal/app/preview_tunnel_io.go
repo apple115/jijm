@@ -38,16 +38,39 @@ func (a *App) openRemotePreviewWith(opener previewTunnelOpener, hostID, hostName
 }
 
 func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previewTunnelOpener, hostID, hostName, rawURL string, target previewTarget) {
+	a.resolveRemotePreviewWithProxy(caller, opener, hostID, hostName, rawURL, target, func(local, errMsg string) {
+		if errMsg != "" {
+			a.submit(func() { a.notify(errMsg, true) })
+			return
+		}
+		if local != "" {
+			a.openPreviewTarget(local)
+		}
+	})
+}
+
+func (a *App) resolveRemotePreviewURL(hostID, hostName, rawURL string, target previewTarget, done func(localURL, errMsg string)) {
+	var caller previewProxyCaller
+	if link := a.remoteChatLinkForHost(hostID); link != nil {
+		caller = link
+	}
+	var opener previewTunnelOpener
+	if mgr := a.remoteHosts; mgr != nil {
+		opener = mgr
+	}
+	a.resolveRemotePreviewWithProxy(caller, opener, hostID, hostName, rawURL, target, done)
+}
+
+func (a *App) resolveRemotePreviewWithProxy(caller previewProxyCaller, opener previewTunnelOpener, hostID, hostName, rawURL string, target previewTarget, done func(localURL, errMsg string)) {
 	ctx := a.runCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	go func() {
-
 		if previewMirrorReady(caller, opener, a.remoteHosts != nil && a.remoteHosts.hostTunnelDirect(hostID)) {
 			if tun, err := a.acquirePreviewTunnel(ctx, opener, hostID, hostName, target); err == nil {
 				if local := previewURLWithOrigin(rawURL, tun.origin); local != "" {
-					a.openPreviewTarget(local)
+					done(local, "")
 					return
 				}
 			}
@@ -58,27 +81,28 @@ func (a *App) openRemotePreviewWithProxy(caller previewProxyCaller, opener previ
 			err := caller.Call(openCtx, "preview.open", remote.PreviewOpenParams{Host: target.host, Port: target.port}, &res)
 			cancel()
 			if err != nil {
-				a.submit(func() { a.notify("无法通过 "+hostName+" 打开预览："+err.Error(), true) })
+				done("", "无法通过 "+hostName+" 打开预览："+err.Error())
 				return
 			}
 			local := previewURLWithOrigin(rawURL, res.URL)
 			if local == "" {
-				a.submit(func() { a.notify("无法通过 "+hostName+" 打开预览：无效的预览地址", true) })
+				done("", "无法通过 "+hostName+" 打开预览：无效的预览地址")
 				return
 			}
-			a.openPreviewTarget(local)
+			done(local, "")
 			return
 		}
 		tun, err := a.acquirePreviewTunnel(ctx, opener, hostID, hostName, target)
 		if err != nil {
-			a.submit(func() { a.notify("无法打开远程预览："+err.Error(), true) })
+			done("", "无法打开远程预览："+err.Error())
 			return
 		}
 		local := previewURLWithOrigin(rawURL, tun.origin)
 		if local == "" {
+			done("", "无法打开远程预览：无效的预览地址")
 			return
 		}
-		a.openPreviewTarget(local)
+		done(local, "")
 	}()
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/core"
 	"jijm/internal/i18n"
 	"jijm/internal/model"
 	jui "jijm/internal/ui"
@@ -18,6 +19,7 @@ type mobileModule int
 
 const (
 	mobileModChat mobileModule = iota
+	mobileModAsset
 	mobileModBot
 	mobileModGit
 	mobileModFiles
@@ -41,6 +43,7 @@ type phoneRouteKind int
 const (
 	phoneRouteList phoneRouteKind = iota
 	phoneRouteChat
+	phoneRouteAsset
 	phoneRouteTerminal
 	phoneRouteWorkbench
 	phoneRouteBot
@@ -52,6 +55,7 @@ type phoneRoute struct {
 	kind      phoneRouteKind
 	chatID    string
 	projectID string
+	assetID   string
 }
 
 type workbenchTab int
@@ -93,6 +97,14 @@ type mobileUIState struct {
 	phoneChatActionID      string
 	phoneChatActionRect    ui.Rect
 	phoneChatConfirmDelete bool
+	phoneAssetActionID     string
+	assetEditOpen          bool
+	assetEditID            string
+	assetEditProjectID     string
+	assetEditChatID        string
+	assetEditTitle         string
+	assetEditURL           string
+	assetEditErr           string
 	phoneCollapsed         map[string]bool
 	chatChangeOpen         map[string]bool
 	confirmRemoveHostID    string
@@ -154,6 +166,7 @@ func (a *App) StartMobile(parent context.Context) {
 	a.startRemoteHosts()
 	a.loadProjects()
 	a.loadChats()
+	a.loadWebAssets()
 	a.mobileHousekeepingPass()
 	a.publishUI()
 
@@ -203,6 +216,9 @@ func (a *App) mobileHousekeepingPass() {
 
 func (a *App) SetMobileForeground(active bool) {
 	prev := a.mobileUI.foreground.Swap(active)
+	if !active && prev {
+		a.sleepAllWebAssetViews()
+	}
 	if active && !prev {
 		a.mobileReconnectAll()
 		a.mobileHousekeepingPass()
@@ -354,6 +370,8 @@ func (a *App) mobileNewChat(projectID string) {
 
 func (a *App) mobileNewChatOnHost(projectID, hostID string) {
 	a.mobileUI.composerOptsOpen = false
+	a.mobileUI.phoneAssetActionID = ""
+	a.clearActiveWebAsset()
 	a.mobileUI.phoneProjectSheet = false
 	a.mobileUI.phoneChatActionID = ""
 	a.mobileUI.phoneChatActionRect = ui.Rect{}
@@ -453,6 +471,9 @@ func (a *App) mobileOpenModule(mod mobileModule) {
 	case mobileModCron:
 		a.ensureSchedulesPage()
 	}
+	if mod != mobileModAsset {
+		a.clearActiveWebAsset()
+	}
 	a.publishUI()
 }
 
@@ -490,8 +511,14 @@ func (a *App) mobilePhoneRouter() *ui.Router {
 func phoneRoutePath(route phoneRoute) string {
 	switch route.kind {
 	case phoneRouteChat:
+		a.mobileUI.phoneAssetActionID = ""
 		if route.chatID != "" {
 			return "/chat/" + url.PathEscape(route.chatID)
+		if to.kind == phoneRouteAsset && to.assetID != "" {
+			a.openWebAsset(to.assetID)
+		} else if to.kind != phoneRouteAsset && a.assets.activeID != "" {
+			a.clearActiveWebAsset()
+		}
 		}
 		return "/chat"
 	case phoneRouteTerminal:
@@ -515,6 +542,11 @@ func phoneRoutePath(route phoneRoute) string {
 		return "/settings"
 	default:
 		return "/"
+	case phoneRouteAsset:
+		if route.assetID != "" {
+			return "/asset/" + url.PathEscape(route.assetID)
+		}
+		return "/asset"
 	}
 }
 
@@ -560,6 +592,8 @@ func (a *App) phonePush(route phoneRoute) {
 		r.Reset("/")
 		return
 	}
+	case "asset":
+		return phoneRoute{kind: phoneRouteAsset, assetID: arg}
 	r.Push(phoneRoutePath(route))
 }
 
@@ -653,3 +687,157 @@ func (a *App) phonePop() {
 func (a *App) phoneTopRoute() phoneRoute {
 	return parsePhoneRoute(a.mobilePhoneRouter().Location())
 }
+	a.mobileUI.phoneAssetActionID = ""
+func (a *App) mobileOpenWebAsset(assetID string) {
+	asset, _, ok := a.webAssetByID(assetID)
+	if !ok || asset.EffectiveKind() != core.AssetKindWeb {
+		return
+	}
+	a.mobileUI.phoneAssetActionID = ""
+	a.mobileUI.phoneProjectSheet = false
+	a.mobileUI.phoneChatActionID = ""
+	a.mobileUI.phoneChatActionRect = ui.Rect{}
+	a.mobileUI.phoneChatConfirmDelete = false
+	a.mobileUI.linkOpen = false
+	a.mobileResetScrubber()
+	a.openWebAsset(asset.ID)
+	if a.mobileIsWide() {
+		a.mobileUI.activeMod = mobileModAsset
+	} else {
+		cur := a.phoneTopRoute()
+		if cur.kind == phoneRouteAsset && cur.assetID == asset.ID {
+			a.publishUI()
+			return
+		}
+		a.phonePush(phoneRoute{kind: phoneRouteAsset, assetID: asset.ID})
+	}
+	a.publishUI()
+}
+
+func (a *App) mobileQuickCreateWebAssetForProject(projectID string) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return
+	}
+	if a.mobileUI.phoneCollapsed != nil {
+		a.mobileUI.phoneCollapsed[projectID] = false
+	}
+	if a.sidebarView().collapsed[projectID] {
+		a.sidebarView().collapsed[projectID] = false
+	}
+	item := core.Asset{
+		ID:        core.NewAssetID(),
+		Kind:      core.AssetKindWeb,
+		Title:     defaultQuickWebAssetTitle,
+		URL:       defaultQuickWebAssetURL,
+		ProjectID: projectID,
+		Created:   time.Now().Unix(),
+	}
+	a.assets.items = append(a.assets.items, item)
+	a.syncUpsertWebAsset(item)
+	a.mobileOpenWebAsset(item.ID)
+}
+
+func (a *App) mobileQuickCreateWebAssetForChat(chatID string) {
+	chat := a.chatByID(chatID)
+	if chat == nil {
+		return
+	}
+	projID := strings.TrimSpace(chat.meta.ProjectID)
+	item := core.Asset{
+		ID:        core.NewAssetID(),
+		Kind:      core.AssetKindWeb,
+		Title:     defaultQuickWebAssetTitle,
+		URL:       defaultQuickWebAssetURL,
+		ProjectID: projID,
+		ChatID:    chat.meta.ID,
+		Created:   time.Now().Unix(),
+	}
+	a.assets.items = append(a.assets.items, item)
+	a.syncUpsertWebAsset(item)
+	a.mobileOpenWebAsset(item.ID)
+}
+
+func (a *App) openMobileAssetEditSheet(assetID, projectID, chatID string) {
+	a.mobileUI.phoneAssetActionID = ""
+	a.mobileUI.assetEditOpen = true
+	a.mobileUI.assetEditID = ""
+	a.mobileUI.assetEditProjectID = strings.TrimSpace(projectID)
+	a.mobileUI.assetEditChatID = strings.TrimSpace(chatID)
+	a.mobileUI.assetEditTitle = ""
+	a.mobileUI.assetEditURL = ""
+	a.mobileUI.assetEditErr = ""
+	if asset, _, ok := a.webAssetByID(assetID); ok && asset.EffectiveKind() == core.AssetKindWeb {
+		a.mobileUI.assetEditID = asset.ID
+		a.mobileUI.assetEditProjectID = asset.ProjectID
+		a.mobileUI.assetEditChatID = asset.ChatID
+		a.mobileUI.assetEditTitle = asset.Title
+		a.mobileUI.assetEditURL = a.webAssetLiveURL(asset)
+	}
+	a.syncBindings()
+	a.publishUI()
+}
+
+func (a *App) closeMobileAssetEditSheet() {
+	a.mobileUI.assetEditOpen = false
+	a.mobileUI.assetEditErr = ""
+	a.publishUI()
+}
+
+func (a *App) submitMobileAssetEditSheet() {
+	a.syncBindings()
+	normURL, err := core.NormalizeAssetURL(a.mobileUI.assetEditURL)
+	if err != nil {
+		a.mobileUI.assetEditErr = err.Error()
+		a.publishUI()
+		return
+	}
+	title := strings.TrimSpace(a.mobileUI.assetEditTitle)
+	var savedID string
+	if editID := a.mobileUI.assetEditID; editID != "" {
+		if existing, idx, ok := a.webAssetByID(editID); ok {
+			urlChanged := existing.URL != normURL
+			existing.Kind = core.AssetKindWeb
+			existing.URL = normURL
+			if urlChanged && title == defaultQuickWebAssetTitle {
+				title = ""
+			}
+			existing.Title = title
+			a.assets.items[idx] = existing
+			savedID = existing.ID
+			a.syncUpsertWebAsset(existing)
+			if urlChanged {
+				if view := a.assets.views[existing.ID]; view != nil && view.web != nil {
+					view.baseURL = normURL
+					view.url = normURL
+					view.tunnelURL = ""
+					view.tunnelHost = ""
+					view.title = ""
+					view.loaded = false
+					a.ensureWebAssetView(existing)
+				}
+			}
+		}
+	} else {
+		item := core.Asset{
+			ID:        core.NewAssetID(),
+			Kind:      core.AssetKindWeb,
+			Title:     title,
+			URL:       normURL,
+			ProjectID: a.mobileUI.assetEditProjectID,
+			ChatID:    a.mobileUI.assetEditChatID,
+			Created:   time.Now().Unix(),
+		}
+		a.assets.items = append(a.assets.items, item)
+		savedID = item.ID
+		a.syncUpsertWebAsset(item)
+	}
+	a.mobileUI.assetEditOpen = false
+	a.mobileUI.assetEditErr = ""
+	if savedID != "" {
+		a.mobileOpenWebAsset(savedID)
+		return
+	}
+	a.publishUI()
+}
+

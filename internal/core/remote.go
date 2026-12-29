@@ -121,6 +121,12 @@ type ChatReadBackend interface {
 	MarkChatRead(chatID string) error
 }
 
+type AssetDocBackend interface {
+	AssetDocList() []Asset
+	UpsertAsset(asset Asset) error
+	DeleteAsset(assetID string) error
+}
+
 type ChatRestartBackend interface {
 	RestartChat(chatID string) error
 }

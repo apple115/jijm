@@ -3,6 +3,7 @@ package hostcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"jijm/internal/core"
 	"jijm/internal/model"
@@ -151,6 +152,48 @@ func (r *ChatRuntime) ProjectDocList() []core.Project {
 		return nil
 	}
 	return svc.ProjectList()
+}
+
+type assetDocService interface {
+	Assets() []core.Asset
+	UpsertAsset(core.Asset) error
+	DeleteAsset(string) error
+}
+
+func (r *ChatRuntime) AssetDocList() []core.Asset {
+	svc, err := r.docService()
+	if err != nil {
+		return nil
+	}
+	as, ok := svc.(assetDocService)
+	if !ok {
+		return nil
+	}
+	return as.Assets()
+}
+
+func (r *ChatRuntime) UpsertAsset(asset core.Asset) error {
+	svc, err := r.docService()
+	if err != nil {
+		return err
+	}
+	as, ok := svc.(assetDocService)
+	if !ok {
+		return errors.New("hostcore: asset store unavailable")
+	}
+	return as.UpsertAsset(asset)
+}
+
+func (r *ChatRuntime) DeleteAsset(assetID string) error {
+	svc, err := r.docService()
+	if err != nil {
+		return err
+	}
+	as, ok := svc.(assetDocService)
+	if !ok {
+		return errors.New("hostcore: asset store unavailable")
+	}
+	return as.DeleteAsset(assetID)
 }
 
 func (r *ChatRuntime) ChatDocHostBinding(projectID string) (string, string) {
