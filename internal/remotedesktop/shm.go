@@ -13,8 +13,8 @@ const (
 	shmMagic      uint32 = 0x4A524450 // "JRDP"
 	shmVersion    uint32 = 1
 	shmHeaderSize        = 64
-	shmDefaultMaxW       = 2560
-	shmDefaultMaxH       = 1600
+	shmDefaultMaxW       = 3840
+	shmDefaultMaxH       = 2160
 )
 
 // Shared memory layout (little-endian, 64-byte aligned header):

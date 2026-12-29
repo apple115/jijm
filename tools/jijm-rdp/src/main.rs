@@ -1,16 +1,24 @@
 mod shm;
 
 use anyhow::{anyhow, Context, Result};
-use ironrdp_connector::{AudioPlaybackMode, ClientConnector, Config, Credentials, DesktopSize};
+use ironrdp_connector::connection_activation::ConnectionActivationState;
+use ironrdp_connector::{
+    AudioPlaybackMode, BitmapConfig, ClientConnector, Config, Credentials, DesktopSize,
+};
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp_pdu::geometry::Rectangle as _;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
+use ironrdp_pdu::rdp::capability_sets::{client_codecs_capabilities, BitmapCodecs};
+use ironrdp_pdu::rdp::client_info::PerformanceFlags;
+use ironrdp_pdu::WriteBuf;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
-use ironrdp_tokio::{split_tokio_framed, FramedWrite, TokioFramed};
+use ironrdp_tokio::{
+    split_tokio_framed, unsplit_tokio_framed, FramedWrite, TokioFramed,
+};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
@@ -80,7 +88,10 @@ enum Command {
         scale: f64,
     },
     #[serde(rename = "clipboard")]
-    Clipboard { text: String },
+    Clipboard {
+        #[allow(dead_code)]
+        text: String,
+    },
     #[serde(rename = "disconnect")]
     Disconnect {},
 }
@@ -265,6 +276,23 @@ async fn main() {
     }
 }
 
+fn clamp_even(v: u16, min_v: u16, max_v: u16) -> u16 {
+    let clamped = v.clamp(min_v, max_v);
+    (clamped & !1).max(min_v)
+}
+
+fn desktop_and_device_scale(scale: f64) -> (u32, u32) {
+    let desktop = ((scale.clamp(1.0, 2.0) * 100.0).round() as u32).clamp(100, 200);
+    let device = if desktop >= 175 {
+        180
+    } else if desktop >= 125 {
+        140
+    } else {
+        100
+    };
+    (desktop, device)
+}
+
 #[allow(clippy::too_many_arguments, deprecated)]
 async fn run_session(
     host: String,
@@ -294,7 +322,10 @@ async fn run_session(
 
     let mut framed = TokioFramed::new(tcp);
 
-    let scale_factor = ((scale.clamp(1.0, 2.0) * 100.0).round() as u32).clamp(100, 200);
+    let init_w = clamp_even(width, 640, 3840);
+    let init_h = clamp_even(height, 480, 2160);
+    let (scale_factor, device_sf) = desktop_and_device_scale(scale);
+    let codecs = client_codecs_capabilities(&["remotefx"]).unwrap_or_else(|_| BitmapCodecs(Vec::new()));
     let config = Config {
         credentials: Credentials::UsernamePassword {
             username: user,
@@ -315,15 +346,23 @@ async fn run_session(
         connection_type: ironrdp_pdu::gcc::ConnectionType::Lan,
         ime_file_name: String::new(),
         dig_product_id: String::new(),
-        desktop_size: DesktopSize { width, height },
+        desktop_size: DesktopSize {
+            width: init_w,
+            height: init_h,
+        },
         monitor_layout: None,
         desktop_scale_factor: scale_factor,
         desktop_physical_size: None,
         desktop_orientation: None,
-        device_scale_factor: None,
+        device_scale_factor: Some(device_sf),
         monitor_extended_layout: None,
         relative_mouse_input: false,
-        bitmap: None,
+        bitmap: Some(BitmapConfig {
+            lossy_compression: false,
+            color_depth: 32,
+            codecs,
+            drawing_orders: false,
+        }),
         client_build: 0,
         client_name: "jijm".into(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".into(),
@@ -339,7 +378,8 @@ async fn run_session(
         enable_audio_capture: false,
         redirect_multiple_audio_devices: false,
         audio_playback_mode: Some(AudioPlaybackMode::Disabled),
-        performance_flags: Default::default(),
+        performance_flags: PerformanceFlags::ENABLE_FONT_SMOOTHING
+            | PerformanceFlags::ENABLE_DESKTOP_COMPOSITION,
         license_cache: None,
         timezone_info: Default::default(),
         dynamic_time_zone: None,
@@ -428,6 +468,7 @@ async fn run_session(
     .context("RDP 认证或会话建立失败")?;
     let connection_result = outcome.into_connected().context("RDP 会话被重定向")?;
 
+    let activation_factory = connection_result.activation_factory;
     let mut image = DecodedImage::new(
         PixelFormat::RgbA32,
         connection_result.desktop_size.width,
@@ -455,6 +496,7 @@ async fn run_session(
     let mut last_buttons: u8 = 0;
 
     loop {
+        let mut need_reactivate = false;
         tokio::select! {
             pdu = reader.read_pdu() => {
                 let (action, payload) = pdu.context("读取 RDP 数据失败")?;
@@ -475,7 +517,11 @@ async fn run_session(
                                 emit(&Event::Frame { seq, w, h, dx, dy, dw, dh });
                             }
                         }
-                        ActiveStageOutput::Terminate(_) | ActiveStageOutput::DeactivateAll => {
+                        ActiveStageOutput::DeactivateAll => {
+                            need_reactivate = true;
+                            break;
+                        }
+                        ActiveStageOutput::Terminate(_) => {
                             emit(&Event::State { state: "disconnected", message: None });
                             return Ok(());
                         }
@@ -564,9 +610,9 @@ async fn run_session(
                         send_fastpath_events(&mut active_stage, &mut image, &mut writer, &events).await?;
                     }
                     Command::Resize { width, height, scale } => {
-                        let w = u32::from(width.clamp(640, 3840));
-                        let h = u32::from(height.clamp(480, 2160));
-                        let sf = ((scale.clamp(1.0, 2.0) * 100.0).round() as u32).clamp(100, 200);
+                        let w = u32::from(clamp_even(width, 640, 3840));
+                        let h = u32::from(clamp_even(height, 480, 2160));
+                        let (sf, _) = desktop_and_device_scale(scale);
                         let pdus = active_stage
                             .get_svc_processor::<DrdynvcClient>()
                             .and_then(|dvc| {
@@ -586,6 +632,52 @@ async fn run_session(
                     Command::Clipboard { .. } | Command::Connect { .. } => {}
                 }
             }
+        }
+
+        if need_reactivate {
+            let mut framed = unsplit_tokio_framed(reader, writer);
+            let mut activation = activation_factory.create();
+            let mut buf = WriteBuf::new();
+            loop {
+                ironrdp_tokio::single_sequence_step(&mut framed, &mut activation, &mut buf)
+                    .await
+                    .context("RDP 重新激活失败")?;
+                match activation.connection_activation_state() {
+                    ConnectionActivationState::Finalized {
+                        desktop_size,
+                        share_id,
+                        static_channel_chunk_size,
+                        enable_server_pointer,
+                        pointer_software_rendering,
+                        ..
+                    } => {
+                        active_stage.reactivate(
+                            activation_factory.io_channel_id(),
+                            activation_factory.user_channel_id(),
+                            share_id,
+                            enable_server_pointer,
+                            pointer_software_rendering,
+                            static_channel_chunk_size,
+                        );
+                        if image.width() != desktop_size.width || image.height() != desktop_size.height {
+                            image = DecodedImage::new(
+                                PixelFormat::RgbA32,
+                                desktop_size.width,
+                                desktop_size.height,
+                            );
+                        }
+                        break;
+                    }
+                    ConnectionActivationState::Redirected { .. } => {
+                        emit(&Event::State { state: "disconnected", message: None });
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            let (new_reader, new_writer) = split_tokio_framed(framed);
+            reader = new_reader;
+            writer = new_writer;
         }
     }
     Ok(())

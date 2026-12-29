@@ -384,8 +384,9 @@ func (p *darwinPresenter) flush() {
 
 	// Rebuild IOSurfaces on resolution change.
 	recreated := false
+	var old0, old1 uintptr
 	if p.surfW != w || p.surfH != h || p.surfaces[0] == 0 || p.surfaces[1] == 0 {
-		old0, old1 := p.surfaces[0], p.surfaces[1]
+		old0, old1 = p.surfaces[0], p.surfaces[1]
 		p.surfaces[0] = makeIOSurface(w, h)
 		p.surfaces[1] = makeIOSurface(w, h)
 		p.surfW, p.surfH = w, h
@@ -393,22 +394,18 @@ func (p *darwinPresenter) flush() {
 		p.prevDirty = DirtyRect{}
 		dirty = DirtyRect{X: 0, Y: 0, W: w, H: h}
 		recreated = true
-		if old0 != 0 || old1 != 0 {
-			defer func(a, b uintptr) {
-				if a != 0 {
-					cfRelease(a)
-				}
-				if b != 0 {
-					cfRelease(b)
-				}
-			}(old0, old1)
-		}
 	}
 
 	backIdx := 1 - p.frontIdx
 	backSurf := p.surfaces[backIdx]
 	if backSurf == 0 {
 		p.mu.Unlock()
+		if old0 != 0 {
+			cfRelease(old0)
+		}
+		if old1 != 0 {
+			cfRelease(old1)
+		}
 		return
 	}
 
@@ -440,16 +437,27 @@ func (p *darwinPresenter) flush() {
 	p.mu.Unlock()
 
 	if layer == 0 || p.nsView.Load() == 0 {
+		if old0 != 0 {
+			cfRelease(old0)
+		}
+		if old1 != 0 {
+			cfRelease(old1)
+		}
 		return
 	}
 	mygo.RunOnMain(func() {
-		if p.nsView.Load() == 0 {
-			return
+		if p.nsView.Load() != 0 {
+			objc.ID(clsCATransaction).Send(selBegin)
+			objc.ID(clsCATransaction).Send(selSetDisableActions, uintptr(1))
+			layer.Send(selSetContents, backSurf)
+			objc.ID(clsCATransaction).Send(selCommit)
 		}
-		objc.ID(clsCATransaction).Send(selBegin)
-		objc.ID(clsCATransaction).Send(selSetDisableActions, uintptr(1))
-		layer.Send(selSetContents, backSurf)
-		objc.ID(clsCATransaction).Send(selCommit)
+		if old0 != 0 {
+			cfRelease(old0)
+		}
+		if old1 != 0 {
+			cfRelease(old1)
+		}
 	})
 }
 

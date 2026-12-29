@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,12 +44,15 @@ type remoteDesktopEntry struct {
 	scaleMode    rd.ScaleMode
 	rawModifiers bool
 
-	remoteW      int
-	remoteH      int
-	viewW        float32
-	viewH        float32
-	backingScale float64
-	frameRev     uint64
+	remoteW         int
+	remoteH         int
+	viewW           float32
+	viewH           float32
+	backingScale    float64
+	lastResizeW     int
+	lastResizeH     int
+	lastResizeScale float64
+	frameRev        uint64
 
 	buttons      uint8
 	lastMoveSent time.Time
@@ -243,14 +247,13 @@ func (a *App) connectRemoteDesktopAsset(id string) {
 		return
 	}
 
-	w, h := int(entry.viewW), int(entry.viewH)
-	if w < 640 || h < 480 {
-		w, h = 1440, 900
-	}
-	scale := entry.backingScale
-	if scale < 1 {
-		scale = 1
-	}
+	vw, vh, scale := a.resolveRemoteDesktopMetrics(entry)
+	entry.backingScale = scale
+	entry.presenter.SetBackingScale(scale)
+	w, h := remoteDesktopPhysicalSize(vw, vh, scale)
+	entry.lastResizeW = w
+	entry.lastResizeH = h
+	entry.lastResizeScale = scale
 
 	proto := rd.ProtocolRDP
 	if asset.EffectiveKind() == core.AssetKindVNC {
@@ -607,6 +610,58 @@ func (a *App) toggleRemoteDesktopRawModifiers(id string) {
 	a.publishUI()
 }
 
+func remoteDesktopPhysicalSize(viewW, viewH float32, scale float64) (int, int) {
+	if scale < 1 {
+		scale = 1
+	}
+	if scale > 2 {
+		scale = 2
+	}
+	pw := int(math.Round(float64(viewW) * scale))
+	ph := int(math.Round(float64(viewH) * scale))
+	if pw < 640 {
+		pw = 640
+	} else if pw > 3840 {
+		pw = 3840
+	}
+	if ph < 480 {
+		ph = 480
+	} else if ph > 2160 {
+		ph = 2160
+	}
+	// MS-RDPEDISP requires even monitor width; align both to even pixels.
+	pw &^= 1
+	ph &^= 1
+	return pw, ph
+}
+
+func (a *App) resolveRemoteDesktopMetrics(entry *remoteDesktopEntry) (float32, float32, float64) {
+	scale := entry.backingScale
+	if a.uiCtx != nil {
+		if sc := float64(a.uiCtx.Scale().Peek()); sc >= 1 {
+			scale = sc
+		}
+	}
+	if scale < 1 {
+		scale = 1
+	}
+	if scale > 2 {
+		scale = 2
+	}
+	if entry.viewW >= 100 && entry.viewH >= 100 {
+		return entry.viewW, entry.viewH, scale
+	}
+	if a.uiCtx != nil {
+		sz := a.uiCtx.Size().Peek()
+		vw := sz.Width - a.sidebarWidth - 24
+		vh := sz.Height - 16
+		if vw >= 320 && vh >= 240 {
+			return vw, vh, scale
+		}
+	}
+	return 1440, 900, scale
+}
+
 func (a *App) scheduleRemoteDesktopResize(id string, w, h float32, scale float64) {
 	entry := a.remoteDesktopEntry(id)
 	if entry == nil || w < 100 || h < 100 {
@@ -615,28 +670,44 @@ func (a *App) scheduleRemoteDesktopResize(id string, w, h float32, scale float64
 	if scale < 1 {
 		scale = 1
 	}
-	changed := int(entry.viewW) != int(w) || int(entry.viewH) != int(h) || entry.backingScale != scale
+	if scale > 2 {
+		scale = 2
+	}
 	entry.viewW = w
 	entry.viewH = h
 	entry.backingScale = scale
 	if entry.presenter != nil {
 		entry.presenter.SetBackingScale(scale)
 	}
-	if !changed || entry.kind != core.AssetKindRDP || entry.session == nil || entry.state != rd.StateConnected {
+	if entry.kind != core.AssetKindRDP || entry.session == nil || entry.state != rd.StateConnected {
+		return
+	}
+	targetW, targetH := remoteDesktopPhysicalSize(w, h, scale)
+	dw := targetW - entry.lastResizeW
+	if dw < 0 {
+		dw = -dw
+	}
+	dh := targetH - entry.lastResizeH
+	if dh < 0 {
+		dh = -dh
+	}
+	if dw <= 2 && dh <= 2 && math.Abs(scale-entry.lastResizeScale) < 0.05 {
 		return
 	}
 	if entry.resizeTimer != nil {
 		entry.resizeTimer.Stop()
 	}
-	targetW := int(w)
-	targetH := int(h)
+	targetScale := scale
 	entry.resizeTimer = time.AfterFunc(remoteDesktopResizeDebounce, func() {
 		a.submit(func() {
 			cur := a.remoteDesktopEntry(id)
 			if cur == nil || cur.session == nil || cur.state != rd.StateConnected {
 				return
 			}
-			cur.session.Resize(targetW, targetH, cur.backingScale)
+			cur.lastResizeW = targetW
+			cur.lastResizeH = targetH
+			cur.lastResizeScale = targetScale
+			cur.session.Resize(targetW, targetH, targetScale)
 		})
 	})
 }
