@@ -604,8 +604,9 @@ func (a *App) machineHeaderInfo(key string) (name, status, tip string) {
 			}
 		}
 		// The cached state only refreshes with the hc connection; the
-		// embedded local host being discovered means local is up.
-		if a.localHostEndpoint != nil {
+		// embedded local host being known (endpoint or doc store
+		// device) means local is up.
+		if a.localHostEndpoint != nil || a.localDeviceID() != "" {
 			state = "connected"
 		}
 		word := machineStatusWord(state)

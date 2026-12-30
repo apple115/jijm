@@ -678,8 +678,9 @@ func (a *App) refreshMachines() {
 	}}
 	// The desktop GUI talks to its embedded local host even when the
 	// hc connection is down, so "local" is up whenever the local host
-	// endpoint has been discovered, not only when hc is connected.
-	if a.conn.Connected() || a.localHostEndpoint != nil {
+	// is known (endpoint discovered or doc store device), not only
+	// when hc is connected.
+	if a.conn.Connected() || a.localHostEndpoint != nil || a.localDeviceID() != "" {
 		machines[0].State = "connected"
 	}
 

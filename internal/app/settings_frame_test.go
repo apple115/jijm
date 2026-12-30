@@ -1,7 +1,10 @@
 package app
 
 import (
+	"image"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -111,6 +114,9 @@ func TestSettingsFrameMachinesGroupsProjectsByMachine(t *testing.T) {
 		t.Fatalf("projects not nested under their machine: local %+v jijm %+v devbox %+v design %+v", local, jijm, devbox, design)
 	}
 
+	if dir := os.Getenv("JIJM_DESK_SHOTS"); dir != "" {
+		saveShotCrop(t, filepath.Join(dir, "settings-machines.png"), tt, image.Rect(0, 0, 1180, 900))
+	}
 	// The per-machine + opens the new-project form targeted there.
 	if err := tt.Click("machine new project devbox"); err != nil {
 		t.Fatal(err)
