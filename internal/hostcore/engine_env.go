@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -17,9 +18,18 @@ import (
 var engineEnvLookPath = exec.LookPath
 
 var (
-	engineEnvMu    sync.Mutex
-	appliedEnvKeys = map[string]bool{}
+	engineEnvMu          sync.Mutex
+	appliedEnvKeys       = map[string]bool{}
+	engineApplicableHook func([]string) bool
 )
+
+// SetEngineApplicableHook allows platform hosts (e.g. Windows + WSL) to mark
+// engines installed inside WSL as applicable even when absent from Windows PATH.
+func SetEngineApplicableHook(fn func([]string) bool) {
+	engineEnvMu.Lock()
+	engineApplicableHook = fn
+	engineEnvMu.Unlock()
+}
 
 // EngineEnvForEngine returns the enabled engine-env variables applicable to
 // engineName without mutating the current process environment. Used when
@@ -57,6 +67,12 @@ func HostEngineApplicable(engines []string) bool { return engineApplicable(engin
 // applies everywhere; otherwise at least one named engine binary must be
 // present on this machine.
 func engineApplicable(engines []string) bool {
+	if len(engines) == 0 {
+		return true
+	}
+	if engineApplicableHook != nil && engineApplicableHook(engines) {
+		return true
+	}
 	for _, name := range engines {
 		name = strings.TrimSpace(name)
 		if name == "" {
@@ -70,7 +86,7 @@ func engineApplicable(engines []string) bool {
 			return true
 		}
 	}
-	return len(engines) == 0
+	return false
 }
 
 // ApplyEngineEnv syncs the process environment with the stored entries:
@@ -85,6 +101,12 @@ func ApplyEngineEnv() error {
 }
 
 func applyEngineEnvLocked() error {
+	// On Windows, engine credentials are injected per engine subprocess launch
+	// (via EngineEnvForEngine) so jijm-host.exe's global process environment is
+	// never polluted across native Windows / WSL distros.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	entries, err := core.LoadEngineEnvStore(core.EngineEnvPath())
 	if err != nil {
 		return err

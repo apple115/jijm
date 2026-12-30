@@ -26,10 +26,24 @@ func (h *LocalHost) WatchGit(ctx context.Context, project ProjectRef, repo strin
 		return nil, fmt.Errorf("%w: project is on %s", ErrGitWatchUnavailable, target.On)
 	}
 
-	if h.gitWatch.Resolve == nil || h.gitWatch.WatchMany == nil {
+	resolveFn := h.gitWatch.Resolve
+	watchManyFn := h.gitWatch.WatchMany
+	if h.gitWatch.ResolveForEnv != nil {
+		env := target.Env
+		resolveFn = func(ctx context.Context, cwd string) (model.GitRoots, error) {
+			return h.gitWatch.ResolveForEnv(ctx, env, cwd)
+		}
+	}
+	if h.gitWatch.WatchManyForEnv != nil {
+		env := target.Env
+		watchManyFn = func(ctx context.Context, rootsList []model.GitRoots, publish func(model.GitChange)) (func(), error) {
+			return h.gitWatch.WatchManyForEnv(ctx, env, rootsList, publish)
+		}
+	}
+	if resolveFn == nil || watchManyFn == nil {
 		return nil, fmt.Errorf("%w: watcher not configured", ErrGitWatchUnavailable)
 	}
-	roots, err := h.gitWatch.Resolve(ctx, target.Cwd)
+	roots, err := resolveFn(ctx, target.Cwd)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
@@ -45,12 +59,12 @@ func (h *LocalHost) WatchGit(ctx context.Context, project ProjectRef, repo strin
 				continue
 			}
 			seenTree[wt.Path] = true
-			if other, rerr := h.gitWatch.Resolve(ctx, wt.Path); rerr == nil {
+			if other, rerr := resolveFn(ctx, wt.Path); rerr == nil {
 				rootsList = append(rootsList, other)
 			}
 		}
 	}
-	stop, err := h.gitWatch.WatchMany(ctx, rootsList, func(change model.GitChange) {
+	stop, err := watchManyFn(ctx, rootsList, func(change model.GitChange) {
 		if onChange == nil {
 			return
 		}
@@ -70,8 +84,10 @@ func (h *LocalHost) WatchGit(ctx context.Context, project ProjectRef, repo strin
 }
 
 type GitWatchDeps struct {
-	Resolve   func(ctx context.Context, cwd string) (model.GitRoots, error)
-	WatchMany func(ctx context.Context, rootsList []model.GitRoots, publish func(model.GitChange)) (func(), error)
+	Resolve         func(ctx context.Context, cwd string) (model.GitRoots, error)
+	WatchMany       func(ctx context.Context, rootsList []model.GitRoots, publish func(model.GitChange)) (func(), error)
+	ResolveForEnv   func(ctx context.Context, env, cwd string) (model.GitRoots, error)
+	WatchManyForEnv func(ctx context.Context, env string, rootsList []model.GitRoots, publish func(model.GitChange)) (func(), error)
 }
 
 func (h *LocalHost) WithGitWatch(deps GitWatchDeps) *LocalHost {

@@ -60,9 +60,10 @@ type ExternalProcess struct {
 type ExternalLauncher func(ctx context.Context, opts Options, args []string, env []string) (*ExternalProcess, bool, error)
 
 var (
-	externalLauncherMu sync.RWMutex
-	externalLauncher   ExternalLauncher
-	nativeCmdHook      func(*exec.Cmd) func()
+	externalLauncherMu   sync.RWMutex
+	externalLauncher     ExternalLauncher
+	nativeCmdHook        func(*exec.Cmd) func()
+	localModelsProvider  func() ([]ModelInfo, bool)
 )
 
 func SetExternalLauncher(fn ExternalLauncher, cmdHook func(*exec.Cmd) func()) {
@@ -70,6 +71,49 @@ func SetExternalLauncher(fn ExternalLauncher, cmdHook func(*exec.Cmd) func()) {
 	externalLauncher = fn
 	nativeCmdHook = cmdHook
 	externalLauncherMu.Unlock()
+}
+
+func SetLocalModelsProvider(fn func() ([]ModelInfo, bool)) {
+	externalLauncherMu.Lock()
+	localModelsProvider = fn
+	externalLauncherMu.Unlock()
+}
+
+func currentExternalLauncher() ExternalLauncher {
+	externalLauncherMu.RLock()
+	fn := externalLauncher
+	externalLauncherMu.RUnlock()
+	return fn
+}
+
+// runExternalOneShot executes a non-interactive Claude CLI call through the
+// registered external launcher (e.g. inside WSL on Windows when default_env is
+// WSL). Returns (output, handled, error).
+func runExternalOneShot(ctx context.Context, configuredPath string, args []string, stdinBytes []byte) ([]byte, bool, error) {
+	launcher := currentExternalLauncher()
+	if launcher == nil {
+		return nil, false, nil
+	}
+	ext, handled, err := launcher(ctx, Options{ClaudePath: configuredPath}, args, nil)
+	if !handled {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	go func() {
+		if len(stdinBytes) > 0 {
+			_, _ = ext.Stdin.Write(stdinBytes)
+		}
+		_ = ext.Stdin.Close()
+	}()
+	data, readErr := io.ReadAll(ext.Stdout)
+	_ = ext.Stdout.Close()
+	waitErr := ext.Wait()
+	if readErr != nil {
+		return nil, true, readErr
+	}
+	return data, true, waitErr
 }
 
 type ClaudeModel struct {
@@ -463,6 +507,14 @@ func withSettingsEnv(env []string, overrides map[string]string) []string {
 }
 
 func LocalModels() []ModelInfo {
+	externalLauncherMu.RLock()
+	provider := localModelsProvider
+	externalLauncherMu.RUnlock()
+	if provider != nil {
+		if models, ok := provider(); ok && len(models) > 0 {
+			return models
+		}
+	}
 	env := settingsEnv()
 	return modelsFromSettingsEnv(env)
 }

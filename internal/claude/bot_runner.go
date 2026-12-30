@@ -54,9 +54,15 @@ type botCLIResult struct {
 }
 
 func StartBot(_ context.Context, opts Options) (*BotRunner, error) {
-	bin, err := FindClaude(opts.ClaudePath)
-	if err != nil {
-		return nil, err
+	bin := strings.TrimSpace(opts.ClaudePath)
+	if currentExternalLauncher() == nil {
+		found, err := FindClaude(opts.ClaudePath)
+		if err != nil {
+			return nil, err
+		}
+		bin = found
+	} else if bin == "" {
+		bin = "claude"
 	}
 	botTempDir, err := os.MkdirTemp("", "jijm-bot-")
 	if err != nil {
@@ -276,40 +282,64 @@ func (r *BotRunner) executeTurn(turn botQueuedTurn) bool {
 	}
 
 	turnCtx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(turnCtx, r.claudeBin, r.turnArgs()...)
-	if r.botTempDir != "" {
-		cmd.Dir = r.botTempDir
+	var (
+		cmd    *exec.Cmd
+		stdin  io.WriteCloser
+		stdout io.ReadCloser
+		ext    *ExternalProcess
+		err    error
+	)
+	if launcher := currentExternalLauncher(); launcher != nil {
+		e, handled, lerr := launcher(turnCtx, r.opts, r.turnArgs(), r.botEnv)
+		if handled {
+			if lerr != nil {
+				cancel()
+				errMsg := fmt.Sprintf("启动 claude 失败（claude=%s）：%v", r.claudeBin, lerr)
+				r.emit(Message{Type: "error", Error: errMsg})
+				r.emit(Message{Type: "turn_end", IsError: true, Errors: []string{errMsg}})
+				return true
+			}
+			ext = e
+			stdin = ext.Stdin
+			stdout = ext.Stdout
+		}
 	}
-	cmd.Env = r.botEnv
-	if r.opts.Stderr != nil {
-		cmd.Stderr = r.opts.Stderr
-	} else {
-		cmd.Stderr = io.Discard
-	}
+	if ext == nil {
+		cmd = exec.CommandContext(turnCtx, r.claudeBin, r.turnArgs()...)
+		if r.botTempDir != "" {
+			cmd.Dir = r.botTempDir
+		}
+		cmd.Env = r.botEnv
+		if r.opts.Stderr != nil {
+			cmd.Stderr = r.opts.Stderr
+		} else {
+			cmd.Stderr = io.Discard
+		}
 
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		cancel()
-		r.emit(Message{Type: "error", Error: err.Error()})
-		r.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
-		return true
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		cancel()
-		r.emit(Message{Type: "error", Error: err.Error()})
-		r.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
-		return true
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		cancel()
-		errMsg := fmt.Sprintf("启动 claude 失败（claude=%s）：%v", r.claudeBin, err)
-		r.emit(Message{Type: "error", Error: errMsg})
-		r.emit(Message{Type: "turn_end", IsError: true, Errors: []string{errMsg}})
-		return true
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			cancel()
+			r.emit(Message{Type: "error", Error: err.Error()})
+			r.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
+			return true
+		}
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			_ = stdin.Close()
+			cancel()
+			r.emit(Message{Type: "error", Error: err.Error()})
+			r.emit(Message{Type: "turn_end", IsError: true, Errors: []string{err.Error()}})
+			return true
+		}
+		if err := cmd.Start(); err != nil {
+			_ = stdin.Close()
+			_ = stdout.Close()
+			cancel()
+			errMsg := fmt.Sprintf("启动 claude 失败（claude=%s）：%v", r.claudeBin, err)
+			r.emit(Message{Type: "error", Error: errMsg})
+			r.emit(Message{Type: "turn_end", IsError: true, Errors: []string{errMsg}})
+			return true
+		}
 	}
 
 	results := make(chan botCLIResult, 8)
@@ -321,10 +351,19 @@ func (r *BotRunner) executeTurn(turn botQueuedTurn) bool {
 	r.turnCancel = cancel
 	r.mu.Unlock()
 
+	waitFn := func() error {
+		if ext != nil {
+			return ext.Wait()
+		}
+		if cmd != nil {
+			return cmd.Wait()
+		}
+		return nil
+	}
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
-		r.readStdout(stdout, results, cmd)
+		r.readStdout(stdout, results, waitFn)
 	}()
 
 	defer func() {
@@ -462,7 +501,7 @@ func (r *BotRunner) executeTurn(turn botQueuedTurn) bool {
 	return true
 }
 
-func (r *BotRunner) readStdout(stdout io.Reader, results chan<- botCLIResult, cmd *exec.Cmd) {
+func (r *BotRunner) readStdout(stdout io.Reader, results chan<- botCLIResult, waitFn func() error) {
 	defer close(results)
 
 	scanner := bufio.NewScanner(stdout)
@@ -532,7 +571,9 @@ func (r *BotRunner) readStdout(stdout io.Reader, results chan<- botCLIResult, cm
 			}
 		}
 	}
-	_ = cmd.Wait()
+	if waitFn != nil {
+		_ = waitFn()
+	}
 }
 
 func (r *BotRunner) invokeTool(ctx context.Context, call BotToolCall) (BotToolCallResult, bool) {

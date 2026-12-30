@@ -51,6 +51,7 @@ type ReviewJob struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	cmd      *exec.Cmd
+	waitFn   func() error
 	stdin    io.WriteCloser
 	events   chan ReviewEvent
 	done     chan struct{}
@@ -90,10 +91,6 @@ func StartReview(ctx context.Context, request ReviewRequest, opts ReviewOptions)
 	if err != nil {
 		return nil, err
 	}
-	claudeBin, err := FindClaude(opts.ClaudePath)
-	if err != nil {
-		return nil, err
-	}
 
 	settings, inheritedEffort := settingsEnvForCLI()
 	effort := strings.TrimSpace(opts.Effort)
@@ -123,67 +120,103 @@ func StartReview(ctx context.Context, request ReviewRequest, opts ReviewOptions)
 	}
 
 	jobCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	cmd := exec.CommandContext(jobCtx, claudeBin, args...)
-	cmd.Env = reviewEnvironment(withSettingsEnv(cleanEnv(os.Environ()), settings))
-	cmd.Stderr = io.Discard
-	cmd.WaitDelay = 2 * time.Second
-	if err := configureReviewProcess(cmd); err != nil {
-		cancel()
-		return nil, err
+	var (
+		cmd          *exec.Cmd
+		stdin        io.WriteCloser
+		stdout       io.ReadCloser
+		waitFn       func() error
+		isolationDir string
+	)
+	if launcher := currentExternalLauncher(); launcher != nil {
+		ext, handled, lerr := launcher(jobCtx, Options{ClaudePath: opts.ClaudePath}, args, nil)
+		if handled {
+			if lerr != nil {
+				cancel()
+				return nil, fmt.Errorf("%w: could not start review cli: %v", ErrUnavailable, lerr)
+			}
+			stdin = ext.Stdin
+			stdout = ext.Stdout
+			waitFn = ext.Wait
+		}
 	}
-	isolationDir, err := os.MkdirTemp("", "jijm-review-")
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("create isolated review directory: %w", err)
+	if waitFn == nil {
+		claudeBin, err := FindClaude(opts.ClaudePath)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		cmd = exec.CommandContext(jobCtx, claudeBin, args...)
+		cmd.Env = reviewEnvironment(withSettingsEnv(cleanEnv(os.Environ()), settings))
+		cmd.Stderr = io.Discard
+		cmd.WaitDelay = 2 * time.Second
+		if err := configureReviewProcess(cmd); err != nil {
+			cancel()
+			return nil, err
+		}
+		isolationDir, err = os.MkdirTemp("", "jijm-review-")
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("create isolated review directory: %w", err)
+		}
+		cmd.Dir = isolationDir
+
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			cancel()
+			_ = os.RemoveAll(isolationDir)
+			return nil, err
+		}
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			cancel()
+			_ = stdin.Close()
+			_ = os.RemoveAll(isolationDir)
+			return nil, err
+		}
+		waitFn = func() error {
+			err := cmd.Wait()
+			_ = signalReviewProcess(cmd, true)
+			return err
+		}
 	}
+
 	started := false
 	defer func() {
-		if !started {
+		if !started && isolationDir != "" {
 			_ = os.RemoveAll(isolationDir)
 		}
 	}()
-	cmd.Dir = isolationDir
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		_ = stdin.Close()
-		return nil, err
-	}
 
 	job := &ReviewJob{
 		task:   frozen.Task,
 		ctx:    jobCtx,
 		cancel: cancel,
 		cmd:    cmd,
+		waitFn: waitFn,
 		stdin:  stdin,
 		events: make(chan ReviewEvent, 2),
 		done:   make(chan struct{}),
 	}
-	cmd.Cancel = func() error {
-		err := signalReviewProcess(cmd, false)
-		go func() {
-			timer := time.NewTimer(time.Second)
-			defer timer.Stop()
-			select {
-			case <-job.done:
-			case <-timer.C:
-				_ = signalReviewProcess(cmd, true)
-			}
-		}()
-		return err
-	}
-
-	if err := cmd.Start(); err != nil {
-		cancel()
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return nil, fmt.Errorf("%w: could not start review cli: %v", ErrUnavailable, err)
+	if cmd != nil {
+		cmd.Cancel = func() error {
+			err := signalReviewProcess(cmd, false)
+			go func() {
+				timer := time.NewTimer(time.Second)
+				defer timer.Stop()
+				select {
+				case <-job.done:
+				case <-timer.C:
+					_ = signalReviewProcess(cmd, true)
+				}
+			}()
+			return err
+		}
+		if err := cmd.Start(); err != nil {
+			cancel()
+			_ = stdin.Close()
+			_ = stdout.Close()
+			return nil, fmt.Errorf("%w: could not start review cli: %v", ErrUnavailable, err)
+		}
 	}
 
 	go func() {
@@ -439,8 +472,13 @@ func (job *ReviewJob) read(stdout io.ReadCloser, snapshot review.ReviewSnapshot)
 	if protocolError != nil {
 		job.cancel()
 	}
-	waitErr := job.cmd.Wait()
-	_ = signalReviewProcess(job.cmd, true)
+	var waitErr error
+	if job.waitFn != nil {
+		waitErr = job.waitFn()
+	} else if job.cmd != nil {
+		waitErr = job.cmd.Wait()
+		_ = signalReviewProcess(job.cmd, true)
+	}
 
 	job.mu.Lock()
 	defer job.mu.Unlock()

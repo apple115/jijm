@@ -88,7 +88,9 @@ cat > "$tmp"
 chmod 0700 "$tmp"
 mv -f "$tmp" "$target"
 for old in "$dir"/wsl-exec-*; do
-  [ "$old" = "$target" ] && continue
+  case "$old" in
+    "$target"|*.tmp.*) continue ;;
+  esac
   rm -f "$old" 2>/dev/null || true
 done
 printf '%s' "$target"

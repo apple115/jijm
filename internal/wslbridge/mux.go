@@ -14,8 +14,7 @@ import (
 
 const (
 	frameHeaderSize = 9
-	maxFramePayload = 4 << 20 // 4 MiB
-	streamBufDepth  = 64
+	maxFramePayload = 12 << 20 // 12 MiB (accommodates 5 MiB base64-encoded images + headroom)
 )
 
 const (
@@ -26,6 +25,7 @@ const (
 	FrameStreamStderr byte = 0x05
 	FrameStreamSignal byte = 0x06
 	FrameStreamClose  byte = 0x07
+	FrameStreamEOF    byte = 0x08
 )
 
 var (
@@ -60,6 +60,69 @@ type ControlHandler func(ctx context.Context, params json.RawMessage) (any, erro
 
 // StreamHandler handles an incoming stream opened by the remote peer.
 type StreamHandler func(ctx context.Context, stream *Stream, meta json.RawMessage)
+
+// byteQueue is a non-blocking-push FIFO byte-chunk queue so Mux.readLoop never
+// blocks on a slow or unread stream consumer (preventing cross-stream HOL
+// deadlock when e.g. an engine dumps large stderr output).
+type byteQueue struct {
+	mu     sync.Mutex
+	chunks [][]byte
+	closed bool
+	notify chan struct{}
+}
+
+func newByteQueue() *byteQueue {
+	return &byteQueue{notify: make(chan struct{}, 1)}
+}
+
+func (q *byteQueue) push(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	q.chunks = append(q.chunks, b)
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (q *byteQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (q *byteQueue) pop() ([]byte, bool) {
+	for {
+		q.mu.Lock()
+		if len(q.chunks) > 0 {
+			b := q.chunks[0]
+			q.chunks[0] = nil
+			q.chunks = q.chunks[1:]
+			if len(q.chunks) == 0 {
+				q.chunks = nil
+			}
+			q.mu.Unlock()
+			return b, true
+		}
+		if q.closed {
+			q.mu.Unlock()
+			return nil, false
+		}
+		q.mu.Unlock()
+		<-q.notify
+	}
+}
 
 // Mux multiplexes control JSON-RPC requests and independent bidirectional
 // byte/event streams over a single ReadWriteCloser (such as wsl.exe stdio).
@@ -236,14 +299,19 @@ func (m *Mux) dispatch(streamID uint32, frameType byte, payload []byte) {
 			Kind string `json:"kind"`
 		}
 		if err := json.Unmarshal(payload, &header); err != nil {
-			_ = m.writeFrame(streamID, FrameStreamClose, mustJSON(streamClosePayload{Code: 1, Error: "invalid stream open"}))
+			go func() {
+				_ = m.writeFrame(streamID, FrameStreamClose, mustJSON(streamClosePayload{Code: 1, Error: "invalid stream open"}))
+			}()
 			return
 		}
 		m.handlersMu.RLock()
 		handler := m.streamHandlers[header.Kind]
 		m.handlersMu.RUnlock()
 		if handler == nil {
-			_ = m.writeFrame(streamID, FrameStreamClose, mustJSON(streamClosePayload{Code: 1, Error: "unsupported stream kind: " + header.Kind}))
+			kind := header.Kind
+			go func() {
+				_ = m.writeFrame(streamID, FrameStreamClose, mustJSON(streamClosePayload{Code: 1, Error: "unsupported stream kind: " + kind}))
+			}()
 			return
 		}
 		st := m.registerStream(streamID)
@@ -258,6 +326,10 @@ func (m *Mux) dispatch(streamID uint32, frameType byte, payload []byte) {
 	case FrameStreamStderr:
 		if st := m.getStream(streamID); st != nil {
 			st.pushStderr(payload)
+		}
+	case FrameStreamEOF:
+		if st := m.getStream(streamID); st != nil {
+			st.remoteEOF()
 		}
 	case FrameStreamSignal:
 		if st := m.getStream(streamID); st != nil {
@@ -376,10 +448,9 @@ func (m *Mux) registerStream(id uint32) *Stream {
 		mux:       m,
 		ctx:       ctx,
 		cancel:    cancel,
-		dataCh:    make(chan []byte, streamBufDepth),
-		stderrCh:  make(chan []byte, streamBufDepth),
+		dataQ:     newByteQueue(),
+		stderrQ:   newByteQueue(),
 		sigCh:     make(chan string, 8),
-		closedCh:  make(chan struct{}),
 		exitReady: make(chan struct{}),
 	}
 	m.streamsMu.Lock()
@@ -424,14 +495,17 @@ type Stream struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	dataCh   chan []byte
-	stderrCh chan []byte
-	sigCh    chan string
+	dataQ   *byteQueue
+	stderrQ *byteQueue
+	sigCh   chan string
 
-	readBuf []byte
+	readMu    sync.Mutex
+	readBuf   []byte
+	stderrMu  sync.Mutex
+	stderrBuf []byte
 
-	closeOnce sync.Once
-	closedCh  chan struct{}
+	closeOnce      sync.Once
+	closeWriteOnce sync.Once
 
 	exitOnce  sync.Once
 	exitReady chan struct{}
@@ -439,32 +513,22 @@ type Stream struct {
 	exitErr   string
 }
 
-func (s *Stream) ID() uint32                  { return s.id }
-func (s *Stream) Context() context.Context    { return s.ctx }
-func (s *Stream) Signals() <-chan string      { return s.sigCh }
-func (s *Stream) StderrChunks() <-chan []byte { return s.stderrCh }
+func (s *Stream) ID() uint32               { return s.id }
+func (s *Stream) Context() context.Context { return s.ctx }
+func (s *Stream) Signals() <-chan string   { return s.sigCh }
 
-func (s *Stream) pushData(b []byte) {
-	select {
-	case s.dataCh <- b:
-	case <-s.closedCh:
-	case <-s.ctx.Done():
-	}
-}
-
-func (s *Stream) pushStderr(b []byte) {
-	select {
-	case s.stderrCh <- b:
-	case <-s.closedCh:
-	case <-s.ctx.Done():
-	}
-}
+func (s *Stream) pushData(b []byte)   { s.dataQ.push(b) }
+func (s *Stream) pushStderr(b []byte) { s.stderrQ.push(b) }
 
 func (s *Stream) pushSignal(sig string) {
 	select {
 	case s.sigCh <- sig:
 	default:
 	}
+}
+
+func (s *Stream) remoteEOF() {
+	s.dataQ.close()
 }
 
 func (s *Stream) remoteClose(code int, errMsg string) {
@@ -474,38 +538,50 @@ func (s *Stream) remoteClose(code int, errMsg string) {
 		close(s.exitReady)
 	})
 	s.closeOnce.Do(func() {
-		close(s.closedCh)
+		s.dataQ.close()
+		s.stderrQ.close()
 		s.cancel()
 	})
 }
 
 // Read implements io.Reader over incoming FrameStreamData payloads.
 func (s *Stream) Read(p []byte) (int, error) {
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
 	if len(s.readBuf) > 0 {
 		n := copy(p, s.readBuf)
 		s.readBuf = s.readBuf[n:]
 		return n, nil
 	}
-	select {
-	case chunk := <-s.dataCh:
-		n := copy(p, chunk)
-		if n < len(chunk) {
-			s.readBuf = chunk[n:]
-		}
-		return n, nil
-	case <-s.closedCh:
-		// Drain any buffered data before returning EOF.
-		select {
-		case chunk := <-s.dataCh:
-			n := copy(p, chunk)
-			if n < len(chunk) {
-				s.readBuf = chunk[n:]
-			}
-			return n, nil
-		default:
-			return 0, io.EOF
-		}
+	chunk, ok := s.dataQ.pop()
+	if !ok {
+		return 0, io.EOF
 	}
+	n := copy(p, chunk)
+	if n < len(chunk) {
+		s.readBuf = chunk[n:]
+	}
+	return n, nil
+}
+
+// ReadStderr reads incoming FrameStreamStderr payloads as a standard io.Reader.
+func (s *Stream) ReadStderr(p []byte) (int, error) {
+	s.stderrMu.Lock()
+	defer s.stderrMu.Unlock()
+	if len(s.stderrBuf) > 0 {
+		n := copy(p, s.stderrBuf)
+		s.stderrBuf = s.stderrBuf[n:]
+		return n, nil
+	}
+	chunk, ok := s.stderrQ.pop()
+	if !ok {
+		return 0, io.EOF
+	}
+	n := copy(p, chunk)
+	if n < len(chunk) {
+		s.stderrBuf = chunk[n:]
+	}
+	return n, nil
 }
 
 // Write implements io.Writer, chunking large writes within maxFramePayload.
@@ -537,13 +613,30 @@ func (s *Stream) SendSignal(sig string) error {
 	return s.mux.writeFrame(s.id, FrameStreamSignal, mustJSON(streamSignalPayload{Sig: sig}))
 }
 
+// CloseWrite half-closes the outgoing data stream (sending FrameStreamEOF)
+// without closing incoming stdout/stderr or removing the stream, allowing
+// graceful engine stdin EOF and WaitExit delivery.
+func (s *Stream) CloseWrite() error {
+	var err error
+	s.closeWriteOnce.Do(func() {
+		err = s.mux.writeFrame(s.id, FrameStreamEOF, nil)
+	})
+	return err
+}
+
 // CloseWithExit sends a FrameStreamClose frame carrying exit status and closes
-// the local stream.
+// the local stream. Also unblocks any local WaitExit callers.
 func (s *Stream) CloseWithExit(code int, errMsg string) error {
 	var err error
+	s.exitOnce.Do(func() {
+		s.exitCode = code
+		s.exitErr = errMsg
+		close(s.exitReady)
+	})
 	s.closeOnce.Do(func() {
 		err = s.mux.writeFrame(s.id, FrameStreamClose, mustJSON(streamClosePayload{Code: code, Error: errMsg}))
-		close(s.closedCh)
+		s.dataQ.close()
+		s.stderrQ.close()
 		s.cancel()
 	})
 	s.mux.removeStream(s.id)
@@ -554,7 +647,8 @@ func (s *Stream) Close() error {
 	return s.CloseWithExit(0, "")
 }
 
-// WaitExit blocks until the remote peer sends FrameStreamClose or ctx expires.
+// WaitExit blocks until the remote peer sends FrameStreamClose, local Close
+// finishes, or ctx expires.
 func (s *Stream) WaitExit(ctx context.Context) (int, string, error) {
 	select {
 	case <-s.exitReady:

@@ -154,7 +154,8 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	r.chatTerms = r.chatTerminals()
 	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
-		WatchPaths: gitwatch.WatchPaths, SSHLogs: sshLogsAdapter{}, BoardSocketPath: core.LocalSocketPath(), Engine: hostwire.EnginePort(),
+		WatchPaths: r.watchPathsForEnv, LoadChatFile: r.loadChatFileForEnv, StageAttachment: r.stageAttachmentForEnv,
+		SSHLogs: sshLogsAdapter{}, BoardSocketPath: core.LocalSocketPath(), Engine: hostwire.EnginePort(),
 		ClaudePath: r.settings.ClaudePath, Model: r.settings.Model, Cwd: r.cwd,
 		Changed: r.mobileChanged,
 		Runs:    r.runsSnapshot,
@@ -225,10 +226,15 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		hostcore.PairedHostManagerConfig{Notice: r.notice, ReadOnlyRegistry: true})
 	r.StoreBackend.Configure(func() core.DocService { return docs }, r.documentChanged)
 	exec := func() host.ExecCaller { return r.client }
+	gitWatchDeps := host.GitWatchDeps{Resolve: gitwatch.Resolve, WatchMany: gitwatch.WatchMany}
+	if r.wsl != nil {
+		gitWatchDeps.ResolveForEnv = r.resolveGitRootsForEnv
+		gitWatchDeps.WatchManyForEnv = r.watchGitManyForEnv
+	}
 	r.localHost = host.NewServerHost(host.ServerConfig{
-		ID: "local", Lookup: r.hostProject, Exec: exec,
+		ID: "local", Lookup: r.hostProject, Exec: exec, ExecForEnv: r.execForEnv,
 		GitHub:   serverGitHubDeps(exec),
-		GitWatch: host.GitWatchDeps{Resolve: gitwatch.Resolve, WatchMany: gitwatch.WatchMany},
+		GitWatch: gitWatchDeps,
 		GitRepoFactory: func(runner host.GitRunner, on, cwd string, contextLines int) host.GitRepo {
 			repo := git.New(runner, on, cwd)
 			repo.ContextLines = contextLines
@@ -238,6 +244,7 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 	})
 	if r.wsl != nil {
 		r.localHost.WithEnvironments(r.listHostEnvironments, r.dirListEnv)
+		r.localHost.WithEnvFiles(r.envFilesHooks())
 	}
 	if r.schedules != nil {
 		r.localHost.WithSchedules(r.scheduleRequest)

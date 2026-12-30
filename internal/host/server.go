@@ -22,6 +22,7 @@ type ServerConfig struct {
 	Lookup      ProjectLookup
 	Submit      func(func())
 	Exec        func() ExecCaller
+	ExecForEnv  func(env string) ExecCaller
 	ExecTimeout time.Duration
 	Timeout     time.Duration
 	Caps        Caps
@@ -64,11 +65,19 @@ func newServerResolver(cfg ServerConfig) Resolver {
 		if exec == nil {
 			exec = func() ExecCaller { return nil }
 		}
+		execFor := func(env string) ExecCaller {
+			if cfg.ExecForEnv != nil {
+				if caller := cfg.ExecForEnv(env); caller != nil {
+					return caller
+				}
+			}
+			return exec()
+		}
 		if strings.TrimSpace(ref.Cwd) != "" {
 			return Target{
 				On:     ref.Machine,
 				Cwd:    ref.Cwd,
-				Runner: HCGitRunnerFor(exec(), cfg.ExecTimeout),
+				Runner: HCGitRunnerFor(execFor(""), cfg.ExecTimeout),
 			}, nil
 		}
 		if ctx == nil {
@@ -100,7 +109,7 @@ func newServerResolver(cfg ServerConfig) Resolver {
 				On:     p.On,
 				Env:    p.Env,
 				Cwd:    p.Cwd,
-				Runner: HCGitRunnerFor(exec(), cfg.ExecTimeout),
+				Runner: HCGitRunnerFor(execFor(p.Env), cfg.ExecTimeout),
 			}}
 		}
 		if cfg.Submit != nil {

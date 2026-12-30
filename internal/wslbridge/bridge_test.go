@@ -168,3 +168,75 @@ func TestDecodeEmbeddedGZ(t *testing.T) {
 		t.Fatalf("expected empty error, got %v", err)
 	}
 }
+
+func TestMuxUnreadStderrAndHalfCloseAndLargeBlob(t *testing.T) {
+	cConn, sConn := net.Pipe()
+	defer cConn.Close()
+	defer sConn.Close()
+
+	srv := NewServer(sConn, ServerHandlers{
+		Probe: func(context.Context) (ProbeResult, error) {
+			return ProbeResult{Home: "/home/dev"}, nil
+		},
+		StageBlob: func(_ context.Context, req BlobStageReq) (BlobStageResult, error) {
+			return BlobStageResult{Path: "/home/dev/.cache/jijm/blobs/" + req.SHA256 + req.Ext}, nil
+		},
+		RunEngine: func(_ context.Context, st *Stream, _ EngineOpenMeta) {
+			// Emit 200 stderr frames without the client ever reading Stderr().
+			for i := 0; i < 200; i++ {
+				_ = st.WriteStderr([]byte("noisy-stderr-line\n"))
+			}
+			// Wait for client's graceful stdin EOF via CloseWrite(), then emit stdout + exit 0.
+			in, _ := io.ReadAll(st)
+			_, _ = st.Write(append([]byte("echo:"), in...))
+			_ = st.CloseWithExit(0, "")
+		},
+	})
+	defer srv.Close()
+
+	cli := NewClient(cConn)
+	defer cli.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Spawn noisy engine, intentionally do NOT read proc.Stderr().
+	proc, err := cli.SpawnEngine(EngineOpenMeta{Bin: "claude"})
+	if err != nil {
+		t.Fatalf("SpawnEngine: %v", err)
+	}
+
+	// Control RPC must NOT deadlock despite 200 unread stderr frames on the same Mux.
+	if pr, err := cli.Probe(ctx); err != nil || pr.Home != "/home/dev" {
+		t.Fatalf("Probe during noisy stderr = %+v, %v", pr, err)
+	}
+
+	// 2. Half-close stdin via CloseWrite(): remote reads EOF, flushes stdout, exits cleanly.
+	if _, err := proc.Stdin().Write([]byte("hello-eof")); err != nil {
+		t.Fatalf("Write stdin: %v", err)
+	}
+	if err := proc.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	out, err := io.ReadAll(proc.Stdout())
+	if err != nil {
+		t.Fatalf("ReadAll stdout: %v", err)
+	}
+	if string(out) != "echo:hello-eof" {
+		t.Fatalf("stdout = %q, want echo:hello-eof", out)
+	}
+	if err := proc.Wait(ctx); err != nil {
+		t.Fatalf("Wait after CloseWrite: %v", err)
+	}
+
+	// 3. StageBlob handles 4.5 MiB image payloads (> 4 MiB after base64).
+	big := make([]byte, 4500*1024)
+	big[0] = 0x89
+	staged, err := cli.StageBlob(ctx, "deadbeef", ".png", big)
+	if err != nil {
+		t.Fatalf("StageBlob 4.5MiB: %v", err)
+	}
+	if !strings.HasSuffix(staged, "/deadbeef.png") {
+		t.Fatalf("staged = %q", staged)
+	}
+}

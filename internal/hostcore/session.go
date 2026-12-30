@@ -43,6 +43,10 @@ type SessionConfig struct {
 
 	WatchPaths func(roots []string, send func([]string, bool, error)) (func(), error)
 
+	// Optional environment-aware overrides used on Windows + WSL hosts.
+	LoadChatFile    func(origin core.ChatFileOrigin, refPath string) (model.ChatFileResult, bool, error)
+	StageAttachment func(ctx context.Context, cwd, blobID, name string, data []byte) (string, bool, error)
+
 	SSHLogs         SSHLogsPort
 	BoardSocketPath string
 
@@ -712,7 +716,13 @@ func (r *ChatRuntime) ChatFile(chatID, refPath string) (model.ChatFileResult, er
 	if !ok {
 		return model.ChatFileResult{}, model.ErrRemoteUnknownChat
 	}
-	return LoadChatFile(r.fileOrigin(meta), refPath)
+	origin := r.fileOrigin(meta)
+	if r.cfg.LoadChatFile != nil {
+		if res, handled, err := r.cfg.LoadChatFile(origin, refPath); handled {
+			return res, err
+		}
+	}
+	return LoadChatFile(origin, refPath)
 }
 
 func (r *ChatRuntime) SubscribeChat(chatID string) error {

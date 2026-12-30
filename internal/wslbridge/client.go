@@ -104,9 +104,15 @@ func (c *Client) OpenHC(hcPath string) (io.ReadWriteCloser, error) {
 // over a multiplexed stream.
 type RemoteProcess struct {
 	stream   *Stream
-	stderrR  *io.PipeReader
-	stderrW  *io.PipeWriter
 	stopOnce sync.Once
+}
+
+type streamStderrReader struct {
+	s *Stream
+}
+
+func (r streamStderrReader) Read(p []byte) (int, error) {
+	return r.s.ReadStderr(p)
 }
 
 func (c *Client) SpawnEngine(meta EngineOpenMeta) (*RemoteProcess, error) {
@@ -115,35 +121,18 @@ func (c *Client) SpawnEngine(meta EngineOpenMeta) (*RemoteProcess, error) {
 	if err != nil {
 		return nil, err
 	}
-	pr, pw := io.Pipe()
-	go func() {
-		defer pw.Close()
-		for {
-			select {
-			case chunk := <-st.StderrChunks():
-				if _, werr := pw.Write(chunk); werr != nil {
-					return
-				}
-			case <-st.Context().Done():
-				for {
-					select {
-					case chunk := <-st.StderrChunks():
-						if _, werr := pw.Write(chunk); werr != nil {
-							return
-						}
-					default:
-						return
-					}
-				}
-			}
-		}
-	}()
-	return &RemoteProcess{stream: st, stderrR: pr, stderrW: pw}, nil
+	return &RemoteProcess{stream: st}, nil
 }
 
 func (p *RemoteProcess) Stdin() io.Writer  { return p.stream }
 func (p *RemoteProcess) Stdout() io.Reader { return p.stream }
-func (p *RemoteProcess) Stderr() io.Reader { return p.stderrR }
+func (p *RemoteProcess) Stderr() io.Reader { return streamStderrReader{s: p.stream} }
+
+// CloseWrite half-closes the remote process's stdin pipe without terminating
+// the process or dropping trailing stdout/stderr/exit status.
+func (p *RemoteProcess) CloseWrite() error {
+	return p.stream.CloseWrite()
+}
 
 func (p *RemoteProcess) Signal(sig string) error {
 	return p.stream.SendSignal(sig)
@@ -168,7 +157,6 @@ func (p *RemoteProcess) Close() error {
 	p.stopOnce.Do(func() {
 		_ = p.stream.SendSignal("TERM")
 		err = p.stream.Close()
-		_ = p.stderrR.Close()
 	})
 	return err
 }

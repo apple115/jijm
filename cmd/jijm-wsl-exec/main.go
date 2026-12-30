@@ -242,12 +242,16 @@ func runEngineProcess(ctx context.Context, st *wslbridge.Stream, meta wslbridge.
 		_ = st.CloseWithExit(1, "empty engine binary")
 		return
 	}
+	args, cleanupMCP := rewriteWSLBoardMCPArgs(meta.Args, meta.EnableBoardMCP, mcpSockPath)
+	if cleanupMCP != nil {
+		defer cleanupMCP()
+	}
 	resolved, err := exec.LookPath(bin)
 	var cmd *exec.Cmd
 	if err == nil {
-		cmd = exec.CommandContext(ctx, resolved, meta.Args...)
+		cmd = exec.CommandContext(ctx, resolved, args...)
 	} else {
-		shArgs := append([]string{"-lc", `exec "$@"`, "_", bin}, meta.Args...)
+		shArgs := append([]string{"-lc", `exec "$@"`, "_", bin}, args...)
 		cmd = exec.CommandContext(ctx, "/bin/sh", shArgs...)
 	}
 	if meta.Cwd != "" {
@@ -292,6 +296,73 @@ func runEngineProcess(ctx context.Context, st *wslbridge.Stream, meta wslbridge.
 	pipeProcess(ctx, cmd, stdin, stdout, stderr, st)
 }
 
+func rewriteWSLBoardMCPArgs(args []string, enableBoardMCP bool, mcpSockPath string) ([]string, func()) {
+	if !enableBoardMCP || mcpSockPath == "" {
+		return args, nil
+	}
+	selfExe, err := os.Executable()
+	if err != nil || selfExe == "" {
+		return args, nil
+	}
+	dir := os.TempDir()
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cacheDir := filepath.Join(home, ".cache", "jijm")
+		if os.MkdirAll(cacheDir, 0o700) == nil {
+			dir = cacheDir
+		}
+	}
+	cfg := map[string]any{
+		"mcpServers": map[string]any{
+			"jijm-board": map[string]any{
+				"command": selfExe,
+				"args":    []string{"mcp-proxy", "--kind", "board"},
+				"env": map[string]string{
+					"JIJM_WSL_MCP_SOCKET": mcpSockPath,
+				},
+			},
+			"jijm-ssh-logs": map[string]any{
+				"command": selfExe,
+				"args":    []string{"mcp-proxy", "--kind", "ssh-logs"},
+				"env": map[string]string{
+					"JIJM_WSL_MCP_SOCKET": mcpSockPath,
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return args, nil
+	}
+	f, err := os.CreateTemp(dir, "mcp-config-*.json")
+	if err != nil {
+		return args, nil
+	}
+	cfgPath := f.Name()
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(cfgPath)
+		return args, nil
+	}
+	_ = f.Chmod(0o600)
+	_ = f.Close()
+
+	out := make([]string, 0, len(args)+2)
+	replaced := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--mcp-config" && i+1 < len(args) {
+			out = append(out, "--mcp-config", cfgPath)
+			replaced = true
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	if !replaced {
+		out = append(out, "--mcp-config", cfgPath)
+	}
+	return out, func() { _ = os.Remove(cfgPath) }
+}
+
 func pipeProcess(ctx context.Context, cmd *exec.Cmd, stdin io.WriteCloser, stdout, stderr io.ReadCloser, st *wslbridge.Stream) {
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -327,20 +398,30 @@ func pipeProcess(ctx context.Context, cmd *exec.Cmd, stdin io.WriteCloser, stdou
 		defer stdin.Close()
 		_, _ = io.Copy(stdin, st)
 	}()
+	waitDone := make(chan struct{})
 	go func() {
 		for {
 			select {
+			case <-waitDone:
+				return
 			case sig := <-st.Signals():
 				signalProcessGroup(cmd, sig)
 			case <-ctx.Done():
 				signalProcessGroup(cmd, "TERM")
-				time.AfterFunc(2*time.Second, func() { signalProcessGroup(cmd, "KILL") })
+				timer := time.NewTimer(2 * time.Second)
+				select {
+				case <-waitDone:
+					timer.Stop()
+				case <-timer.C:
+					signalProcessGroup(cmd, "KILL")
+				}
 				return
 			}
 		}
 	}()
 
 	waitErr := cmd.Wait()
+	close(waitDone)
 	wg.Wait()
 	if waitErr == nil {
 		_ = st.CloseWithExit(0, "")
@@ -385,6 +466,13 @@ type localMCPReq struct {
 
 func startLocalMCPBridgeSocket() (string, net.Listener, error) {
 	dir := os.TempDir()
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cacheDir := filepath.Join(home, ".cache", "jijm")
+		if err := os.MkdirAll(cacheDir, 0o700); err == nil {
+			_ = os.Chmod(cacheDir, 0o700)
+			dir = cacheDir
+		}
+	}
 	path := filepath.Join(dir, fmt.Sprintf("jijm-wsl-mcp-%d.sock", os.Getpid()))
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)

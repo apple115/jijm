@@ -30,11 +30,22 @@ type Target struct {
 
 type Resolver func(ctx context.Context, project ProjectRef) (Target, error)
 
+// EnvFilesHooks allows a multi-environment host (e.g. Windows + WSL) to handle
+// project file operations natively inside the project's execution environment
+// without falling back to the host OS filesystem or 9P mounts.
+type EnvFilesHooks struct {
+	List   func(ctx context.Context, env, root, dir string) (FilesListResult, bool, error)
+	Read   func(ctx context.Context, env, root, path string) (FilesReadResult, bool, error)
+	Save   func(ctx context.Context, env, root, path, text, revision string) (FilesSaveResult, bool, error)
+	Search func(ctx context.Context, env, root, query string, limit int) (FilesSearchResult, bool, error)
+}
+
 type LocalHost struct {
 	id             string
 	runner         GitRunner
 	gitRepoFactory func(runner GitRunner, on, cwd string, contextLines int) GitRepo
 	files          FilesRunner
+	envFiles       EnvFilesHooks
 	github         GitHubDeps
 	gitWatch       GitWatchDeps
 	terminal       TerminalConnector
@@ -66,6 +77,13 @@ func (h *LocalHost) WithGitRepoFactory(factory func(runner GitRunner, on, cwd st
 func (h *LocalHost) WithFiles(files FilesRunner) *LocalHost {
 	if h != nil {
 		h.files = files
+	}
+	return h
+}
+
+func (h *LocalHost) WithEnvFiles(hooks EnvFilesHooks) *LocalHost {
+	if h != nil {
+		h.envFiles = hooks
 	}
 	return h
 }

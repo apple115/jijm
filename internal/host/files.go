@@ -131,6 +131,11 @@ func (f localFiles) List(ctx context.Context, project ProjectRef, dir string) (F
 	if err != nil {
 		return FilesListResult{}, err
 	}
+	if strings.TrimSpace(target.On) == "" && f.host.envFiles.List != nil {
+		if res, handled, err := f.host.envFiles.List(ctx, target.Env, target.Cwd, rel); handled {
+			return res, err
+		}
+	}
 	runner := f.host.files
 	if runner == nil {
 		return listFilesOS(target.Cwd, rel)
@@ -190,6 +195,11 @@ func (f localFiles) Read(ctx context.Context, project ProjectRef, file string) (
 	target, err := f.host.filesTarget(ctx, project)
 	if err != nil {
 		return FilesReadResult{}, err
+	}
+	if strings.TrimSpace(target.On) == "" && f.host.envFiles.Read != nil {
+		if res, handled, err := f.host.envFiles.Read(ctx, target.Env, target.Cwd, rel); handled {
+			return res, err
+		}
 	}
 	abs := filepath.Join(target.Cwd, filepath.FromSlash(rel))
 	if isFilesImage(rel) {
@@ -298,6 +308,11 @@ func (f localFiles) Save(ctx context.Context, project ProjectRef, path, text, re
 	target, err := f.host.filesTarget(ctx, project)
 	if err != nil {
 		return FilesSaveResult{}, err
+	}
+	if strings.TrimSpace(target.On) == "" && f.host.envFiles.Save != nil {
+		if res, handled, err := f.host.envFiles.Save(ctx, target.Env, target.Cwd, rel, text, revision); handled {
+			return res, err
+		}
 	}
 	abs := filepath.Join(target.Cwd, filepath.FromSlash(rel))
 	if f.host.files != nil {

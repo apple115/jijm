@@ -2,6 +2,7 @@ package hostcore
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -23,6 +24,51 @@ func (r *ChatRuntime) promptWithAttachments(c *runtimeSession, text string, atta
 	}
 	if strings.TrimSpace(cwd) == "" {
 		return "", fmt.Errorf("无法确定附件保存目录")
+	}
+	if r.cfg.StageAttachment != nil {
+		var stagedPrompt strings.Builder
+		stagedPrompt.WriteString(text)
+		if strings.TrimSpace(text) != "" {
+			stagedPrompt.WriteString("\n\n")
+		}
+		stagedPrompt.WriteString("以下附件已保存在本机，请直接使用文件工具读取：\n")
+		allHandled := true
+		for _, attachment := range attachments {
+			if attachment.BlobID == "" {
+				return "", fmt.Errorf("附件 %s 缺少存储地址", attachment.Name)
+			}
+			name := sanitizeAttachmentName(attachment.Name)
+			tmpDir, err := os.MkdirTemp("", "jijm-stage-")
+			if err != nil {
+				return "", fmt.Errorf("准备附件 %s 失败：%w", name, err)
+			}
+			tmpPath := filepath.Join(tmpDir, name)
+			matErr := r.cfg.Docs.MaterializeBlob(attachment.BlobID, tmpPath)
+			var data []byte
+			if matErr == nil {
+				data, matErr = os.ReadFile(tmpPath)
+			}
+			_ = os.RemoveAll(tmpDir)
+			if matErr != nil {
+				return "", fmt.Errorf("读取附件 %s 失败：%w", name, matErr)
+			}
+			dest, handled, err := r.cfg.StageAttachment(r.ctx, cwd, attachment.BlobID, name, data)
+			if !handled {
+				allHandled = false
+				break
+			}
+			if err != nil {
+				return "", fmt.Errorf("保存附件 %s 失败：%w", name, err)
+			}
+			mediaType := strings.TrimSpace(attachment.MediaType)
+			if mediaType == "" {
+				mediaType = "application/octet-stream"
+			}
+			fmt.Fprintf(&stagedPrompt, "- %s (%s, %d bytes)\n", dest, mediaType, attachment.Size)
+		}
+		if allHandled {
+			return stagedPrompt.String(), nil
+		}
 	}
 	root, err := filepath.Abs(cwd)
 	if err != nil {

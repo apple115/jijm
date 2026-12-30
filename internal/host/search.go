@@ -35,6 +35,11 @@ func (h *LocalHost) SearchFiles(ctx context.Context, project ProjectRef, query s
 	if strings.TrimSpace(target.On) != "" {
 		return FilesSearchResult{}, ErrUnknownProject
 	}
+	if h.envFiles.Search != nil {
+		if res, handled, err := h.envFiles.Search(ctx, target.Env, target.Cwd, query, limit); handled {
+			return res, err
+		}
+	}
 	return searchProjectFiles(ctx, target.Cwd, query, limit)
 }
 
