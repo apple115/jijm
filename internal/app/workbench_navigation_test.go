@@ -67,7 +67,7 @@ func TestNewChatDestinations(t *testing.T) {
 	create("jijm-ios", "p2")
 	create("new chat", "p2")
 	create("history new chat p1", "p1")
-	create("history new chat general", "")
+	create("history new chat general:local", "")
 }
 
 func TestNewChatGeneralFromProjectAsksForHost(t *testing.T) {
