@@ -2,8 +2,8 @@ github.com/MoeForge/moego v0.1.0-alpha.5.0.20261121110745-1efd2e2f1346 h1:RdzFs5
 github.com/MoeForge/moego v0.1.0-alpha.5.0.20261121110745-1efd2e2f1346/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
 github.com/MoeForge/moejs v0.1.1 h1:JwZrwHU9kOzUguJiQ9xJULfDnMXxxarhgb3ADyjfkoQ=
 github.com/MoeForge/moejs v0.1.1/go.mod h1:pSDJ4TPDgzTiTYIe9qXRPdUceGZ0vdwgQwSvGl7fJD0=
-github.com/apple115/mygo v1.0.0-beta.13.0.20261230130357-fff16323b5c0 h1:ADMeGDTubOnfCB0L08ViyRonDgYZ6ArBZYVIP9NACzc=
-github.com/apple115/mygo v1.0.0-beta.13.0.20261230130357-fff16323b5c0/go.mod h1:Ix43RZN0SpQ1RvK34nomLe0t/cbZ68/qaPB0TQ0tirA=
+github.com/apple115/mygo v1.0.0-beta.13.0.20261230133948-ee957d28b8c2 h1:YhRa9At+cVCol7FYJk5csA1JpvYEYZxu00yQuRoYx9Y=
+github.com/apple115/mygo v1.0.0-beta.13.0.20261230133948-ee957d28b8c2/go.mod h1:Ix43RZN0SpQ1RvK34nomLe0t/cbZ68/qaPB0TQ0tirA=
 github.com/cloudflare/circl v1.6.2 h1:hL7VBpHHKzrV5WTfHCaBsgx/HGbBYlgrwvNXEVDYYsQ=
 github.com/cloudflare/circl v1.6.2/go.mod h1:2eXP6Qfat4O/Yhh8BznvKnJ+uzEoTQ6jVKJRn81BiS4=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
