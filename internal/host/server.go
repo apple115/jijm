@@ -11,6 +11,7 @@ const ServerLookupTimeout = 10 * time.Second
 
 type ProjectTarget struct {
 	On  string
+	Env string
 	Cwd string
 }
 
@@ -97,6 +98,7 @@ func newServerResolver(cfg ServerConfig) Resolver {
 			}
 			ch <- resolved{target: Target{
 				On:     p.On,
+				Env:    p.Env,
 				Cwd:    p.Cwd,
 				Runner: HCGitRunnerFor(exec(), cfg.ExecTimeout),
 			}}

@@ -73,3 +73,10 @@ type ScheduleHost interface {
 }
 
 type ScheduleHandler func(context.Context, string, model.ScheduleRequest) (model.ScheduleResponse, error)
+
+// EnvironmentHost is implemented by hosts that expose multiple execution
+// environments (such as a Windows host with WSL distributions and native Windows).
+type EnvironmentHost interface {
+	Environments(ctx context.Context) ([]model.HostEnvironment, error)
+	DirListEnv(ctx context.Context, env, path string) (model.DirListResult, error)
+}

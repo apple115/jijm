@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/i18n"
+	"jijm/internal/model"
 )
 
 const (
@@ -81,6 +82,7 @@ type pathPickerState struct {
 	field   string
 	on      string
 	hostID  string
+	env     string
 	path    string
 	start   string
 	entries []pathEntry
@@ -175,13 +177,13 @@ func (a *App) seedHostRecents(hostID string) {
 	}
 }
 
-func pickerOpenHostPath(ctx context.Context, caller projectHostCaller, value string) (string, []pathEntry, error) {
+func pickerOpenHostPath(ctx context.Context, caller projectHostCaller, env, value string) (string, []pathEntry, error) {
 	value = strings.TrimSpace(value)
-	start, entries, err := listHostPathDir(ctx, caller, value)
+	start, entries, err := listHostPathDir(ctx, caller, env, value)
 	if err == nil || value == "" {
 		return start, entries, err
 	}
-	home, entries, herr := listHostPathDir(ctx, caller, "")
+	home, entries, herr := listHostPathDir(ctx, caller, env, "")
 	if herr != nil {
 		return "", nil, herr
 	}
@@ -214,10 +216,41 @@ func pickerOpenPath(ctx context.Context, exec execCaller, on, value string) (str
 }
 
 func pickerChildPath(dir, name string) string {
+	if model.IsWindowsAbs(dir) {
+		return model.CleanEnvPath("windows", strings.TrimRight(dir, `\/`)+`\`+name)
+	}
+	if model.IsPOSIXAbs(dir) {
+		return model.CleanEnvPath("wsl:default", strings.TrimRight(dir, "/")+"/"+name)
+	}
 	return filepath.Join(dir, name)
 }
 
 func pickerParentPath(path string) string {
+	if model.IsWindowsAbs(path) {
+		clean := model.CleanEnvPath("windows", path)
+		trimmed := strings.TrimRight(clean, `\`)
+		if len(trimmed) == 2 && trimmed[1] == ':' {
+			return trimmed + `\`
+		}
+		if idx := strings.LastIndexByte(trimmed, '\\'); idx >= 0 {
+			parent := trimmed[:idx]
+			if len(parent) == 2 && parent[1] == ':' {
+				return parent + `\`
+			}
+			return parent
+		}
+		return clean
+	}
+	if model.IsPOSIXAbs(path) {
+		clean := model.CleanEnvPath("wsl:default", path)
+		if clean == "/" {
+			return "/"
+		}
+		if idx := strings.LastIndexByte(clean, '/'); idx > 0 {
+			return clean[:idx]
+		}
+		return "/"
+	}
 	return filepath.Dir(path)
 }
 
@@ -279,10 +312,11 @@ func (a *App) loadHostPathPicker(value string) {
 		}
 		return
 	}
+	env := p.env
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
-		start, entries, err := pickerOpenHostPath(ctx, caller, value)
+		start, entries, err := pickerOpenHostPath(ctx, caller, env, value)
 		a.submit(func() { a.applyPathListing(seq, start, entries, err) })
 	}()
 }
@@ -407,7 +441,7 @@ func (a *App) retryPathPicker() {
 
 		a.retryProjectHostLink(p.hostID)
 		if p.path == "" {
-			a.openHostPathPicker(p.field, p.hostID)
+			a.openHostPathPicker(p.field, p.hostID, p.env)
 			return
 		}
 		a.loadHostPathPicker(p.path)

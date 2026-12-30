@@ -1,8 +1,9 @@
 package core
 
 import (
-	"path/filepath"
 	"strings"
+
+	"jijm/internal/model"
 )
 
 type Project struct {
@@ -11,6 +12,7 @@ type Project struct {
 	Machine string `json:"machine,omitempty"`
 
 	HostID  string `json:"-"`
+	Env     string `json:"env,omitempty"`
 	Path    string `json:"path"`
 	Created int64  `json:"created"`
 
@@ -48,10 +50,10 @@ func ChatWorkspacePath(chat Chat) string {
 		return ""
 	}
 	if wt := strings.TrimSpace(chat.WorktreePath); wt != "" {
-		return filepath.Clean(wt)
+		return model.CleanEnvPath("", wt)
 	}
 	if repo := strings.TrimSpace(chat.RepoPath); repo != "" {
-		return filepath.Clean(repo)
+		return model.CleanEnvPath("", repo)
 	}
 	return ""
 }
@@ -64,13 +66,18 @@ func ChatWorkspaceCwd(project *Project, chat Chat) string {
 	if base == "" {
 		return ""
 	}
-	base = filepath.Clean(base)
-	ws := ChatWorkspacePath(chat)
+	base = model.CleanEnvPath(project.Env, base)
+	ws := strings.TrimSpace(chat.WorktreePath)
+	if ChatRoleOf(chat) == ChatRoleBot {
+		ws = ""
+	} else if ws == "" {
+		ws = strings.TrimSpace(chat.RepoPath)
+	}
 	if ws == "" {
 		return base
 	}
-	rel, err := filepath.Rel(base, ws)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	ws = model.CleanEnvPath(project.Env, ws)
+	if !model.EnvPathWithin(project.Env, base, ws) {
 		return base
 	}
 	return ws

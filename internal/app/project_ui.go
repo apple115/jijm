@@ -86,10 +86,10 @@ func (a *App) settingsProjects() {
 	c := ui.Current()
 	t := c.Theme()
 	pageKey := sel(a, func() string {
-		out := fmt.Sprintf("%t|%t|%t|%t|%t|%d|%s|%s|%s|%s|%s|%s|%s|%s|%v",
+		out := fmt.Sprintf("%t|%t|%t|%t|%t|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v",
 			a.projectCreating, a.projectPathEdit.open, a.projectPathEdit.renameOpen,
 			a.projectSaving, a.projectsLoading, len(a.projects), a.sidebarFilter,
-			a.projectForm.Machine, a.projectForm.HostID, a.projectForm.Path,
+			a.projectForm.Machine, a.projectForm.HostID, a.projectForm.Env, a.projectForm.Path,
 			a.projectPathEdit.id, a.projectPathEdit.machine, a.projectPathEdit.hostID,
 			a.selectedProjectID, a.remoteHostStates())
 		for _, p := range a.projects {
@@ -201,6 +201,31 @@ func (a *App) projectCreateForm(t *ui.Theme) {
 			status, statusTip := a.projectTargetStatus(a.projectForm.Machine, a.projectForm.HostID)
 			ui.Text(status).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(a.projectTargetStatusColor(t, a.projectForm.Machine, a.projectForm.HostID)), s.NoShrink(true), s.SingleLine(true)).Tooltip(statusTip)
 		})
+		if hostID := a.remoteProjectHostID(a.projectForm.Machine, a.projectForm.HostID); hostID != "" {
+			a.ensureHostEnvironments(hostID)
+			if envs := a.hostEnvs[hostID]; len(envs) > 1 {
+				ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+					ui.Icon(jui.IconTerminal).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true)).Tooltip("环境")
+					for _, env := range envs {
+						e := env
+						active := a.projectForm.Env == e.ID || (a.projectForm.Env == "" && e.Default)
+						bg := s.Palette.Surface
+						if active {
+							bg = s.Palette.SurfaceHover
+						}
+						ui.Button(e.Label).Label("project env " + e.ID).
+							Style(s.FontSize(textSize(textInterface, -1)), s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusXS), s.BorderWidth(0.5), s.Background(bg)).
+							OnClick(func() {
+								if a.projectForm.Env != e.ID {
+									a.projectForm.Env = e.ID
+									a.projectForm.Path = ""
+									a.publishUI()
+								}
+							})
+					}
+				})
+			}
+		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
 			a.projectDirectoryRow("project path", "browse project path",
 				a.projectForm.Machine, a.projectForm.HostID, a.openCreatePathPicker)

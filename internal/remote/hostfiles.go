@@ -94,6 +94,7 @@ func hostFilesSave(c *conn, h core.HostPort, req request) {
 func hostDirList(c *conn, h core.HostPort, req request) {
 	var params struct {
 		Path string `json:"path"`
+		Env  string `json:"env,omitempty"`
 	}
 	if err := decodeParams(req.Params, &params); err != nil {
 		c.respondError(req.ID, "bad_request", err.Error())
@@ -106,11 +107,39 @@ func hostDirList(c *conn, h core.HostPort, req request) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), model.FilesTimeout)
 		defer cancel()
-		result, err := h.Files().DirList(ctx, params.Path)
+		var (
+			result model.DirListResult
+			err    error
+		)
+		if eh, ok := h.(core.EnvironmentHost); ok && (params.Env != "" || params.Path == "") {
+			result, err = eh.DirListEnv(ctx, params.Env, params.Path)
+		} else {
+			result, err = h.Files().DirList(ctx, params.Path)
+		}
 		if err != nil {
 			c.respondError(req.ID, errorCode(err), err.Error())
 			return
 		}
 		c.respond(req.ID, clampDirList(result))
+	}()
+}
+
+func hostEnvironments(c *conn, h core.HostPort, req request) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), model.FilesTimeout)
+		defer cancel()
+		var envs []model.HostEnvironment
+		if eh, ok := h.(core.EnvironmentHost); ok {
+			list, err := eh.Environments(ctx)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			envs = list
+		}
+		if envs == nil {
+			envs = []model.HostEnvironment{}
+		}
+		c.respond(req.ID, map[string]any{"environments": envs})
 	}()
 }

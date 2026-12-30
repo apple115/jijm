@@ -23,6 +23,7 @@ const (
 
 type Target struct {
 	On     string
+	Env    string
 	Cwd    string
 	Runner GitRunner
 }
@@ -39,6 +40,8 @@ type LocalHost struct {
 	terminal       TerminalConnector
 	chatTerminals  ChatTerminalsBackend
 	schedules      ScheduleHandler
+	environments   func(context.Context) ([]model.HostEnvironment, error)
+	dirListEnv     func(context.Context, string, string) (model.DirListResult, error)
 	resolve        Resolver
 	caps           Caps
 }
@@ -86,6 +89,31 @@ func (h *LocalHost) WithChatTerminals(backend ChatTerminalsBackend) *LocalHost {
 		h.chatTerminals = backend
 	}
 	return h
+}
+
+func (h *LocalHost) WithEnvironments(
+	list func(context.Context) ([]model.HostEnvironment, error),
+	dirList func(context.Context, string, string) (model.DirListResult, error),
+) *LocalHost {
+	if h != nil {
+		h.environments = list
+		h.dirListEnv = dirList
+	}
+	return h
+}
+
+func (h *LocalHost) Environments(ctx context.Context) ([]model.HostEnvironment, error) {
+	if h != nil && h.environments != nil {
+		return h.environments(ctx)
+	}
+	return nil, nil
+}
+
+func (h *LocalHost) DirListEnv(ctx context.Context, env, path string) (model.DirListResult, error) {
+	if h != nil && h.dirListEnv != nil {
+		return h.dirListEnv(ctx, env, path)
+	}
+	return h.Files().DirList(ctx, path)
 }
 
 func (h *LocalHost) ID() string {

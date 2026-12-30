@@ -890,6 +890,7 @@ func (s *Service) projectListLocked() []core.Project {
 			Name:    project.Name,
 			Machine: project.Machine,
 			HostID:  project.HostID,
+			Env:     project.Env,
 			Path:    project.Path,
 			Created: project.CreatedAt / 1000,
 			Bots:    bots,
@@ -1445,6 +1446,10 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 			machine := project.Machine
 			payload.Machine = &machine
 		}
+		if project.Env != "" {
+			env := project.Env
+			payload.Env = &env
+		}
 		if bots, ok := projectBotWriteList(project); ok && len(bots) > 0 {
 			payload.Bots = botDocRecords(bots)
 		}
@@ -1470,6 +1475,11 @@ func (s *Service) upsertProjectLocked(project core.Project) (bool, error) {
 	if project.Machine != existing.Machine {
 		machine := project.Machine
 		payload.Machine = &machine
+		changed = true
+	}
+	if project.Env != existing.Env {
+		env := project.Env
+		payload.Env = &env
 		changed = true
 	}
 	if project.Path != existing.Path {
@@ -2485,6 +2495,7 @@ type LocalProjectUpsert struct {
 	Name      *string `json:"name,omitempty"`
 	Machine   *string `json:"machine,omitempty"`
 	HostID    *string `json:"host_id,omitempty"`
+	Env       *string `json:"env,omitempty"`
 	Path      *string `json:"path,omitempty"`
 	CreatedAt *int64  `json:"created_at,omitempty"`
 

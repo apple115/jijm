@@ -313,7 +313,7 @@ func TestHostPathPickerListsThroughDirList(t *testing.T) {
 	posted := make(chan func(), 32)
 	a.post = func(fn func()) { posted <- fn }
 
-	a.openHostPathPicker(pathPickerProjectPath, remoteHostTestID)
+	a.openHostPathPicker(pathPickerProjectPath, remoteHostTestID, "")
 	waitPosted(t, posted, func() bool { return !a.pathPicker.loading })
 
 	if a.pathPicker.hostID != remoteHostTestID || a.pathPicker.on != "" {
@@ -354,7 +354,7 @@ func TestHostPathPickerRefusesToFallBackToHc(t *testing.T) {
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
 
-	a.openHostPathPicker(pathPickerProjectPath, remoteHostTestID)
+	a.openHostPathPicker(pathPickerProjectPath, remoteHostTestID, "")
 	waitPosted(t, posted, func() bool { return !a.pathPicker.loading })
 
 	if a.pathPicker.err == "" || !strings.Contains(a.pathPicker.err, "Host offline") {

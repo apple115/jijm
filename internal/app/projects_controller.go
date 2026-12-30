@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"jijm/internal/core"
 	"jijm/internal/i18n"
+	"jijm/internal/model"
 )
 
 func (a *App) projectByID(id string) (Project, bool) {
@@ -158,8 +158,8 @@ func projectNameFromPath(path string) string {
 	if path == "" {
 		return ""
 	}
-	base := filepath.Base(filepath.Clean(path))
-	if base == "." || base == string(filepath.Separator) {
+	base := model.BaseEnvPath("", path)
+	if base == "" || base == "." || base == "/" || base == `\` {
 		return ""
 	}
 	return cleanName(base)
@@ -199,7 +199,7 @@ func (a *App) projectCreatePathError() string {
 	switch {
 	case path == "":
 		return i18n.T("Path required", "须填路径")
-	case !filepath.IsAbs(path):
+	case !model.ValidDirListPath(path):
 		return i18n.T("Abs path", "须绝对路径")
 	}
 	return a.projectPathEdit.createErr
@@ -593,7 +593,11 @@ func (a *App) saveProjectRename() {
 func (a *App) openProjectPathPicker() {
 	d := &a.projectPathEdit
 	if id := a.remoteProjectHostID(d.machine, d.hostID); id != "" {
-		a.openHostPathPicker(pathPickerProjectPath, id)
+		env := ""
+		if p, ok := a.projectByID(d.id); ok {
+			env = p.Env
+		}
+		a.openHostPathPicker(pathPickerProjectPath, id, env)
 		return
 	}
 	a.openPathPicker(pathPickerProjectPath, pathPickerOn(d.machine))
@@ -602,10 +606,57 @@ func (a *App) openProjectPathPicker() {
 func (a *App) openCreatePathPicker() {
 	f := &a.projectForm
 	if id := a.remoteProjectHostID(f.Machine, f.HostID); id != "" {
-		a.openHostPathPicker(pathPickerProjectPath, id)
+		a.openHostPathPicker(pathPickerProjectPath, id, f.Env)
 		return
 	}
 	a.openPathPicker(pathPickerProjectPath, pathPickerOn(f.Machine))
+}
+
+func (a *App) ensureHostEnvironments(hostID string) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return
+	}
+	if a.hostEnvs != nil {
+		if _, ok := a.hostEnvs[hostID]; ok {
+			return
+		}
+	}
+	if a.hostEnvsLoading != nil && a.hostEnvsLoading[hostID] {
+		return
+	}
+	caller := a.projectHostCallerFor(hostID)
+	if caller == nil {
+		return
+	}
+	if a.hostEnvsLoading == nil {
+		a.hostEnvsLoading = make(map[string]bool)
+	}
+	a.hostEnvsLoading[hostID] = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		envs, err := fetchHostEnvironments(ctx, caller)
+		a.submit(func() {
+			delete(a.hostEnvsLoading, hostID)
+			if err != nil {
+				return
+			}
+			if a.hostEnvs == nil {
+				a.hostEnvs = make(map[string][]model.HostEnvironment)
+			}
+			a.hostEnvs[hostID] = envs
+			if a.remoteProjectHostID(a.projectForm.Machine, a.projectForm.HostID) == hostID && strings.TrimSpace(a.projectForm.Env) == "" {
+				for _, env := range envs {
+					if env.Default {
+						a.projectForm.Env = env.ID
+						break
+					}
+				}
+			}
+			a.publishUI()
+		})
+	}()
 }
 
 func (a *App) projectExec() execCaller {
@@ -632,7 +683,7 @@ func (a *App) saveProjectPath() {
 	case path == "":
 		d.err = i18n.T("Path required", "须填路径")
 		return
-	case !filepath.IsAbs(path):
+	case !model.ValidDirListPath(path):
 		d.err = i18n.T("Abs path", "须绝对路径")
 		return
 	}
@@ -814,7 +865,7 @@ func (a *App) createProject() {
 		a.projectPathEdit.createErr = i18n.T("Path required", "须填路径")
 		return
 	}
-	if !filepath.IsAbs(path) {
+	if !model.ValidDirListPath(path) {
 		a.projectPathEdit.createErr = i18n.T("Abs path", "须绝对路径")
 		return
 	}
@@ -844,6 +895,7 @@ func (a *App) createProject() {
 		Name:    name,
 		Machine: machine,
 		HostID:  hostID,
+		Env:     strings.TrimSpace(f.Env),
 		Path:    path,
 		Created: time.Now().Unix(),
 	}
@@ -1018,6 +1070,7 @@ func (a *App) applyProjectTarget(key string) {
 		return
 	}
 	f.Machine, f.HostID = opt.machine, opt.hostID
+	f.Env = ""
 	f.Path = ""
 	st := &a.projectPathEdit
 	st.createErr, st.createNameErr, st.createPathSeen = "", "", ""
@@ -1026,6 +1079,7 @@ func (a *App) applyProjectTarget(key string) {
 	}
 	if opt.hostID != "" {
 		a.ensureProjectHostLink(opt.hostID)
+		a.ensureHostEnvironments(opt.hostID)
 		return
 	}
 	a.releaseProjectHostLinkIfUnused()

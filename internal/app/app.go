@@ -14,6 +14,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/i18n"
+	"jijm/internal/model"
 	"jijm/internal/transcript"
 )
 
@@ -48,6 +49,7 @@ type projectForm struct {
 	Name    string
 	Machine string
 	HostID  string
+	Env     string
 	Path    string
 }
 
@@ -252,6 +254,8 @@ type App struct {
 	selectedProjectID string
 	projectCreating   bool
 	projectForm       projectForm
+	hostEnvs          map[string][]model.HostEnvironment
+	hostEnvsLoading   map[string]bool
 	projectPathEdit   projectPathEditState
 	projectsLoading   bool
 	projectsLoadAgain bool

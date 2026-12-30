@@ -38,6 +38,7 @@ type Project struct {
 	Name      string `json:"name"`
 	Machine   string `json:"machine,omitempty"`
 	HostID    string `json:"host_id"`
+	Env       string `json:"env,omitempty"`
 	Path      string `json:"path"`
 	CreatedAt int64  `json:"created_at"`
 	Deleted   bool   `json:"deleted"`
@@ -437,6 +438,7 @@ func overlayProject(dst, src *Project) {
 		}
 	}
 	mergeString("host_id", &dst.HostID, src.HostID)
+	mergeString("env", &dst.Env, src.Env)
 	mergeString("name", &dst.Name, src.Name)
 	mergeString("machine", &dst.Machine, src.Machine)
 	mergeString("path", &dst.Path, src.Path)
@@ -689,6 +691,7 @@ func (w *Workspace) Apply(op Op) error {
 type upsertPayload struct {
 	ID           *string `json:"id"`
 	HostID       *string `json:"host_id"`
+	Env          *string `json:"env"`
 	Name         *string `json:"name"`
 	Machine      *string `json:"machine"`
 	Path         *string `json:"path"`
@@ -837,6 +840,9 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 
 	if p.HostID != nil && setField(proj.Fields, "host_id", stamp) {
 		proj.HostID = *p.HostID
+	}
+	if p.Env != nil && setField(proj.Fields, "env", stamp) {
+		proj.Env = *p.Env
 	}
 	if p.Name != nil && setField(proj.Fields, "name", stamp) {
 		proj.Name = *p.Name

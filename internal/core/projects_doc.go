@@ -3,8 +3,9 @@ package core
 import (
 	"context"
 	"log"
-	"path/filepath"
 	"strings"
+
+	"jijm/internal/model"
 )
 
 const ProjectsDoc = "jijm.projects"
@@ -32,9 +33,10 @@ func NormalizeProjects(in []Project) []Project {
 		p.ID = strings.TrimSpace(p.ID)
 		p.Name = strings.TrimSpace(p.Name)
 		p.Machine = strings.TrimSpace(p.Machine)
+		p.Env = strings.TrimSpace(p.Env)
 		p.Path = strings.TrimSpace(p.Path)
 		if p.Name == "" && p.Path != "" {
-			p.Name = filepath.Base(p.Path)
+			p.Name = model.BaseEnvPath(p.Env, p.Path)
 		}
 		bots, diags := NormalizeProjectBots(p.ID, p.Bots, p.Bot)
 		for _, diag := range diags {
@@ -102,8 +104,8 @@ func CloneProjects(projects []Project) []Project {
 
 func SameProjectFields(a, b Project) bool {
 	return a.ID == b.ID && a.Name == b.Name && a.Machine == b.Machine &&
-		a.Path == b.Path && a.Created == b.Created && a.BotHome == b.BotHome &&
-		a.OwnerHomeID == b.OwnerHomeID && a.OwnerBotID == b.OwnerBotID
+		a.Env == b.Env && a.Path == b.Path && a.Created == b.Created &&
+		a.BotHome == b.BotHome && a.OwnerHomeID == b.OwnerHomeID && a.OwnerBotID == b.OwnerBotID
 }
 
 func ProjectPrompt(p Project) string {

@@ -492,7 +492,7 @@ func ValidDirListPath(raw string) bool {
 	if strings.IndexByte(raw, 0) >= 0 {
 		return false
 	}
-	return raw == "" || filepath.IsAbs(raw)
+	return raw == "" || IsPOSIXAbs(raw) || IsWindowsAbs(raw) || filepath.IsAbs(raw)
 }
 
 var ErrUnknownChat = errors.New("host: unknown chat")

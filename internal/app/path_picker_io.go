@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"jijm/internal/host"
 	"jijm/internal/i18n"
+	"jijm/internal/model"
 	"jijm/internal/remote"
 	"os"
 	"path/filepath"
@@ -43,9 +44,13 @@ func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathE
 	return entries, nil
 }
 
-func listHostPathDir(ctx context.Context, caller projectHostCaller, path string) (string, []pathEntry, error) {
+func listHostPathDir(ctx context.Context, caller projectHostCaller, env, path string) (string, []pathEntry, error) {
+	params := map[string]any{"path": path}
+	if env = strings.TrimSpace(env); env != "" {
+		params["env"] = env
+	}
 	var res remote.DirListResult
-	if err := caller.Call(ctx, "dir.list", map[string]any{"path": path}, &res); err != nil {
+	if err := caller.Call(ctx, "dir.list", params, &res); err != nil {
 		return "", nil, err
 	}
 
@@ -57,6 +62,16 @@ func listHostPathDir(ctx context.Context, caller projectHostCaller, path string)
 		entries = append(entries, pathEntry{Name: entry.Name, Dir: entry.Dir})
 	}
 	return res.Path, entries, nil
+}
+
+func fetchHostEnvironments(ctx context.Context, caller projectHostCaller) ([]model.HostEnvironment, error) {
+	var res struct {
+		Environments []model.HostEnvironment `json:"environments"`
+	}
+	if err := caller.Call(ctx, "host.environments", map[string]any{}, &res); err != nil {
+		return nil, err
+	}
+	return res.Environments, nil
 }
 
 func (a *App) openPathPicker(field, on string) {
@@ -130,13 +145,14 @@ func (a *App) openPathPicker(field, on string) {
 	}()
 }
 
-func (a *App) openHostPathPicker(field, hostID string) {
+func (a *App) openHostPathPicker(field, hostID, env string) {
 	p := &a.pathPicker
 	p.open = true
 	p.field = field
 	p.mode = pathPickerModeDir
 	p.on = ""
 	p.hostID = strings.TrimSpace(hostID)
+	p.env = strings.TrimSpace(env)
 	p.seq++
 	p.path = ""
 	p.start = ""
@@ -152,13 +168,13 @@ func (a *App) openHostPathPicker(field, hostID string) {
 	a.ensureProjectHostLink(p.hostID)
 	a.seedHostRecents(p.hostID)
 	value := strings.TrimSpace(a.pathPickerValue(field))
-	if value != "" && !filepath.IsAbs(value) {
+	if value != "" && !model.ValidDirListPath(value) {
 		p.loading = false
 		p.err = fmt.Sprintf(i18n.T("Not absolute: %q", "非绝对路径：%q"), value)
 		return
 	}
 	if value != "" {
-		p.path = filepath.Clean(value)
+		p.path = model.CleanEnvPath(p.env, value)
 	}
 	a.loadHostPathPicker(value)
 }
