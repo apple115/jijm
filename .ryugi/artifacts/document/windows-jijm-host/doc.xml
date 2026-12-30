@@ -232,26 +232,26 @@
   <ul id="env-model-list">
     <li>
       <b>新增可选 CRDT 字段 <code>Project.Env</code>（我的架构决策，不重载 <code>Project.Machine</code>）：</b>
-      由于代码库中 
+      由于代码库中
       <code>Project.Machine</code>
-       与 
+       与
       <code>Project.HostID</code>
        互斥（
       <code>Machine != &quot;&quot;</code>
-       会被客户端 20 余处逻辑路由为本地 
+       会被客户端 20 余处逻辑路由为本地
       <code>hc</code>
-       SSH 远端机器），因此在 
+       SSH 远端机器），因此在
       <code>doc.Project</code>
-       与 
+       与
       <code>core.Project</code>
-       增加可选 LWW 字段 
+       增加可选 LWW 字段
       <code>Env string `json:&quot;env,omitempty&quot;`</code>
-      ，Windows/WSL 项目保持 
+      ，Windows/WSL 项目保持
       <code>Machine == &quot;&quot;</code>
-       与正常 
+       与正常
       <code>HostID</code>
       ，对未升级的旧客户端 100% 向前兼容。取值语义：
-      
+
       <ul>
         <li><code>&quot;wsl:&lt;distro&gt;&quot;</code>（如 <code>&quot;wsl:Ubuntu&quot;</code>）：显式绑定到该 WSL 发行版。</li>
         <li><code>&quot;windows&quot;</code>：显式绑定到宿主机原生 Windows 环境。</li>
@@ -269,22 +269,22 @@
     <li><b>按内容 hash 静默释放与自动清理：</b><code>jijm-host.exe</code> 首次连接某 WSL 发行版时，检查 WSL 内 <code>~/.cache/jijm/wsl-exec-&lt;sha256前12位&gt;</code> 是否存在且可执行；缺失时通过单条 <code>wsl.exe -d &lt;distro&gt;</code> stdin 流解压原子写入（临时文件 + <code>chmod 0700</code> + <code>mv</code>）并自动清理旧 hash 缓存文件。升级 <code>jijm-host.exe</code> 时内部执行器自动随版本同步，永远不会出现版本漂移。</li>
     <li>
       <b>单条复用长连接（非独立常驻服务）：</b>
-      每个被引用的 WSL 发行版懒建唯一一条 
+      每个被引用的 WSL 发行版懒建唯一一条
       <code>wsl.exe -d &lt;distro&gt; -- ~/.cache/jijm/wsl-exec-&lt;hash&gt;</code>
-       子进程连接（带 
+       子进程连接（带
       <code>CREATE_NO_WINDOW</code>
        与 Windows Job Object 绑定）：
-      
+
       <ul>
         <li><b>生死绑定：</b>它不是 systemd 常驻服务；<code>jijm-host.exe</code> 退出或断管时，Linux 执行器立即感知 EOF 并优雅回收自身托管的引擎子进程后退出。WSL 休眠/重启时由宿主机自动重连重建。</li>
         <li>
           <b>轻量多路复用帧协议：</b>
-          在同一条 
+          在同一条
           <code>stdin/stdout</code>
-           管道上复用 
+           管道上复用
           <code>[4B len][4B stream_id][1B type][payload]</code>
           ，承载四类流量：
-          
+
           <ol>
             <li><b>Control RPC（stream 0）：</b>原生 Linux <code>Files</code>（list/read/save/search/dir.list）、<code>LoadChatFile</code>、<code>claude.LocalModels</code>、<code>env/tool probe</code>、blob 暂存（将手机发来的图片字节经管道直写 WSL <code>~/.cache/jijm/blobs/&lt;sha256&gt;</code>，完全不走 <code>/mnt/c</code> 跨 FS 慢读）。</li>
             <li><b><code>hc</code> 透明隧道流：</b>Linux 侧直接执行 <code>hc connect</code>（加载登录 shell PATH，优先 <code>wsl_hc_path</code>），把字节流直接桥接给宿主机 <code>hc.Client</code>（实现 <code>hc.Transport</code> 接口）。宿主机主 <code>r.client</code>、独立 <code>Terminals</code> 与 <code>Runs</code> 快照（单一 <code>r.state.Seq</code>）默认绑定到 <code>default_env</code> 发行版；其余发行版懒建独立 <code>*hc.Client</code> 服务各自项目级终端/Git/GitHub/Workers。</li>
@@ -337,14 +337,14 @@
     <li><b>GPU 零拷贝 <code>Viewport</code> 局部锐利放大：</b>手机/iPad 放大查看 DBX 数据表或浏览器小字时，客户端按现有协议发送 <code>viewport</code>（归一化 <code>Region</code> + 目标像素 <code>PixelsWide/PixelsHigh</code>）。<code>ID3D11VideoProcessor</code> 在显存内按源矩形精确裁切并做高质量硬件缩放 + BT.709 BGRA→NV12 转换，确保放大后 1:1 物理像素输出、文字锐利无色偏。</li>
     <li>
       <b>硬件编码优先与低延迟参数：</b>
-      通过 
+      通过
       <code>MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)</code>
-       枚举硬件编码器，绑定 
+       枚举硬件编码器，绑定
       <code>IMFDXGIDeviceManager</code>
-       实现显存直喂编码器（禁止 
+       实现显存直喂编码器（禁止
       <code>StagingTexture</code>
        回读 CPU）。
-      
+
       <ul>
         <li>优先 <b>HEVC（H.265）</b>（同步更新 <code>internal/app/screencast_client.go</code> 根据 <code>capability.Codecs</code> 优先请求 <code>&quot;hevc&quot;</code>），GPU 不支持或旧客户端请求 <code>&quot;h264&quot;</code> 时回落 <b>H.264 High Profile</b>。</li>
         <li>开启低延迟（<code>CODECAPI_AVLowLatencyMode=true</code>）、关闭 B 帧（<code>DefaultBPictureCount=0</code>）、启用受控码率（CBR + 短 VBV 缓冲避免突发尖峰）、关闭周期性 2 秒 IDR（超长 GOP，仅首帧 / 分辨率变化 / <code>FrameControl.ConsumeKeyFrameRequest()</code> 时经 <code>CODECAPI_AVEncVideoForceKeyFrame</code> 触发关键帧）。</li>
@@ -417,4 +417,3 @@
   <h2 id="sec-approval">10. 审批</h2>
   <p id="approval-p">请审阅这份更新后的完整设计方案（已升级为「<code>jijm-host.exe</code> 通过 <code>//go:embed</code> 内嵌 Linux 执行器、用户视角单一体、彻底去 9P 与轮询」）。确认无误后请选择并提交：<ask id="approve"><option value="approve">批准，按这份设计推进实施</option><option value="revise">需要修改（我会在文档里批注或直接回复）</option></ask></p>
 </doc>
-
