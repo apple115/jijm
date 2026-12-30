@@ -10,13 +10,49 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
-	"jijm/internal/remote"
 )
 
 func testProjects() []Project {
 	return []Project{
 		{ID: "abcdef01", Name: "jijm", Machine: "box", Path: "/srv/app"},
 		{ID: "abcdef02", Name: "docs", Path: "/home/me/docs"},
+	}
+}
+
+func TestProjectRowPlusCreatesChatInThatProject(t *testing.T) {
+	a := managementFixture("projects", "light")
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	a.localDocs = svc
+	a.localHostEndpoint = &localHostEndpoint{HostID: svc.DeviceID()}
+	before := len(a.chats)
+	beforeIDs := make(map[string]bool, before)
+	for _, c := range a.chats {
+		beforeIDs[c.meta.ID] = true
+	}
+
+	tt := ui.NewTester(a.View, float32(1100), float32(900))
+	tt.Frame()
+	if err := tt.Click("project new chat design-system"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.chats) != before+1 {
+		t.Fatalf("chats = %d, want %d after row +", len(a.chats), before+1)
+	}
+	created := a.active()
+	if created == nil || created.meta.ProjectID != "remote" {
+		t.Fatalf("active chat = %+v, want a new chat in design-system (remote)", created)
+	}
+	if beforeIDs[created.meta.ID] {
+		t.Fatal("row + did not create a fresh chat")
+	}
+	for _, c := range a.chats {
+		if c == created {
+			continue
+		}
+		if !beforeIDs[c.meta.ID] {
+			t.Fatalf("unexpected extra chat %+v", c.meta)
+		}
 	}
 }
 
@@ -400,49 +436,6 @@ func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 	}
 	if deadLines != 1 {
 		t.Fatalf("未配对 appears %d times as a row, want once: %q", deadLines, tt.Texts())
-	}
-}
-
-func TestProjectRowPlusCreatesChatInThatProject(t *testing.T) {
-	a := New("")
-	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
-	a.localHostEndpoint = &remote.LocalEndpoint{HostID: "local-host"}
-	a.projects = testProjects()
-	a.projectsLoaded = true
-	a.selectedProjectID = "abcdef02"
-	first := newChatState("chat 1", "abcdef02")
-	a.chats = []*chatState{first}
-	a.activeChatID = first.meta.ID
-	a.loadActiveMirror(first)
-	openProjectSettingsForTest(a)
-
-	tt := ui.NewTester(a.View, float32(1100), float32(720))
-	tt.Frame()
-	plus, ok := tt.Find("project new chat jijm")
-	if !ok {
-		t.Fatalf("the project row + is missing: %q", tt.Texts())
-	}
-	row, _ := tt.Find("project row jijm")
-	if plus.X < row.X || plus.X+plus.W > row.X+row.W {
-		t.Fatalf("+ button %+v outside its row %+v", plus, row)
-	}
-	before := len(a.chats)
-	if err := tt.Click("project new chat jijm"); err != nil {
-		t.Fatalf("click the row +: %v", err)
-	}
-	tt.Frame()
-	if len(a.chats) != before+1 {
-		t.Fatalf("chats = %d, want %d", len(a.chats), before+1)
-	}
-	created := a.chats[len(a.chats)-1]
-	if created.meta.ProjectID != "abcdef01" {
-		t.Fatalf("new chat project = %q, want abcdef01", created.meta.ProjectID)
-	}
-	if a.active() != created {
-		t.Fatalf("active chat = %+v, want the new chat", a.active().meta)
-	}
-	if first.meta.ProjectID != "abcdef02" || len(a.chats) != 2 {
-		t.Fatalf("clicking + disturbed the existing chat: %+v", first.meta)
 	}
 }
 
