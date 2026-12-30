@@ -352,6 +352,18 @@ type mobileCastState struct {
 	frames uint64
 }
 
+func preferredScreenCastCodec(hostKind string, advertised []string) string {
+	for _, c := range advertised {
+		if strings.EqualFold(strings.TrimSpace(c), "hevc") {
+			return "hevc"
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(hostKind), "windows") {
+		return "hevc"
+	}
+	return "h264"
+}
+
 func (a *App) openScreenCast(hostID string) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
@@ -518,7 +530,7 @@ func (a *App) startScreenCastSession(hostID string) {
 	req := remote.ScreenCastHello{
 		Virtual:    &spec,
 		HideCursor: view != nil,
-		Codec:      "h264",
+		Codec:      preferredScreenCastCodec(rec.Kind, nil),
 	}
 
 	initialAspect := st.sourceAspect

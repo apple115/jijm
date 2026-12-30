@@ -1,4 +1,4 @@
-//go:build !darwin || ios
+//go:build (!darwin || ios) && !windows
 
 package screencast
 
@@ -19,5 +19,7 @@ func VirtualDisplayHelper(args []string, stdin io.Reader, stdout, stderr io.Writ
 	fmt.Fprintln(stderr, "virtual displays are only supported on macOS")
 	return 2
 }
+
+func HasVirtualDisplay() bool { return false }
 
 func VirtualDisplayUsable(VirtualDisplay) bool { return false }

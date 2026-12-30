@@ -17,6 +17,8 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
+func HasVirtualDisplay() bool { return true }
+
 type cgPoint struct {
 	X, Y float64
 }

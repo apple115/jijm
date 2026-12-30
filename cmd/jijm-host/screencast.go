@@ -242,6 +242,10 @@ func (l *virtualDisplayLease) Close() {
 	})
 }
 
+func (r *hostRuntime) HasVirtualDisplay() bool {
+	return screencast.HasVirtualDisplay()
+}
+
 func (r *hostRuntime) NewVirtualDisplay(spec screencast.VirtualDisplaySpec) (screencast.VirtualDisplay, error) {
 
 	releasePower, err := screencast.KeepDisplayAwake()

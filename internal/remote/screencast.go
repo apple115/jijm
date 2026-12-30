@@ -45,6 +45,10 @@ type screenCastVirtualBackend interface {
 	NewDisplayController(uint32) core.CastController
 }
 
+type screenCastVirtualAvailabilityBackend interface {
+	HasVirtualDisplay() bool
+}
+
 type screenCastCursorBackend interface {
 	WatchScreenCastCursor(context.Context, func(model.CursorShape))
 }
@@ -285,8 +289,12 @@ func screenCastCapabilityFor(c *conn) *screenCastCapability {
 	if control, ok := backend.(screenCastControlBackend); ok {
 		capability.CanControl = control.CanControlScreen()
 	}
-	if _, ok := backend.(screenCastVirtualBackend); ok {
-		capability.VirtualDisplay = true
+	if vb, ok := backend.(screenCastVirtualBackend); ok {
+		hasVD := true
+		if avail, ok := vb.(screenCastVirtualAvailabilityBackend); ok {
+			hasVD = avail.HasVirtualDisplay()
+		}
+		capability.VirtualDisplay = hasVD
 	}
 	return capability
 }
@@ -331,20 +339,38 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	var controller core.CastController
 	if params.Virtual != nil {
 		vb, ok := backend.(screenCastVirtualBackend)
-		if !ok || !params.Virtual.Valid() {
-			c.writeScreenCastStatus("当前 Mac 不支持该虚拟桌面配置")
-			return
+		hasVD := ok
+		if hasVD {
+			if avail, ok := vb.(screenCastVirtualAvailabilityBackend); ok {
+				hasVD = avail.HasVirtualDisplay()
+			}
 		}
-		vd, err := vb.NewVirtualDisplay(*params.Virtual)
-		if err != nil {
-			c.srv.logf("screen cast virtual display: %v", err)
-			c.writeScreenCastStatus("无法创建 Mac 虚拟桌面")
-			return
+		if hasVD {
+			if !params.Virtual.Valid() {
+				c.writeScreenCastStatus("当前主机不支持该虚拟桌面配置")
+				return
+			}
+			vd, err := vb.NewVirtualDisplay(*params.Virtual)
+			if err != nil {
+				c.srv.logf("screen cast virtual display: %v", err)
+				c.writeScreenCastStatus("无法创建虚拟桌面")
+				return
+			}
+			defer vd.Close()
+			displayID = vd.DisplayID()
+			controller = vb.NewDisplayController(displayID)
+			controller = requestControlPermission(backend, controller)
+		} else {
+			// Graceful fallback for hosts without a virtual display driver
+			// (such as Windows without an installed IddCx VDD): capture the
+			// primary physical display so existing clients work seamlessly.
+			windowID = 0
+			displayID = 0
+			if control, ok := backend.(screenCastControlBackend); ok {
+				controller = control.NewScreenController(0)
+			}
+			controller = requestControlPermission(backend, controller)
 		}
-		defer vd.Close()
-		displayID = vd.DisplayID()
-		controller = vb.NewDisplayController(displayID)
-		controller = requestControlPermission(backend, controller)
 	} else {
 		windowID = params.WindowID
 		if control, ok := backend.(screenCastControlBackend); ok {
