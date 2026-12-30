@@ -43,6 +43,8 @@ func (a *App) watchLocalHost(ctx context.Context, mgr *remoteHostManager) {
 				}
 
 				a.localHostEndpoint = &ep
+				a.refreshMachines()
+				a.publishUI()
 				var deviceID string
 				if a.localDocs != nil {
 					deviceID = a.localDocs.DeviceID()

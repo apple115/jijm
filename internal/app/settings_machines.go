@@ -91,10 +91,12 @@ func (a *App) settingsMachines() {
 }
 
 func (a *App) settingsMachineSection(g machineSettingsGroup) {
+	nameText := sel(a, func() string { name, _, _ := a.machineHeaderInfo(g.key); return name })
+	statusText := sel(a, func() string { _, status, _ := a.machineHeaderInfo(g.key); return status })
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Label("machine group " + g.key).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			ui.Icon(jui.IconServer).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			ui.Text(func() string { name, _, _ := a.machineHeaderInfo(g.key); return name }).
+			ui.Text(nameText).
 				Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(settingsTextPrimary(ui.Current().Theme())), s.SingleLine(true), s.MinWidth(0)).
 				Tooltip(func() string { _, _, tip := a.machineHeaderInfo(g.key); return tip })
 			if g.kind != "" {
@@ -103,7 +105,7 @@ func (a *App) settingsMachineSection(g machineSettingsGroup) {
 			pill := ui.Row().Label("machine status "+g.key).Style(s.Height(18), s.Padding(0, jui.Space4), s.Radius(jui.RadiusMD), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Gap(jui.Space4), s.NoShrink(true))
 			pill.Children(func() {
 				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(func() s.Color { return a.machineHeaderColor(g.key) }), s.NoShrink(true))
-				ui.Text(func() string { _, status, _ := a.machineHeaderInfo(g.key); return status }).
+				ui.Text(statusText).
 					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return a.machineHeaderColor(g.key) }), s.SingleLine(true), s.NoShrink(true))
 			})
 			pill.Tooltip(func() string { _, _, tip := a.machineHeaderInfo(g.key); return tip })

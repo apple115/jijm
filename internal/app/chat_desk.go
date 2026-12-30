@@ -850,9 +850,11 @@ func (a *App) chatHistory() {
 // projects: machine name plus a status pill (在线/离线/…), like the
 // reference sidebars where the machine row never collapses away.
 func (a *App) historyMachineView(key string) {
+	nameText := sel(a, func() string { name, _, _ := a.machineHeaderInfo(key); return name })
+	statusText := sel(a, func() string { _, status, _ := a.machineHeaderInfo(key); return status })
 	ui.Row().Label("history machine "+key).Style(s.Width(s.Fill), s.Height(28), s.Padding(jui.Space12, jui.Space4, jui.SpaceTight, jui.Space4), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Icon(jui.IconServer).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-		ui.Text(func() string { name, _, _ := a.machineHeaderInfo(key); return name }).
+		ui.Text(nameText).
 			Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.NoShrink(true)).
 			Tooltip(func() string { _, _, tip := a.machineHeaderInfo(key); return tip })
 		if hostID, ok := strings.CutPrefix(key, "host:"); ok {
@@ -863,7 +865,7 @@ func (a *App) historyMachineView(key string) {
 		pill := ui.Row().Label("history machine status "+key).Style(s.Height(18), s.Padding(0, jui.Space4), s.Radius(jui.RadiusMD), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Gap(jui.Space4), s.NoShrink(true))
 		pill.Children(func() {
 			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(func() s.Color { return a.machineHeaderColor(key) }), s.NoShrink(true))
-			ui.Text(func() string { _, status, _ := a.machineHeaderInfo(key); return status }).
+			ui.Text(statusText).
 				Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return a.machineHeaderColor(key) }), s.SingleLine(true), s.NoShrink(true))
 		})
 		pill.Tooltip(func() string { _, _, tip := a.machineHeaderInfo(key); return tip })
