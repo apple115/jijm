@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +66,7 @@ type hostRuntime struct {
 	cancel                context.CancelFunc
 	loop                  *core.Loop
 	logs                  *diag.Logger
+	logFile               *os.File
 	counters              *diag.Registry
 	metricsPath           string
 	startedAt             time.Time
@@ -98,9 +100,22 @@ type hostRuntime struct {
 
 func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, hostcore.State, error) {
 	ctx, cancel := context.WithCancel(parent)
+	logOut := stderr
+	var logFile *os.File
+	if runtime.GOOS == "windows" {
+		if logDir := core.HostLogDir(); logDir != "" {
+			if os.MkdirAll(logDir, 0o755) == nil {
+				if f, err := os.OpenFile(filepath.Join(logDir, "host.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+					logFile = f
+					logOut = io.MultiWriter(stderr, f)
+				}
+			}
+		}
+	}
 	r := &hostRuntime{
 		ctx: ctx, cancel: cancel, loop: core.NewLoop(128),
-		logs:      diag.NewLogger(stderr),
+		logs:      diag.NewLogger(logOut),
+		logFile:   logFile,
 		counters:  diag.NewRegistry(),
 		startedAt: time.Now(),
 		restartCh: make(chan struct{}, 1),
@@ -812,6 +827,10 @@ func (r *hostRuntime) stop() {
 	r.stopWindowsWSL()
 	r.peers.Stop()
 	r.writeMetrics()
+	if r.logFile != nil {
+		_ = r.logFile.Close()
+		r.logFile = nil
+	}
 	if err := r.docs.Close(); err != nil {
 		r.notice("关闭本地文档失败："+err.Error(), true)
 	}

@@ -83,7 +83,12 @@ func installWindowsZipAsset(env *updateEnv, bin, zipPath, release, sum string) e
 	if strings.TrimSpace(taskName) == "" {
 		taskName = windowsTaskName
 	}
-	_, _ = env.run("schtasks", "/End", "/TN", taskName)
+	if out, err := env.run("schtasks", "/End", "/TN", taskName); err != nil {
+		msg := strings.ToLower(out)
+		if !strings.Contains(msg, "not running") && !strings.Contains(msg, "cannot find") {
+			fmt.Fprintf(env.err, "jijm-host update: warning: stopping task %s returned: %v (%s)\n", taskName, err, strings.TrimSpace(out))
+		}
+	}
 
 	hostBackup := bin + ".old"
 	_ = os.Remove(hostBackup)
@@ -104,7 +109,7 @@ func installWindowsZipAsset(env *updateEnv, bin, zipPath, release, sum string) e
 	}
 
 	if out, err := env.run("schtasks", "/Run", "/TN", taskName); err != nil {
-		fmt.Fprintf(env.err, "jijm-host update: warning: starting task %s failed: %v (%s)\n", taskName, err, strings.TrimSpace(out))
+		return fmt.Errorf("starting task %s after update: %w (%s)", taskName, err, strings.TrimSpace(out))
 	}
 	fmt.Fprintf(env.out, "jijm-host updated: %s (version %s, sha256 %s)\n", bin, release, sum)
 	fmt.Fprintf(env.out, "previous binary kept at %s\n", hostBackup)

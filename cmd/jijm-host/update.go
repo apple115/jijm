@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/wslbridge"
 )
 
 var version = "dev"
@@ -48,6 +49,7 @@ type updateEnv struct {
 	sleep      func(time.Duration)
 	now        func() time.Time
 	getuid     func() int
+	isElevated func() bool
 	out        io.Writer
 	err        io.Writer
 	base       string
@@ -64,6 +66,7 @@ func newUpdateEnv(stdout, stderr io.Writer) *updateEnv {
 		sleep:      time.Sleep,
 		now:        time.Now,
 		getuid:     os.Getuid,
+		isElevated: wslbridge.IsElevated,
 		out:        stdout,
 		err:        stderr,
 		base:       strings.TrimRight(envOrDefault("JIJM_HOST_RELEASE_BASE", defaultHostReleaseBase), "/"),
@@ -95,9 +98,16 @@ func updateCommand(args []string, stdout, stderr io.Writer) int {
 }
 
 func runUpdate(env *updateEnv, checkOnly bool) int {
-	if !checkOnly && !env.isWindows() && env.getuid() != 0 {
-		fmt.Fprintf(env.err, "jijm-host update: root is required to replace the installed binary and control the %s service; run: sudo jijm-host update\n", env.service)
-		return 1
+	if !checkOnly {
+		if env.isWindows() {
+			if env.isElevated != nil && !env.isElevated() {
+				fmt.Fprintf(env.err, "jijm-host update: Administrator privileges are required to replace the binary and restart the %s Task Scheduler task; run from an elevated PowerShell\n", env.service)
+				return 1
+			}
+		} else if env.getuid() != 0 {
+			fmt.Fprintf(env.err, "jijm-host update: root is required to replace the installed binary and control the %s service; run: sudo jijm-host update\n", env.service)
+			return 1
+		}
 	}
 	available, err := updateHost(env, checkOnly)
 	if err != nil {

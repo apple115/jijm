@@ -44,15 +44,12 @@ func (r *ChatRuntime) promptWithAttachments(c *runtimeSession, text string, atta
 			}
 			tmpPath := filepath.Join(tmpDir, name)
 			matErr := r.cfg.Docs.MaterializeBlob(attachment.BlobID, tmpPath)
-			var data []byte
-			if matErr == nil {
-				data, matErr = os.ReadFile(tmpPath)
-			}
-			_ = os.RemoveAll(tmpDir)
 			if matErr != nil {
+				_ = os.RemoveAll(tmpDir)
 				return "", fmt.Errorf("读取附件 %s 失败：%w", name, matErr)
 			}
-			dest, handled, err := r.cfg.StageAttachment(r.ctx, cwd, attachment.BlobID, name, data)
+			dest, handled, err := r.cfg.StageAttachment(r.ctx, cwd, attachment.BlobID, name, tmpPath)
+			_ = os.RemoveAll(tmpDir)
 			if !handled {
 				allHandled = false
 				break

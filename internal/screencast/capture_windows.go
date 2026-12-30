@@ -288,24 +288,131 @@ func Windows(ctx context.Context) ([]Window, error) {
 	return ev.Windows, nil
 }
 
+// overlappedPipe wraps a FILE_FLAG_OVERLAPPED Named Pipe handle so Connect and
+// Read cancel promptly on ctx.Done() without deadlocking CloseHandle on Windows.
+type overlappedPipe struct {
+	h         windows.Handle
+	ioEv      windows.Handle
+	cancelEv  windows.Handle
+	closeOnce sync.Once
+}
+
+func newOverlappedPipe(h windows.Handle) (*overlappedPipe, error) {
+	ioEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	cancelEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(ioEv)
+		return nil, err
+	}
+	return &overlappedPipe{h: h, ioEv: ioEv, cancelEv: cancelEv}, nil
+}
+
+func (p *overlappedPipe) Cancel() {
+	_ = windows.SetEvent(p.cancelEv)
+}
+
+func (p *overlappedPipe) Close() {
+	p.closeOnce.Do(func() {
+		_ = windows.SetEvent(p.cancelEv)
+		_ = windows.CancelIoEx(p.h, nil)
+		_ = windows.CloseHandle(p.h)
+		_ = windows.CloseHandle(p.ioEv)
+		_ = windows.CloseHandle(p.cancelEv)
+	})
+}
+
+func (p *overlappedPipe) waitOverlapped(ov *windows.Overlapped) (uint32, error) {
+	handles := []windows.Handle{p.ioEv, p.cancelEv}
+	ev, err := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
+	if err != nil {
+		return 0, err
+	}
+	if ev == windows.WAIT_OBJECT_0+1 {
+		_ = windows.CancelIoEx(p.h, ov)
+		return 0, context.Canceled
+	}
+	var transferred uint32
+	if err := windows.GetOverlappedResult(p.h, ov, &transferred, true); err != nil {
+		return transferred, err
+	}
+	return transferred, nil
+}
+
+func (p *overlappedPipe) Connect(ctx context.Context) error {
+	_ = windows.ResetEvent(p.ioEv)
+	ov := windows.Overlapped{HEvent: p.ioEv}
+	err := windows.ConnectNamedPipe(p.h, &ov)
+	if err == nil || errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
+		return nil
+	}
+	if !errors.Is(err, windows.ERROR_IO_PENDING) {
+		return err
+	}
+	if _, werr := p.waitOverlapped(&ov); werr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return werr
+	}
+	return nil
+}
+
+func (p *overlappedPipe) Read(buf []byte) (int, error) {
+	_ = windows.ResetEvent(p.ioEv)
+	ov := windows.Overlapped{HEvent: p.ioEv}
+	var n uint32
+	err := windows.ReadFile(p.h, buf, &n, &ov)
+	if err == nil {
+		return int(n), nil
+	}
+	if errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED) {
+		return 0, io.EOF
+	}
+	if !errors.Is(err, windows.ERROR_IO_PENDING) {
+		return 0, err
+	}
+	n, werr := p.waitOverlapped(&ov)
+	if werr != nil {
+		if errors.Is(werr, windows.ERROR_BROKEN_PIPE) || errors.Is(werr, windows.ERROR_PIPE_NOT_CONNECTED) {
+			return 0, io.EOF
+		}
+		return int(n), werr
+	}
+	return int(n), nil
+}
+
 func capture(ctx context.Context, config Config, deliver func(context.Context, Frame) error) error {
 	release := defaultSidecar.hold()
 	defer release()
 
-	pipeName, pipeFile, err := createUserOnlyNamedPipe()
+	pipeName, pipeHandle, err := createUserOnlyNamedPipe()
 	if err != nil {
 		return fmt.Errorf("screencast: create named pipe: %w", err)
 	}
-	defer pipeFile.Close()
+	pipe, err := newOverlappedPipe(pipeHandle)
+	if err != nil {
+		_ = windows.CloseHandle(pipeHandle)
+		return fmt.Errorf("screencast: create pipe events: %w", err)
+	}
+	defer pipe.Close()
 
-	// Accept the sidecar's connection on the named pipe asynchronously.
+	// Wake any pending overlapped Connect/Read immediately on context cancel.
+	ctrlDone := make(chan struct{})
+	defer close(ctrlDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			pipe.Cancel()
+		case <-ctrlDone:
+		}
+	}()
+
 	connected := make(chan error, 1)
 	go func() {
-		err := windows.ConnectNamedPipe(windows.Handle(pipeFile.Fd()), nil)
-		if errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
-			err = nil
-		}
-		connected <- err
+		connected <- pipe.Connect(ctx)
 	}()
 
 	startCtx, cancelStart := context.WithTimeout(ctx, 10*time.Second)
@@ -320,9 +427,11 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 		Codec:      config.Codec,
 		HideCursor: config.HideCursor,
 		Viewport:   config.Viewport,
+		SkipMod:    config.Control.FrameSkipMod(),
 	})
 	cancelStart()
 	if err != nil {
+		pipe.Cancel()
 		return err
 	}
 	defer func() {
@@ -340,14 +449,13 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 		return ctx.Err()
 	}
 
-	// Forward FrameControl dynamic bitrate & on-demand keyframe requests to sidecar.
-	ctrlDone := make(chan struct{})
-	defer close(ctrlDone)
+	// Forward FrameControl dynamic bitrate, skip_mod, and on-demand keyframe requests.
 	if config.Control != nil {
 		go func() {
 			ticker := time.NewTicker(50 * time.Millisecond)
 			defer ticker.Stop()
 			currentBps := config.Bitrate
+			currentSkip := config.Control.FrameSkipMod()
 			for {
 				select {
 				case <-ctx.Done():
@@ -362,21 +470,16 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 						currentBps = nextBps
 						_ = defaultSidecar.sendFireAndForget(wincastCommand{T: "set_bitrate", Bitrate: nextBps})
 					}
+					if nextSkip := config.Control.FrameSkipMod(); nextSkip != currentSkip {
+						currentSkip = nextSkip
+						_ = defaultSidecar.sendFireAndForget(wincastCommand{T: "set_skip_mod", SkipMod: nextSkip})
+					}
 				}
 			}
 		}()
 	}
 
-	// Close the pipe immediately when ctx cancels so ReadWincastFrame unblocks.
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = pipeFile.Close()
-		case <-ctrlDone:
-		}
-	}()
-
-	br := bufio.NewReaderSize(pipeFile, 512<<10)
+	br := bufio.NewReaderSize(pipe, 512<<10)
 	for {
 		frame, err := ReadWincastFrame(br)
 		if err != nil {
@@ -400,28 +503,43 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 	}
 }
 
-func createUserOnlyNamedPipe() (string, *os.File, error) {
+// createUserOnlyNamedPipe creates a FILE_FLAG_OVERLAPPED inbound Named Pipe
+// protected by an explicit DACL allowing only the current user SID and SYSTEM.
+func createUserOnlyNamedPipe() (string, windows.Handle, error) {
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
 	name := fmt.Sprintf(`\\.\pipe\jijm-wincast-%d-%s`, os.Getpid(), hex.EncodeToString(nonce[:]))
 	pName, err := windows.UTF16PtrFromString(name)
 	if err != nil {
-		return "", nil, err
+		return "", 0, err
+	}
+	tu, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", 0, fmt.Errorf("query current user SID: %w", err)
+	}
+	sddl := fmt.Sprintf("D:P(A;;GA;;;%s)(A;;GA;;;SY)", tu.User.Sid.String())
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return "", 0, fmt.Errorf("build pipe security descriptor: %w", err)
+	}
+	sa := windows.SecurityAttributes{
+		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
+		SecurityDescriptor: sd,
 	}
 	h, err := windows.CreateNamedPipe(
 		pName,
-		pipeAccessInbound|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
+		pipeAccessInbound|windows.FILE_FLAG_FIRST_PIPE_INSTANCE|windows.FILE_FLAG_OVERLAPPED,
 		pipeTypeByte|pipeWait,
 		1,
 		pipeBufferSize,
 		pipeBufferSize,
 		0,
-		nil,
+		&sa,
 	)
 	if err != nil {
-		return "", nil, err
+		return "", 0, err
 	}
-	return name, os.NewFile(uintptr(h), name), nil
+	return name, h, nil
 }
 
 func createWincastJob(pid int) windows.Handle {

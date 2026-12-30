@@ -133,4 +133,14 @@ func TestWindowsZipUpdateSwapAndCheck(t *testing.T) {
 	if !strings.Contains(stdout.String(), "up to date") {
 		t.Fatalf("stdout = %q, want 'up to date'", stdout.String())
 	}
+
+	// 4. Non-elevated Windows update refuses with clear Administrator message while --check still works.
+	env.isElevated = func() bool { return false }
+	stderr.Reset()
+	if code := runUpdate(env, false); code != 1 {
+		t.Fatalf("unelevated update exit = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "Administrator") {
+		t.Fatalf("unelevated stderr = %q, want Administrator guidance", stderr.String())
+	}
 }

@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use crate::capture_dxgi::DxgiDuplicator;
+use crate::capture_dxgi::{AcquireOutcome, DxgiDuplicator};
 use crate::capture_wgc::WgcWindowCapture;
 use crate::d3d_pipeline::{create_d3d11_device, probe_hardware, D3DVideoPipeline};
 use crate::input_cursor::{dispatch_input, spawn_cursor_watcher};
@@ -119,7 +119,11 @@ pub fn run() -> Result<()> {
                     }
                     Err(err) => emit(Event::err(cmd.id, "set_virtual_display", err.to_string())),
                 },
-                None => emit(Event::err(cmd.id, "set_virtual_display", "missing virtual spec")),
+                None => emit(Event::err(
+                    cmd.id,
+                    "set_virtual_display",
+                    "missing virtual spec",
+                )),
             },
             "restore_virtual_display" => {
                 restore_virtual_display(cmd.display_id);
@@ -129,7 +133,7 @@ pub fn run() -> Result<()> {
                 if let Some(mut prev) = active.take() {
                     prev.stop();
                 }
-                match spawn_capture(cmd.clone()) {
+                match spawn_capture(cmd.clone(), emit.clone()) {
                     Ok(cap) => {
                         active = Some(cap);
                         emit(Event::ok(cmd.id, "start_capture"));
@@ -174,7 +178,7 @@ pub fn run() -> Result<()> {
             }
             "input" => {
                 if let Some(inp) = &cmd.input {
-                    let _ = dispatch_input(cmd.window_id, inp);
+                    let _ = dispatch_input(cmd.window_id, cmd.display_id, inp);
                 }
             }
             other => {
@@ -195,7 +199,10 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn spawn_capture(cmd: Command) -> Result<ActiveCapture> {
+fn spawn_capture<F>(cmd: Command, emit: F) -> Result<ActiveCapture>
+where
+    F: Fn(Event) + Send + 'static,
+{
     if cmd.pipe.is_empty() {
         anyhow::bail!("missing named pipe path");
     }
@@ -211,7 +218,7 @@ fn spawn_capture(cmd: Command) -> Result<ActiveCapture> {
 
     let thread_ctrl = Arc::clone(&ctrl);
     let join = thread::spawn(move || {
-        if let Err(err) = capture_loop(cmd, pipe_file, thread_ctrl) {
+        if let Err(err) = capture_loop(cmd, pipe_file, thread_ctrl, emit) {
             eprintln!("jijm-wincast capture loop stopped: {err:#}");
         }
     });
@@ -222,39 +229,48 @@ fn spawn_capture(cmd: Command) -> Result<ActiveCapture> {
     })
 }
 
-fn capture_loop(
+fn capture_loop<F>(
     cmd: Command,
     pipe_file: std::fs::File,
     ctrl: Arc<CaptureControl>,
-) -> Result<()> {
+    emit: F,
+) -> Result<()>
+where
+    F: Fn(Event),
+{
     let mut writer = BufWriter::with_capacity(512 * 1024, pipe_file);
-    let (device, ctx) = create_d3d11_device()?;
-    let fps = if cmd.fps == 0 { 60 } else { cmd.fps.clamp(15, 60) };
+    let req_fps = if cmd.fps == 0 { 60 } else { cmd.fps.clamp(15, 60) };
     let bitrate = if cmd.bitrate == 0 {
         8_000_000
     } else {
         cmd.bitrate
     };
-    let frame_interval = Duration::from_secs_f64(1.0 / fps as f64);
 
     enum CaptureSource {
         Dxgi(DxgiDuplicator),
-        Wgc(WgcWindowCapture),
+        Wgc {
+            wgc: WgcWindowCapture,
+            device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+            ctx: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+        },
     }
 
-    let mut source = if cmd.window_id != 0 {
-        CaptureSource::Wgc(WgcWindowCapture::new(&device, cmd.window_id, cmd.hide_cursor)?)
-    } else {
-        CaptureSource::Dxgi(DxgiDuplicator::new(
-            device.clone(),
-            ctx.clone(),
-            cmd.display_id,
-        )?)
+    let build_source = || -> Result<CaptureSource> {
+        if cmd.window_id != 0 {
+            let (device, ctx) = create_d3d11_device()?;
+            let wgc = WgcWindowCapture::new(&device, cmd.window_id, cmd.hide_cursor)?;
+            Ok(CaptureSource::Wgc { wgc, device, ctx })
+        } else {
+            Ok(CaptureSource::Dxgi(DxgiDuplicator::new(cmd.display_id)?))
+        }
     };
 
-    let (mut src_w, mut src_h) = match &source {
-        CaptureSource::Dxgi(d) => (d.width, d.height),
-        CaptureSource::Wgc(w) => (w.width, w.height),
+    let mut source = build_source()?;
+    let (mut device, mut ctx, mut src_w, mut src_h) = match &source {
+        CaptureSource::Dxgi(d) => (d.device.clone(), d.ctx.clone(), d.width, d.height),
+        CaptureSource::Wgc { wgc, device, ctx } => {
+            (device.clone(), ctx.clone(), wgc.width, wgc.height)
+        }
     };
 
     let mut cur_viewport = ctrl.viewport.lock().ok().and_then(|g| *g);
@@ -265,23 +281,79 @@ fn capture_loop(
         src_h,
         cmd.max_width,
         cur_viewport,
-        fps,
+        req_fps,
         bitrate,
         &cmd.codec,
     )?;
+    if !pipeline.hardware {
+        emit(Event {
+            t: "status".into(),
+            status: format!(
+                "software_encoder_fallback: {} (capped to 1080p@{}fps)",
+                pipeline.encoder_name, pipeline.fps
+            ),
+            ..Default::default()
+        });
+    }
 
+    let mut frame_interval = Duration::from_secs_f64(1.0 / pipeline.fps as f64);
     let mut frame_counter: u64 = 0;
 
     while !ctrl.stop.load(Ordering::Relaxed) {
         let tick_start = Instant::now();
 
         let next_tex = match &mut source {
-            CaptureSource::Dxgi(d) => d.acquire_texture(16)?,
-            CaptureSource::Wgc(w) => w.try_acquire_texture()?,
+            CaptureSource::Dxgi(d) => match d.acquire_texture(16)? {
+                AcquireOutcome::Frame(t) => Some(t),
+                AcquireOutcome::Timeout => None,
+                AcquireOutcome::AccessLost => {
+                    // UAC / lock screen / mode change: retry with 250ms backoff until desktop returns.
+                    thread::sleep(Duration::from_millis(250));
+                    let _ = d.try_recreate_duplication();
+                    ctrl.force_keyframe.store(true, Ordering::SeqCst);
+                    continue;
+                }
+                AcquireOutcome::DeviceRemoved => {
+                    thread::sleep(Duration::from_millis(300));
+                    if let Ok(rebuilt) = build_source() {
+                        source = rebuilt;
+                        let (nd, nc, nw, nh) = match &source {
+                            CaptureSource::Dxgi(dx) => {
+                                (dx.device.clone(), dx.ctx.clone(), dx.width, dx.height)
+                            }
+                            CaptureSource::Wgc { wgc, device, ctx } => {
+                                (device.clone(), ctx.clone(), wgc.width, wgc.height)
+                            }
+                        };
+                        device = nd;
+                        ctx = nc;
+                        src_w = nw;
+                        src_h = nh;
+                        cur_viewport = ctrl.viewport.lock().ok().and_then(|g| *g);
+                        if let Ok(p) = D3DVideoPipeline::new(
+                            device.clone(),
+                            ctx.clone(),
+                            src_w,
+                            src_h,
+                            cmd.max_width,
+                            cur_viewport,
+                            req_fps,
+                            bitrate,
+                            &cmd.codec,
+                        ) {
+                            frame_interval = Duration::from_secs_f64(1.0 / p.fps as f64);
+                            pipeline = p;
+                        }
+                        ctrl.force_keyframe.store(true, Ordering::SeqCst);
+                    }
+                    continue;
+                }
+            },
+            CaptureSource::Wgc { wgc, .. } => wgc.try_acquire_texture()?,
         };
         let (new_w, new_h) = match &source {
             CaptureSource::Dxgi(d) => (d.width, d.height),
-            CaptureSource::Wgc(w) => (w.width, w.height),
+            CaptureSource::Wgc { wgc, .. } => (wgc.width, wgc.height),
         };
 
         let vp_changed = ctrl.viewport_dirty.swap(false, Ordering::SeqCst);
@@ -296,10 +368,11 @@ fn capture_loop(
                 src_h,
                 cmd.max_width,
                 cur_viewport,
-                fps,
+                req_fps,
                 bitrate,
                 &cmd.codec,
             )?;
+            frame_interval = Duration::from_secs_f64(1.0 / pipeline.fps as f64);
             ctrl.force_keyframe.store(true, Ordering::SeqCst);
         }
 

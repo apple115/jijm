@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"jijm/internal/fileutil"
 )
 
@@ -28,6 +30,9 @@ func listenLocal(path string) (_ *localListener, err error) {
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("remote: local socket directory is not a directory: %s", dir)
+	}
+	if err := verifyDirOwnedByCurrentUser(dir); err != nil {
+		return nil, err
 	}
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -52,6 +57,35 @@ func listenLocal(path string) (_ *localListener, err error) {
 	return &localListener{UnixListener: ln, lock: lock}, nil
 }
 
+// verifyDirOwnedByCurrentUser ensures the local socket directory is owned by
+// the current user SID (or BUILTIN\Administrators when elevated), rejecting
+// directories owned by other local users.
+func verifyDirOwnedByCurrentUser(dir string) error {
+	tu, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return fmt.Errorf("remote: query process user SID: %w", err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(
+		dir,
+		windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION,
+	)
+	if err != nil {
+		return fmt.Errorf("remote: query socket dir owner %s: %w", dir, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return fmt.Errorf("remote: missing owner SID on %s", dir)
+	}
+	if owner.Equals(tu.User.Sid) {
+		return nil
+	}
+	if adminSID, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid); err == nil && owner.Equals(adminSID) {
+		return nil
+	}
+	return fmt.Errorf("remote: socket directory %s is not owned by the current user", dir)
+}
+
 func prepareLocalSocket(path string) error {
 	_, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -70,9 +104,8 @@ func prepareLocalSocket(path string) error {
 	return nil
 }
 
-// On Windows, the local socket resides inside the per-user AppData directory
-// protected by user ACLs so same-user medium- and high-integrity processes
-// can communicate without POSIX SO_PEERCRED.
+// On Windows, the local socket resides inside a verified current-user-owned
+// directory so same-user medium- and high-integrity processes can communicate.
 func verifyLocalPeer(_ *net.UnixConn, _ uint32) (uint32, error) {
 	return 0, nil
 }

@@ -24,6 +24,7 @@ const (
 	wmUser          = 0x0400
 	wmTrayCallback  = wmUser + 1
 	wmDestroy       = 0x0002
+	wmClose         = 0x0010
 	wmRButtonUp     = 0x0205
 	wmLButtonDblClk = 0x0203
 	wmContextMenu   = 0x007B
@@ -64,6 +65,7 @@ var (
 	procRegisterClassExW    = trayUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW     = trayUser32.NewProc("CreateWindowExW")
 	procDefWindowProcW      = trayUser32.NewProc("DefWindowProcW")
+	procDestroyWindow       = trayUser32.NewProc("DestroyWindow")
 	procPostMessageW        = trayUser32.NewProc("PostMessageW")
 	procPostQuitMessage     = trayUser32.NewProc("PostQuitMessage")
 	procGetMessageW         = trayUser32.NewProc("GetMessageW")
@@ -83,6 +85,7 @@ var (
 	procShellNotifyIconW    = trayShell32.NewProc("Shell_NotifyIconW")
 	procGetModuleHandleW    = trayKernel32.NewProc("GetModuleHandleW")
 	procGlobalAlloc         = trayKernel32.NewProc("GlobalAlloc")
+	procGlobalFree          = trayKernel32.NewProc("GlobalFree")
 	procGlobalLock          = trayKernel32.NewProc("GlobalLock")
 	procGlobalUnlock        = trayKernel32.NewProc("GlobalUnlock")
 	procRtlMoveMemory       = trayKernel32.NewProc("RtlMoveMemory")
@@ -215,13 +218,13 @@ func startHostTray(ctx context.Context, rt *hostRuntime, state hostcore.State, c
 	go func() {
 		<-ctx.Done()
 		if hwnd != 0 {
-			_, _, _ = procPostMessageW.Call(hwnd, wmDestroy, 0, 0)
+			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
 		}
 	}()
 
 	return func() {
 		if hwnd != 0 {
-			_, _, _ = procPostMessageW.Call(hwnd, wmDestroy, 0, 0)
+			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
 		}
 		<-done
 	}
@@ -236,12 +239,32 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 		}
 		return 0
+	case wmClose:
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return 0
 	case wmDestroy:
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
+}
+
+func (t *trayController) liveState() hostcore.State {
+	if t.rt == nil || t.rt.mobile == nil {
+		return t.state
+	}
+	ch := make(chan hostcore.State, 1)
+	t.rt.post(func() {
+		ch <- t.rt.mobile.State()
+	})
+	select {
+	case st := <-ch:
+		t.state = st
+		return st
+	default:
+		return t.state
+	}
 }
 
 func (t *trayController) showMenu(hwnd uintptr) {
@@ -251,7 +274,16 @@ func (t *trayController) showMenu(hwnd uintptr) {
 	}
 	defer procDestroyMenu.Call(menu)
 
-	appendMenuItem(menu, mfString|mfGrayed, 0, trayTooltip(t.state))
+	tip := trayTooltip(t.liveState())
+	var nid notifyIconDataW
+	nid.cbSize = uint32(unsafe.Sizeof(nid))
+	nid.hwnd = hwnd
+	nid.uID = 1
+	nid.uFlags = nifTip
+	copyUTF16(nid.szTip[:], tip)
+	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+
+	appendMenuItem(menu, mfString|mfGrayed, 0, tip)
 	appendMenuItem(menu, mfSeparator, 0, "")
 	appendMenuItem(menu, mfString, cmdTrayPair, "复制配对链接 (Pair URI)")
 	envLabel := "切换默认环境"
@@ -286,19 +318,31 @@ func (t *trayController) showMenu(hwnd uintptr) {
 			dir := core.HostLogDir()
 			if dir != "" {
 				_ = os.MkdirAll(dir, 0o755)
-				_ = exec.Command("explorer.exe", dir).Start()
+				_ = wslbridge.OpenPathDeelevated(dir)
 			}
 		}()
 	case cmdTrayRestart:
-		if t.rt != nil {
-			select {
-			case t.rt.restartCh <- struct{}{}:
-			default:
-			}
-		}
+		go t.restartHost()
 	case cmdTrayQuit:
 		if t.cancel != nil {
 			t.cancel()
+		}
+	}
+}
+
+func (t *trayController) restartHost() {
+	// If installed under Task Scheduler, schedule an immediate relaunch after exit.
+	if exec.Command("schtasks", "/Query", "/TN", windowsTaskName).Run() == nil {
+		_ = exec.Command("cmd.exe", "/c", "timeout /t 1 /nobreak >nul && schtasks /Run /TN "+windowsTaskName).Start()
+		if t.cancel != nil {
+			t.cancel()
+		}
+		return
+	}
+	if t.rt != nil {
+		select {
+		case t.rt.restartCh <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -307,12 +351,21 @@ func (t *trayController) copyPairURI(hwnd uintptr) {
 	if t.rt == nil || t.rt.mobile == nil {
 		return
 	}
-	_, uri, err := t.rt.mobile.CreatePairingDevice("iPhone")
-	if err != nil {
-		t.showBalloon(hwnd, "jijm-host", "配对失败: "+err.Error())
+	type pairResult struct {
+		uri string
+		err error
+	}
+	ch := make(chan pairResult, 1)
+	t.rt.post(func() {
+		_, uri, err := t.rt.mobile.CreatePairingDevice("iPhone")
+		ch <- pairResult{uri: uri, err: err}
+	})
+	res := <-ch
+	if res.err != nil {
+		t.showBalloon(hwnd, "jijm-host", "配对失败: "+res.err.Error())
 		return
 	}
-	if setClipboardText(uri) {
+	if setClipboardText(res.uri) {
 		t.showBalloon(hwnd, "jijm-host", "已复制配对链接到剪贴板，可在手机 jijm 粘贴或运行 jijm-host pair 查看二维码")
 	}
 }
@@ -401,6 +454,7 @@ func setClipboardText(text string) bool {
 	}
 	ptr, _, _ := procGlobalLock.Call(hMem)
 	if ptr == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
 		return false
 	}
 	_, _, _ = procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&units[0])), byteLen)
@@ -408,12 +462,17 @@ func setClipboardText(text string) bool {
 
 	ok, _, _ := procOpenClipboard.Call(0)
 	if ok == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
 		return false
 	}
 	defer procCloseClipboard.Call()
 	_, _, _ = procEmptyClipboard.Call()
 	res, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem)
-	return res != 0
+	if res == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return false
+	}
+	return true
 }
 
 func trayTooltip(state hostcore.State) string {

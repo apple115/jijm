@@ -2,13 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"path"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -388,25 +385,16 @@ func (r *hostRuntime) loadChatFileForEnv(origin core.ChatFileOrigin, refPath str
 	return res, true, err
 }
 
-func (r *hostRuntime) stageAttachmentForEnv(ctx context.Context, cwd, blobID, name string, data []byte) (string, bool, error) {
+func (r *hostRuntime) stageAttachmentForEnv(ctx context.Context, cwd, _, _, localPath string) (string, bool, error) {
 	if r.wsl == nil || r.wsl.mgr == nil {
 		return "", false, nil
 	}
 	envID := r.resolveEnvForCwd(ctx, cwd)
-	cli, _, isWSL, err := r.wslClientForEnv(ctx, envID, cwd)
-	if !isWSL {
+	kind, distro := model.ParseEnvID(envID)
+	if kind != "wsl" || distro == "" {
 		return "", false, nil
 	}
-	if err != nil {
-		return "", true, err
-	}
-	sum := sha256.Sum256(data)
-	hashHex := hex.EncodeToString(sum[:])
-	if len(blobID) == 64 {
-		hashHex = blobID
-	}
-	ext := filepath.Ext(name)
-	staged, err := cli.StageBlob(ctx, hashHex, ext, data)
+	staged, err := r.wsl.mgr.StageHostFile(ctx, distro, localPath)
 	return staged, true, err
 }
 

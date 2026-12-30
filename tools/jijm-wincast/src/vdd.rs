@@ -1,5 +1,6 @@
 #![cfg(windows)]
 
+use crate::keymap::ScreenRect;
 use crate::proto::VirtualDisplaySpec;
 use anyhow::{bail, Result};
 use std::collections::HashMap;
@@ -39,8 +40,9 @@ fn wide_to_string(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-/// Scans active Windows display adapters for a known open-source IddCx VDD.
-pub fn detect_vdd() -> Option<VddInfo> {
+/// Returns active Windows display device names paired with their 1-based display ID.
+pub fn list_active_displays() -> Vec<(u32, String, String, String)> {
+    let mut out = Vec::new();
     let mut dev_idx: u32 = 0;
     loop {
         let mut dd = DISPLAY_DEVICEW {
@@ -55,15 +57,65 @@ pub fn detect_vdd() -> Option<VddInfo> {
         if (dd.StateFlags & DISPLAY_DEVICE_ACTIVE) == 0 {
             continue;
         }
-        let dev_string = wide_to_string(&dd.DeviceString).to_ascii_lowercase();
-        let dev_id = wide_to_string(&dd.DeviceID).to_ascii_lowercase();
+        out.push((
+            dev_idx,
+            wide_to_string(&dd.DeviceName),
+            wide_to_string(&dd.DeviceString),
+            wide_to_string(&dd.DeviceID),
+        ));
+    }
+    out
+}
+
+pub fn display_device_name_for_id(display_id: u32) -> Option<String> {
+    if display_id == 0 {
+        return None;
+    }
+    list_active_displays()
+        .into_iter()
+        .find(|(id, _, _, _)| *id == display_id)
+        .map(|(_, name, _, _)| name)
+}
+
+pub fn monitor_rect_for_display_id(display_id: u32) -> Option<ScreenRect> {
+    let dev_name = display_device_name_for_id(display_id)?;
+    let wide_name: Vec<u16> = dev_name.encode_utf16().chain(Some(0)).collect();
+    let mut dm = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let ok = unsafe {
+        EnumDisplaySettingsW(
+            PCWSTR(wide_name.as_ptr()),
+            ENUM_CURRENT_SETTINGS,
+            &mut dm,
+        )
+        .as_bool()
+    };
+    if !ok || dm.dmPelsWidth == 0 || dm.dmPelsHeight == 0 {
+        return None;
+    }
+    let pos = unsafe { dm.Anonymous1.Anonymous2.dmPosition };
+    Some(ScreenRect {
+        left: pos.x,
+        top: pos.y,
+        width: dm.dmPelsWidth as i32,
+        height: dm.dmPelsHeight as i32,
+    })
+}
+
+/// Scans active Windows display adapters for a known open-source IddCx VDD.
+pub fn detect_vdd() -> Option<VddInfo> {
+    for (id, dev_name, dev_string, dev_id) in list_active_displays() {
+        let ds = dev_string.to_ascii_lowercase();
+        let di = dev_id.to_ascii_lowercase();
         if KNOWN_VDD_SIGNATURES
             .iter()
-            .any(|sig| dev_string.contains(sig) || dev_id.contains(sig))
+            .any(|sig| ds.contains(sig) || di.contains(sig))
         {
             return Some(VddInfo {
-                device_name: wide_to_string(&dd.DeviceName),
-                display_id: dev_idx, // 1-based display index
+                device_name: dev_name,
+                display_id: id,
             });
         }
     }

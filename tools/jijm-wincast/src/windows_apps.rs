@@ -1,16 +1,17 @@
 #![cfg(windows)]
 
+use crate::d3d_pipeline::is_process_elevated;
 use crate::proto::{AppInfo, WindowInfo};
 use anyhow::{bail, Result};
 use std::collections::HashSet;
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ADJUST_DEFAULT,
-    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
+    TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
 };
 use windows::Win32::System::Threading::{
     CreateProcessWithTokenW, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
@@ -79,7 +80,8 @@ fn window_info(hwnd: HWND) -> Option<WindowInfo> {
         if GetWindowRect(hwnd, &mut rect).is_err() {
             return None;
         }
-        if rect.right - rect.left < 80 || rect.bottom - rect.top < 60 {
+        // Match macOS minimum window filter (160x90).
+        if rect.right - rect.left < 160 || rect.bottom - rect.top < 90 {
             return None;
         }
         let title_len = GetWindowTextLengthW(hwnd);
@@ -116,7 +118,10 @@ pub fn list_windows() -> Vec<WindowInfo> {
     }
     let mut windows = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(enum_proc), LPARAM((&mut windows as *mut Vec<WindowInfo>) as isize));
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM((&mut windows as *mut Vec<WindowInfo>) as isize),
+        );
     }
     windows
 }
@@ -127,6 +132,36 @@ pub fn frontmost_window() -> Option<WindowInfo> {
         return None;
     }
     window_info(hwnd)
+}
+
+fn collect_start_menu_shortcuts(dir: &Path, depth: u32, out: &mut Vec<(String, String)>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_start_menu_shortcuts(&path, depth + 1, out);
+            continue;
+        }
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("lnk"))
+            .unwrap_or(false)
+        {
+            if let (Some(full), Some(stem)) = (path.to_str(), path.file_stem().and_then(|s| s.to_str())) {
+                let lower = stem.to_ascii_lowercase();
+                if lower.contains("uninstall") || lower.contains("readme") || lower.contains("help") {
+                    continue;
+                }
+                out.push((full.to_string(), stem.to_string()));
+            }
+        }
+    }
 }
 
 pub fn list_apps() -> Vec<AppInfo> {
@@ -150,10 +185,12 @@ pub fn list_apps() -> Vec<AppInfo> {
             LPARAM((&mut raw as *mut Vec<(String, String)>) as isize),
         );
     }
-    let mut seen = HashSet::new();
+    let mut seen_paths = HashSet::new();
+    let mut seen_names = HashSet::new();
     let mut apps = Vec::new();
     for (path, name) in raw {
-        if seen.insert(path.to_ascii_lowercase()) {
+        if seen_paths.insert(path.to_ascii_lowercase()) {
+            seen_names.insert(name.to_ascii_lowercase());
             apps.push(AppInfo {
                 bundle_id: path,
                 name,
@@ -162,25 +199,53 @@ pub fn list_apps() -> Vec<AppInfo> {
             });
         }
     }
+
+    // Also include installed Start Menu shortcuts (not currently running).
+    let mut shortcut_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        shortcut_dirs.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(progdata) = std::env::var("PROGRAMDATA") {
+        shortcut_dirs.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    let mut shortcuts = Vec::new();
+    for dir in shortcut_dirs {
+        collect_start_menu_shortcuts(&dir, 0, &mut shortcuts);
+    }
+    shortcuts.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
+    for (path, name) in shortcuts {
+        if apps.len() >= 120 {
+            break;
+        }
+        if seen_names.insert(name.to_ascii_lowercase()) {
+            apps.push(AppInfo {
+                bundle_id: path,
+                name,
+                icon: None,
+                running: false,
+            });
+        }
+    }
     apps
 }
 
 /// Launches an application de-elevated to medium integrity by duplicating the
 /// desktop shell (`explorer.exe`) primary token so user GUI apps never inherit
-/// jijm-host's Task Scheduler admin elevation.
+/// jijm-host's Task Scheduler admin elevation. Never silently falls back to an
+/// elevated `ShellExecuteW` when elevated.
 pub fn open_app_deelevated(target: &str) -> Result<()> {
     let target = target.trim();
     if target.is_empty() {
         bail!("empty bundle_id");
     }
-    if try_launch_via_shell_token(target).is_ok() {
-        return Ok(());
+    if is_process_elevated() {
+        return launch_via_shell_token(target);
     }
     let wide_target: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let wide_open: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
     let rc = unsafe {
         ShellExecuteW(
-            None,
+            HWND::default(),
             PCWSTR(wide_open.as_ptr()),
             PCWSTR(wide_target.as_ptr()),
             PCWSTR::null(),
@@ -194,16 +259,16 @@ pub fn open_app_deelevated(target: &str) -> Result<()> {
     Ok(())
 }
 
-fn try_launch_via_shell_token(target: &str) -> Result<()> {
+fn launch_via_shell_token(target: &str) -> Result<()> {
     unsafe {
         let shell_hwnd = GetShellWindow();
         if shell_hwnd.0.is_null() {
-            bail!("no shell window");
+            bail!("no desktop shell window available for de-elevation");
         }
         let mut shell_pid = 0u32;
         GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
         if shell_pid == 0 {
-            bail!("no shell pid");
+            bail!("no desktop shell pid");
         }
         let shell_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid)?;
         let mut shell_tok = HANDLE::default();
@@ -214,7 +279,11 @@ fn try_launch_via_shell_token(target: &str) -> Result<()> {
         let mut primary_tok = HANDLE::default();
         let dup_res = DuplicateTokenEx(
             shell_tok,
-            TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+            TOKEN_QUERY
+                | TOKEN_DUPLICATE
+                | TOKEN_ASSIGN_PRIMARY
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ADJUST_SESSIONID,
             None,
             SecurityImpersonation,
             TokenPrimary,
@@ -223,7 +292,14 @@ fn try_launch_via_shell_token(target: &str) -> Result<()> {
         let _ = CloseHandle(shell_tok);
         dup_res?;
 
-        let mut cmdline: Vec<u16> = format!("\"{}\"", target).encode_utf16().chain(Some(0)).collect();
+        // Direct .exe runs directly; .lnk shortcuts / URIs launch via unelevated cmd.exe /c start.
+        let lower = target.to_ascii_lowercase();
+        let cmd_str = if lower.ends_with(".exe") {
+            format!("\"{}\"", target)
+        } else {
+            format!("cmd.exe /c start \"\" \"{}\"", target.replace('"', ""))
+        };
+        let mut cmdline: Vec<u16> = cmd_str.encode_utf16().chain(Some(0)).collect();
         let si = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             ..Default::default()

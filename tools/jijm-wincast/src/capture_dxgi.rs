@@ -1,70 +1,160 @@
 #![cfg(windows)]
 
+use crate::d3d_pipeline::create_d3d11_device_for_adapter;
+use crate::vdd::display_device_name_for_id;
 use anyhow::{anyhow, Context, Result};
 use windows::core::Interface;
+use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIAdapter, IDXGIDevice, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
-    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
+    IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
+    DXGI_OUTDUPL_FRAME_INFO,
 };
 
+pub enum AcquireOutcome {
+    Frame(ID3D11Texture2D),
+    Timeout,
+    AccessLost,
+    DeviceRemoved,
+}
+
 pub struct DxgiDuplicator {
-    device: ID3D11Device,
-    ctx: ID3D11DeviceContext,
-    display_index: u32,
-    duplication: IDXGIOutputDuplication,
+    pub device: ID3D11Device,
+    pub ctx: ID3D11DeviceContext,
+    target_device_name: Option<String>,
+    duplication: Option<IDXGIOutputDuplication>,
     pub width: u32,
     pub height: u32,
     staging_copy: Option<ID3D11Texture2D>,
 }
 
+fn wide_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// Finds the DXGI adapter and output matching `target_name` (supporting IddCx
+/// virtual display drivers that live on their own DXGI adapter), falling back
+/// to Adapter 0 / Output 0 when `target_name` is None.
+fn find_adapter_and_output(target_name: Option<&str>) -> Result<(IDXGIAdapter1, IDXGIOutput, u32, u32)> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1().context("CreateDXGIFactory1")? };
+    let mut fallback: Option<(IDXGIAdapter1, IDXGIOutput, u32, u32)> = None;
+
+    let mut a_idx = 0u32;
+    loop {
+        let adapter = match unsafe { factory.EnumAdapters1(a_idx) } {
+            Ok(a) => a,
+            Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(e) => return Err(e.into()),
+        };
+        a_idx += 1;
+
+        let mut o_idx = 0u32;
+        loop {
+            let output = match unsafe { adapter.EnumOutputs(o_idx) } {
+                Ok(o) => o,
+                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(e) => return Err(e.into()),
+            };
+            o_idx += 1;
+
+            let desc = unsafe { output.GetDesc()? };
+            let w = (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(16) as u32;
+            let h = (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top).max(16) as u32;
+            let name = wide_to_string(&desc.DeviceName);
+
+            if let Some(want) = target_name {
+                if name.eq_ignore_ascii_case(want) {
+                    return Ok((adapter, output, w, h));
+                }
+            } else {
+                return Ok((adapter, output, w, h));
+            }
+            if fallback.is_none() {
+                fallback = Some((adapter.clone(), output, w, h));
+            }
+        }
+    }
+
+    fallback.ok_or_else(|| anyhow!("no active DXGI output found"))
+}
+
 impl DxgiDuplicator {
-    pub fn new(device: ID3D11Device, ctx: ID3D11DeviceContext, display_id: u32) -> Result<Self> {
-        let display_index = display_id.saturating_sub(1);
-        let (duplication, width, height) = create_duplication(&device, display_index)?;
+    pub fn new(display_id: u32) -> Result<Self> {
+        let target_device_name = display_device_name_for_id(display_id);
+        let (adapter, output, width, height) = find_adapter_and_output(target_device_name.as_deref())?;
+        let (device, ctx) = create_d3d11_device_for_adapter(Some(&adapter))?;
+        let output1: IDXGIOutput1 = output.cast()?;
+        let dup = unsafe {
+            output1
+                .DuplicateOutput(&device)
+                .context("IDXGIOutput1::DuplicateOutput")?
+        };
         Ok(Self {
             device,
             ctx,
-            display_index,
-            duplication,
+            target_device_name,
+            duplication: Some(dup),
             width,
             height,
             staging_copy: None,
         })
     }
 
-    pub fn recreate(&mut self) -> Result<()> {
-        let (duplication, width, height) = create_duplication(&self.device, self.display_index)?;
-        self.duplication = duplication;
+    pub fn try_recreate_duplication(&mut self) -> Result<()> {
+        self.duplication = None;
+        self.staging_copy = None;
+        let (_adapter, output, width, height) =
+            find_adapter_and_output(self.target_device_name.as_deref())?;
+        let output1: IDXGIOutput1 = output.cast()?;
+        let dup = unsafe { output1.DuplicateOutput(&self.device)? };
+        self.duplication = Some(dup);
         self.width = width;
         self.height = height;
-        self.staging_copy = None;
         Ok(())
     }
 
     /// Acquires the next desktop frame directly on GPU as a BGRA ID3D11Texture2D.
-    /// Automatically recovers on `DXGI_ERROR_ACCESS_LOST` (UAC / sleep / mode switch).
-    pub fn acquire_texture(&mut self, timeout_ms: u32) -> Result<Option<ID3D11Texture2D>> {
+    /// Skips cursor-only updates (`LastPresentTime == 0 && AccumulatedFrames == 0`)
+    /// so static desktops incur zero wasted GPU encoding.
+    pub fn acquire_texture(&mut self, timeout_ms: u32) -> Result<AcquireOutcome> {
+        let Some(dup) = self.duplication.as_ref() else {
+            return Ok(AcquireOutcome::AccessLost);
+        };
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
-        let res = unsafe {
-            self.duplication
-                .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
-        };
+        let res = unsafe { dup.AcquireNextFrame(timeout_ms, &mut info, &mut resource) };
         match res {
             Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
-            Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
-                self.recreate()?;
-                return Ok(None);
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(AcquireOutcome::Timeout),
+            Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == E_ACCESSDENIED => {
+                self.duplication = None;
+                return Ok(AcquireOutcome::AccessLost);
+            }
+            Err(e)
+                if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET =>
+            {
+                self.duplication = None;
+                return Ok(AcquireOutcome::DeviceRemoved);
             }
             Err(e) => return Err(e.into()),
         }
 
+        // Skip cursor-only / non-present frames (zero idle encoding).
+        if info.LastPresentTime == 0 && info.AccumulatedFrames == 0 {
+            unsafe {
+                let _ = dup.ReleaseFrame();
+            }
+            return Ok(AcquireOutcome::Timeout);
+        }
+
         let copy_res = (|| -> Result<ID3D11Texture2D> {
-            let res = resource.ok_or_else(|| anyhow!("DXGI AcquireNextFrame returned null resource"))?;
+            let res =
+                resource.ok_or_else(|| anyhow!("DXGI AcquireNextFrame returned null resource"))?;
             let src: ID3D11Texture2D = res.cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { src.GetDesc(&mut desc) };
@@ -112,32 +202,8 @@ impl DxgiDuplicator {
         })();
 
         unsafe {
-            let _ = self.duplication.ReleaseFrame();
+            let _ = dup.ReleaseFrame();
         }
-        copy_res.map(Some)
+        copy_res.map(AcquireOutcome::Frame)
     }
-}
-
-fn create_duplication(
-    device: &ID3D11Device,
-    display_index: u32,
-) -> Result<(IDXGIOutputDuplication, u32, u32)> {
-    let dxgi_device: IDXGIDevice = device.cast()?;
-    let adapter: IDXGIAdapter = unsafe { dxgi_device.GetAdapter()? };
-    let output: IDXGIOutput = unsafe {
-        adapter
-            .EnumOutputs(display_index)
-            .or_else(|_| adapter.EnumOutputs(0))
-            .context("IDXGIAdapter::EnumOutputs")?
-    };
-    let desc = unsafe { output.GetDesc()? };
-    let width = (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left).max(16) as u32;
-    let height = (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top).max(16) as u32;
-    let output1: IDXGIOutput1 = output.cast()?;
-    let dup = unsafe {
-        output1
-            .DuplicateOutput(device)
-            .context("IDXGIOutput1::DuplicateOutput")?
-    };
-    Ok((dup, width, height))
 }

@@ -45,7 +45,7 @@ type SessionConfig struct {
 
 	// Optional environment-aware overrides used on Windows + WSL hosts.
 	LoadChatFile    func(origin core.ChatFileOrigin, refPath string) (model.ChatFileResult, bool, error)
-	StageAttachment func(ctx context.Context, cwd, blobID, name string, data []byte) (string, bool, error)
+	StageAttachment func(ctx context.Context, cwd, blobID, name, localPath string) (string, bool, error)
 
 	SSHLogs         SSHLogsPort
 	BoardSocketPath string

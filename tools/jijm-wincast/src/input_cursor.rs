@@ -3,6 +3,7 @@
 use crate::keymap::{normalize_virtual_desktop_coords, resolve_win_key, ScreenRect};
 use crate::png_util::encode_bgra_png;
 use crate::proto::{CursorShape, Input};
+use crate::vdd::monitor_rect_for_display_id;
 use crate::windows_apps::open_app_deelevated;
 use anyhow::{bail, Result};
 use std::mem::size_of;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, HGDIOBJ,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -22,9 +23,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorInfo, GetIconInfo, GetSystemMetrics, GetWindowRect, IsIconic, SetForegroundWindow,
-    ShowWindow, CURSORINFO, CURSOR_SHOWING, ICONINFO, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, WHEEL_DELTA,
+    AllowSetForegroundWindow, GetCursorInfo, GetIconInfo, GetSystemMetrics, GetWindowRect,
+    IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, ASFW_ANY, CURSORINFO, CURSOR_SHOWING,
+    ICONINFO, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WHEEL_DELTA,
 };
 
 fn virtual_screen_rect() -> ScreenRect {
@@ -38,7 +40,7 @@ fn virtual_screen_rect() -> ScreenRect {
     }
 }
 
-fn target_rect(window_id: u32) -> ScreenRect {
+fn target_rect(window_id: u32, display_id: u32) -> ScreenRect {
     if window_id != 0 {
         let hwnd = HWND(window_id as usize as *mut _);
         let mut rect = RECT::default();
@@ -53,6 +55,11 @@ fn target_rect(window_id: u32) -> ScreenRect {
                     height: h,
                 };
             }
+        }
+    }
+    if display_id != 0 {
+        if let Some(mon) = monitor_rect_for_display_id(display_id) {
+            return mon;
         }
     }
     unsafe {
@@ -74,7 +81,12 @@ fn send_inputs(inputs: &[INPUT]) {
     }
 }
 
-fn mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) -> INPUT {
+fn mouse_input(
+    dx: i32,
+    dy: i32,
+    mouse_data: u32,
+    flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
+) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -90,7 +102,11 @@ fn mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: windows::Win32::UI::Inp
     }
 }
 
-fn key_input(vk: u16, scan: u16, flags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS) -> INPUT {
+fn key_input(
+    vk: u16,
+    scan: u16,
+    flags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS,
+) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -105,7 +121,7 @@ fn key_input(vk: u16, scan: u16, flags: windows::Win32::UI::Input::KeyboardAndMo
     }
 }
 
-pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
+pub fn dispatch_input(window_id: u32, display_id: u32, input: &Input) -> Result<()> {
     match input.action.as_str() {
         "show_window" => {
             if input.window_id == 0 {
@@ -116,6 +132,32 @@ pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                 }
+                // If casting a specific monitor (e.g. VDD) and the window is outside it, move it onto that monitor.
+                if display_id != 0 {
+                    if let Some(mon) = monitor_rect_for_display_id(display_id) {
+                        let mut r = RECT::default();
+                        if GetWindowRect(hwnd, &mut r).is_ok() {
+                            let cx = (r.left + r.right) / 2;
+                            let cy = (r.top + r.bottom) / 2;
+                            let inside = cx >= mon.left
+                                && cx < mon.left + mon.width
+                                && cy >= mon.top
+                                && cy < mon.top + mon.height;
+                            if !inside {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    mon.left + 40,
+                                    mon.top + 40,
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOZORDER,
+                                );
+                            }
+                        }
+                    }
+                }
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 let _ = SetForegroundWindow(hwnd);
             }
             Ok(())
@@ -125,7 +167,7 @@ pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
             let (ax, ay) = normalize_virtual_desktop_coords(
                 input.x,
                 input.y,
-                target_rect(window_id),
+                target_rect(window_id, display_id),
                 virtual_screen_rect(),
             );
             send_inputs(&[mouse_input(
@@ -140,7 +182,7 @@ pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
             let (ax, ay) = normalize_virtual_desktop_coords(
                 input.x,
                 input.y,
-                target_rect(window_id),
+                target_rect(window_id, display_id),
                 virtual_screen_rect(),
             );
             send_inputs(&[mouse_input(
@@ -155,7 +197,7 @@ pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
             let (ax, ay) = normalize_virtual_desktop_coords(
                 input.x,
                 input.y,
-                target_rect(window_id),
+                target_rect(window_id, display_id),
                 virtual_screen_rect(),
             );
             send_inputs(&[mouse_input(
@@ -170,7 +212,7 @@ pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
             let (ax, ay) = normalize_virtual_desktop_coords(
                 input.x,
                 input.y,
-                target_rect(window_id),
+                target_rect(window_id, display_id),
                 virtual_screen_rect(),
             );
             let mv = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
@@ -184,7 +226,7 @@ pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
             let (ax, ay) = normalize_virtual_desktop_coords(
                 input.x,
                 input.y,
-                target_rect(window_id),
+                target_rect(window_id, display_id),
                 virtual_screen_rect(),
             );
             let mv = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
@@ -200,7 +242,7 @@ pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
             let (ax, ay) = normalize_virtual_desktop_coords(
                 input.x,
                 input.y,
-                target_rect(window_id),
+                target_rect(window_id, display_id),
                 virtual_screen_rect(),
             );
             let mv = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
@@ -214,7 +256,7 @@ pub fn dispatch_input(window_id: u32, input: &Input) -> Result<()> {
             let (ax, ay) = normalize_virtual_desktop_coords(
                 input.x,
                 input.y,
-                target_rect(window_id),
+                target_rect(window_id, display_id),
                 virtual_screen_rect(),
             );
             let mv = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
@@ -319,17 +361,14 @@ fn capture_cursor_shape(
         let color_bmp = ii.hbmColor;
         let mask_bmp = ii.hbmMask;
         let result = (|| -> Option<CursorShape> {
-            let target_bmp = if !color_bmp.is_invalid() {
-                color_bmp
-            } else {
-                mask_bmp
-            };
+            let is_mono = color_bmp.is_invalid();
+            let target_bmp = if !is_mono { color_bmp } else { mask_bmp };
             if target_bmp.is_invalid() {
                 return None;
             }
             let mut bm = BITMAP::default();
             if GetObjectW(
-                target_bmp,
+                HGDIOBJ(target_bmp.0),
                 size_of::<BITMAP>() as i32,
                 Some((&mut bm as *mut BITMAP).cast()),
             ) == 0
@@ -337,12 +376,9 @@ fn capture_cursor_shape(
                 return None;
             }
             let w = bm.bmWidth.max(1) as u32;
-            let h = if color_bmp.is_invalid() {
-                (bm.bmHeight / 2).max(1) as u32
-            } else {
-                bm.bmHeight.max(1) as u32
-            };
-            let hdc = CreateCompatibleDC(None);
+            let raw_h = bm.bmHeight.max(1) as u32;
+            let h = if is_mono { (raw_h / 2).max(1) } else { raw_h };
+            let hdc = CreateCompatibleDC(HDC::default());
             if hdc.is_invalid() {
                 return None;
             }
@@ -350,7 +386,7 @@ fn capture_cursor_shape(
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: w as i32,
-                    biHeight: -(h as i32), // top-down
+                    biHeight: -(raw_h as i32), // top-down
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -358,13 +394,13 @@ fn capture_cursor_shape(
                 },
                 ..Default::default()
             };
-            let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+            let mut raw = vec![0u8; (w as usize) * (raw_h as usize) * 4];
             let lines = GetDIBits(
                 hdc,
                 target_bmp,
                 0,
-                h,
-                Some(bgra.as_mut_ptr().cast()),
+                raw_h,
+                Some(raw.as_mut_ptr().cast()),
                 &mut bmi,
                 DIB_RGB_COLORS,
             );
@@ -372,14 +408,37 @@ fn capture_cursor_shape(
             if lines == 0 {
                 return None;
             }
-            // Monochrome mask cursors may have 0 alpha; synthesize opaque alpha on non-black pixels.
-            if color_bmp.is_invalid() {
-                for px in bgra.chunks_exact_mut(4) {
-                    if px[0] != 0 || px[1] != 0 || px[2] != 0 {
-                        px[3] = 255;
+
+            let bgra = if is_mono {
+                // Monochrome cursor bitmap has height = 2*h: top half = AND mask, bottom half = XOR mask.
+                let half = (w as usize) * (h as usize) * 4;
+                let mut out = vec![0u8; half];
+                for i in (0..half).step_by(4) {
+                    let and_bit = raw[i] != 0;
+                    let xor_bit = raw.get(half + i).copied().unwrap_or(0) != 0;
+                    match (and_bit, xor_bit) {
+                        (true, false) => {
+                            // Transparent background
+                            out[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+                        }
+                        (false, false) => {
+                            // Opaque black pixel
+                            out[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+                        }
+                        (false, true) => {
+                            // Opaque white pixel
+                            out[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                        }
+                        (true, true) => {
+                            // Inverted pixel (e.g. I-beam): render dark with crisp visibility
+                            out[i..i + 4].copy_from_slice(&[24, 24, 24, 255]);
+                        }
                     }
                 }
-            }
+                out
+            } else {
+                raw
+            };
             let png = encode_bgra_png(w, h, &bgra).ok()?;
             Some(CursorShape {
                 seed,
@@ -394,10 +453,10 @@ fn capture_cursor_shape(
         })();
 
         if !color_bmp.is_invalid() {
-            let _ = DeleteObject(color_bmp);
+            let _ = DeleteObject(HGDIOBJ(color_bmp.0));
         }
         if !mask_bmp.is_invalid() {
-            let _ = DeleteObject(mask_bmp);
+            let _ = DeleteObject(HGDIOBJ(mask_bmp.0));
         }
         result
     }

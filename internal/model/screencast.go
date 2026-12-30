@@ -41,6 +41,17 @@ func (c *FrameControl) SetFrameSkipMod(mod int) {
 	c.frameSkipMod.Store(int64(mod))
 }
 
+// FrameSkipMod returns the active frame-skip modulus (1 = keep all frames).
+func (c *FrameControl) FrameSkipMod() int {
+	if c == nil {
+		return 1
+	}
+	if mod := int(c.frameSkipMod.Load()); mod > 1 {
+		return mod
+	}
+	return 1
+}
+
 // ShouldSkipFrame reports whether the next non-keyframe should be
 // skipped pre-encode under frame-rate adaptation. Skipped frames
 // never enter the encoder, so the P-chain stays intact.
