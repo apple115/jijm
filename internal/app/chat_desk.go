@@ -603,6 +603,11 @@ func (a *App) machineHeaderInfo(key string) (name, status, tip string) {
 				break
 			}
 		}
+		// The cached state only refreshes with the hc connection; the
+		// embedded local host being discovered means local is up.
+		if a.localHostEndpoint != nil {
+			state = "connected"
+		}
 		word := machineStatusWord(state)
 		return i18n.T("Local", "本机"), word, "local\n" + word
 	}
@@ -861,6 +866,14 @@ func (a *App) historyMachineView(key string) {
 				Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return a.machineHeaderColor(key) }), s.SingleLine(true), s.NoShrink(true))
 		})
 		pill.Tooltip(func() string { _, _, tip := a.machineHeaderInfo(key); return tip })
+		ui.Spacer()
+		// New general chat on this machine (chats bind to hosts, so
+		// named hc machines use their projects' + instead).
+		chatHere := key == "local" || strings.HasPrefix(key, "host:")
+		iconButton(iconPlus, "history machine new chat "+key, i18n.T("New chat on this machine", "在这台机器上新建对话"), !chatHere, func() {
+			a.newChatForHistoryGroup(historyGroup{key: "general:" + key, machine: key})
+			a.publishUI()
+		})
 	})
 }
 

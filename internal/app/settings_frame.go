@@ -14,6 +14,7 @@ const (
 	settingsSectionAppearance settingsSection = iota
 	settingsSectionNotifications
 	settingsSectionProjects
+	settingsSectionMachines
 	settingsSectionPaths
 	settingsSectionConnections
 	settingsSectionDeveloper
@@ -24,6 +25,7 @@ var settingsSections = [...]settingsSection{
 	settingsSectionAppearance,
 	settingsSectionNotifications,
 	settingsSectionProjects,
+	settingsSectionMachines,
 	settingsSectionPaths,
 	settingsSectionConnections,
 	settingsSectionDeveloper,
@@ -38,6 +40,8 @@ func (s settingsSection) title() string {
 		return i18n.T("Notifications", "通知")
 	case settingsSectionProjects:
 		return i18n.T("Projects", "项目")
+	case settingsSectionMachines:
+		return i18n.T("Machines", "机器")
 	case settingsSectionPaths:
 		return i18n.T("Paths", "路径")
 	case settingsSectionConnections:
@@ -57,6 +61,8 @@ func (s settingsSection) navLabel() string {
 		return "notifications"
 	case settingsSectionProjects:
 		return "projects"
+	case settingsSectionMachines:
+		return "machines"
 	case settingsSectionPaths:
 		return "paths"
 	case settingsSectionConnections:
@@ -76,6 +82,8 @@ func (s settingsSection) icon() *ui.SVG {
 		return iconBell
 	case settingsSectionProjects:
 		return iconFolder
+	case settingsSectionMachines:
+		return jui.IconServer
 	case settingsSectionPaths:
 		return iconRoute
 	case settingsSectionConnections:
@@ -95,6 +103,8 @@ func (s settingsSection) description() string {
 		return i18n.T("Alerts, sound, push.", "通知、音效、推送")
 	case settingsSectionProjects:
 		return "Manage projects, their machines and directories."
+	case settingsSectionMachines:
+		return i18n.T("Machines and the projects on each one.", "管理每台机器及其下面的项目")
 	case settingsSectionPaths:
 		return "Leave program paths blank to auto-detect."
 	case settingsSectionConnections:
@@ -110,7 +120,7 @@ func (s settingsSection) group() string {
 	switch s {
 	case settingsSectionAppearance, settingsSectionNotifications:
 		return "Personal"
-	case settingsSectionProjects, settingsSectionPaths:
+	case settingsSectionProjects, settingsSectionMachines, settingsSectionPaths:
 		return "Workspace"
 	case settingsSectionConnections:
 		return "Devices"
@@ -378,6 +388,8 @@ func (a *App) settingsSectionView(section settingsSection) {
 			settingsCard(func() { a.settingsNotifications() })
 		case settingsSectionProjects:
 			a.settingsProjects()
+		case settingsSectionMachines:
+			a.settingsMachines()
 		case settingsSectionPaths:
 			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
 				settingsGroupHeading(i18n.T("Paths", "路径"))

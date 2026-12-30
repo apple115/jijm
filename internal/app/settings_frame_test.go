@@ -86,6 +86,44 @@ func TestSettingsFrameConnectionsShowsMobileAndHosts(t *testing.T) {
 	}
 }
 
+func TestSettingsFrameMachinesGroupsProjectsByMachine(t *testing.T) {
+	a := managementFixture("settings", "light")
+	tt := ui.NewTester(a.View, float32(1180), float32(1400))
+	tt.Frame()
+	settingsGoTo(t, tt, "machines")
+	for _, label := range []string{
+		"machine group local",
+		"machine group devbox",
+		"machine group build-machine",
+		"project row jijm",
+		"project row design-system",
+		"machine new project devbox",
+	} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("%s missing on machines page: %q", label, tt.Texts())
+		}
+	}
+	local := requireSidebarRect(t, tt, "machine group local")
+	devbox := requireSidebarRect(t, tt, "machine group devbox")
+	jijm := requireSidebarRect(t, tt, "project row jijm")
+	design := requireSidebarRect(t, tt, "project row design-system")
+	if !(local.Y < jijm.Y && jijm.Y < devbox.Y && devbox.Y < design.Y) {
+		t.Fatalf("projects not nested under their machine: local %+v jijm %+v devbox %+v design %+v", local, jijm, devbox, design)
+	}
+
+	// The per-machine + opens the new-project form targeted there.
+	if err := tt.Click("machine new project devbox"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.settingsForm.section != settingsSectionProjects || !a.projectCreating || a.projectForm.Machine != "devbox" {
+		t.Fatalf("new project on devbox not preselected: section=%v creating=%v form=%+v", a.settingsForm.section, a.projectCreating, a.projectForm)
+	}
+	if _, ok := tt.Find("new project form"); !ok {
+		t.Fatalf("new project form missing after machine plus: %q", tt.Texts())
+	}
+}
+
 func TestSettingsFrameBackCommitsMobileDraft(t *testing.T) {
 	settingsFile(t)
 	a := New("")

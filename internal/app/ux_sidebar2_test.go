@@ -256,6 +256,13 @@ func TestSidebarGeneralChatsSplitByMachine(t *testing.T) {
 	if !(local.Y < genLocalRow.Y && genLocalRow.Y < remote.Y && remote.Y < genRemoteRow.Y) {
 		t.Fatalf("general groups not nested under their machine: local %+v genLocal %+v remote %+v genRemote %+v", local, genLocalRow, remote, genRemoteRow)
 	}
+	for _, label := range []string{"history machine new chat local", "history machine new chat host:remote-host-1"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("machine new-chat button %s missing: %q", label, tt.Texts())
+		}
+		t.Logf("machine new-chat %s rect %+v", label, r)
+	}
 	// Chat items align their titles with the project name column.
 	projName, ok := tt.Find("jijm")
 	if !ok {
