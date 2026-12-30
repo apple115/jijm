@@ -6,12 +6,18 @@ use ironrdp_connector::{
     AudioPlaybackMode, BitmapConfig, ClientConnector, Config, Credentials, DesktopSize,
 };
 use ironrdp_displaycontrol::client::DisplayControlClient;
-use ironrdp_dvc::DrdynvcClient;
+use ironrdp_displaycontrol::pdu::{DisplayControlMonitorLayout, DisplayControlPdu};
+use ironrdp_dvc::{DrdynvcClient, DvcMessage};
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
+use ironrdp_egfx::pdu::{
+    CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitiesV10Flags,
+    CapabilitiesV8Flags, CapabilitySet,
+};
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp_pdu::geometry::Rectangle as _;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
-use ironrdp_pdu::rdp::capability_sets::{client_codecs_capabilities, BitmapCodecs};
+use ironrdp_pdu::rdp::capability_sets::BitmapCodecs;
 use ironrdp_pdu::rdp::client_info::PerformanceFlags;
 use ironrdp_pdu::WriteBuf;
 use ironrdp_session::image::DecodedImage;
@@ -293,6 +299,51 @@ fn desktop_and_device_scale(scale: f64) -> (u32, u32) {
     (desktop, device)
 }
 
+fn physical_size_mm(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    // Derive realistic display dimensions in mm (MS-RDPBCGR / MS-RDPEDISP valid range: 10..=10000)
+    // so Windows Server honours desktopScaleFactor instead of ignoring HiDPI when physical size is 0.
+    let dpi = 96.0 * scale.clamp(1.0, 3.0);
+    let w_mm = ((f64::from(width) / dpi) * 25.4).round() as u32;
+    let h_mm = ((f64::from(height) / dpi) * 25.4).round() as u32;
+    (w_mm.clamp(10, 10_000), h_mm.clamp(10, 10_000))
+}
+
+struct EgfxHandler;
+
+impl GraphicsPipelineHandler for EgfxHandler {
+    fn capabilities(&self) -> Vec<CapabilitySet> {
+        // Advertise modern MS-RDPEGFX V10.7..V10 with AVC_DISABLED and full 100 MB cache
+        // (no SMALL_CACHE). Without H.264/AVC420 chroma subsampling, Windows uses ClearCodec
+        // (lossless text/UI) + RFX Progressive (lossless final refinement) + uncompressed 32bpp.
+        vec![
+            CapabilitySet::V10_7 {
+                flags: CapabilitiesV107Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_6 {
+                flags: CapabilitiesV104Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_5 {
+                flags: CapabilitiesV104Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_4 {
+                flags: CapabilitiesV104Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_3 {
+                flags: CapabilitiesV103Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10_2 {
+                flags: CapabilitiesV10Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V10 {
+                flags: CapabilitiesV10Flags::AVC_DISABLED,
+            },
+            CapabilitySet::V8 {
+                flags: CapabilitiesV8Flags::empty(),
+            },
+        ]
+    }
+}
+
 #[allow(clippy::too_many_arguments, deprecated)]
 async fn run_session(
     host: String,
@@ -325,7 +376,7 @@ async fn run_session(
     let init_w = clamp_even(width, 640, 3840);
     let init_h = clamp_even(height, 480, 2160);
     let (scale_factor, device_sf) = desktop_and_device_scale(scale);
-    let codecs = client_codecs_capabilities(&["remotefx"]).unwrap_or_else(|_| BitmapCodecs(Vec::new()));
+    let init_phys = physical_size_mm(u32::from(init_w), u32::from(init_h), scale);
     let config = Config {
         credentials: Credentials::UsernamePassword {
             username: user,
@@ -352,15 +403,18 @@ async fn run_session(
         },
         monitor_layout: None,
         desktop_scale_factor: scale_factor,
-        desktop_physical_size: None,
+        desktop_physical_size: Some(init_phys),
         desktop_orientation: None,
         device_scale_factor: Some(device_sf),
         monitor_extended_layout: None,
         relative_mouse_input: false,
+        // Never advertise legacy RDP 7.1 RemoteFX (always lossy DWT wavelets).
+        // Primary rendering uses MS-RDPEGFX (ClearCodec + lossless RFX Progressive);
+        // non-EGFX fallback stays lossless 32bpp RLE/RDP6.
         bitmap: Some(BitmapConfig {
             lossy_compression: false,
             color_depth: 32,
-            codecs,
+            codecs: BitmapCodecs(Vec::new()),
             drawing_orders: false,
         }),
         client_build: 0,
@@ -387,14 +441,28 @@ async fn run_session(
         enable_server_pointer: false,
         pointer_software_rendering: true,
         multitransport_flags: None,
-        support_dyn_vc_gfx_protocol: false,
-        rdp_version: ironrdp_pdu::gcc::RdpVersion::V5_PLUS,
+        support_dyn_vc_gfx_protocol: true,
+        rdp_version: ironrdp_pdu::gcc::RdpVersion::V10_12,
     };
 
-    let mut connector = ClientConnector::new(config, client_addr)
-        .with_static_channel(DrdynvcClient::new().with_dynamic_channel(
-            DisplayControlClient::new(|_| Ok(Vec::new())),
-        ));
+    let display_control = DisplayControlClient::new(move |caps| {
+        let Ok(layout) = DisplayControlMonitorLayout::new_single_primary_monitor(
+            u32::from(init_w),
+            u32::from(init_h),
+            Some(scale_factor),
+            Some(init_phys),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let layout = layout.fit_to_capabilities(&caps).unwrap_or(layout);
+        Ok(vec![Box::new(DisplayControlPdu::from(layout)) as DvcMessage])
+    });
+
+    let mut connector = ClientConnector::new(config, client_addr).with_static_channel(
+        DrdynvcClient::new()
+            .with_dynamic_channel(GraphicsPipelineClient::new(Box::new(EgfxHandler), None))
+            .with_dynamic_channel(display_control),
+    );
 
     let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await
@@ -613,12 +681,13 @@ async fn run_session(
                         let w = u32::from(clamp_even(width, 640, 3840));
                         let h = u32::from(clamp_even(height, 480, 2160));
                         let (sf, _) = desktop_and_device_scale(scale);
+                        let phys = physical_size_mm(w, h, scale);
                         let pdus = active_stage
                             .get_svc_processor::<DrdynvcClient>()
                             .and_then(|dvc| {
                                 let ch = dvc.get_dvc::<DisplayControlClient>()?;
                                 ch.processor()
-                                    .encode_single_primary_monitor(ch.channel_id(), w, h, Some(sf), None)
+                                    .encode_single_primary_monitor(ch.channel_id(), w, h, Some(sf), Some(phys))
                                     .ok()
                             });
                         if let Some(pdus) = pdus {
@@ -700,3 +769,4 @@ async fn send_fastpath_events<W: FramedWrite>(
     }
     Ok(())
 }
+
