@@ -355,7 +355,7 @@ fn capture_cursor_shape(
 ) -> Option<CursorShape> {
     unsafe {
         let mut ii = ICONINFO::default();
-        if GetIconInfo(hcursor.into(), &mut ii).is_err() {
+        if GetIconInfo(hcursor, &mut ii).is_err() {
             return None;
         }
         let color_bmp = ii.hbmColor;

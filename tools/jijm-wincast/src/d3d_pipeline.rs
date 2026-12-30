@@ -5,7 +5,7 @@ use crate::proto::{compute_crop_and_scale, CropAndScale, ProbeResult, Viewport};
 use crate::vdd::detect_vdd;
 use anyhow::{anyhow, bail, Context, Result};
 use std::ptr;
-use windows::core::{Interface, GUID};
+use windows::core::{Interface, GUID, VARIANT};
 use windows::Win32::Foundation::{HANDLE, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
@@ -37,6 +37,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_FLUSH,
     MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_E_NO_EVENTS_AVAILABLE,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
@@ -50,7 +51,6 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::Win32::System::Variant::VARIANT;
 
 const NV12_RING_SIZE: usize = 3;
 
@@ -129,14 +129,10 @@ fn find_encoder_activate(subtype: GUID, hardware_only: bool) -> Option<(IMFActiv
 
 fn read_friendly_name(act: &IMFActivate) -> Option<String> {
     unsafe {
-        let mut len = 0u32;
-        if act
-            .GetStringLength(&MFT_FRIENDLY_NAME_Attribute, &mut len)
-            .is_err()
-            || len == 0
-        {
-            return None;
-        }
+        let mut len = match act.GetStringLength(&MFT_FRIENDLY_NAME_Attribute) {
+            Ok(len) if len > 0 => len,
+            _ => return None,
+        };
         let mut buf = vec![0u16; (len + 1) as usize];
         if act
             .GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buf, Some(&mut len))
@@ -697,7 +693,11 @@ impl D3DVideoPipeline {
         let mut produced: Option<EncodedFrame> = None;
 
         for _ in 0..16 {
-            let flags = if fed { MF_EVENT_FLAG_NO_WAIT.0 as u32 } else { 0 };
+            let flags = if fed {
+                MF_EVENT_FLAG_NO_WAIT
+            } else {
+                MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
+            };
             let ev = match unsafe { evgen.GetEvent(flags) } {
                 Ok(e) => e,
                 Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,

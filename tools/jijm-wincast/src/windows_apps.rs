@@ -178,7 +178,7 @@ pub fn list_apps() -> Vec<AppInfo> {
         }
         BOOL(1)
     }
-    let mut raw = Vec::new();
+    let mut raw: Vec<(String, String)> = Vec::new();
     unsafe {
         let _ = EnumWindows(
             Some(enum_proc),
