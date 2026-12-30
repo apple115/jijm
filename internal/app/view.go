@@ -582,7 +582,8 @@ func (a *App) chatHeader() {
 			return fmt.Sprint(archived)
 		}
 		activity, _ := a.chatActivityFor(chat)
-		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta), "|", archived, "|", a.remoteChatHibernated(chat), "|", chatEngineID(chat.meta))
+		hostLabel, _ := a.headerHostLabel(chat)
+		return fmt.Sprint(chat.meta.ID, "|", chat.meta.Title, "|", activity, "|", chatArchived(chat), "|", ChatRoleOf(chat.meta), "|", archived, "|", a.remoteChatHibernated(chat), "|", chatEngineID(chat.meta), "|", chat.meta.HostID, "|", hostLabel)
 	})
 	headerHeight := func() float32 {
 		sig.Get()
@@ -608,6 +609,9 @@ func (a *App) chatHeader() {
 				chatStatusIndicator("chat header status", a.chatStatusViewFor(chat), runningToolText(chat))
 				if chatArchived(chat) {
 					ui.Text(i18n.T("Archived", "已归档")).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+				}
+				if hostLabel, hostTip := a.headerHostLabel(chat); hostLabel != "" {
+					ui.Text(hostLabel).Label("chat header host "+hostLabel).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true), s.MaxWidth(180)).Tooltip(hostTip)
 				}
 				ui.Spacer()
 			} else {
@@ -675,6 +679,17 @@ func (a *App) chatAttention(chat *chatState) (bool, string) {
 		return true, "worker 被阻塞"
 	}
 	return false, ""
+}
+
+// headerHostLabel names the host a chat runs on, for headers that must
+// make the client-vs-host distinction visible (this device vs. the host
+// holding the session). "Local" means the session runs on this device.
+func (a *App) headerHostLabel(chat *chatState) (label, tip string) {
+	label, tip = a.composerHostLabel(chat)
+	if label == "local" {
+		label = "Local"
+	}
+	return label, tip
 }
 
 func (a *App) composerHostLabel(chat *chatState) (string, string) {

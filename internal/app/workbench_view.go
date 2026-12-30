@@ -214,6 +214,11 @@ type workbenchChatRowKey struct {
 	activity chatRowActivity
 	title    string
 	age      string
+	// host names the machine holding this chat's session, set only for
+	// remote chats: a local row needs no label, a remote one must not
+	// look like it runs on this device.
+	host    string
+	hostTip string
 
 	subLabel string
 	subColor s.Color
@@ -311,6 +316,9 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 			}
 		}
 		key.title = sidebarChatTitle(chat.meta.Title)
+		if label, tip := a.headerHostLabel(chat); label != "" && label != "Local" {
+			key.host, key.hostTip = label, tip
+		}
 		key.age = sidebarChatAge(chat, now)
 		if !key.deleting {
 			key.subLabel, key.subText = chatRowSubtitle(chat, activity, run, now)
@@ -381,6 +389,9 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 						titleWeight = 600
 					}
 					ui.Text(row.title).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(titleWeight), s.TextColor(titleColor), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					if row.host != "" {
+						ui.Text(row.host).Label("chat row host "+chat.meta.ID+" "+row.host).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true), s.MaxWidth(120)).Tooltip(row.hostTip)
+					}
 					ui.Box().Style(s.Grow(1))
 					if row.deleting {
 						ui.Text("Deleting…").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.

@@ -128,6 +128,14 @@ func sameChatTerminalTabList(x, y chatTerminalTabList) bool {
 	return x.active == y.active && x.creating == y.creating && slices.Equal(x.items, y.items)
 }
 
+// chatTerminalHostLabel names the host the active chat's terminals run
+// on, so a terminal dock is never mistaken for a terminal on the
+// device the window happens to be opened on.
+type chatTerminalHostLabel struct {
+	label string
+	tip   string
+}
+
 func terminalHeaderIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	b := ui.ButtonBase().KeepFocus().Style(
 		s.Width(24), s.Height(24), s.NoShrink(true), s.Padding(0), s.Radius(jui.RadiusMD),
@@ -160,6 +168,23 @@ func (a *App) chatTerminalDockHeader() {
 			creating: b.creating,
 		}
 	}, sameChatTerminalTabList)
+	hostLabel := sel(a, func() chatTerminalHostLabel {
+		chat, b := a.activeChatTerminalBucket()
+		if chat == nil || b == nil {
+			return chatTerminalHostLabel{}
+		}
+		label, tip := a.headerHostLabel(chat)
+		for _, item := range b.items {
+			if item.Address == b.active && item.Cwd != "" {
+				if tip != "" {
+					tip += "\n"
+				}
+				tip += item.Cwd
+				break
+			}
+		}
+		return chatTerminalHostLabel{label: label, tip: tip}
+	})
 
 	ui.Row().Label("chat terminal header").Style(
 		s.Width(s.Fill), s.Height(29), s.NoShrink(true),
@@ -228,6 +253,9 @@ func (a *App) chatTerminalDockHeader() {
 
 			if len(state.items) < maxChatTerminals {
 				terminalHeaderIconButton(iconPlus, "new chat terminal", i18n.T("New terminal", "新建终端"), state.creating, a.newChatTerminal)
+			}
+			if hl := hostLabel.Get(); hl.label != "" {
+				ui.Text(hl.label).Label("chat terminal host "+hl.label).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(hl.tip)
 			}
 		})
 		ui.Spacer()

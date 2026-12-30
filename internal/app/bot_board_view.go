@@ -105,11 +105,7 @@ func botHeaderProjectName(project Project, projectID string) string {
 }
 
 func (a *App) botHeaderHostLabel(chat *chatState) (label, tip string) {
-	label, tip = a.composerHostLabel(chat)
-	if label == "local" {
-		label = "Local"
-	}
-	return label, tip
+	return a.headerHostLabel(chat)
 }
 
 type botHeaderRowState struct {
