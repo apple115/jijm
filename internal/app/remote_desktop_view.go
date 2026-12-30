@@ -123,6 +123,7 @@ func (a *App) remoteDesktopCanvas(asset core.Asset, entry *remoteDesktopEntry) {
 		// Transparent interactive input surface on top of the native/bitmap presenter.
 		overlay := ui.Box().Label("remote desktop input "+asset.ID).
 			Focusable().
+			AutoFocus().
 			FocusRing(false).
 			Style(
 				s.Position(s.Absolute),
@@ -183,6 +184,7 @@ func (a *App) remoteDesktopCanvas(asset core.Asset, entry *remoteDesktopEntry) {
 				overlay.Focus()
 				e.buttons |= btnBit
 				if rx, ry, ok := mapCoords(ev.X, ev.Y); ok {
+					e.pointerX, e.pointerY = rx, ry
 					e.session.SendPointer(rx, ry, e.buttons)
 				}
 			case ui.PointerMove:
@@ -192,11 +194,13 @@ func (a *App) remoteDesktopCanvas(asset core.Asset, entry *remoteDesktopEntry) {
 				}
 				e.lastMoveSent = now
 				if rx, ry, ok := mapCoords(ev.X, ev.Y); ok {
+					e.pointerX, e.pointerY = rx, ry
 					e.session.SendPointer(rx, ry, e.buttons)
 				}
 			case ui.PointerRelease, ui.PointerCancel:
 				e.buttons &^= btnBit
 				if rx, ry, ok := mapCoords(ev.X, ev.Y); ok {
+					e.pointerX, e.pointerY = rx, ry
 					e.session.SendPointer(rx, ry, e.buttons)
 				}
 			}
@@ -213,6 +217,7 @@ func (a *App) remoteDesktopCanvas(asset core.Asset, entry *remoteDesktopEntry) {
 			}
 			e.lastMoveSent = now
 			if rx, ry, ok := mapCoords(x, y); ok {
+				e.pointerX, e.pointerY = rx, ry
 				e.session.SendPointer(rx, ry, e.buttons)
 			}
 		})
@@ -292,14 +297,6 @@ func isLocalAppReservedShortcut(ev ui.KeyEvent) bool {
 	return false
 }
 
-func isCmdEditKey(k ui.Key) bool {
-	switch k {
-	case ui.KeyC, ui.KeyV, ui.KeyX, ui.KeyA, ui.KeyZ:
-		return true
-	}
-	return false
-}
-
 func (a *App) handleRemoteDesktopKey(assetID string, ev ui.KeyEvent, down bool) bool {
 	if isLocalAppReservedShortcut(ev) {
 		return false
@@ -309,29 +306,13 @@ func (a *App) handleRemoteDesktopKey(assetID string, ev ui.KeyEvent, down bool) 
 		return false
 	}
 
-	// Default macOS UX: map Cmd+C/V/X/A/Z -> remote Ctrl+C/V/X/A/Z unless rawModifiers is enabled.
-	if !entry.rawModifiers && ev.Mods == ui.Cmd && isCmdEditKey(ev.Key) {
-		if down {
-			if ev.Key == ui.KeyV && a.uiCtx != nil {
-				if clip := a.uiCtx.Clipboard().Text(); clip != "" {
-					entry.session.SetClipboard(clip)
-				}
-			}
-			km, ok := rd.MapKeyEvent(ev)
-			if !ok {
-				return true
-			}
-			// Release Cmd if pressed on remote, then send Ctrl + key + release.
-			entry.session.SendKey(0x5B, true, 0xFFEB, false)
-			entry.session.SendKey(0x1D, false, 0xFFE3, true)
-			entry.session.SendKey(km.Scancode, km.Extended, km.Keysym, true)
-			entry.session.SendKey(km.Scancode, km.Extended, km.Keysym, false)
-			entry.session.SendKey(0x1D, false, 0xFFE3, false)
+	if !entry.rawModifiers && down && ev.Key == ui.KeyV && ev.Mods&^ui.Shift == ui.Cmd && a.uiCtx != nil {
+		if clip := a.uiCtx.Clipboard().Text(); clip != "" {
+			entry.session.SetClipboard(clip)
 		}
-		return true
 	}
 
-	km, ok := rd.MapKeyEvent(ev)
+	km, ok := rd.MapKeyEventFor(ev, entry.rawModifiers)
 	if !ok {
 		return false
 	}

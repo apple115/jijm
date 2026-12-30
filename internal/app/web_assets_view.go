@@ -261,7 +261,7 @@ func (a *App) remoteDesktopMenuItems(m *ui.Menu, asset core.Asset) {
 	m.Item(scaleLabel).OnClick(func() {
 		a.toggleRemoteDesktopScaleMode(asset.ID)
 	})
-	m.Item(i18n.T("⌘C/V → Ctrl+C/V", "⌘C/V → Ctrl+C/V")).Checked(!rawMods).OnClick(func() {
+	m.Item(i18n.T("⌘ → Ctrl (all shortcuts)", "⌘ → Ctrl（全部快捷键）")).Checked(!rawMods).OnClick(func() {
 		a.toggleRemoteDesktopRawModifiers(asset.ID)
 	})
 	m.Item(i18n.T("Open externally", "外部打开")).OnClick(func() {

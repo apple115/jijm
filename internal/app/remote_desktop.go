@@ -55,6 +55,8 @@ type remoteDesktopEntry struct {
 	frameRev        uint64
 
 	buttons      uint8
+	pointerX     int
+	pointerY     int
 	lastMoveSent time.Time
 	focused      bool
 	lastUsed     time.Time
@@ -183,6 +185,34 @@ func (a *App) remoteDesktopFocused() bool {
 	return entry != nil && entry.focused && entry.state == rd.StateConnected
 }
 
+func releaseRemoteDesktopInput(entry *remoteDesktopEntry) {
+	if entry == nil {
+		return
+	}
+	buttons := entry.buttons
+	entry.buttons = 0
+	if entry.session == nil {
+		return
+	}
+	if buttons != 0 {
+		entry.session.SendPointer(entry.pointerX, entry.pointerY, 0)
+	}
+	entry.session.ReleaseAllKeys()
+}
+
+// releaseAllRemoteDesktopInput lifts every remote key and mouse button when
+// the app loses keyboard focus (Cmd+Tab, clicking another app, hiding the
+// window). macOS does not deliver the key-up events for keys held across
+// that switch, so without this the remote machine keeps them stuck down.
+func (a *App) releaseAllRemoteDesktopInput() {
+	if a.assets.rd == nil {
+		return
+	}
+	for _, entry := range a.assets.rd.entries {
+		releaseRemoteDesktopInput(entry)
+	}
+}
+
 func (a *App) setRemoteDesktopFocus(id string, focused bool) {
 	mgr := a.remoteDesktop()
 	entry := mgr.entries[id]
@@ -199,10 +229,7 @@ func (a *App) setRemoteDesktopFocus(id string, focused bool) {
 		if mgr.focusedID == id {
 			mgr.focusedID = ""
 		}
-		entry.buttons = 0
-		if entry.session != nil {
-			entry.session.ReleaseAllKeys()
-		}
+		releaseRemoteDesktopInput(entry)
 	}
 }
 

@@ -230,10 +230,16 @@ async fn main() {
             if trimmed.is_empty() {
                 continue;
             }
-            if let Ok(cmd) = serde_json::from_str::<Command>(trimmed) {
-                let is_disconnect = matches!(cmd, Command::Disconnect {});
-                if tx.send(cmd).await.is_err() || is_disconnect {
-                    break;
+            match serde_json::from_str::<Command>(trimmed) {
+                Ok(cmd) => {
+                    let is_disconnect = matches!(cmd, Command::Disconnect {});
+                    if tx.send(cmd).await.is_err() || is_disconnect {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    // Never log the raw line (it can carry the connect password).
+                    eprintln!("jijm-rdp: ignored invalid command: {err}");
                 }
             }
         }
@@ -770,3 +776,130 @@ async fn send_fastpath_events<W: FramedWrite>(
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironrdp_input::{Database, Operation, Scancode};
+    use ironrdp_pdu::input::fast_path::KeyboardFlags;
+
+    fn keyboard_events(events: &[FastPathInputEvent]) -> Vec<(bool, bool, u8)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                FastPathInputEvent::KeyboardEvent(flags, code) => Some((
+                    flags.contains(KeyboardFlags::RELEASE),
+                    flags.contains(KeyboardFlags::EXTENDED),
+                    *code,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parses_go_key_and_pointer_wire_commands() {
+        // The Go sidecar client always includes x/y and always includes down,
+        // even when false; serde must accept the extra fields and keep down=false.
+        let up: Command = serde_json::from_str(
+            r#"{"t":"key","x":0,"y":0,"scancode":30,"down":false}"#,
+        )
+        .unwrap();
+        match up {
+            Command::Key { scancode, extended, down } => {
+                assert_eq!(scancode, 30);
+                assert!(!extended);
+                assert!(!down);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let down: Command = serde_json::from_str(
+            r#"{"t":"key","x":0,"y":0,"scancode":72,"extended":true,"down":true}"#,
+        )
+        .unwrap();
+        match down {
+            Command::Key { scancode, extended, down } => {
+                assert_eq!(scancode, 72);
+                assert!(extended);
+                assert!(down);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let ptr: Command = serde_json::from_str(r#"{"t":"pointer","x":0,"y":0}"#).unwrap();
+        match ptr {
+            Command::Pointer { x, y, buttons } => {
+                assert_eq!((x, y, buttons), (0, 0, 0));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        // A missing down field must be rejected so the Go side cannot silently
+        // regress to omitting key-up again.
+        assert!(serde_json::from_str::<Command>(r#"{"t":"key","scancode":30}"#).is_err());
+    }
+
+    #[test]
+    fn database_emits_matching_down_and_up_events() {
+        let mut db = Database::new();
+        let a = Scancode::from_u8(false, 0x1E);
+        let down = db.apply([Operation::KeyPressed(a)]);
+        assert_eq!(keyboard_events(&down), vec![(false, false, 0x1E)]);
+        let up = db.apply([Operation::KeyReleased(a)]);
+        assert_eq!(keyboard_events(&up), vec![(true, false, 0x1E)]);
+        // Releasing a key that is already up emits nothing.
+        let again = db.apply([Operation::KeyReleased(a)]);
+        assert!(keyboard_events(&again).is_empty());
+    }
+
+    #[test]
+    fn database_emits_shift_ctrl_and_extended_arrow_chords() {
+        let mut db = Database::new();
+        let shift = Scancode::from_u8(false, 0x2A);
+        let ctrl = Scancode::from_u8(false, 0x1D);
+        let a = Scancode::from_u8(false, 0x1E);
+        let events = db.apply([
+            Operation::KeyPressed(ctrl),
+            Operation::KeyPressed(a),
+            Operation::KeyReleased(a),
+            Operation::KeyReleased(ctrl),
+        ]);
+        assert_eq!(
+            keyboard_events(&events),
+            vec![
+                (false, false, 0x1D),
+                (false, false, 0x1E),
+                (true, false, 0x1E),
+                (true, false, 0x1D),
+            ]
+        );
+        let up_arrow = Scancode::from_u8(true, 0x48);
+        let events = db.apply([
+            Operation::KeyPressed(shift),
+            Operation::KeyPressed(up_arrow),
+            Operation::KeyReleased(up_arrow),
+            Operation::KeyReleased(shift),
+        ]);
+        assert_eq!(
+            keyboard_events(&events),
+            vec![
+                (false, false, 0x2A),
+                (false, true, 0x48),
+                (true, true, 0x48),
+                (true, false, 0x2A),
+            ]
+        );
+    }
+
+    #[test]
+    fn database_repeat_press_never_sticks_key() {
+        let mut db = Database::new();
+        let k = Scancode::from_u8(false, 0x1E);
+        let _ = db.apply([Operation::KeyPressed(k)]);
+        let repeat = db.apply([Operation::KeyPressed(k)]);
+        assert_eq!(
+            keyboard_events(&repeat),
+            vec![(true, false, 0x1E), (false, false, 0x1E)]
+        );
+        let up = db.apply([Operation::KeyReleased(k)]);
+        assert_eq!(keyboard_events(&up), vec![(true, false, 0x1E)]);
+        assert!(!db.is_key_pressed(k));
+    }
+}

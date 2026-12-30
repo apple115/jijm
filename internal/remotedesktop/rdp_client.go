@@ -27,14 +27,16 @@ type rdpCommand struct {
 	ShmPath       string  `json:"shm_path,omitempty"`
 	TrustedCertFP string  `json:"trusted_cert_fp,omitempty"`
 
-	X        int    `json:"x,omitempty"`
-	Y        int    `json:"y,omitempty"`
+	// X, Y and Down must not use omitempty: the Rust sidecar requires these
+	// fields, and a zero X/Y or a key-up (Down=false) is a valid value.
+	X        int    `json:"x"`
+	Y        int    `json:"y"`
 	Buttons  uint8  `json:"buttons,omitempty"`
 	DX       int    `json:"dx,omitempty"`
 	DY       int    `json:"dy,omitempty"`
 	Scancode uint16 `json:"scancode,omitempty"`
 	Extended bool   `json:"extended,omitempty"`
-	Down     bool   `json:"down,omitempty"`
+	Down     bool   `json:"down"`
 	Char     string `json:"char,omitempty"`
 	Text     string `json:"text,omitempty"`
 }

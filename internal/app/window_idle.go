@@ -48,6 +48,9 @@ func (a *App) noteWindowHidden(hidden bool) {
 		a.stopIdleTimerLocked()
 	}
 	a.idleMu.Unlock()
+	if hidden {
+		a.releaseAllRemoteDesktopInput()
+	}
 	if restore {
 		a.submit(a.restoreAfterIdle)
 	}

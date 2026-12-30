@@ -203,7 +203,29 @@ var shiftedKeysym = map[uint32]uint32{
 }
 
 func MapKeyEvent(ev ui.KeyEvent) (KeyMapping, bool) {
-	m, ok := codeMap[ev.Code]
+	return MapKeyEventFor(ev, true)
+}
+
+// MapKeyEventFor maps a key event for the remote session. Unless
+// rawModifiers is set, macOS Command acts as the remote Control key:
+// the physical Command key sends Control down/up, so every Command+key
+// shortcut (not only a hard-coded few) behaves like Ctrl+key on Windows
+// and never leaves the Windows/Super key stuck after macOS swallows a
+// Command shortcut such as Cmd+Tab or Cmd+Space.
+func MapKeyEventFor(ev ui.KeyEvent, rawModifiers bool) (KeyMapping, bool) {
+	var m KeyMapping
+	var ok bool
+	if !rawModifiers {
+		switch ev.Code {
+		case ui.CodeSuperLeft:
+			m, ok = codeMap[ui.CodeControlLeft]
+		case ui.CodeSuperRight:
+			m, ok = codeMap[ui.CodeControlRight]
+		}
+	}
+	if !ok {
+		m, ok = codeMap[ev.Code]
+	}
 	if !ok {
 		m, ok = keyFallbackMap[ev.Key]
 	}

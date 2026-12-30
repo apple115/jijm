@@ -417,6 +417,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 	a.linkWeb = nil
 	w.OnResize(a.noteWindowSize)
 	w.OnHide(func() { a.noteWindowHidden(true) })
+	w.OnBlur(func() { a.releaseAllRemoteDesktopInput() })
 	w.OnShow(func() { a.noteWindowHidden(false) })
 	w.OnMinimize(func() { a.noteWindowHidden(true) })
 	w.OnRestore(func() { a.noteWindowHidden(false) })
