@@ -337,9 +337,9 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 		s.Position(s.Relative), s.Width(s.Fill),
 		s.Height(func() float32 {
 			if row.Get().subLabel != "" || row.Get().subText != "" {
-				return 52
+				return 43
 			}
-			return 34
+			return 26
 		}),
 		s.Radius(jui.RadiusSM), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center),
 		jui.ListRowMotion(index),
@@ -378,6 +378,15 @@ func (a *App) workbenchChatRow(chat *chatState, tr s.Attr, hl *slidingListHighli
 					s.Position(s.Absolute), s.Left(0), s.Top(9), s.Bottom(9), s.Width(2.5), s.Radius(jui.RadiusXS), s.Background(s.Palette.Text))
 			}
 
+			// Indent to the project row's beginning above; an unread
+			// dot takes its place inside that indent when it fits.
+			ui.Box().Label("chat indent "+chat.meta.ID).Style(s.Width(func() float32 {
+				w := historyChatTitleIndent - 2*jui.Space8
+				if row.ring {
+					w -= 6 + jui.Space8
+				}
+				return max(w, 0)
+			}), s.NoShrink(true))
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
 				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					if row.ring {

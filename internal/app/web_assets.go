@@ -874,6 +874,9 @@ func (a *App) openWebAsset(id string) {
 	if a.archive.open {
 		a.closeArchive()
 	}
+	if a.workbenchPage == pageScreenCast {
+		a.stopDesktopScreenCastSession()
+	}
 	now := time.Now()
 	prev := a.assets.activeID
 	a.workbenchPage = pageChat

@@ -1046,8 +1046,8 @@ func TestWorkbenchChatRowHoverCardShowsChatDetails(t *testing.T) {
 	if !ok {
 		t.Fatalf("the chat row is missing: %q", tt.Texts())
 	}
-	if row.H != 34 {
-		t.Fatalf("chat row height = %v, want the compact single-line 34", row.H)
+	if row.H != 26 {
+		t.Fatalf("chat row height = %v, want the compact single-line 26", row.H)
 	}
 	if tt.HasText("game-server · main worktree") {
 		t.Fatalf("the hover card showed before hovering: %q", tt.Texts())

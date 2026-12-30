@@ -343,13 +343,14 @@ type mobileCastState struct {
 	installedApps    []screencast.App
 	keyInput         string
 
-	client *remote.ScreenCastClient
-	sender *castInputSender
-	view   ioscast.CastView
-	subs   []io.Closer
-	cancel context.CancelFunc
-	gen    int
-	frames uint64
+	client   *remote.ScreenCastClient
+	sender   *castInputSender
+	view     ioscast.CastView
+	subs     []io.Closer
+	cancel   context.CancelFunc
+	gen      int
+	frames   uint64
+	focusGen int
 }
 
 func preferredScreenCastCodec(hostKind string, advertised []string) string {
@@ -464,7 +465,8 @@ func (a *App) startScreenCastSession(hostID string) {
 	st.errMsg = ""
 	st.frames = 0
 	st.locked = false
-	st.keyboardOpen = false
+	st.keyboardOpen = !a.mobileMode
+	st.focusGen++
 	st.selectedAppName = ""
 	st.sourceAspect = 1.6
 	st.sourceLogicalW = 1000
@@ -758,6 +760,7 @@ func (a *App) loadScreenCastApps() {
 func (a *App) showWindowOnCast(win screencast.Window) {
 	a.castClient.selectedAppName = win.Owner
 	a.castClient.appsOpen = false
+	a.refocusCastInput()
 	a.sendScreenCastInput(screencast.Input{
 		Action:   "show_window",
 		WindowID: win.ID,
@@ -768,6 +771,7 @@ func (a *App) showWindowOnCast(win screencast.Window) {
 func (a *App) openAppOnCast(app screencast.App) {
 	a.castClient.selectedAppName = app.Name
 	a.castClient.appsOpen = false
+	a.refocusCastInput()
 	a.sendScreenCastInput(screencast.Input{
 		Action:   "open_app",
 		BundleID: app.BundleID,

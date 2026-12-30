@@ -55,9 +55,13 @@ const (
 	pageChat workbenchPage = iota
 	pageGit
 	pageSchedules
+	pageScreenCast
 )
 
 func (a *App) setWorkbenchPage(p workbenchPage) {
+	if p != pageScreenCast && a.workbenchPage == pageScreenCast {
+		a.stopDesktopScreenCastSession()
+	}
 	a.settingsOpen = false
 	if a.archive.open {
 		a.closeArchive()
@@ -104,6 +108,7 @@ func (a *App) applyWorkbenchPage(p workbenchPage) {
 		a.inspector.tab = inspectorGit
 		a.loadGit()
 		a.loadFiles()
+	case pageScreenCast:
 	default:
 		a.ensureWorkbenchChat()
 	}

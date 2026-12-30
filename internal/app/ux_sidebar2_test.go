@@ -192,6 +192,129 @@ func TestSidebarUXRunCardUsesSharedActionRow(t *testing.T) {
 	}
 }
 
+func TestSidebarMachineHeadersAlwaysShown(t *testing.T) {
+	a, tt, _, _ := sidebarUXFixture(t)
+	// gpu has no project/chat in the fixture; it must still be displayed.
+	a.machines = append(a.machines, Machine{Name: "gpu", State: "disconnected"})
+	tt.Frame()
+
+	local := requireSidebarRect(t, tt, "history machine local")
+	box := requireSidebarRect(t, tt, "history machine box")
+	requireSidebarRect(t, tt, "history machine gpu")
+	jijm := requireSidebarRect(t, tt, "history project p1")
+	web := requireSidebarRect(t, tt, "history project p2")
+	if !(local.Y < box.Y && local.Y < jijm.Y && jijm.Y < box.Y && box.Y < web.Y) {
+		t.Fatalf("machine/project order wrong: local %+v jijm %+v box %+v web %+v", local, jijm, box, web)
+	}
+	toggle := requireSidebarRect(t, tt, "project toggle p1")
+	if toggle.X <= local.X {
+		t.Fatalf("project not indented under its machine: machine X %v toggle X %v", local.X, toggle.X)
+	}
+	for _, want := range []string{"box", machineStatusWord("disconnected"), machineStatusWord("unknown")} {
+		if !tt.HasText(want) {
+			t.Fatalf("machine header text %q missing: %q", want, tt.Texts())
+		}
+	}
+	// Collapsing a project hides its chats, never its machine header.
+	if err := tt.Click("project toggle p1"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	requireSidebarRect(t, tt, "history machine local")
+}
+
+func TestSidebarGeneralChatsSplitByMachine(t *testing.T) {
+	a, tt, _, _ := sidebarUXFixture(t)
+	genLocal := newChatState("gen local", "")
+	genLocal2 := newChatState("gen local 2", "")
+	genRemote := newChatState("gen remote", "")
+	genRemote.meta.HostID = "remote-host-1"
+	a.chats = append(a.chats, genLocal, genLocal2, genRemote)
+	tt.Frame()
+
+	var generals []historyGroup
+	for _, g := range a.historyGroups() {
+		if g.projectID == "" {
+			generals = append(generals, g)
+		}
+	}
+	if len(generals) != 2 {
+		t.Fatalf("want 2 project-less groups (one per machine), got %+v", generals)
+	}
+	byMachine := make(map[string]int)
+	for _, g := range generals {
+		byMachine[g.machine] += len(g.chats)
+	}
+	if byMachine["local"] != 2 || byMachine["host:remote-host-1"] != 1 {
+		t.Fatalf("project-less chats not split by machine: %v", byMachine)
+	}
+
+	local := requireSidebarRect(t, tt, "history machine local")
+	genLocalRow := requireSidebarRect(t, tt, "history project general:local")
+	remote := requireSidebarRect(t, tt, "history machine host:remote-host-1")
+	genRemoteRow := requireSidebarRect(t, tt, "history project general:host:remote-host-1")
+	if !(local.Y < genLocalRow.Y && genLocalRow.Y < remote.Y && remote.Y < genRemoteRow.Y) {
+		t.Fatalf("general groups not nested under their machine: local %+v genLocal %+v remote %+v genRemote %+v", local, genLocalRow, remote, genRemoteRow)
+	}
+	// Chat items align their titles with the project name column.
+	projName, ok := tt.Find("jijm")
+	if !ok {
+		t.Fatalf("project name missing: %q", tt.Texts())
+	}
+	chatTitle, ok := tt.Find("alpha")
+	if !ok {
+		t.Fatalf("chat title missing: %q", tt.Texts())
+	}
+	if !nearF(chatTitle.X, projName.X) {
+		t.Fatalf("chat title not aligned with project name: title X %v project X %v", chatTitle.X, projName.X)
+	}
+	if dir := os.Getenv("JIJM_DESK_SHOTS"); dir != "" {
+		saveShotCrop(t, filepath.Join(dir, "machine-general.png"), tt, image.Rect(0, 0, 284, 720))
+	}
+	// Collapsing one machine's Chat group leaves the other's chats visible.
+	if err := tt.Click("project toggle general:local"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("history project general:host:remote-host-1"); !ok {
+		t.Fatalf("remote Chat group gone after collapsing local: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat row " + genRemote.meta.ID); !ok {
+		t.Fatalf("remote general chat hidden by local collapse: %q", tt.Texts())
+	}
+}
+
+func TestSidebarMachineHeadersWithRealHostIDs(t *testing.T) {
+	a, tt, _, _ := sidebarUXFixture(t)
+	// Real desktop wiring: the local device id is the local host
+	// endpoint id, projects and chats carry it as their HostID, and
+	// the local machine reports disconnected (hc not connected).
+	a.localHostEndpoint = &localHostEndpoint{HostID: "e6963910f70c6a91"}
+	for i := range a.projects {
+		a.projects[i].HostID = "e6963910f70c6a91"
+	}
+	for _, c := range a.chats {
+		c.meta.HostID = "e6963910f70c6a91"
+	}
+	gen := newChatState("gen real", "")
+	gen.meta.HostID = "e6963910f70c6a91"
+	a.chats = append(a.chats, gen)
+	tt.Frame()
+
+	local := requireSidebarRect(t, tt, "history machine local")
+	genRow := requireSidebarRect(t, tt, "history project general:local")
+	jijm := requireSidebarRect(t, tt, "history project p1")
+	if !(local.Y < genRow.Y && genRow.Y < jijm.Y) {
+		t.Fatalf("real-id order wrong: local %+v gen %+v jijm %+v", local, genRow, jijm)
+	}
+	if genRow.H < 30 {
+		t.Fatalf("general group row collapsed: %+v", genRow)
+	}
+	if !tt.HasText("Chat") {
+		t.Fatalf("general group name missing: %q", tt.Texts())
+	}
+}
+
 func TestSidebarUXChatRowsKeepTheirTime(t *testing.T) {
 	at := time.Date(2026, 11, 9, 14, 32, 5, 0, time.Local)
 	items := historyItems([]transcript.Item{

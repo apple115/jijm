@@ -384,6 +384,20 @@ func (a *App) mobileNewChat(projectID string) {
 	a.mobileNewChatOnHost(projectID, "")
 }
 
+// mobileNewChatForGroup creates a chat in the group the user tapped:
+// project-less groups create on their own machine's host.
+func (a *App) mobileNewChatForGroup(g historyGroup) {
+	if g.projectID != "" {
+		a.mobileNewChat(g.projectID)
+		return
+	}
+	if id, ok := strings.CutPrefix(g.machine, "host:"); ok {
+		a.mobileNewChatOnHost("", id)
+		return
+	}
+	a.mobileNewChat("")
+}
+
 func (a *App) mobileNewChatOnHost(projectID, hostID string) {
 	a.mobileUI.composerOptsOpen = false
 	a.mobileUI.phoneProjectSheet = false

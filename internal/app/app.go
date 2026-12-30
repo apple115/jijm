@@ -280,6 +280,7 @@ type App struct {
 
 	newChatHostPicker bool
 	lastNewChatHostID string
+	screenCastHostID  string
 
 	botsPicker bool
 
@@ -675,7 +676,10 @@ func (a *App) refreshMachines() {
 		Local: true,
 		State: "disconnected",
 	}}
-	if a.conn.Connected() {
+	// The desktop GUI talks to its embedded local host even when the
+	// hc connection is down, so "local" is up whenever the local host
+	// endpoint has been discovered, not only when hc is connected.
+	if a.conn.Connected() || a.localHostEndpoint != nil {
 		machines[0].State = "connected"
 	}
 

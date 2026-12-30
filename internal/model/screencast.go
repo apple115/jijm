@@ -312,6 +312,9 @@ func (input Input) ResolvedKey() (KeyEvent, error) {
 var screenKeys = map[string]KeyEvent{
 	"enter": {36, 0}, "backspace": {51, 0}, "esc": {53, 0}, "tab": {48, 0},
 	"left": {123, 0}, "right": {124, 0}, "down": {125, 0}, "up": {126, 0},
+	"delete": {117, 0}, "home": {115, 0}, "end": {119, 0}, "pageup": {116, 0}, "pagedown": {121, 0},
+	"f1": {122, 0}, "f2": {120, 0}, "f3": {99, 0}, "f4": {118, 0}, "f5": {96, 0}, "f6": {97, 0},
+	"f7": {98, 0}, "f8": {100, 0}, "f9": {101, 0}, "f10": {109, 0}, "f11": {103, 0}, "f12": {111, 0},
 	"cmd+a": {0, command}, "cmd+c": {8, command}, "cmd+v": {9, command}, "cmd+z": {6, command},
 	"a": {0, 0}, "s": {1, 0}, "d": {2, 0}, "f": {3, 0}, "h": {4, 0}, "g": {5, 0},
 	"z": {6, 0}, "x": {7, 0}, "c": {8, 0}, "v": {9, 0}, "b": {11, 0}, "q": {12, 0},

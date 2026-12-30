@@ -409,14 +409,8 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 				}
 				for i := 0; i < limit; i++ {
 					g := groups[i]
-					gk := g.projectID
-					if gk == "" {
-						gk = "general"
-					}
-					label := g.name
-					if label == "" {
-						label = generalChatName()
-					}
+					gk := g.key
+					label := a.mobileChatGroupName(gk)
 					subs = append(subs, mobileScrubItem{
 						id:    "p:" + gk,
 						label: label,

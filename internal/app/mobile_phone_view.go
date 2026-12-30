@@ -167,12 +167,7 @@ func (a *App) mobilePhoneListView() {
 					ui.Text("Bot").Style(mobileFontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 				case strings.HasPrefix(mode, "filter:"):
 					filterKey := strings.TrimPrefix(mode, "filter:")
-					name := filterKey
-					if filterKey == "general" {
-						name = generalChatName()
-					} else if p, ok := a.projectByID(filterKey); ok {
-						name = p.Name
-					}
+					name := a.mobileChatGroupName(filterKey)
 					openBtn := ui.ButtonBase().Label("phone.projectFilterPill").Style(
 						s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.Space4), s.NoShrink(true),
 						s.Align(s.Center), s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
@@ -373,6 +368,7 @@ type mobileChatListEntry struct {
 	chatSub         bool
 	trailingDivider bool
 	projID          string
+	groupKey        string
 	chatID          string
 	assetID         string
 }
@@ -393,11 +389,7 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 	if filterKey != "" {
 		hasFilter := false
 		for _, g := range groups {
-			k := g.projectID
-			if k == "" {
-				k = "general"
-			}
-			if k == filterKey {
+			if g.key == filterKey {
 				hasFilter = true
 			}
 		}
@@ -416,10 +408,7 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 	var out []mobileChatListEntry
 	for _, g := range groups {
 		projID := g.projectID
-		key := projID
-		if key == "" {
-			key = "general"
-		}
+		key := g.key
 		if q == "" && filterKey != "" && key != filterKey {
 			continue
 		}
@@ -450,7 +439,7 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 			continue
 		}
 		if filterKey == "" {
-			out = append(out, mobileChatListEntry{key: "h:" + key, header: true, projID: projID})
+			out = append(out, mobileChatListEntry{key: "h:" + key, header: true, projID: projID, groupKey: key})
 		}
 		if q == "" && filterKey == "" && a.mobileUI.phoneCollapsed[key] {
 			continue
@@ -493,25 +482,33 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 	return out
 }
 
-func (a *App) mobileChatGroupName(projID string) string {
+// mobileChatGroupName resolves a group key (project ID, or
+// "general:"+machine) to its phone display name. Project-less groups
+// carry their machine name because the phone list has no machine
+// header rows to tell them apart.
+func (a *App) mobileChatGroupName(key string) string {
 	for _, g := range a.historyGroupsForFrame() {
-		if g.projectID == projID {
+		if g.key == key {
+			if g.projectID == "" {
+				name, _, _ := a.machineHeaderInfo(g.machine)
+				return generalChatName() + " · " + name
+			}
 			return g.name
 		}
 	}
-	if projID == "" {
+	if strings.HasPrefix(key, "general:") {
 		return generalChatName()
 	}
-	if p, ok := a.projectByID(projID); ok {
+	if p, ok := a.projectByID(key); ok {
 		return p.Name
 	}
-	return projID
+	return key
 }
 
-func (a *App) mobileChatGroupMatchedCount(projID string) int {
+func (a *App) mobileChatGroupMatchedCount(key string) int {
 	q := strings.ToLower(strings.TrimSpace(a.mobileUI.phoneSearch))
 	for _, g := range a.historyGroupsForFrame() {
-		if g.projectID != projID {
+		if g.key != key {
 			continue
 		}
 		n := 0
@@ -525,9 +522,9 @@ func (a *App) mobileChatGroupMatchedCount(projID string) int {
 	return 0
 }
 
-func (a *App) mobileChatGroupTotal(projID string) int {
+func (a *App) mobileChatGroupTotal(key string) int {
 	for _, g := range a.historyGroupsForFrame() {
-		if g.projectID == projID {
+		if g.key == key {
 			return len(g.chats)
 		}
 	}
@@ -569,7 +566,7 @@ func (a *App) mobilePhoneChatList() {
 			})
 			ui.For(entries, func(e mobileChatListEntry) string { return e.key }, func(e mobileChatListEntry) {
 				if e.header {
-					a.mobilePhoneProjectHeader(e.projID)
+					a.mobilePhoneProjectHeader(e.groupKey)
 					return
 				}
 				if e.asset {
@@ -596,13 +593,7 @@ func (a *App) mobilePhoneOneUIHeader() {
 		if fk == "" {
 			return i18n.T("Chats", "对话列表")
 		}
-		if fk == "general" {
-			return generalChatName()
-		}
-		if p, ok := a.projectByID(fk); ok {
-			return p.Name
-		}
-		return fk
+		return a.mobileChatGroupName(fk)
 	})
 	subtitle := sel(a, func() string {
 		fk := a.mobileUI.phoneProjectFilter
@@ -616,11 +607,7 @@ func (a *App) mobilePhoneOneUIHeader() {
 		}
 		count := 0
 		for _, g := range groups {
-			gk := g.projectID
-			if gk == "" {
-				gk = "general"
-			}
-			if gk == fk {
+			if g.key == fk {
 				count = len(g.chats)
 				break
 			}
@@ -662,13 +649,17 @@ func (a *App) mobilePhoneOneUIHeader() {
 	})
 }
 
-func (a *App) mobilePhoneProjectHeader(projID string) {
-	key := projID
-	if key == "" {
-		key = "general"
-	}
-	name := sel(a, func() string { return a.mobileChatGroupName(projID) })
-	count := sel(a, func() int { return a.mobileChatGroupMatchedCount(projID) })
+func (a *App) mobilePhoneProjectHeader(key string) {
+	projID := sel(a, func() string {
+		for _, g := range a.historyGroupsForFrame() {
+			if g.key == key {
+				return g.projectID
+			}
+		}
+		return ""
+	})
+	name := sel(a, func() string { return a.mobileChatGroupName(key) })
+	count := sel(a, func() int { return a.mobileChatGroupMatchedCount(key) })
 	collapsed := sel(a, func() bool {
 		return strings.TrimSpace(a.mobileUI.phoneSearch) == "" && a.mobileUI.phoneCollapsed[key]
 	})
@@ -695,7 +686,7 @@ func (a *App) mobilePhoneProjectHeader(projID string) {
 		row.OnClick(func() {
 			a.mobileTogglePhoneGroup(key)
 		})
-		if projID != "" {
+		if projID.Get() != "" {
 			globe := ui.ButtonBase().Label("phone.group.newAsset."+key).Tooltip(i18n.T("New web", "新建网页")).Style(
 				s.Width(28), s.Height(28), s.Radius(jui.RadiusSM), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
@@ -705,7 +696,7 @@ func (a *App) mobilePhoneProjectHeader(projID string) {
 				ui.Icon(jui.IconGlobe).Style(s.FontSize(14), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 			})
 			globe.OnClick(func() {
-				a.mobileQuickCreateWebAssetForProject(projID)
+				a.mobileQuickCreateWebAssetForProject(projID.Get())
 			})
 		}
 	})
@@ -1078,7 +1069,7 @@ func (a *App) mobilePhoneProjectSheet() {
 	groups := selFunc(a, func() []string {
 		out := []string{}
 		for _, g := range a.historyGroupsForFrame() {
-			out = append(out, g.projectID)
+			out = append(out, g.key)
 		}
 		return out
 	}, slices.Equal)
@@ -1143,13 +1134,17 @@ func (a *App) mobilePhoneProjectSheet() {
 							a.mobileUI.phoneProjectSheet = false
 							a.mobileSetPhoneProjectFilter("")
 						})
-						ui.For(groups, func(projID string) string { return projID }, func(projID string) {
-							gk := projID
-							if gk == "" {
-								gk = "general"
+						ui.For(groups, func(groupKey string) string { return groupKey }, func(groupKey string) {
+							gk := groupKey
+							grp := historyGroup{key: groupKey}
+							for _, g := range a.historyGroupsForFrame() {
+								if g.key == groupKey {
+									grp = g
+									break
+								}
 							}
-							name := sel(a, func() string { return a.mobileChatGroupName(projID) })
-							count := sel(a, func() int { return a.mobileChatGroupTotal(projID) })
+							name := sel(a, func() string { return a.mobileChatGroupName(groupKey) })
+							count := sel(a, func() int { return a.mobileChatGroupTotal(groupKey) })
 							checked := sel(a, func() bool { return a.mobileUI.phoneProjectFilter == gk })
 							mobileHairline(34)
 							ui.Row().Style(s.Width(s.Fill), s.MinHeight(46), s.Padding(0, jui.Space4, 0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
@@ -1177,7 +1172,7 @@ func (a *App) mobilePhoneProjectSheet() {
 									ui.Icon(jui.IconPlus).Style(s.FontSize(14), s.TextColor(s.Palette.Text))
 								})
 								addBtn.OnClick(func() {
-									a.mobileNewChat(projID)
+									a.mobileNewChatForGroup(grp)
 								})
 							})
 						})

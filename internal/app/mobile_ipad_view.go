@@ -274,6 +274,23 @@ func (a *App) mobileIPadSidebar() {
 						botRow(b, "pad.trayBot."+b.name)
 					}
 				}
+				machineHeader := func(key string) {
+					ui.Row().Label("pad.machine."+key).Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space8, jui.Space4, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
+						ui.Icon(jui.IconServer).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+						ui.Text(func() string { n, _, _ := a.machineHeaderInfo(key); return n }).
+							Style(mobileFontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0)).
+							Tooltip(func() string { _, _, tip := a.machineHeaderInfo(key); return tip })
+						pill := ui.Row().Label("pad.machine.status."+key).Style(s.Height(18), s.Padding(0, jui.Space4), s.Radius(jui.RadiusMD), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Gap(jui.Space4), s.NoShrink(true))
+						pill.Children(func() {
+							ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(func() s.Color { return a.machineHeaderColor(key) }), s.NoShrink(true))
+							ui.Text(func() string { _, status, _ := a.machineHeaderInfo(key); return status }).
+								Style(mobileFontSize(10.5), s.TextColor(func() s.Color { return a.machineHeaderColor(key) }), s.SingleLine(true), s.NoShrink(true))
+						})
+						pill.Tooltip(func() string { _, _, tip := a.machineHeaderInfo(key); return tip })
+					})
+				}
+				prevMachine := ""
+				machineShown := make(map[string]bool)
 				for _, g := range groups {
 					var matchedChats []*chatState
 					for _, ch := range g.chats {
@@ -290,10 +307,15 @@ func (a *App) mobileIPadSidebar() {
 					if len(matchedChats) == 0 && len(matchedBots) == 0 {
 						continue
 					}
+					if g.machine != prevMachine {
+						machineHeader(g.machine)
+						machineShown[g.machine] = true
+						prevMachine = g.machine
+					}
 					projID := g.projectID
-					collapsed := a.sidebarView().collapsed[projID] && q == ""
+					collapsed := a.sidebarView().collapsed[g.key] && q == ""
 					ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8, jui.Space4, jui.Space8), s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
-						toggle := ui.ButtonBase().Label("pad.projectToggle."+projID).Tooltip(func() string {
+						toggle := ui.ButtonBase().Label("pad.projectToggle."+g.key).Tooltip(func() string {
 							if collapsed {
 								return i18n.Tf("Expand %s", "展开 %s", g.name)
 							}
@@ -312,7 +334,7 @@ func (a *App) mobileIPadSidebar() {
 						})
 						toggle.OnClick(func() {
 							sv := a.sidebarView()
-							sv.collapsed[projID] = !sv.collapsed[projID]
+							sv.collapsed[g.key] = !sv.collapsed[g.key]
 							a.publishUI()
 						})
 						if g.schedules {
@@ -330,7 +352,7 @@ func (a *App) mobileIPadSidebar() {
 						}
 						plus := ui.ButtonBase().Label("pad.projectNewChat").Tooltip(i18n.T("New chat", "新建对话")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 						plus.Children(func() { ui.Icon(jui.IconPlus).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
-						plus.OnClick(func() { a.mobileNewChat(projID) })
+						plus.OnClick(func() { a.mobileNewChatForGroup(g) })
 					})
 					if !collapsed {
 						if projID != "" {
@@ -350,6 +372,22 @@ func (a *App) mobileIPadSidebar() {
 									a.mobileIPadWebAssetRow(it, true)
 								}
 							}
+						}
+					}
+				}
+				if q == "" {
+					// Machines are always displayed, even with no visible
+					// project under them right now.
+					for _, m := range a.machineOptions("") {
+						if !machineShown[m] {
+							machineHeader(m)
+							machineShown[m] = true
+						}
+					}
+					for _, g := range groups {
+						if !machineShown[g.machine] {
+							machineHeader(g.machine)
+							machineShown[g.machine] = true
 						}
 					}
 				}

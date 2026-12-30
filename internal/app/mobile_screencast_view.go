@@ -203,7 +203,7 @@ func (a *App) mobileScreenCastBody() {
 	v := a.newCastViewCtx()
 	isSplitPortrait := sel(a, func() bool {
 		sz := v.c.Size().Get()
-		return sz.Width < mobileWideBreakpoint && sz.Height > sz.Width
+		return a.mobileMode && sz.Width < mobileWideBreakpoint && sz.Height > sz.Width
 	})
 
 	ui.Column().Label("mobile.screencast").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -297,6 +297,10 @@ func (a *App) mobileScreenCastStage(v *castViewCtx, split bool) {
 }
 
 func (a *App) bindScreenCastStageGestures(v *castViewCtx, overlay ui.Element, split bool) {
+	if !a.mobileMode {
+		a.bindDesktopScreenCastPointer(v, overlay)
+		return
+	}
 	st := v.st
 	stagePad := v.stagePad
 	directPoint := func(lx, ly float64) (float64, float64) {
@@ -485,56 +489,63 @@ func (a *App) bindScreenCastStageGestures(v *castViewCtx, overlay ui.Element, sp
 func (a *App) mobileScreenCastStageOverlays(v *castViewCtx) {
 	st := v.st
 	ui.Show(v.kbOpenSig, func() {
-		ui.TextInput(v.keySig).OnTextKey(func(k ui.TextKey) bool {
-			switch {
-			case k.Mods == 0 && k.Key == ui.KeyEnter:
-				if v.canControl() {
-					a.castSendKey("enter")
+		ui.DynamicOn(sel(a, func() int { return st.focusGen }).Get, func(int) {
+			ui.TextInput(v.keySig).OnTextKey(func(k ui.TextKey) bool {
+				if !a.mobileMode {
+					return a.handleDesktopCastKey(k)
 				}
-				return true
-			case k.Mods == 0 && k.Key == ui.KeyBackspace && st.keyInput == "":
-				if v.canControl() {
-					a.castSendKey("backspace")
+				switch {
+				case k.Mods == 0 && k.Key == ui.KeyEnter:
+					if v.canControl() {
+						a.castSendKey("enter")
+					}
+					return true
+				case k.Mods == 0 && k.Key == ui.KeyBackspace && st.keyInput == "":
+					if v.canControl() {
+						a.castSendKey("backspace")
+					}
+					return true
+				case k.Key == ui.KeyEscape:
+					st.keyboardOpen = false
+					a.publishUI()
+					return true
 				}
-				return true
-			case k.Key == ui.KeyEscape:
-				st.keyboardOpen = false
+				return false
+			}).Label("cast.textInput").OnChange(func() {
+				text := st.keyInput
+				if text == "" {
+					return
+				}
+				st.keyInput = ""
+				if v.canControl() {
+					a.castSendText(text)
+				}
 				a.publishUI()
-				return true
-			}
-			return false
-		}).Label("cast.textInput").OnChange(func() {
-			text := st.keyInput
-			if text == "" {
-				return
-			}
-			st.keyInput = ""
-			if v.canControl() {
-				a.castSendText(text)
-			}
-			a.publishUI()
-		}).AutoFocus().Style(
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(2), s.Height(2),
-			s.Padding(jui.Space8), s.Background(s.Transparent), s.BorderWidth(0),
-		)
+			}).AutoFocus().Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(2), s.Height(2),
+				s.Padding(jui.Space8), s.Background(s.Transparent), s.BorderWidth(0),
+			)
+		})
 	})
 
-	ui.Show(v.kbOpenSig, func() {
-		dismissBtn := ui.ButtonBase().KeepFocus().Label("cast.keyboardDismiss").Tooltip(i18n.T("Collapse", "收起")).Style(
-			s.Position(s.Absolute), s.Bottom(8), s.Right(8),
-			s.Width(36), s.Height(36), s.Radius(20), s.NoShrink(true),
-			s.Align(s.Center), s.Justify(s.Center),
-			s.Background(s.Palette.Text),
-			s.Hover(s.Opacity(0.88)),
-		)
-		dismissBtn.Children(func() {
-			ui.Icon(jui.IconChevronDown).Style(s.FontSize(14), s.TextColor(s.Palette.Background))
+	if a.mobileMode {
+		ui.Show(v.kbOpenSig, func() {
+			dismissBtn := ui.ButtonBase().KeepFocus().Label("cast.keyboardDismiss").Tooltip(i18n.T("Collapse", "收起")).Style(
+				s.Position(s.Absolute), s.Bottom(8), s.Right(8),
+				s.Width(36), s.Height(36), s.Radius(20), s.NoShrink(true),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(s.Palette.Text),
+				s.Hover(s.Opacity(0.88)),
+			)
+			dismissBtn.Children(func() {
+				ui.Icon(jui.IconChevronDown).Style(s.FontSize(14), s.TextColor(s.Palette.Background))
+			})
+			dismissBtn.OnClick(func() {
+				st.keyboardOpen = false
+				a.publishUI()
+			})
 		})
-		dismissBtn.OnClick(func() {
-			st.keyboardOpen = false
-			a.publishUI()
-		})
-	})
+	}
 
 	ui.Show(sel(a, func() bool { return v.phase.Get() != castPlaying }), func() {
 		ui.Column().Style(
@@ -558,7 +569,7 @@ func (a *App) mobileScreenCastStageOverlays(v *castViewCtx) {
 }
 
 func (a *App) mobileScreenCastAppsButton(v *castViewCtx) {
-	b := ui.ButtonBase().Label("cast.apps").Tooltip(i18n.T("Apps", "App")).Style(
+	b := ui.ButtonBase().KeepFocus().Label("cast.apps").Tooltip(i18n.T("Apps", "App")).Style(
 		s.Height(34), s.Padding(0, jui.Space12), s.Radius(jui.RadiusLG), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true),
 		s.Background(func() s.Color { return jui.ControlSurface(v.c.Theme()) }),
 		s.Hover(s.Background(s.Palette.SurfacePressed)),
@@ -621,10 +632,12 @@ func (a *App) mobileScreenCastActionControls(v *castViewCtx, trackCam bool) {
 		}
 		pipOn := v.pipActive.Get()
 		pipSupported := v.pipSupportedSig.Get()
-		mobileScreenCastCircleToggle(v, "cast.keyboardToggle", i18n.T("Keyboard", "键盘"), jui.IconKeyboard, kbOn, func() {
-			st.keyboardOpen = !st.keyboardOpen
-			a.publishUI()
-		})
+		if a.mobileMode {
+			mobileScreenCastCircleToggle(v, "cast.keyboardToggle", i18n.T("Keyboard", "键盘"), jui.IconKeyboard, kbOn, func() {
+				st.keyboardOpen = !st.keyboardOpen
+				a.publishUI()
+			})
+		}
 		lockTip := i18n.T("Watch only", "只看")
 		if locked {
 			lockTip = i18n.T("Control", "操控")
@@ -648,10 +661,11 @@ func (a *App) mobileScreenCastActionControls(v *castViewCtx, trackCam bool) {
 				}
 			})
 		}
-		a.mobileIconButton(jui.IconRefresh, "cast.reconnect", i18n.T("Reconnect", "重连"), nil, func() {
+		reconnect := a.mobileIconButton(jui.IconRefresh, "cast.reconnect", i18n.T("Reconnect", "重连"), nil, func() {
 			a.startScreenCastSession(st.hostID)
 			a.publishUI()
 		})
+		reconnect.KeepFocus()
 	})
 }
 
@@ -1071,6 +1085,7 @@ func (a *App) mobileScreenCastAppPicker(v *castViewCtx) {
 				a.mobileIconButton(jui.IconRefresh, "cast.apps.refresh", i18n.T("Refresh", "刷新"), nil, a.loadScreenCastApps)
 				a.mobileIconButton(jui.IconClose, "cast.apps.close", i18n.T("Close", "关闭"), nil, func() {
 					st.appsOpen = false
+					a.refocusCastInput()
 					a.publishUI()
 				})
 			})

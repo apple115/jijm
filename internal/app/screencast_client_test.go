@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"jijm/internal/screencast"
 )
 
@@ -158,5 +160,79 @@ func TestPreferredScreenCastCodec(t *testing.T) {
 				t.Fatalf("preferredScreenCastCodec(%q, %v) = %q, want %q", tc.hostKind, tc.advertised, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDesktopCastKeyNamesValidForProtocol(t *testing.T) {
+	for key, name := range castKeyNames {
+		if err := (screencast.Input{Action: "key", Key: name}).Validate(); err != nil {
+			t.Fatalf("key %v maps to invalid cast key %q: %v", key, name, err)
+		}
+	}
+	for _, key := range []ui.Key{ui.KeyDelete, ui.KeyHome, ui.KeyEnd, ui.KeyPageUp, ui.KeyPageDown, ui.KeyF1, ui.KeyF12} {
+		if _, ok := castKeyNames[key]; !ok {
+			t.Fatalf("desktop cast key %v has no protocol name", key)
+		}
+	}
+}
+
+func TestCastModifierBitsMapsPlatformModifiers(t *testing.T) {
+	if got := castModifierBits(ui.Cmd | ui.Shift); got != 8|2 {
+		t.Fatalf("Cmd+Shift bits = %d, want %d", got, 8|2)
+	}
+	if got := castModifierBits(ui.Ctrl | ui.Alt); got != 1|4 {
+		t.Fatalf("Ctrl+Alt bits = %d, want %d", got, 1|4)
+	}
+}
+
+func TestDesktopScreenCastOverlayRendersAndKeepsKeyboardInput(t *testing.T) {
+	a, tt, _, _ := sidebarUXFixture(t)
+	a.workbenchPage = pageScreenCast
+	a.screenCastHostID = "aaaaaaaaaaaaaaaa"
+	a.castClient.hostID = "aaaaaaaaaaaaaaaa"
+	a.castClient.phase = castError
+	a.castClient.errMsg = "offline"
+	a.castClient.keyboardOpen = true
+	tt.Frame()
+	if _, ok := tt.Find("cast.close"); !ok {
+		t.Fatalf("desktop screen cast overlay missing close control: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("cast.textInput"); !ok {
+		t.Fatalf("desktop screen cast overlay missing keyboard capture input: %q", tt.Texts())
+	}
+	if tt.HasText("Trackpad") {
+		t.Fatalf("desktop screen cast overlay rendered mobile trackpad: %q", tt.Texts())
+	}
+}
+
+func TestMachineScreenCastRowOpensRightMainPage(t *testing.T) {
+	a, tt, _, _ := sidebarUXFixture(t)
+	hostID := "bbbbbbbbbbbbbbbb"
+	rec := testRemoteHostRecord(hostID, "apple115")
+	rec.Kind = "windows"
+	a.remoteHosts = settingsHostManagerForTest(t, rec)
+	tt.Frame()
+	requireSidebarRect(t, tt, "history machine host:"+hostID)
+	requireSidebarRect(t, tt, "machine screen cast "+hostID)
+
+	// Drop pairing before clicking so opening the page fails immediately instead of dialing 192.0.2.10.
+	a.remoteHosts = nil
+	if err := tt.Click("machine screen cast " + hostID); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.workbenchPage != pageScreenCast || a.screenCastHostID != hostID {
+		t.Fatalf("cast page = %v host=%q", a.workbenchPage, a.screenCastHostID)
+	}
+	if _, ok := tt.Find("cast.close"); !ok {
+		t.Fatalf("right main cast page missing close control: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("cast.textInput"); !ok {
+		t.Fatalf("right main cast page missing keyboard capture input: %q", tt.Texts())
+	}
+	requireSidebarRect(t, tt, "new chat")
+	stage := requireSidebarRect(t, tt, "cast.stage")
+	if stage.X < 250 || stage.W < 300 || stage.H < 200 {
+		t.Fatalf("cast stage is not embedded in the right main area: %+v", stage)
 	}
 }

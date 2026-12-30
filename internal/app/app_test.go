@@ -252,6 +252,17 @@ func TestTerminalStatusNeverGuesses(t *testing.T) {
 	}
 }
 
+func TestRefreshMachinesLocalUpWithEndpointOnly(t *testing.T) {
+	a := New("")
+	// No hc connection, but the embedded local host endpoint is known:
+	// the local machine is up (the GUI serves chats through it).
+	a.localHostEndpoint = &localHostEndpoint{HostID: "exec-1"}
+	a.refreshMachines()
+	if len(a.machines) != 1 || a.machines[0].State != "connected" {
+		t.Fatalf("local machine = %+v, want connected via endpoint", a.machines)
+	}
+}
+
 func TestRefreshMachinesMergesListAndRunHosts(t *testing.T) {
 	a := New("")
 	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}

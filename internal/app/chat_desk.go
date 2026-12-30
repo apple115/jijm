@@ -3,6 +3,7 @@ package app
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -18,10 +19,14 @@ const (
 
 	historyWidth        float32 = 316
 	historyScrollGutter float32 = 10
-	chatToolsWidth      float32 = 520
-	toolsMinWidth       float32 = 300
-	chatMinWidth        float32 = 400
-	chatSidePadding     float32 = 28
+	// historyChatTitleIndent is the column chat titles align to: the
+	// project row's beginning (row Space12 + toggle Space4), where
+	// the project name now starts.
+	historyChatTitleIndent float32 = jui.Space12 + jui.Space4
+	chatToolsWidth         float32 = 520
+	toolsMinWidth          float32 = 300
+	chatMinWidth           float32 = 400
+	chatSidePadding        float32 = 28
 )
 
 func (a *App) chatDeskVisible() bool {
@@ -29,7 +34,7 @@ func (a *App) chatDeskVisible() bool {
 }
 
 func (a *App) chatToolsVisible() bool {
-	if a.workbenchPage == pageGit || a.assets.activeID != "" {
+	if a.workbenchPage == pageGit || a.workbenchPage == pageScreenCast || a.assets.activeID != "" {
 		return false
 	}
 	if chat := a.activeBotChat(); chat != nil {
@@ -47,15 +52,17 @@ const (
 	deskArchive
 	deskSchedules
 	deskGit
+	deskScreenCast
 )
 
 type deskSurfaceKey struct {
-	mode    deskSurface
-	assetID string
-	chatID  string
-	botID   string
-	bot     bool
-	memory  bool
+	mode     deskSurface
+	assetID  string
+	chatID   string
+	botID    string
+	bot      bool
+	memory   bool
+	castHost string
 }
 
 func (a *App) deskSurfaceMode() deskSurface {
@@ -68,6 +75,8 @@ func (a *App) deskSurfaceMode() deskSurface {
 		return deskSchedules
 	case a.workbenchPage == pageGit:
 		return deskGit
+	case a.workbenchPage == pageScreenCast:
+		return deskScreenCast
 	case a.assets.activeID != "":
 		return deskAsset
 	}
@@ -383,6 +392,9 @@ func (a *App) deskSurface() {
 
 	key := sel(a, func() deskSurfaceKey {
 		k := deskSurfaceKey{mode: a.deskSurfaceMode(), assetID: a.assets.activeID}
+		if a.workbenchPage == pageScreenCast {
+			k.castHost = a.screenCastHostID
+		}
 		if chat := a.active(); chat != nil {
 			k.chatID = chat.meta.ID
 			k.bot = ChatRoleOf(chat.meta) == ChatRoleBot
@@ -403,6 +415,8 @@ func (a *App) deskSurface() {
 			a.scheduleDeskPage()
 		case deskGit:
 			a.workbenchGitPage()
+		case deskScreenCast:
+			a.desktopScreenCastPage()
 		default:
 			if chat := a.active(); chat != nil && (k.bot || k.memory) {
 				a.botChatPage(chat)
@@ -448,11 +462,16 @@ func (a *App) botChatPage(chat *chatState) {
 
 type historyGroup struct {
 	projectID, name string
-	schedules       bool
-	bots            []sidebarBotEntry
-	chats           []*chatState
-	assets          []core.Asset
-	inlineKey       string
+	// key uniquely identifies the group for row identity and collapse
+	// state: the project ID, or "general:"+machine for project-less
+	// chats (every machine can have its own Chat group).
+	key       string
+	machine   string
+	schedules bool
+	bots      []sidebarBotEntry
+	chats     []*chatState
+	assets    []core.Asset
+	inlineKey string
 }
 
 func (a *App) historyGroupsForFrame() []historyGroup {
@@ -477,23 +496,186 @@ func (a *App) historyGroupsForFrame() []historyGroup {
 func (a *App) historyGroups() []historyGroup {
 	var groups []historyGroup
 	for _, g := range a.sidebarGroupsForFrame() {
-		chats := a.workbenchVisibleChats(g.chats)
-		bots := a.sidebarBotEntriesForProject(g.project.ID)
-		assets := a.projectAllWebAssetsSnapshot(g.project.ID, chats)
-		inlineKey := ""
-		if a.assets.inline.open && a.assets.inline.projectID == g.project.ID {
-			inlineKey = a.assets.inline.anchorKey + ":" + a.assets.inline.editingID
+		visible := a.workbenchVisibleChats(g.chats)
+		// Project-less chats split by the machine each chat lives on:
+		// every machine can have its own Chat group.
+		type part struct {
+			chats   []*chatState
+			machine string
 		}
-		if len(chats) == 0 && len(bots) == 0 && len(assets) == 0 && inlineKey == "" {
-			continue
+		var parts []part
+		if g.project.ID != "" {
+			parts = []part{{visible, a.historyMachineKey(g.project)}}
+		} else if len(visible) == 0 {
+			parts = []part{{visible, "local"}}
+		} else {
+			index := make(map[string]int)
+			for _, c := range visible {
+				m := a.chatMachineKey(c)
+				if i, ok := index[m]; ok {
+					parts[i].chats = append(parts[i].chats, c)
+				} else {
+					index[m] = len(parts)
+					parts = append(parts, part{[]*chatState{c}, m})
+				}
+			}
 		}
-		name := g.project.Name
-		if name == "" {
-			name = generalChatName()
+		for _, p := range parts {
+			bots := a.sidebarBotEntriesForProject(g.project.ID)
+			assets := a.projectAllWebAssetsSnapshot(g.project.ID, p.chats)
+			inlineKey := ""
+			if a.assets.inline.open && a.assets.inline.projectID == g.project.ID {
+				inlineKey = a.assets.inline.anchorKey + ":" + a.assets.inline.editingID
+			}
+			if len(p.chats) == 0 && len(bots) == 0 && len(assets) == 0 && inlineKey == "" {
+				continue
+			}
+			name := g.project.Name
+			if name == "" {
+				name = generalChatName()
+			}
+			key := g.project.ID
+			if key == "" {
+				key = "general:" + p.machine
+			}
+			groups = append(groups, historyGroup{projectID: g.project.ID, key: key, name: name, machine: p.machine, schedules: a.projectHasSchedules(g.project), bots: bots, chats: p.chats, assets: assets, inlineKey: inlineKey})
 		}
-		groups = append(groups, historyGroup{projectID: g.project.ID, name: name, schedules: a.projectHasSchedules(g.project), bots: bots, chats: chats, assets: assets, inlineKey: inlineKey})
+	}
+	// Projects nest under their machine: group contiguous by machine,
+	// keeping each machine's first-appearance order (ungrouped chats
+	// lead, so local stays on top as before).
+	var order []string
+	buckets := make(map[string][]historyGroup)
+	for _, g := range groups {
+		if _, ok := buckets[g.machine]; !ok {
+			order = append(order, g.machine)
+		}
+		buckets[g.machine] = append(buckets[g.machine], g)
+	}
+	groups = groups[:0]
+	for _, m := range order {
+		groups = append(groups, buckets[m]...)
 	}
 	return groups
+}
+
+// historyMachineKey is the sidebar grouping key for a project: its hc
+// machine, or the remote host it is bound to.
+func (a *App) historyMachineKey(p Project) string {
+	if id := a.remoteProjectHostID(p.Machine, p.HostID); id != "" && !a.isLocalHostID(id) {
+		return "host:" + id
+	}
+	return formMachine(p.Machine)
+}
+
+// chatMachineKey is the sidebar grouping key for a project-less chat:
+// the host it runs on (the paired primary host in mobile mode), or
+// local when that host is this device.
+func (a *App) chatMachineKey(c *chatState) string {
+	id := a.chatHostID(c)
+	if id == "" || a.isLocalHostID(id) {
+		return "local"
+	}
+	return "host:" + id
+}
+
+// machineHeaderInfo resolves a sidebar machine key to its display name,
+// status word, and tooltip.
+func (a *App) machineHeaderInfo(key string) (name, status, tip string) {
+	if id, ok := strings.CutPrefix(key, "host:"); ok {
+		name = a.hostDisplayName(id)
+		if name == "" {
+			name = id
+		}
+		if word, t, ok := projectHostStatus(id, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates()); ok {
+			return name, word, t
+		}
+		return name, machineStatusWord("unknown"), name
+	}
+	name = formMachine(key)
+	if name == "local" {
+		// machineStatus reports 本机 as both name and status; use the
+		// connection state so the pill reads like the other machines.
+		state := "disconnected"
+		for _, m := range a.machines {
+			if m.Name == "local" {
+				state = m.State
+				break
+			}
+		}
+		word := machineStatusWord(state)
+		return i18n.T("Local", "本机"), word, "local\n" + word
+	}
+	word, tip := a.machineStatus(name)
+	return name, word, tip
+}
+
+func (a *App) machineHeaderColor(key string) s.Color {
+	_, status, _ := a.machineHeaderInfo(key)
+	switch status {
+	case machineStatusWord("connected"), i18n.T("Online", "在线"):
+		return s.Palette.Success
+	case machineStatusWord("connecting"):
+		return s.Palette.Warning
+	case machineStatusWord("needs_login"), machineStatusWord("unreachable"):
+		return s.Palette.Danger
+	}
+	return s.Palette.TextMuted
+}
+
+// historyRowIDs flattens the sidebar into machine-header rows ("m:"+key)
+// and project rows ("p:"+projectID). Every known machine gets a header —
+// machines are always displayed; while filtering, machines without a
+// matching group are skipped so results stay scannable.
+func (a *App) historyRowIDs() []string {
+	groups := a.historyGroupsForFrame()
+	present := make(map[string][]string)
+	seenOpt := make(map[string]bool)
+	for _, m := range a.machineOptions("") {
+		seenOpt[m] = true
+	}
+	var extra []string
+	for _, g := range groups {
+		if _, ok := present[g.machine]; !ok && !seenOpt[g.machine] {
+			extra = append(extra, g.machine)
+		}
+		present[g.machine] = append(present[g.machine], g.key)
+	}
+	filtering := cleanName(a.workbenchChatFilter) != "" || cleanName(a.sidebarFilter) != ""
+	var rows []string
+	appendMachine := func(m string) {
+		ids, ok := present[m]
+		if !ok && filtering {
+			return
+		}
+		rows = append(rows, "m:"+m)
+		for _, id := range ids {
+			rows = append(rows, "p:"+id)
+		}
+	}
+	for _, m := range a.machineOptions("") {
+		appendMachine(m)
+	}
+	for _, m := range extra {
+		appendMachine(m)
+	}
+	seenMachine := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if m, ok := strings.CutPrefix(row, "m:"); ok {
+			seenMachine[m] = true
+		}
+	}
+	for _, state := range a.castRemoteHostStates() {
+		if !hostSupportsScreenCast(state.Kind) {
+			continue
+		}
+		m := "host:" + state.HostID
+		if seenMachine[m] {
+			continue
+		}
+		rows = append(rows, "m:"+m)
+	}
+	return rows
 }
 
 func sameHistoryGroups(x, y []historyGroup) bool {
@@ -501,7 +683,7 @@ func sameHistoryGroups(x, y []historyGroup) bool {
 }
 
 func sameHistoryGroup(a, b historyGroup) bool {
-	return a.projectID == b.projectID && a.name == b.name && a.schedules == b.schedules &&
+	return a.projectID == b.projectID && a.key == b.key && a.name == b.name && a.machine == b.machine && a.schedules == b.schedules &&
 		a.inlineKey == b.inlineKey &&
 		slices.Equal(a.chats, b.chats) &&
 		slices.Equal(a.assets, b.assets) &&
@@ -517,20 +699,13 @@ func sameSidebarBot(a, b sidebarBotEntry) bool {
 func (a *App) chatHistory() {
 	groups := selFunc(a, a.historyGroupsForFrame, sameHistoryGroups)
 	activeChatID := sel(a, func() string {
-		if a.assets.activeID != "" {
+		if a.assets.activeID != "" || a.workbenchPage == pageScreenCast {
 			return ""
 		}
 		return a.activeChatID
 	})
 	activeChatSel := ui.NewSelector(activeChatID)
-	groupIDs := selFunc(a, func() []string {
-		groups := groups.Get()
-		ids := make([]string, len(groups))
-		for i := range groups {
-			ids[i] = groups[i].projectID
-		}
-		return ids
-	}, slices.Equal)
+	rowIDs := selFunc(a, a.historyRowIDs, slices.Equal)
 	standalone := selFunc(a, a.standaloneBotEntries, func(x, y []sidebarBotEntry) bool {
 		return slices.EqualFunc(x, y, sameSidebarBot)
 	})
@@ -651,8 +826,13 @@ func (a *App) chatHistory() {
 			list := ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight))
 			historyHighlight.setContainer(list)
 			list.Children(func() {
-				ui.For(groupIDs, func(projectID string) string { return projectID }, func(projectID string) {
-					a.historyGroupView(projectID, groups, groupIDs, activeChatSel, tr, historyHighlight)
+				ui.For(rowIDs, func(rowID string) string { return rowID }, func(rowID string) {
+					if machine, ok := strings.CutPrefix(rowID, "m:"); ok {
+						a.historyMachineView(machine)
+						a.historyMachineCastRow(machine)
+						return
+					}
+					a.historyGroupView(strings.TrimPrefix(rowID, "p:"), groups, rowIDs, activeChatSel, tr, historyHighlight)
 				})
 				historyHighlight.box()
 			})
@@ -660,23 +840,48 @@ func (a *App) chatHistory() {
 	})
 }
 
-func (a *App) historyGroupView(projectID string, groups *ui.Memo[[]historyGroup], groupIDs *ui.Memo[[]string], activeSel *ui.Selector[string], tr s.Attr, historyHighlight *slidingListHighlight) {
+// historyMachineView is the always-visible machine header above its
+// projects: machine name plus a status pill (在线/离线/…), like the
+// reference sidebars where the machine row never collapses away.
+func (a *App) historyMachineView(key string) {
+	ui.Row().Label("history machine "+key).Style(s.Width(s.Fill), s.Height(28), s.Padding(jui.Space12, jui.Space4, jui.SpaceTight, jui.Space4), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Icon(jui.IconServer).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		ui.Text(func() string { name, _, _ := a.machineHeaderInfo(key); return name }).
+			Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.NoShrink(true)).
+			Tooltip(func() string { _, _, tip := a.machineHeaderInfo(key); return tip })
+		if hostID, ok := strings.CutPrefix(key, "host:"); ok {
+			if state, found := a.castRemoteHostState(hostID); found {
+				ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			}
+		}
+		pill := ui.Row().Label("history machine status "+key).Style(s.Height(18), s.Padding(0, jui.Space4), s.Radius(jui.RadiusMD), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Align(s.Center), s.Gap(jui.Space4), s.NoShrink(true))
+		pill.Children(func() {
+			ui.Box().Style(s.Width(5), s.Height(5), s.Radius(jui.RadiusXS), s.Background(func() s.Color { return a.machineHeaderColor(key) }), s.NoShrink(true))
+			ui.Text(func() string { _, status, _ := a.machineHeaderInfo(key); return status }).
+				Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return a.machineHeaderColor(key) }), s.SingleLine(true), s.NoShrink(true))
+		})
+		pill.Tooltip(func() string { _, _, tip := a.machineHeaderInfo(key); return tip })
+	})
+}
+
+func (a *App) historyGroupView(groupKey string, groups *ui.Memo[[]historyGroup], groupIDs *ui.Memo[[]string], activeSel *ui.Selector[string], tr s.Attr, historyHighlight *slidingListHighlight) {
 	group := ui.NewMemoFunc(func() historyGroup {
 		for _, g := range groups.Get() {
-			if g.projectID == projectID {
+			if g.key == groupKey {
 				return g
 			}
 		}
-		return historyGroup{projectID: projectID}
+		return historyGroup{key: groupKey}
 	}, sameHistoryGroup)
-	collapsed := sel(a, func() bool { return a.sidebarView().collapsed[projectID] })
+	collapsed := sel(a, func() bool { return a.sidebarView().collapsed[groupKey] })
 	expanded := sel(a, func() bool {
 		if cleanName(a.sidebarFilter) != "" || cleanName(a.workbenchChatFilter) != "" {
 			return true
 		}
-		return !a.sidebarView().collapsed[projectID]
+		return !a.sidebarView().collapsed[groupKey]
 	})
 	name := sel(a, func() string { return group.Get().name })
+	projID := sel(a, func() string { return group.Get().projectID })
 	chats := selFunc(a, func() []*chatState { return group.Get().chats }, slices.Equal)
 	bots := selFunc(a, func() []sidebarBotEntry { return group.Get().bots }, func(x, y []sidebarBotEntry) bool {
 		return slices.EqualFunc(x, y, sameSidebarBot)
@@ -685,8 +890,8 @@ func (a *App) historyGroupView(projectID string, groups *ui.Memo[[]historyGroup]
 		g := group.Get()
 		isCollapsed := collapsed.Get()
 		open := expanded.Get()
-		ui.Row().Label("history project "+g.projectID).Style(s.Width(s.Fill), s.Height(32), s.Gap(jui.SpaceTight), s.Padding(0, jui.Space4, 0, jui.Space4), s.Align(s.Center)).Children(func() {
-			toggle := ui.ButtonBase().Label("project toggle "+g.projectID).
+		ui.Row().Label("history project "+g.key).Style(s.Width(s.Fill), s.Height(32), s.Gap(jui.SpaceTight), s.Padding(0, jui.Space4, 0, jui.Space12), s.Align(s.Center)).Children(func() {
+			toggle := ui.ButtonBase().Label("project toggle "+g.key).
 				Tooltip(func() string {
 					if isCollapsed {
 						return i18n.Tf("Expand %s", "展开 %s", g.name)
@@ -697,33 +902,17 @@ func (a *App) historyGroupView(projectID string, groups *ui.Memo[[]historyGroup]
 					s.Hover(s.Background(s.Palette.SurfaceHover)))
 			toggle.Group()
 			toggle.Children(func() {
-				// Leading slot: a folder at rest (open folder when expanded),
-				// swapped for a chevron while the whole row is hovered/focused.
-				rest := historySlotRest
-				hoveredIcon := historySlotHovered
-				slot := ui.Box().Label("project leading "+g.projectID).Style(s.Position(s.Relative), s.Width(18), s.Height(18), s.NoShrink(true))
-				slot.Children(func() {
-					if g.projectID != "" {
-						folder := jui.IconFolder
-						if open {
-							folder = jui.IconFolderOpen
-						}
-						ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), rest).Children(func() {
-							ui.Icon(folder).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
-						})
-					}
-					chevron := jui.IconChevronDown
-					if !open {
-						chevron = jui.IconChevronRight
-					}
-					ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), hoveredIcon).Children(func() {
-						ui.Icon(chevron).Style(s.FontSize(12), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
-					})
-				})
+				// Name at the row's beginning, collapse chevron at the
+				// end of the name (after the count), not a leading slot.
 				ui.Text(g.name).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(176), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
 				if len(g.chats) > 0 {
 					ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(textSize(textInterface, 0)), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 				}
+				chevron := jui.IconChevronDown
+				if !open {
+					chevron = jui.IconChevronRight
+				}
+				ui.Icon(chevron).Label("project chevron "+g.key).Style(s.FontSize(11), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 				// Row-end actions stay hidden until this row is hovered/focused;
 				// a gradient scrim in the hover color melts them into the row
 				// instead of seating them in a solid block (same as chat rows).
@@ -735,29 +924,29 @@ func (a *App) historyGroupView(projectID string, groups *ui.Memo[[]historyGroup]
 					{Color: end, At: .7},
 					{Color: end, At: 1},
 				}}
-				ui.Box().Label("project row scrim "+g.projectID).Style(
+				ui.Box().Label("project row scrim "+g.key).Style(
 					s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0), s.Width(96), s.Radius(0, jui.RadiusSM, jui.RadiusSM, 0),
 					ui.GradientFill(fade), reveal,
 				).PassThrough(true).AccessHidden(true)
-				ui.Row().Label("project row actions "+g.projectID).Style(
+				ui.Row().Label("project row actions "+g.key).Style(
 					s.Position(s.Absolute), s.Right(6), s.Top(0), s.Bottom(0),
 					s.Align(s.Center), s.Gap(jui.SpaceTight), reveal,
 				).Children(func() {
 					if g.schedules {
 						a.projectSchedulesButton(g.projectID)
 					}
-					a.historyChatActions(g.projectID, func() string { return name.Get() })
+					a.historyChatActions(g, func() string { return name.Get() })
 				})
 			})
 			toggle.OnClick(func() {
 				sv := a.sidebarView()
-				sv.collapsed[g.projectID] = !sv.collapsed[g.projectID]
+				sv.collapsed[g.key] = !sv.collapsed[g.key]
 				a.publishUI()
 			})
 		})
 	})
 	ui.Show(expanded, func() {
-		a.webAssetProjectSection(projectID)
+		a.webAssetProjectSection(projID.Get())
 		ui.Dynamic(func() {
 			entries := bots.Get()
 			if len(entries) == 0 {
@@ -833,7 +1022,27 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 	})
 }
 
-func (a *App) historyChatActions(projectID string, name func() string) {
+// newChatForHistoryGroup creates a chat in the group the user clicked:
+// project-less groups create on their own machine instead of landing
+// on the default host.
+func (a *App) newChatForHistoryGroup(g historyGroup) {
+	if g.projectID != "" {
+		a.newChatForProject(g.projectID)
+		return
+	}
+	if id, ok := strings.CutPrefix(g.machine, "host:"); ok {
+		a.newChatWithHost("", id)
+		return
+	}
+	if id := a.localExecutionHostID(); id != "" {
+		a.newChatWithHost("", id)
+		return
+	}
+	a.newChatForProject("")
+}
+
+func (a *App) historyChatActions(g historyGroup, name func() string) {
+	projectID := g.projectID
 	button := func(label string, tip func() string, icon *ui.SVG) ui.Element {
 		b := ui.ButtonBase().Label(label).Tooltip(tip).Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
 		b.Children(func() {
@@ -843,7 +1052,7 @@ func (a *App) historyChatActions(projectID string, name func() string) {
 	}
 	key := projectID
 	if projectID == "" {
-		key = "general"
+		key = "general:" + g.machine
 	}
 	if projectID != "" {
 		addDesktop := button("history add remote desktop "+key, func() string {
@@ -866,7 +1075,7 @@ func (a *App) historyChatActions(projectID string, name func() string) {
 		return i18n.Tf("New · %s", "新建 · %s", name())
 	}, jui.IconPlus)
 	plus.OnClick(func() {
-		a.newChatForProject(projectID)
+		a.newChatForHistoryGroup(g)
 		a.publishUI()
 	})
 }
