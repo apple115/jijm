@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -19,7 +20,11 @@ import (
 
 func shortLocalDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "jijm-host-")
+	base := "/tmp"
+	if runtime.GOOS == "windows" {
+		base = ""
+	}
+	dir, err := os.MkdirTemp(base, "jijm-host-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,23 +84,18 @@ func TestLocalHostFinishesTurnAfterGUIDisconnect(t *testing.T) {
 	socket := filepath.Join(shortDir, "host.sock")
 	t.Setenv("JIJM_LOCAL_SOCKET", socket)
 	t.Setenv("JIJM_LOCAL_ENDPOINT", filepath.Join(shortDir, "host.local.json"))
-	engine := filepath.Join(filepath.Dir(settings), "engine")
+	engineName := "engine"
+	if runtime.GOOS == "windows" {
+		engineName += ".exe"
+	}
+	engine := filepath.Join(filepath.Dir(settings), engineName)
 	resume := filepath.Join(filepath.Dir(settings), "resume")
 	started := filepath.Join(filepath.Dir(settings), "started")
 	t.Setenv("JIJM_CLAUDE", engine)
+	t.Setenv("JIJM_TEST_HELPER", "engine")
 	t.Setenv("JIJM_TEST_STARTED", started)
 	t.Setenv("JIJM_TEST_RESUME", resume)
-	if err := os.WriteFile(engine, []byte(`#!/bin/sh
-while IFS= read -r request; do
-  printf '%s\n' '{"type":"system","subtype":"init","session_id":"local-gui-fixture"}'
-  touch "$JIJM_TEST_STARTED"
-  until [ -f "$JIJM_TEST_RESUME" ]; do sleep 0.01; done
-  printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"finished after GUI quit"}]}}'
-  printf '%s\n' '{"type":"result","subtype":"success","result":"finished after GUI quit"}'
-done
-`), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	copyTestExecutable(t, engine)
 	var stderr lockedBuffer
 	r, state, err := startHostRuntime(t.Context(), &stderr)
 	if err != nil {

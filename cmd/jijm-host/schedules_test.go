@@ -42,19 +42,11 @@ func TestSchedulesDispatchNewProjectChatAndAdvance(t *testing.T) {
 	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Context: ctx, Docs: docs, Post: r.post, Cwd: root, ClaudePath: filepath.Join(root, "missing"),
 	})
-	parser := filepath.Join(root, "parse-schedule")
-	if err := os.WriteFile(parser, []byte(`#!/bin/sh
-payload=$(cat)
-case "$payload" in
-  *Asia/Shanghai*每周一上午*) ;;
-  *) exit 1 ;;
-esac
-cat <<'JSON'
-{"result":"{\"title\":\"Tests\",\"expression\":\"0 9 * * 1\",\"message\":\"run the tests\"}"}
-JSON
-`), 0700); err != nil {
+	parser, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("JIJM_TEST_HELPER", "schedule-parser")
 	t.Setenv("JIJM_CLAUDE", parser)
 	parsed, err := r.scheduleRequest(ctx, "schedule.parse", host.ScheduleRequest{
 		ProjectID: "project", Task: schedule.Task{Zone: "Asia/Shanghai"}, Text: "每周一上午 9 点 run the tests",

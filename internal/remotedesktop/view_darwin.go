@@ -35,7 +35,7 @@ var (
 	ioSurfaceCreate         func(props uintptr) uintptr
 	ioSurfaceLock           func(surf uintptr, opts uint32, seed *uint32) int32
 	ioSurfaceUnlock         func(surf uintptr, opts uint32, seed *uint32) int32
-	ioSurfaceGetBaseAddress func(surf uintptr) uintptr
+	ioSurfaceGetBaseAddress func(surf uintptr) unsafe.Pointer
 	ioSurfaceGetBytesPerRow func(surf uintptr) uintptr
 
 	kIOSurfaceWidth           uintptr
@@ -101,7 +101,7 @@ func initDarwinPresenter() bool {
 			if err != nil || addr == 0 {
 				return 0
 			}
-			return *(*uintptr)(unsafe.Pointer(addr))
+			return *(*uintptr)(*(*unsafe.Pointer)(unsafe.Pointer(&addr)))
 		}
 		kIOSurfaceWidth = loadPtr(ios, "kIOSurfaceWidth")
 		kIOSurfaceHeight = loadPtr(ios, "kIOSurfaceHeight")
@@ -416,8 +416,8 @@ func (p *darwinPresenter) flush() {
 	if ioSurfaceLock(backSurf, kIOSurfaceLockEmpty, nil) == 0 {
 		base := ioSurfaceGetBaseAddress(backSurf)
 		dstBPR := int(ioSurfaceGetBytesPerRow(backSurf))
-		if base != 0 && dstBPR >= w*4 {
-			dstSlice := unsafe.Slice((*byte)(unsafe.Pointer(base)), dstBPR*h)
+		if base != nil && dstBPR >= w*4 {
+			dstSlice := unsafe.Slice((*byte)(base), dstBPR*h)
 			rowBytes := copyRect.W * 4
 			for y := copyRect.Y; y < copyRect.Y+copyRect.H; y++ {
 				sOff := y*srcStride + copyRect.X*4

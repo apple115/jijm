@@ -3,6 +3,7 @@ package fileutil
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -21,8 +22,10 @@ func TestWriteJSONAtomicAndReadJSONLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("perm = %v, want 0600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("perm = %v, want 0600", got)
+		}
 	}
 
 	isolatePath := filepath.Join(dir, "isolate.jsonl")
@@ -108,8 +111,10 @@ func TestWriteFileAtomicFixedParentAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != opts.Perm {
-		t.Fatalf("perm = %v, want %v", got, opts.Perm)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != opts.Perm {
+			t.Fatalf("perm = %v, want %v", got, opts.Perm)
+		}
 	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("temporary file remains after rename: %v", err)

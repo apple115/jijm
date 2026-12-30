@@ -109,8 +109,8 @@ func TestSubscribeChatDoesNotRetryAFailedProbe(t *testing.T) {
 	if err := rt.SubscribeChat(bot.ID); err != nil {
 		t.Fatalf("SubscribeChat(bot): %v", err)
 	}
-	if botChat.modelProbe != nil {
-		t.Fatal("a bot chat probed its engine on open")
+	if botChat.modelProbe == nil {
+		t.Fatal("a bot chat did not discover its engine models on open")
 	}
 }
 

@@ -86,14 +86,21 @@ func (r *BotRuntime) runtimeFor(projectID, botID string) (*core.BotRuntime, erro
 		return nil, err
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if existing := r.runtimes[key]; existing != nil {
+		r.mu.Unlock()
+		_ = rt.Close()
 		return existing, nil
+	}
+	if r.stopped {
+		r.mu.Unlock()
+		_ = rt.Close()
+		return nil, errors.New("hostcore: bot runtime stopped")
 	}
 	if r.runtimes == nil {
 		r.runtimes = make(map[string]*core.BotRuntime)
 	}
 	r.runtimes[key] = rt
+	r.mu.Unlock()
 	return rt, nil
 }
 

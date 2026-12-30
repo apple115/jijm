@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -11,8 +13,11 @@ import (
 func writeDoctorSettings(t *testing.T, dir, hcPath, claudePath string) string {
 	t.Helper()
 	path := filepath.Join(dir, "settings.json")
-	body := `{"hc_path":"` + hcPath + `","claude_path":"` + claudePath + `"}`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+	body, err := json.Marshal(map[string]string{"hc_path": hcPath, "claude_path": claudePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -63,15 +68,15 @@ func TestDoctorReportsReady(t *testing.T) {
 
 func TestDoctorPrintsToolVersion(t *testing.T) {
 	dir := t.TempDir()
-	hcPath := filepath.Join(dir, "hc")
-	claudePath := filepath.Join(dir, "claude")
-	for path, body := range map[string]string{
-		hcPath:     "#!/bin/sh\necho 'hc 9.9.9'\n",
-		claudePath: "#!/bin/sh\necho 'claude 1.2.3'\n",
-	} {
-		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	hcPath := filepath.Join(dir, "hc"+suffix)
+	claudePath := filepath.Join(dir, "claude"+suffix)
+	t.Setenv("JIJM_TEST_HELPER", "tool")
+	for _, path := range []string{hcPath, claudePath} {
+		copyTestExecutable(t, path)
 	}
 	settings := writeDoctorSettings(t, dir, hcPath, claudePath)
 	docs := filepath.Join(dir, "docs")
