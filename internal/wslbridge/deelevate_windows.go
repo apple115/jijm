@@ -19,9 +19,9 @@ import (
 )
 
 const (
-	logonWithProfile      = 0x00000001
-	createUnicodeEnvFlag  = 0x00000400
-	startfUseStdHandles   = 0x00000100
+	logonWithProfile     = 0x00000001
+	createUnicodeEnvFlag = 0x00000400
+	startfUseStdHandles  = 0x00000100
 )
 
 var (

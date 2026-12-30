@@ -20,19 +20,19 @@ const (
 )
 
 type webAssetView struct {
-	web         *mygo.WebView
-	baseURL     string
-	url         string
-	tunnelURL   string
-	tunnelHost  string
-	tunnelSeq   uint64
-	title       string
-	snapshot    []byte
-	lastUsed    time.Time
-	loaded      bool
-	loading     bool
-	sleeping    bool
-	err         string
+	web        *mygo.WebView
+	baseURL    string
+	url        string
+	tunnelURL  string
+	tunnelHost string
+	tunnelSeq  uint64
+	title      string
+	snapshot   []byte
+	lastUsed   time.Time
+	loaded     bool
+	loading    bool
+	sleeping   bool
+	err        string
 }
 
 type webAssetInlineForm struct {

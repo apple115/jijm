@@ -93,7 +93,7 @@ func (a *App) remoteDesktopCanvas(asset core.Asset, entry *remoteDesktopEntry) {
 		return 0
 	})
 
-	container := ui.Box().Label("remote desktop canvas " + asset.ID).Style(
+	container := ui.Box().Label("remote desktop canvas "+asset.ID).Style(
 		s.Position(s.Relative),
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -121,7 +121,7 @@ func (a *App) remoteDesktopCanvas(asset core.Asset, entry *remoteDesktopEntry) {
 		}
 
 		// Transparent interactive input surface on top of the native/bitmap presenter.
-		overlay := ui.Box().Label("remote desktop input " + asset.ID).
+		overlay := ui.Box().Label("remote desktop input "+asset.ID).
 			Focusable().
 			FocusRing(false).
 			Style(

@@ -40,19 +40,19 @@ type BotToolChatState struct {
 }
 
 type BotToolConfig struct {
-	Runs          func() []core.Run
-	Send          func(ctx context.Context, chatID, sourceBotID, text string, images []core.ChatImage) (queued bool, err error)
+	Runs           func() []core.Run
+	Send           func(ctx context.Context, chatID, sourceBotID, text string, images []core.ChatImage) (queued bool, err error)
 	Interrupt      func(ctx context.Context, chatID string) (runs []string, err error)
 	WorkChatState  func(chatID string) (BotToolChatState, bool)
 	ActiveUserText func(botChatID string) (string, bool)
 	ChatArchived   func(chatID string)
-	Memory        func() (*memory.Store, error)
-	Now           func() time.Time
-	Stopping      func() bool
-	UpsertTimer   func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error
-	CancelTimer   func(projectID, botID, timerID string) error
-	CronTimers    func(projectID, botID string) (*bot.Timers, error)
-	Notify        func(ctx context.Context, title, body, url string) error
+	Memory         func() (*memory.Store, error)
+	Now            func() time.Time
+	Stopping       func() bool
+	UpsertTimer    func(projectID, botID, chatID, timerID, eventType string, at time.Time, payload json.RawMessage) error
+	CancelTimer    func(projectID, botID, timerID string) error
+	CronTimers     func(projectID, botID string) (*bot.Timers, error)
+	Notify         func(ctx context.Context, title, body, url string) error
 }
 
 type BotTools struct {

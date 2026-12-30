@@ -492,7 +492,7 @@ func (a *App) mobileBotQuietTabs(choices []mobileChoice, tab ui.Reader[int], pic
 		for _, ch := range choices {
 			entry := ch
 			selected := func() bool { return strconv.Itoa(tab.Get()) == entry.value }
-			btn := ui.ButtonBase().Label("bot.tab." + entry.value).Style(
+			btn := ui.ButtonBase().Label("bot.tab."+entry.value).Style(
 				s.Height(40), s.Padding(0, jui.SpaceTight), s.Align(s.Center), s.Justify(s.Center),
 			)
 			btn.Children(func() {

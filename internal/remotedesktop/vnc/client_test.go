@@ -22,11 +22,11 @@ type spyPresenter struct {
 	frame chan struct{}
 }
 
-func (p *spyPresenter) NativeView() uintptr       { return 0 }
-func (p *spyPresenter) SetScaleMode(rd.ScaleMode) {}
-func (p *spyPresenter) SetBackingScale(float64)   {}
+func (p *spyPresenter) NativeView() uintptr        { return 0 }
+func (p *spyPresenter) SetScaleMode(rd.ScaleMode)  {}
+func (p *spyPresenter) SetBackingScale(float64)    {}
 func (p *spyPresenter) FallbackBitmap() *ui.Bitmap { return nil }
-func (p *spyPresenter) Close()                    {}
+func (p *spyPresenter) Close()                     {}
 func (p *spyPresenter) FrameSize() (int, int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

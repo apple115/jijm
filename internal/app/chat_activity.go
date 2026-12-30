@@ -225,7 +225,7 @@ func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivity
 
 func (a *App) workbenchActivitySeenButton() {
 	b := ui.ButtonBase().Label("activity mark all seen").
-				Style(s.Height(21), s.Padding(0, jui.Space4), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+		Style(s.Height(21), s.Padding(0, jui.Space4), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	b.Children(func() {
 		ui.Text(i18n.T("All seen", "全部已看")).Style(s.FontSize(textSize(textInterface, -2.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 	})

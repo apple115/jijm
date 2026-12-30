@@ -134,17 +134,17 @@ func (a *App) mobilePhoneWebAssetRow(assetID string, chatSub bool, trailingDivid
 }
 
 type mobileWebAssetPageState struct {
-	exists       bool
-	liveURL      string
-	hostLabel    string
-	tunneled     bool
-	tunnelHost   string
-	loading      bool
-	err          string
-	hasWeb       bool
-	canSave      bool
-	canPromote   bool
-	assetTitle   string
+	exists     bool
+	liveURL    string
+	hostLabel  string
+	tunneled   bool
+	tunnelHost string
+	loading    bool
+	err        string
+	hasWeb     bool
+	canSave    bool
+	canPromote bool
+	assetTitle string
 }
 
 func (a *App) mobileWebAssetPageSnapshot(assetID string) mobileWebAssetPageState {

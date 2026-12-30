@@ -85,7 +85,7 @@ func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
 				return 1
 			}),
 		)
-		wrap := ui.Box().Key("wb-asset:" + asset.ID).Style(s.Width(s.Fill), s.Position(s.Relative))
+		wrap := ui.Box().Key("wb-asset:"+asset.ID).Style(s.Width(s.Fill), s.Position(s.Relative))
 		wrap.Group()
 		wrap.OnHover(func(in bool) { hovered.Set(in) })
 		wrap.Children(func() {

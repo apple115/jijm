@@ -299,7 +299,7 @@ func (a *App) settingsFrame() {
 						for _, item := range settingsSections {
 							sec := item
 							selected := sec == cur
-							pill := ui.ButtonBase().Label("settings nav " + sec.navLabel()).Style(
+							pill := ui.ButtonBase().Label("settings nav "+sec.navLabel()).Style(
 								style.Height(26), style.NoShrink(true), style.Padding(0, jui.Space8),
 								style.Radius(jui.RadiusSM), style.Align(style.Center), style.Justify(style.Center),
 							)

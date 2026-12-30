@@ -60,10 +60,10 @@ type ExternalProcess struct {
 type ExternalLauncher func(ctx context.Context, opts Options, args []string, env []string) (*ExternalProcess, bool, error)
 
 var (
-	externalLauncherMu   sync.RWMutex
-	externalLauncher     ExternalLauncher
-	nativeCmdHook        func(*exec.Cmd) func()
-	localModelsProvider  func() ([]ModelInfo, bool)
+	externalLauncherMu  sync.RWMutex
+	externalLauncher    ExternalLauncher
+	nativeCmdHook       func(*exec.Cmd) func()
+	localModelsProvider func() ([]ModelInfo, bool)
 )
 
 func SetExternalLauncher(fn ExternalLauncher, cmdHook func(*exec.Cmd) func()) {

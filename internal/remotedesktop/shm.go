@@ -10,29 +10,30 @@ import (
 )
 
 const (
-	shmMagic      uint32 = 0x4A524450 // "JRDP"
-	shmVersion    uint32 = 1
-	shmHeaderSize        = 64
-	shmDefaultMaxW       = 3840
-	shmDefaultMaxH       = 2160
+	shmMagic       uint32 = 0x4A524450 // "JRDP"
+	shmVersion     uint32 = 1
+	shmHeaderSize         = 64
+	shmDefaultMaxW        = 3840
+	shmDefaultMaxH        = 2160
 )
 
 // Shared memory layout (little-endian, 64-byte aligned header):
-//   0..4   magic       uint32
-//   4..8   version     uint32
-//   8..12  width       uint32
-//   12..16 height      uint32
-//   16..20 stride      uint32
-//   20..24 front_idx   uint32 (0 or 1, atomic)
-//   24..32 frame_seq   uint64 (atomic, release-stored after pixel write)
-//   32..36 dirty_x     uint32
-//   36..40 dirty_y     uint32
-//   40..44 dirty_w     uint32
-//   44..48 dirty_h     uint32
-//   48..52 slot_bytes  uint32 (size of each BGRA frame slot)
-//   52..64 reserved
-//   64..64+slot_bytes                slot 0 (BGRA8888)
-//   64+slot_bytes..64+2*slot_bytes   slot 1 (BGRA8888)
+//
+//	0..4   magic       uint32
+//	4..8   version     uint32
+//	8..12  width       uint32
+//	12..16 height      uint32
+//	16..20 stride      uint32
+//	20..24 front_idx   uint32 (0 or 1, atomic)
+//	24..32 frame_seq   uint64 (atomic, release-stored after pixel write)
+//	32..36 dirty_x     uint32
+//	36..40 dirty_y     uint32
+//	40..44 dirty_w     uint32
+//	44..48 dirty_h     uint32
+//	48..52 slot_bytes  uint32 (size of each BGRA frame slot)
+//	52..64 reserved
+//	64..64+slot_bytes                slot 0 (BGRA8888)
+//	64+slot_bytes..64+2*slot_bytes   slot 1 (BGRA8888)
 type ShmBuffer struct {
 	path      string
 	file      *os.File
