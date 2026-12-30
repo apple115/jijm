@@ -15,8 +15,8 @@ const (
 )
 
 var (
-	modKernel32Power             = windows.NewLazySystemDLL("kernel32.dll")
-	procSetThreadExecutionState  = modKernel32Power.NewProc("SetThreadExecutionState")
+	modKernel32Power            = windows.NewLazySystemDLL("kernel32.dll")
+	procSetThreadExecutionState = modKernel32Power.NewProc("SetThreadExecutionState")
 )
 
 func KeepDisplayAwake() (func(), error) {

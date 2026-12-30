@@ -17,9 +17,9 @@ import (
 )
 
 type wslRuntimeState struct {
-	mgr         *wslbridge.Manager
-	hcMu        sync.Mutex
-	distroHCs   map[string]*hc.Client
+	mgr       *wslbridge.Manager
+	hcMu      sync.Mutex
+	distroHCs map[string]*hc.Client
 }
 
 func (r *hostRuntime) initWindowsWSL() {

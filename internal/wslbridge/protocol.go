@@ -81,14 +81,14 @@ type HCOpenMeta struct {
 }
 
 type EngineOpenMeta struct {
-	Kind            string            `json:"kind"`
-	Bin             string            `json:"bin"`
-	Args            []string          `json:"args,omitempty"`
-	Cwd             string            `json:"cwd,omitempty"`
-	Env             map[string]string `json:"env,omitempty"`
-	ChatID          string            `json:"chat_id,omitempty"`
-	EnableBoardMCP  bool              `json:"enable_board_mcp,omitempty"`
-	SSHLogsConfig   string            `json:"ssh_logs_config,omitempty"`
+	Kind           string            `json:"kind"`
+	Bin            string            `json:"bin"`
+	Args           []string          `json:"args,omitempty"`
+	Cwd            string            `json:"cwd,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	ChatID         string            `json:"chat_id,omitempty"`
+	EnableBoardMCP bool              `json:"enable_board_mcp,omitempty"`
+	SSHLogsConfig  string            `json:"ssh_logs_config,omitempty"`
 }
 
 type WatchOpenMeta struct {

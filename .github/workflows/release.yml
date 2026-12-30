@@ -670,15 +670,86 @@ jobs:
             dist/jijm-host-darwin-arm64.sha256 \
             dist/jijm-host-manifest.json
 
+  host-windows:
+    name: Windows host & wincast
+    needs: prepare
+    if: needs.prepare.outputs.build_host == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
+      binary_sha256: ${{ steps.package.outputs.binary_sha256 }}
+      zip_size: ${{ steps.package.outputs.zip_size }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build embedded Linux WSL executor & jijm-host.exe
+        shell: bash
+        env:
+          HOST_VERSION: ${{ needs.prepare.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          sh scripts/build-wsl-exec.sh amd64
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-X main.version=$HOST_VERSION" -o dist/jijm-host.exe ./cmd/jijm-host
+          reported="$(./dist/jijm-host.exe version | tr -d '\r')"
+          if [ "$reported" != "jijm-host $HOST_VERSION" ]; then
+            echo "::error::version reported '$reported', wanted 'jijm-host $HOST_VERSION'"
+            exit 1
+          fi
+
+      - name: Build jijm-wincast.exe GPU sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path tools/jijm-wincast/Cargo.toml
+          cargo build --release --manifest-path tools/jijm-wincast/Cargo.toml
+          cp tools/jijm-wincast/target/release/jijm-wincast.exe dist/jijm-wincast.exe
+
+      - name: Package Windows host zip & checksums
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "dist/jijm-host-windows-amd64.zip"
+          Compress-Archive -Path "dist/jijm-host.exe","dist/jijm-wincast.exe" -DestinationPath $zip -Force
+          $zipHash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $binHash = (Get-FileHash -Path "dist/jijm-host.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipSize = (Get-Item $zip).Length
+          "$zipHash  jijm-host-windows-amd64.zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii -NoNewline
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_sha256=$zipHash"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "binary_sha256=$binHash"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_size=$zipSize"
+
+      - name: Upload Windows host assets to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber \
+            dist/jijm-host-windows-amd64.zip \
+            dist/jijm-host-windows-amd64.zip.sha256
+
   publish:
     name: Publish release & refresh rolling feeds
-    needs: [prepare, macos, ios, host]
+    needs: [prepare, macos, ios, host, host-windows]
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
       (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
       (needs.ios.result == 'success' || needs.ios.result == 'skipped') &&
-      (needs.host.result == 'success' || needs.host.result == 'skipped')
+      (needs.host.result == 'success' || needs.host.result == 'skipped') &&
+      (needs.host-windows.result == 'success' || needs.host-windows.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -693,8 +764,37 @@ jobs:
           MACOS_BUILT: ${{ needs.macos.result == 'success' }}
           IOS_BUILT: ${{ needs.ios.result == 'success' }}
           HOST_BUILT: ${{ needs.host.result == 'success' }}
+          HOST_WINDOWS_BUILT: ${{ needs.host-windows.result == 'success' }}
+          WIN_ZIP_SHA256: ${{ needs.host-windows.outputs.zip_sha256 }}
+          WIN_BIN_SHA256: ${{ needs.host-windows.outputs.binary_sha256 }}
+          WIN_ZIP_SIZE: ${{ needs.host-windows.outputs.zip_size }}
         run: |
           set -euo pipefail
+          if [ "$HOST_BUILT" = "true" ] && [ "$HOST_WINDOWS_BUILT" = "true" ]; then
+            manifest_dir="$RUNNER_TEMP/manifest-merge"
+            mkdir -p "$manifest_dir"
+            gh release download "$TAG" \
+              --repo "$RELEASE_REPO" \
+              --pattern "jijm-host-manifest.json" \
+              --dir "$manifest_dir"
+            release_url="${GITHUB_SERVER_URL}/${RELEASE_REPO}/releases/download/host-latest"
+            jq \
+              --arg name "jijm-host-windows-amd64.zip" \
+              --arg sha256 "$WIN_ZIP_SHA256" \
+              --arg binary_sha256 "$WIN_BIN_SHA256" \
+              --argjson size "$WIN_ZIP_SIZE" \
+              --arg url "${release_url}/jijm-host-windows-amd64.zip" \
+              '.architectures["windows-amd64"] = {
+                name: $name,
+                sha256: $sha256,
+                binary_sha256: $binary_sha256,
+                size: $size,
+                url: $url
+              }' "$manifest_dir/jijm-host-manifest.json" > "$manifest_dir/jijm-host-manifest.merged.json"
+            mv "$manifest_dir/jijm-host-manifest.merged.json" "$manifest_dir/jijm-host-manifest.json"
+            gh release upload "$TAG" --repo "$RELEASE_REPO" --clobber "$manifest_dir/jijm-host-manifest.json"
+          fi
+
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           {
             echo "## jijm \`${TAG}\`"
@@ -712,6 +812,9 @@ jobs:
             fi
             if [ "$HOST_BUILT" = "true" ]; then
               echo "- **Linux & macOS Host (amd64 / arm64)**: \`jijm-host-linux-{amd64,arm64}\`, \`jijm-host-darwin-{amd64,arm64}\`, SHA-256 & \`jijm-host-manifest.json\`"
+            fi
+            if [ "$HOST_WINDOWS_BUILT" = "true" ]; then
+              echo "- **Windows Host (amd64, WSL + GPU Screencast)**: \`jijm-host-windows-amd64.zip\` (\`jijm-host.exe\` with embedded Linux WSL executor + \`jijm-wincast.exe\`)"
             fi
           } > "$RUNNER_TEMP/release-notes.md"
 
@@ -792,16 +895,24 @@ jobs:
           fi
 
           # Payload-first upload order so checksums and manifest never reference missing binaries.
-          gh release upload "$host_tag" --repo "$RELEASE_REPO" --clobber \
-            "$host_dir/jijm-host-linux-amd64" \
-            "$host_dir/jijm-host-linux-arm64" \
-            "$host_dir/jijm-host-darwin-amd64" \
+          payloads=(
+            "$host_dir/jijm-host-linux-amd64"
+            "$host_dir/jijm-host-linux-arm64"
+            "$host_dir/jijm-host-darwin-amd64"
             "$host_dir/jijm-host-darwin-arm64"
-          gh release upload "$host_tag" --repo "$RELEASE_REPO" --clobber \
-            "$host_dir/jijm-host-linux-amd64.sha256" \
-            "$host_dir/jijm-host-linux-arm64.sha256" \
-            "$host_dir/jijm-host-darwin-amd64.sha256" \
+          )
+          checksums=(
+            "$host_dir/jijm-host-linux-amd64.sha256"
+            "$host_dir/jijm-host-linux-arm64.sha256"
+            "$host_dir/jijm-host-darwin-amd64.sha256"
             "$host_dir/jijm-host-darwin-arm64.sha256"
+          )
+          if [ -f "$host_dir/jijm-host-windows-amd64.zip" ]; then
+            payloads+=("$host_dir/jijm-host-windows-amd64.zip")
+            checksums+=("$host_dir/jijm-host-windows-amd64.zip.sha256")
+          fi
+          gh release upload "$host_tag" --repo "$RELEASE_REPO" --clobber "${payloads[@]}"
+          gh release upload "$host_tag" --repo "$RELEASE_REPO" --clobber "${checksums[@]}"
           gh release upload "$host_tag" --repo "$RELEASE_REPO" --clobber \
             "$host_dir/jijm-host-manifest.json"
 

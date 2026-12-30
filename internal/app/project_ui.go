@@ -213,7 +213,7 @@ func (a *App) projectCreateForm(t *ui.Theme) {
 						if active {
 							bg = s.Palette.SurfaceHover
 						}
-						ui.Button(e.Label).Label("project env " + e.ID).
+						ui.Button(e.Label).Label("project env "+e.ID).
 							Style(s.FontSize(textSize(textInterface, -1)), s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusXS), s.BorderWidth(0.5), s.Background(bg)).
 							OnClick(func() {
 								if a.projectForm.Env != e.ID {

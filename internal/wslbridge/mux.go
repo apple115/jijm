@@ -439,9 +439,9 @@ type Stream struct {
 	exitErr   string
 }
 
-func (s *Stream) ID() uint32             { return s.id }
-func (s *Stream) Context() context.Context { return s.ctx }
-func (s *Stream) Signals() <-chan string { return s.sigCh }
+func (s *Stream) ID() uint32                  { return s.id }
+func (s *Stream) Context() context.Context    { return s.ctx }
+func (s *Stream) Signals() <-chan string      { return s.sigCh }
 func (s *Stream) StderrChunks() <-chan []byte { return s.stderrCh }
 
 func (s *Stream) pushData(b []byte) {

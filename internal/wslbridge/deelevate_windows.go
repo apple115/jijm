@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	modUser32               = windows.NewLazySystemDLL("user32.dll")
-	procGetShellWindow      = modUser32.NewProc("GetShellWindow")
-	procGetWindowThreadPID  = modUser32.NewProc("GetWindowThreadProcessId")
+	modUser32              = windows.NewLazySystemDLL("user32.dll")
+	procGetShellWindow     = modUser32.NewProc("GetShellWindow")
+	procGetWindowThreadPID = modUser32.NewProc("GetWindowThreadProcessId")
 )
 
 // IsElevated reports whether the current Windows process holds an elevated

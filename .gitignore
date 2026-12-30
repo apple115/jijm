@@ -4,6 +4,7 @@
 /resources/darwin-*/jijm-host.app/
 /resources/darwin-*/jijm-rdp
 /tools/jijm-rdp/target/
+/tools/jijm-wincast/target/
 /.cache/
 /jijm
 *.app

@@ -20,14 +20,14 @@ import (
 // exposes host environments (WSL distros + native Windows), and routes
 // environment-aware directory listing and blob staging.
 type Manager struct {
-	mu           sync.Mutex
-	clients      map[string]*Client
-	probes       map[string]ProbeResult
-	defaultEnv   string
-	listDistros  func(context.Context) []DistroInfo
-	dial         func(context.Context, string) (*Client, error)
-	mcpHandler   func(ctx context.Context, meta MCPOpenMeta, rw io.ReadWriteCloser)
-	closed       bool
+	mu          sync.Mutex
+	clients     map[string]*Client
+	probes      map[string]ProbeResult
+	defaultEnv  string
+	listDistros func(context.Context) []DistroInfo
+	dial        func(context.Context, string) (*Client, error)
+	mcpHandler  func(ctx context.Context, meta MCPOpenMeta, rw io.ReadWriteCloser)
+	closed      bool
 }
 
 type ManagerConfig struct {

@@ -1,12 +1,13 @@
-# 部署无窗口 host（Linux / VPS 与 macOS）
+# 部署无窗口 host（Linux / VPS、Windows + WSL 与 macOS）
 
 `jijm-host` 是 jijm 的无窗口 host：它打开本机文档、监听手机连接、提供
 `sync` 与 `blob.check/put/get`，并按文档执行绑定到本机的 chat。设计见
-[Local-first 离线行为设计 §7](../docs/ryugi/specs/2026-12-24-local-first-offline-behavior-design.md)。
+[Local-first 离线行为设计 §7](../docs/ryugi/specs/2026-12-24-local-first-offline-behavior-design.md) 与 [Windows jijm-host 设计](../docs/ryugi/specs/2026-12-30-windows-jijm-host-design.md)。
 命令行行为见 [docs/headless-host.md](../docs/headless-host.md)。
 
 - **Linux / VPS**：用 [jijm-host.service](jijm-host.service)（systemd）常驻，
-  是本文的主路径。
+  是 Linux 主路径。
+- **Windows + WSL**：用 [install-host.ps1](install-host.ps1) 安装到 `%LOCALAPPDATA%\jijm\bin` 并注册 Task Scheduler 交互式登录任务，同时支持 WSL2 原生编程环境、Windows 原生环境与 GPU 硬件投屏。
 - **macOS**：桌面版会在首次打开时为当前登录会话启动随包签名的 `jijm-host`。纯无窗口的 Mac 可以手动配置 [com.jijm.host.plist](com.jijm.host.plist)；同一文档目录由一个 host 进程独占。
 
 ## 1. 前置条件
@@ -352,3 +353,36 @@ LaunchDaemon，属于另一套凭据/钥匙串问题，这里不提供）。
 | 手机能连，但聊天不执行 | host 只执行**绑定到自己**的 chat；项目根目录必须在 `ReadWritePaths` 里；`hc`、Node、sidecar 任一缺失都会让回合失败，journal 里有原因。 |
 | 日志里出现 workspace mismatch | 非空 host 不会加入另一个 workspace（设计如此）。要么用这台 host 的链接重新配对手机，要么换一个空数据目录重新部署。 |
 | 想启用 relay | 停服务后运行 `jijm-host relay --url https://…workers.dev --enable`（只有 TCP 出站时再加 `--only`），再 `pair` 并重启服务。带完整 `relay.url/room/host_key` 的 `mobile.json` 才会把 relay 写进配对链接。 |
+
+## 12. Windows + WSL 部署与投屏
+
+在**管理员 PowerShell** 中一条命令安装（下载并校验 `jijm-host-windows-amd64.zip`，包含内嵌 Linux WSL 执行器的 `jijm-host.exe` 与 GPU 投屏组件 `jijm-wincast.exe`）：
+
+```powershell
+irm https://raw.githubusercontent.com/apple115/jijm/master/deploy/install-host.ps1 | iex
+```
+
+如需仅中转模式或关闭托盘图标，可先下载脚本再传参数：
+
+```powershell
+.\deploy\install-host.ps1 -RelayOnly -NoTray
+```
+
+安装完成后常用命令：
+
+```powershell
+jijm-host doctor                  # 检查 WSL 发行版、内嵌执行器/hc/inotify、GPU HEVC/H.264 编码器、VDD、提权与防火墙
+jijm-host pair --name iPhone      # 生成手机配对二维码与 URI（也可在系统托盘右键复制）
+jijm-host service status          # 查看 Task Scheduler 任务状态（支持 install/uninstall/start/stop/status）
+jijm-host update                  # 下载校验新版 zip，原子替换 .exe 并重启任务
+```
+
+本地从源码交叉构建 `jijm-host.exe`（含内嵌 Linux WSL 执行器）：
+
+```sh
+sh scripts/build-windows-host.sh amd64 dist/jijm-host.exe
+```
+
+GPU 投屏提示：
+- Windows 侧无需安装虚拟显示器即可直接使用（自动回退到主物理显示器，iOS/iPad 自动优先协商 HEVC 硬件编码）。
+- 若希望像 macOS 一样在手机端使用独立自适应分辨率虚拟屏，可额外安装开源 IddCx 虚拟显示器驱动（如 MikeTheTech Virtual Display Driver），`jijm-wincast.exe` 会自动识别并启用。

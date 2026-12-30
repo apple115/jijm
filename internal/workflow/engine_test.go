@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -57,7 +56,10 @@ func (w workerTable) Run(_ context.Context, spec hc.RunSpec) (hc.RunResult, erro
 		return hc.RunResult{}, err
 	}
 	if w.killAfterLaunch {
-		syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		if p, err := os.FindProcess(os.Getpid()); err == nil {
+			_ = p.Kill()
+		}
+		os.Exit(137)
 	}
 	return hc.RunResult{Terminal: t}, nil
 }
@@ -155,7 +157,7 @@ func TestReplayAfterWorkerStartedBeforeAcknowledgement(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestReplayAfterWorkerStartedBeforeAcknowledgement$")
 	cmd.Env = append(os.Environ(), "JIJM_WORKFLOW_CRASH_CHILD="+root)
 	out, err := cmd.CombinedOutput()
-	if err == nil || cmd.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.Success() {
 		t.Fatalf("child not killed: %s %v", out, err)
 	}
 	a := current(t, root, p.ID).Steps["work"]

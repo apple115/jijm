@@ -23,12 +23,12 @@ import (
 )
 
 const (
-	wincastIdleTimeout   = 60 * time.Second
-	wincastCreateNoWin   = 0x08000000
-	pipeAccessInbound    = 0x00000001
-	pipeTypeByte         = 0x00000000
-	pipeWait             = 0x00000000
-	pipeBufferSize       = 4 << 20
+	wincastIdleTimeout = 60 * time.Second
+	wincastCreateNoWin = 0x08000000
+	pipeAccessInbound  = 0x00000001
+	pipeTypeByte       = 0x00000000
+	pipeWait           = 0x00000000
+	pipeBufferSize     = 4 << 20
 )
 
 type wincastSidecar struct {

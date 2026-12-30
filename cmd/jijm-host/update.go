@@ -52,9 +52,9 @@ type updateEnv struct {
 	err        io.Writer
 	base       string
 	bin        string
-	service string
-	osName  string
-	arch    string
+	service    string
+	osName     string
+	arch       string
 }
 
 func newUpdateEnv(stdout, stderr io.Writer) *updateEnv {

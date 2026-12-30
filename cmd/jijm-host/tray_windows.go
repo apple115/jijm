@@ -85,6 +85,7 @@ var (
 	procGlobalAlloc         = trayKernel32.NewProc("GlobalAlloc")
 	procGlobalLock          = trayKernel32.NewProc("GlobalLock")
 	procGlobalUnlock        = trayKernel32.NewProc("GlobalUnlock")
+	procRtlMoveMemory       = trayKernel32.NewProc("RtlMoveMemory")
 )
 
 type wndClassExW struct {
@@ -402,8 +403,7 @@ func setClipboardText(text string) bool {
 	if ptr == 0 {
 		return false
 	}
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(units))
-	copy(dst, units)
+	_, _, _ = procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&units[0])), byteLen)
 	_, _, _ = procGlobalUnlock.Call(hMem)
 
 	ok, _, _ := procOpenClipboard.Call(0)

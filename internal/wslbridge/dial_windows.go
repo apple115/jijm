@@ -15,9 +15,9 @@ import (
 )
 
 type wslPipeConn struct {
-	cmd   *exec.Cmd
-	job   windows.Handle
-	stdin io.WriteCloser
+	cmd    *exec.Cmd
+	job    windows.Handle
+	stdin  io.WriteCloser
 	stdout io.ReadCloser
 }
 

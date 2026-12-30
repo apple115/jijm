@@ -49,12 +49,12 @@ stdout 只有一行 `jijm://pair?...`，stderr 默认打印一个可直接用手
 ### 配对时的身份
 
 链接在原有参数之外带上 `workspace=<workspace_id>`、`host=<host_id>` 和
-`kind=macos|linux`：
+`kind=macos|linux|windows`：
 
 - `workspace` 是本机文档的 workspace id。手机用新链接配对时加入同一个
   workspace，而不是自己再生成一个。
 - `host` 是本机的文档 host id，也就是本机 device id；`kind` 在 macOS 上为
-  `macos`，Linux/VPS 上为 `linux`。
+  `macos`，Linux/VPS 上为 `linux`，Windows 上为 `windows`。
 - `host` 同时是手机直连地址参数。新链接把 host id 放在第一个 `host` 值并另写
   `host_id`，旧解析器仍能读到；地址列表本身不变。
 - 旧链接没有这三个参数，仍可解析，但手机不会对这台 host 做文档同步。需要文档
@@ -148,6 +148,7 @@ jijm-host run
 
 - macOS：`~/Library/Application Support/jijm/`
 - Linux：`$XDG_CONFIG_HOME/jijm/`（默认 `~/.config/jijm/`）
+- Windows：`%APPDATA%\jijm\`（日志写入 `%LOCALAPPDATA%\jijm\logs\`，二进制默认安装到 `%LOCALAPPDATA%\jijm\bin\`）
 
 目录内容：
 
@@ -167,6 +168,15 @@ stderr。
 安装包内的 `jijm-host` 在首次打开桌面时由当前 macOS 登录会话的 `launchd` 启动。退出 GUI 后，它继续运行。host 继续使用现有的 `docs/`、工作区 ID、会话和手机配对。GUI 经本机通道读写本机 host 持有的同一份文档库（spec 2026-12-24 §7）：聊天列表、项目、聊天记录都读本机副本；发送先落本机文档库并盖 `queued`，由绑定 host 在同步到达后执行；本机 host 进程不可达时写入进 `gui-cache/` 的 durable 本地队列，恢复后按序重放。Git / Files / Terminal 等实时面板仍走 live 连接，离线不排队。
 
 GUI 通过 Unix socket 同步和控制本机 host。两端用内核返回的用户 ID 验证对方身份。聊天、事件和列表更新与远端连接共用协议和处理逻辑，移动端连接的开关、配对、端口与中转设置通过本机 socket 交给 host 处理。调试可用 `JIJM_LOCAL_SOCKET`、`JIJM_LOCAL_ENDPOINT` 和 `JIJM_GUI_CACHE` 分别指定 socket、发现文件及 GUI 缓存目录位置（旧的 `JIJM_GUI_DOCS` 仍作为缓存目录回退）。打包版 host 日志位于设置目录下的 `host-runtime/host.log`。
+
+## Windows + WSL 双环境与 GPU 投屏
+
+Windows 只需运行**单一进程 `jijm-host.exe`**（放在交互式桌面 Session 1+，默认带轻量 Win32 系统托盘，可用 `--no-tray` 关闭）：
+
+- **内嵌 WSL 执行器**：`jijm-host.exe` 内部通过 `//go:embed` 携带压缩后的 Linux `jijm-wsl-exec`，首次访问 WSL 发行版时自动按内容哈希释放到 `~/.cache/jijm/wsl-exec-<hash>`，经单条多路复用 `wsl.exe` 管道直接走原生 ext4 文件读写、`inotify` Git 监控、WSL 内 `hc` 与引擎进程组，避免 `/mnt` 或 `\\wsl$` 9P 性能瓶颈。
+- **双环境项目路由**：每个项目通过可选 `Project.Env` 指定 `wsl:<发行版>` 或 `windows`；未指定时默认走 `settings.json` 的 `default_env`（未配置则自动选中默认 WSL 发行版，无 WSL 时回退 `windows`）。
+- **GPU 投屏与远控**：`jijm-host.exe` 同目录附带 Rust 硬件编码 sidecar `jijm-wincast.exe`（`PerMonitorV2` DPI 感知、DXGI Desktop Duplication / WGC、D3D11 VideoProcessor GPU 零拷贝 Viewport 1:1 裁剪 + NV12、Media Foundation 硬件 HEVC/H.264 编码、30Hz 光标同步与 `SendInput` `cmd→Ctrl` 映射）。未安装开源 IddCx 虚拟显示器驱动时自动回退到主物理显示器，无需额外配置。
+- **常驻与提权**：使用 `jijm-host service install` 注册当前用户的 Task Scheduler 登录任务（`RunLevel=HighestAvailable`），确保远控可以操作管理员窗口；原生 Windows 子进程与 `open_app` 会自动从 `explorer.exe` 降权回标准用户令牌。安装、升级和排查见 [deploy/README.md](../deploy/README.md)。
 
 ## 作为 VPS host
 
