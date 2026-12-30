@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -45,8 +44,7 @@ func DialDistro(ctx context.Context, distro string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("wsl.exe", "-d", distro, "--", remoteBin)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindowFlag}
+	cmd := wslExecCommand(context.Background(), distro, remoteBin)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

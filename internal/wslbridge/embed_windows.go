@@ -61,6 +61,16 @@ func decodeEmbeddedGZ(gz []byte) ([]byte, string, error) {
 	return raw, hex.EncodeToString(sum[:])[:12], nil
 }
 
+// wslExecCommand builds a wsl.exe invocation that runs the command directly
+// with --exec, bypassing the distribution's default login shell (for example
+// fish, which would try to interpret POSIX shell bootstrap scripts).
+func wslExecCommand(ctx context.Context, distro string, args ...string) *exec.Cmd {
+	wslArgs := append([]string{"-d", distro, "--exec"}, args...)
+	cmd := exec.CommandContext(ctx, "wsl.exe", wslArgs...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindowFlag}
+	return cmd
+}
+
 // EnsureDeployed deploys the embedded Linux executor into
 // ~/.cache/jijm/wsl-exec-<hash> inside the given WSL distro if absent, and
 // cleans up stale hash versions. Returns the POSIX path inside WSL.
@@ -71,9 +81,8 @@ func EnsureDeployed(ctx context.Context, distro string) (string, error) {
 	}
 	binName := "wsl-exec-" + hash
 
-	check := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--", "sh", "-c",
+	check := wslExecCommand(ctx, distro, "/bin/sh", "-c",
 		`p="$HOME/.cache/jijm/$1"; [ -x "$p" ] && printf '%s' "$p"`, "_", binName)
-	check.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindowFlag}
 	if out, err := check.Output(); err == nil && strings.TrimSpace(string(out)) != "" {
 		return strings.TrimSpace(string(out)), nil
 	}
@@ -95,8 +104,7 @@ for old in "$dir"/wsl-exec-*; do
 done
 printf '%s' "$target"
 `
-	install := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--", "sh", "-c", installScript, "_", binName)
-	install.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindowFlag}
+	install := wslExecCommand(ctx, distro, "/bin/sh", "-c", installScript, "_", binName)
 	install.Stdin = bytes.NewReader(raw)
 	var stderr bytes.Buffer
 	install.Stderr = &stderr
