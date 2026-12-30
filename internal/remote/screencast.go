@@ -698,7 +698,15 @@ func (c *conn) screenCastEnded(ctx context.Context, result screenCaptureResult) 
 	}
 
 	if !result.writeFailed {
-		c.writeScreenCastStatus("Mac 投屏已停止")
+		msg := "投屏已停止"
+		if result.err != nil {
+			detail := result.err.Error()
+			if len(detail) > 400 {
+				detail = detail[:400]
+			}
+			msg += "：" + detail
+		}
+		c.writeScreenCastStatus(msg)
 	}
 	c.srv.logf("screen cast ended: %v", result.err)
 }

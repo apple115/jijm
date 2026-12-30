@@ -12,7 +12,7 @@ import (
 )
 
 // _module describes the module to the runtime.
-var _module = &_native.Module{Name: "Ioscast", Symbol: "ioscast", Langs: []string{"swift"}, SwiftOS: []string{"ios"}, MinMacOS: "", MinIOS: "18", Kotlin: "", Dir: _dir(), Errors: []*_native.Error{}, Deps: []string{}}
+var _module = &_native.Module{Name: "Ioscast", Symbol: "ioscast", Langs: []string{"swift"}, SwiftOS: []string{"macos", "ios"}, MinMacOS: "13", MinIOS: "18", Kotlin: "", Dir: _dir(), Errors: []*_native.Error{}, Deps: []string{}}
 
 // _dir returns the package's directory when the binary knows it, where
 // mygo dev builds the implementation for go test and go run.

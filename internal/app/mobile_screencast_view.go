@@ -281,10 +281,10 @@ func (a *App) mobileScreenCastStage(v *castViewCtx, split bool) {
 			s.Height(func() float32 { return float32(videoRect().H) }),
 		)
 		videoBox.Children(func() {
-			ui.DynamicOn(sel(a, func() int { return st.gen }).Get, func(int) {
-				if st.view != nil {
-					ui.NativeView(st.view).Style(s.Width(s.Fill), s.Height(s.Fill))
-				}
+			ui.Show(sel(a, func() bool {
+				return st.view != nil && st.phase == castPlaying
+			}), func() {
+				ui.NativeView(st.view).Style(s.Width(s.Fill), s.Height(s.Fill))
 			})
 		})
 

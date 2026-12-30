@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -44,6 +45,37 @@ type wincastSidecar struct {
 	active   int
 	idleStop *time.Timer
 	done     chan struct{}
+	stderr   wincastStderrTail
+}
+
+// wincastStderrTail keeps the tail of the sidecar's stderr so a capture
+// failure can be surfaced to the client instead of a silent black stream.
+type wincastStderrTail struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (t *wincastStderrTail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	const limit = 2048
+	if len(t.buf) > limit {
+		t.buf = append([]byte(nil), t.buf[len(t.buf)-limit:]...)
+	}
+	return len(p), nil
+}
+
+func (t *wincastStderrTail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(t.buf))
+}
+
+func (t *wincastStderrTail) Reset() {
+	t.mu.Lock()
+	t.buf = t.buf[:0]
+	t.mu.Unlock()
 }
 
 var defaultSidecar wincastSidecar
@@ -69,7 +101,7 @@ func (s *wincastSidecar) ensureRunning() error {
 	}
 	cmd := exec.Command(bin)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: wincastCreateNoWin}
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = &s.stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -415,6 +447,7 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 		connected <- pipe.Connect(ctx)
 	}()
 
+	defaultSidecar.stderr.Reset()
 	startCtx, cancelStart := context.WithTimeout(ctx, 10*time.Second)
 	_, err = defaultSidecar.call(startCtx, wincastCommand{
 		T:          "start_capture",
@@ -487,7 +520,10 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 				return ctx.Err()
 			}
 			if errors.Is(err, io.EOF) {
-				return nil
+				if detail := defaultSidecar.stderr.String(); detail != "" {
+					return fmt.Errorf("screencast: wincast capture stopped: %s", detail)
+				}
+				return errors.New("screencast: wincast capture stopped")
 			}
 			return err
 		}

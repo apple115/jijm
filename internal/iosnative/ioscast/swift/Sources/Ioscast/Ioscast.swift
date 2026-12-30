@@ -3,13 +3,22 @@ import AVKit
 import CoreMedia
 import CoreVideo
 import QuartzCore
-import UIKit
 import VideoToolbox
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 @MainActor func makeCastView() -> any CastView {
+#if os(iOS)
     IosCastViewImpl()
+#else
+    MacCastViewImpl()
+#endif
 }
 
+#if canImport(UIKit)
 @MainActor
 final class IosCastViewImpl: UIView, CastView {
     private let videoLayerView = VideoLayerView()
@@ -235,6 +244,8 @@ private final class VideoLayerView: UIView {
     }
 }
 
+#endif
+
 private final class VideoRenderer: @unchecked Sendable {
     private let decodeQueue = DispatchQueue(label: "dev.jijm.ioscast.decode", qos: .userInteractive)
     private let lock = NSLock()
@@ -425,6 +436,8 @@ private final class VideoRenderer: @unchecked Sendable {
     }
 
     private func handleOutput(status: OSStatus, imageBuffer: CVImageBuffer?, pts: CMTime, dur: CMTime) {
+        if status != noErr || imageBuffer == nil {
+        }
         guard status == noErr, let imageBuffer,
               let sample = SampleBufferBuilder.makeDecoded(imageBuffer: imageBuffer, pts: pts, dur: dur) else {
             decodeQueue.async { [weak self] in self?.failAndFlush() }
@@ -435,12 +448,34 @@ private final class VideoRenderer: @unchecked Sendable {
         let isStopped = self.stopped
         lock.unlock()
         guard !isStopped, let layer else { return }
-        let r = layer.sampleBufferRenderer
-        if r.status == .failed {
+        if Self.layerStatus(layer) == .failed {
             decodeQueue.async { [weak self] in self?.failAndFlush() }
             return
         }
-        r.enqueue(sample)
+        Self.enqueueSample(sample, on: layer)
+    }
+
+    private static func layerStatus(_ layer: AVSampleBufferDisplayLayer) -> AVQueuedSampleBufferRenderingStatus {
+        if #available(macOS 14.0, iOS 17.0, *) {
+            return layer.sampleBufferRenderer.status
+        }
+        return layer.status
+    }
+
+    private static func enqueueSample(_ sample: CMSampleBuffer, on layer: AVSampleBufferDisplayLayer) {
+        if #available(macOS 14.0, iOS 17.0, *) {
+            layer.sampleBufferRenderer.enqueue(sample)
+        } else {
+            layer.enqueue(sample)
+        }
+    }
+
+    private static func flushLayer(_ layer: AVSampleBufferDisplayLayer) {
+        if #available(macOS 14.0, iOS 17.0, *) {
+            layer.sampleBufferRenderer.flush()
+        } else {
+            layer.flush()
+        }
     }
 
     private func failAndFlush() {
@@ -456,7 +491,9 @@ private final class VideoRenderer: @unchecked Sendable {
             let cb = onNeedsKeyFrame
             Task { @MainActor in cb() }
         }
-        layer?.sampleBufferRenderer.flush()
+        if let layer {
+            Self.flushLayer(layer)
+        }
     }
 }
 
@@ -577,6 +614,7 @@ private enum SampleBufferBuilder {
     }
 }
 
+#if canImport(UIKit)
 @MainActor
 private final class PiPController: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
     let isSupported = AVPictureInPictureController.isPictureInPictureSupported()
@@ -649,3 +687,190 @@ private final class PiPController: NSObject, AVPictureInPictureControllerDelegat
         completionHandler()
     }
 }
+#endif
+
+#if os(macOS)
+@MainActor
+private final class MacCastViewImpl: NSView, CastView {
+    private let videoLayerView = MacVideoLayerView()
+    private let imageView = NSImageView()
+    private let cursorView = NSImageView()
+    private var renderer: VideoRenderer?
+    private var needsKeyFrameCallback: (@Sendable () -> Void)?
+    private var pipCallback: (@Sendable (Bool, String) -> Void)?
+
+    private var cursorNX: Double = 0.5
+    private var cursorNY: Double = 0.5
+    private var sourceLogicalW: Double = 1000
+    private var sourceLogicalH: Double = 1000
+    private var cursorVisible = false
+    private var cursorHidden = false
+    private var cursorLogicalW: Double = 22
+    private var cursorLogicalH: Double = 28
+    private var cursorHotX: Double = 3
+    private var cursorHotY: Double = 3
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+
+        videoLayerView.frame = bounds
+        videoLayerView.autoresizingMask = [.width, .height]
+        addSubview(videoLayerView)
+
+        imageView.frame = bounds
+        imageView.autoresizingMask = [.width, .height]
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.imageAlignment = .alignCenter
+        imageView.isHidden = true
+        addSubview(imageView)
+
+        cursorView.imageScaling = .scaleAxesIndependently
+        cursorView.image = NSCursor.arrow.image
+        cursorView.isHidden = true
+        addSubview(cursorView)
+
+        renderer = VideoRenderer(layer: videoLayerView.displayLayer) { [weak self] in
+            self?.needsKeyFrameCallback?()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        videoLayerView.frame = bounds
+        imageView.frame = bounds
+        updateCursorView()
+    }
+
+    func enqueueFrame(seq: UInt64, width: Int, height: Int, atMS: Int64, mediaType: String, keyframe: Bool, data: Data) {
+        guard !data.isEmpty else { return }
+        if mediaType == "image/jpeg" || mediaType == "image/png" {
+            if let image = NSImage(data: data) {
+                imageView.image = image
+                imageView.isHidden = false
+                videoLayerView.isHidden = true
+            }
+            return
+        }
+        if !imageView.isHidden {
+            imageView.isHidden = true
+        }
+        if videoLayerView.isHidden {
+            videoLayerView.isHidden = false
+        }
+        renderer?.enqueue(seq: seq, atMS: atMS, mediaType: mediaType, keyframe: keyframe, data: data)
+    }
+
+    func setCursorPosition(nx: Double, ny: Double, sourceLogicalW: Double, sourceLogicalH: Double, visible: Bool) {
+        cursorNX = min(max(nx, 0), 1)
+        cursorNY = min(max(ny, 0), 1)
+        if sourceLogicalW > 1 {
+            self.sourceLogicalW = sourceLogicalW
+        }
+        if sourceLogicalH > 1 {
+            self.sourceLogicalH = sourceLogicalH
+        }
+        cursorVisible = visible
+        updateCursorView()
+    }
+
+    func setCursorImage(png: Data, width: Double, height: Double, hotX: Double, hotY: Double, scale: Double, hidden: Bool) {
+        cursorHidden = hidden
+        if !hidden && !png.isEmpty, let image = NSImage(data: png) {
+            cursorView.image = image
+            if width >= 1 && height >= 1 {
+                cursorLogicalW = width
+                cursorLogicalH = height
+                cursorHotX = min(max(hotX, 0), width)
+                cursorHotY = min(max(hotY, 0), height)
+            }
+        }
+        updateCursorView()
+    }
+
+    private func updateCursorView() {
+        let w = bounds.width
+        let h = bounds.height
+        guard cursorVisible, !cursorHidden, w > 1, h > 1, cursorLogicalW > 0, cursorLogicalH > 0 else {
+            cursorView.isHidden = true
+            return
+        }
+        let displayScale = sourceLogicalW > 1 ? (w / CGFloat(sourceLogicalW)) : 1.0
+        var drawW = max(1, CGFloat(cursorLogicalW) * displayScale)
+        var drawH = max(1, CGFloat(cursorLogicalH) * displayScale)
+        if drawH < 18.0 {
+            let boost = 18.0 / drawH
+            drawW *= boost
+            drawH = 18.0
+        }
+        let anchorX = min(max(CGFloat(cursorHotX / cursorLogicalW), 0), 1)
+        let anchorY = min(max(CGFloat(cursorHotY / cursorLogicalH), 0), 1)
+        cursorView.frame = NSRect(
+            x: CGFloat(cursorNX) * w - anchorX * drawW,
+            y: CGFloat(cursorNY) * h - anchorY * drawH,
+            width: drawW,
+            height: drawH
+        )
+        cursorView.isHidden = false
+    }
+
+    func restartStream() {
+        renderer?.restartStream()
+    }
+
+    func togglePiP() {}
+
+    func piPSupported() -> Bool { false }
+
+    func onNeedsKeyFrame(f: @escaping @Sendable () -> Void) -> any Closer {
+        needsKeyFrameCallback = f
+        return NativeCloser { [weak self] in
+            self?.needsKeyFrameCallback = nil
+        }
+    }
+
+    func onPiPChanged(f: @escaping @Sendable (Bool, String) -> Void) -> any Closer {
+        pipCallback = f
+        return NativeCloser { [weak self] in
+            self?.pipCallback = nil
+        }
+    }
+
+    func close() throws {
+        needsKeyFrameCallback = nil
+        pipCallback = nil
+        renderer?.stop()
+        renderer = nil
+    }
+}
+
+private final class MacVideoLayerView: NSView {
+    override func makeBackingLayer() -> CALayer {
+        AVSampleBufferDisplayLayer()
+    }
+
+    var displayLayer: AVSampleBufferDisplayLayer {
+        layer as! AVSampleBufferDisplayLayer
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        displayLayer.videoGravity = .resizeAspect
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+#endif

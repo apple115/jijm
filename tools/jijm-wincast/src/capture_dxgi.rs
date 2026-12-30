@@ -30,6 +30,7 @@ pub struct DxgiDuplicator {
     pub width: u32,
     pub height: u32,
     staging_copy: Option<ID3D11Texture2D>,
+    delivered_initial_frame: bool,
 }
 
 fn wide_to_string(buf: &[u16]) -> String {
@@ -102,12 +103,14 @@ impl DxgiDuplicator {
             width,
             height,
             staging_copy: None,
+            delivered_initial_frame: false,
         })
     }
 
     pub fn try_recreate_duplication(&mut self) -> Result<()> {
         self.duplication = None;
         self.staging_copy = None;
+        self.delivered_initial_frame = false;
         let (_adapter, output, width, height) =
             find_adapter_and_output(self.target_device_name.as_deref())?;
         let output1: IDXGIOutput1 = output.cast()?;
@@ -133,6 +136,7 @@ impl DxgiDuplicator {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(AcquireOutcome::Timeout),
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == E_ACCESSDENIED => {
                 self.duplication = None;
+                self.delivered_initial_frame = false;
                 return Ok(AcquireOutcome::AccessLost);
             }
             Err(e)
@@ -144,8 +148,14 @@ impl DxgiDuplicator {
             Err(e) => return Err(e.into()),
         }
 
-        // Skip cursor-only / non-present frames (zero idle encoding).
-        if info.LastPresentTime == 0 && info.AccumulatedFrames == 0 {
+        // Skip cursor-only / non-present frames (zero idle encoding), but
+        // always deliver the first acquired frame: DuplicateOutput's initial
+        // snapshot often reports LastPresentTime == 0 && AccumulatedFrames == 0,
+        // and skipping it leaves a static desktop permanently black.
+        if self.delivered_initial_frame
+            && info.LastPresentTime == 0
+            && info.AccumulatedFrames == 0
+        {
             unsafe {
                 let _ = dup.ReleaseFrame();
             }
@@ -204,6 +214,10 @@ impl DxgiDuplicator {
         unsafe {
             let _ = dup.ReleaseFrame();
         }
-        copy_res.map(AcquireOutcome::Frame)
+        let out = copy_res.map(AcquireOutcome::Frame);
+        if out.is_ok() {
+            self.delivered_initial_frame = true;
+        }
+        out
     }
 }
