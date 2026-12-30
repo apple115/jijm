@@ -106,9 +106,9 @@ func (a *App) applyTerminalFontSizes() {
 
 func (a *App) settingsFonts() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Label("font settings").Children(func() {
-		a.settingsFontRow(fontInterface, i18n.T("Interface font", "界面字体"), "interface font")
-		a.settingsFontRow(fontBody, i18n.T("Body font", "正文字体"), "body font")
-		a.settingsFontRow(fontTerminal, i18n.T("Terminal font", "终端字体"), "terminal font")
+		a.settingsFontRow(fontInterface, i18n.T("Interface", "界面"), "interface font")
+		a.settingsFontRow(fontBody, i18n.T("Body", "正文"), "body font")
+		a.settingsFontRow(fontTerminal, i18n.T("Terminal", "终端"), "terminal font")
 	})
 }
 
@@ -168,9 +168,9 @@ func (a *App) settingsFontRow(target fontTarget, title, label string) {
 func fontSample(target fontTarget) string {
 	switch target {
 	case fontInterface:
-		return i18n.T("Aa 0123 · Interface", "Aa 0123 · 界面")
+		return i18n.T("Aa 0123", "Aa 0123")
 	case fontBody:
-		return i18n.T("Body preview: let the conversation lead", "正文预览：让聊天成为主角")
+		return i18n.T("Body preview", "正文预览")
 	default:
 		return "$ hc server start · ok"
 	}

@@ -242,7 +242,7 @@ func (a *App) connectRemoteDesktopAsset(id string) {
 	password, err := a.loadAssetPassword(asset.ID)
 	if err != nil {
 		entry.state = rd.StateError
-		entry.err = i18n.Tf("Keychain error: %s", "读取钥匙串密码失败：%s", err.Error())
+		entry.err = i18n.Tf("Keychain: %s", "钥匙串错误：%s", err.Error())
 		a.publishUI()
 		return
 	}
@@ -383,7 +383,7 @@ func (a *App) retryRemoteDesktopWithPassword(id string) {
 	}
 	if draft := entry.passwordDraft; draft != "" {
 		if err := a.saveAssetPassword(id, draft); err != nil {
-			entry.err = i18n.Tf("Failed to save password: %s", "保存密码失败：%s", err.Error())
+			entry.err = i18n.Tf("Save failed: %s", "保存失败：%s", err.Error())
 			a.publishUI()
 			return
 		}
@@ -415,7 +415,7 @@ func (a *App) rejectRemoteDesktopCert(id string) {
 	}
 	entry.certPrompt = nil
 	entry.state = rd.StateDisconnected
-	entry.err = i18n.T("Certificate rejected", "已拒绝未受信任的服务器证书")
+	entry.err = i18n.T("Cert rejected", "证书已拒")
 	a.publishUI()
 }
 

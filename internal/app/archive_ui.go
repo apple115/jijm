@@ -79,7 +79,7 @@ func (a *App) archiveFrame() {
 		a.archiveFrameHeader(count, hasAny)
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("archive content").Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(settingsFormMaxWidth), s.Padding(jui.Space20, jui.Space24, jui.Space32, jui.Space24), s.Gap(jui.Space20)).Label("archive body").Children(func() {
-				settingsSectionHeader("归档的对话", "归档只是从列表隐藏，不会删除消息；随时可以恢复。")
+				settingsSectionHeader("归档的对话", "")
 				ui.Show(hasAny, func() {
 					a.archiveSearchField()
 					ui.For(groupKeys, func(key string) string { return key }, func(key string) {
@@ -88,7 +88,7 @@ func (a *App) archiveFrame() {
 					ui.Show(noMatches, func() {
 						archiveEmptyCard(jui.IconSearch,
 							"没有匹配的归档对话",
-							"换个关键词试试，或清空当前筛选条件。",
+							"",
 							"清空搜索",
 							func() {
 								a.archive.query = ""
@@ -100,7 +100,7 @@ func (a *App) archiveFrame() {
 				}, func() {
 					archiveEmptyCard(jui.IconArchive,
 						"没有归档的对话",
-						"从侧边栏菜单归档暂时不用的对话，列表更清爽，历史记录依然保留。",
+						"",
 						"", nil,
 					)
 				})
@@ -283,7 +283,7 @@ func (a *App) archiveChatRow(chat *chatState, tr s.Attr) {
 			a.publishUI()
 		})
 		restore := ui.ButtonBase().Style(s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover))).
-			Label("archive restore " + chat.meta.ID).Tooltip(i18n.T("Restore this chat", "恢复这个会话")).
+			Label("archive restore " + chat.meta.ID).
 			Children(func() {
 				ui.Text(i18n.T("Restore", "恢复")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 			})

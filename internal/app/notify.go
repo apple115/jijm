@@ -10,6 +10,7 @@ import (
 
 	"jijm/internal/core"
 	"jijm/internal/hc"
+	"jijm/internal/i18n"
 )
 
 func notificationAttentionStatus(kind string) string {
@@ -32,7 +33,7 @@ func (a *App) notifyAttention(target notificationTarget, cwd, status, body strin
 }
 
 func (a *App) attentionNotification(target notificationTarget, cwd, status, body string) mygo.NotificationOptions {
-	project := "未关联项目"
+	project := ""
 	if p, ok := a.projectByID(target.Project); ok {
 		if strings.TrimSpace(p.Name) != "" {
 			project = p.Name
@@ -40,10 +41,13 @@ func (a *App) attentionNotification(target notificationTarget, cwd, status, body
 			cwd = p.Path
 		}
 	}
-	if project == "未关联项目" && cwd != "" {
+	if project == "" && cwd != "" {
 		if name := filepath.Base(cwd); name != "." && name != string(filepath.Separator) {
 			project = name
 		}
+	}
+	if project == "" {
+		project = i18n.T("No project", "未关联项目")
 	}
 	return mygo.NotificationOptions{
 		ID: notificationID(target), Title: truncate(project, 28) + " · " + status,
@@ -83,6 +87,10 @@ func (a *App) windowInFront() bool {
 }
 
 func (a *App) focusWindow() {
+	if a.winDestroyed {
+		a.submit(a.recreateWindow)
+		return
+	}
 	if a.win == nil {
 		return
 	}

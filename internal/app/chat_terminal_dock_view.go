@@ -25,10 +25,10 @@ func (a *App) chatTerminalToggleSummary() chatTerminalToggleSummary {
 }
 
 func (a *App) chatTerminalToggle() {
-	wideAtBuild := ui.Current().Size().Get().Width >= mobileWideBreakpoint
+	c := ui.Current()
 	open := sel(a, func() bool { return a.chatTerminalToggleSummary().open })
-	a.chatStatusToggle("chat terminal toggle", i18n.T("Toggle terminal (⌘J)", "切换终端 (⌘J)"), open, iconTerminal, func() {
-		if a.mobileMode && wideAtBuild {
+	a.chatStatusToggle("chat terminal toggle", i18n.T("Terminal (⌘J)", "终端 (⌘J)"), open, iconTerminal, func() {
+		if a.mobileMode && c.Size().Peek().Width >= mobileWideBreakpoint {
 			a.mobileOpenModule(mobileModTerminal)
 			return
 		}
@@ -73,18 +73,22 @@ func (a *App) chatTerminalDockView() {
 }
 
 func (a *App) chatTerminalDockGrip(heightSig *ui.Signal[float32]) {
-	t := ui.Current().Theme()
 	hover, dragging := ui.NewSignal(false), ui.NewSignal(false)
 	grip := ui.Box().Label("chat terminal resize").KeepFocus().Style(
 		s.Width(s.Fill), s.Height(7), s.NoShrink(true),
 		s.Padding(jui.SpaceTight, 0, 0, 0),
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorResizeNS),
-	).Tooltip(i18n.T("Drag to resize, double-click to reset", "拖动调整高度，双击恢复默认"))
+	).Tooltip(i18n.T("Drag resize · 2× reset", "拖动调整 · 双击重置"))
 	grip.Children(func() {
 		ui.Box().Style(
 			s.Width(28), s.Height(3), s.Radius(jui.RadiusXS),
-			s.Background(t.Text.Alpha(.18)),
-			s.When(func() bool { return hover.Get() || dragging.Get() }, s.Background(t.Text.Alpha(.5))),
+			s.Background(func() s.Color {
+				t := ui.Current().Theme()
+				if hover.Get() || dragging.Get() {
+					return t.Text.Alpha(.5)
+				}
+				return t.Text.Alpha(.18)
+			}),
 		)
 	})
 	grip.OnHover(func(in bool) { hover.Set(in) })
@@ -125,16 +129,15 @@ func sameChatTerminalTabList(x, y chatTerminalTabList) bool {
 }
 
 func terminalHeaderIconButton(ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
-	t := ui.Current().Theme()
 	b := ui.ButtonBase().KeepFocus().Style(
 		s.Width(24), s.Height(24), s.NoShrink(true), s.Padding(0), s.Radius(jui.RadiusMD),
 		s.Align(s.Center), s.Justify(s.Center),
-		s.Hover(s.Background(t.SurfaceHover)),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Scale(0.94)),
 		s.Disabled(s.Opacity(0.35)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}),
 	).Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
-		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(t.TextMuted))
+		ui.Icon(ic).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	})
 	b.OnClick(func() {
 		if !disabled {
@@ -213,7 +216,7 @@ func (a *App) chatTerminalDockHeader() {
 						Style(
 							s.Width(16), s.Height(16), s.Radius(jui.RadiusSM),
 							s.Align(s.Center), s.Justify(s.Center),
-							s.Hover(s.Background(t.SurfaceHover)),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
 							s.Pressed(s.Scale(0.9)),
 						).
 						Children(func() {
@@ -228,7 +231,7 @@ func (a *App) chatTerminalDockHeader() {
 			}
 		})
 		ui.Spacer()
-		terminalHeaderIconButton(jui.IconChevronDown, "hide chat terminal", i18n.T("Hide terminal (⌘J)", "收起终端 (⌘J)"), false, a.toggleChatTerminalDock)
+		terminalHeaderIconButton(jui.IconChevronDown, "hide chat terminal", i18n.T("Collapse (⌘J)", "收起 (⌘J)"), false, a.toggleChatTerminalDock)
 	})
 }
 
@@ -268,7 +271,7 @@ func (a *App) chatTerminalDockBody() {
 			if k.loading || k.creating || k.attaching {
 				ui.Row().Style(s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space8), s.Align(s.Center)).Children(func() {
 					a.spinner("chat-terminal", s.Palette.TextMuted)
-					ui.Text(i18n.T("Starting terminal…", "正在启动终端…")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("Starting…", "启动中…")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 				})
 				return
 			}
@@ -297,7 +300,7 @@ func (a *App) chatTerminalDockBody() {
 			}
 			if k.active == "" {
 				a.chatTerminalMessageRow(
-					i18n.T("No terminals in this chat", "当前对话没有打开的终端"),
+					i18n.T("No terminals", "暂无终端"),
 					false,
 					i18n.T("New terminal", "新建终端"),
 					a.newChatTerminal,

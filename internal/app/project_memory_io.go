@@ -54,7 +54,7 @@ func fetchProjectMemory(ctx context.Context, client projectMemoryRPC, req projec
 func fetchProjectMemoryListing(ctx context.Context, client projectMemoryRPC, req projectMemoryRequest) projectMemoryData {
 	configDir, physical, err := resolveRemoteProjectMemoryPaths(ctx, client, req.target.on, req.target.path)
 	if err != nil {
-		return projectMemoryData{err: i18n.T("Failed to locate the memory directory: ", "定位记忆目录失败：") + err.Error()}
+		return projectMemoryData{err: i18n.T("Dir error: ", "目录错误：") + err.Error()}
 	}
 	dir := filepath.Join(configDir, "projects", encodeProjectDir(physical), "memory")
 	data := projectMemoryData{dir: dir}
@@ -85,29 +85,29 @@ func listProjectMemoryFiles(ctx context.Context, client projectMemoryRPC, target
 		Timeout: projectMemoryTimeout,
 	})
 	if err != nil {
-		return nil, false, i18n.T("Cannot list memory files: ", "无法列出记忆文件：") + err.Error()
+		return nil, false, i18n.T("List failed: ", "列表失败：") + err.Error()
 	}
 	switch {
 	case result.TimedOut:
-		return nil, false, fmt.Sprintf(i18n.T("Listing memory files timed out (%s)", "列出记忆文件超时（%s）"), projectMemoryTimeout)
+		return nil, false, fmt.Sprintf(i18n.T("List timeout (%s)", "列表超时 (%s)"), projectMemoryTimeout)
 	case result.Code == nil:
-		return nil, false, i18n.T("Cannot list memory files: command returned no exit code", "无法列出记忆文件：命令未返回退出码")
+		return nil, false, i18n.T("No exit code", "无退出码")
 	case *result.Code == 0:
 		entries := parseProjectMemoryEntries(result.Stdout)
 		return entries, len(entries) == 0, ""
 	case *result.Code == projectMemoryMissingExit:
 		return nil, true, ""
 	case *result.Code == projectMemoryDeniedExit:
-		return nil, false, i18n.T("Cannot enter the memory directory", "无法进入记忆目录")
+		return nil, false, i18n.T("No access", "无法进入目录")
 	default:
-		return nil, false, i18n.T("Cannot list memory files: ", "无法列出记忆文件：") + projectMemoryExitReason(result)
+		return nil, false, i18n.T("List failed: ", "列表失败：") + projectMemoryExitReason(result)
 	}
 }
 
 func fetchProjectMemoryFile(ctx context.Context, client projectMemoryRPC, target projectMemoryTarget, dir, name string) projectMemoryData {
 	data := projectMemoryData{dir: dir, file: name}
 	if !validProjectMemoryFileName(name) {
-		data.err = i18n.T("Invalid file name: ", "文件名无效：") + name
+		data.err = i18n.T("Bad name: ", "名称无效：") + name
 		return data
 	}
 	result, err := client.Exec(ctx, hc.ExecSpec{
@@ -118,28 +118,28 @@ func fetchProjectMemoryFile(ctx context.Context, client projectMemoryRPC, target
 		Timeout: projectMemoryTimeout,
 	})
 	if err != nil {
-		data.err = i18n.T("Cannot read memory file: ", "无法读取记忆文件：") + err.Error()
+		data.err = i18n.T("Read failed: ", "读取失败：") + err.Error()
 		return data
 	}
 	switch {
 	case result.TimedOut:
-		data.err = fmt.Sprintf(i18n.T("Reading memory file timed out (%s)", "读取记忆文件超时（%s）"), projectMemoryTimeout)
+		data.err = fmt.Sprintf(i18n.T("Read timeout (%s)", "读取超时 (%s)"), projectMemoryTimeout)
 		return data
 	case result.Code == nil:
-		data.err = i18n.T("Cannot read memory file: command returned no exit code", "无法读取记忆文件：命令未返回退出码")
+		data.err = i18n.T("No exit code", "无退出码")
 		return data
 	case *result.Code != 0:
 		switch *result.Code {
 		case projectMemoryMissingExit:
-			data.err = i18n.T("Memory directory does not exist", "记忆目录不存在")
+			data.err = i18n.T("No dir", "目录不存在")
 		case projectMemoryDeniedExit:
-			data.err = i18n.T("Cannot enter the memory directory", "无法进入记忆目录")
+			data.err = i18n.T("No access", "无法进入目录")
 		case projectMemoryNameExit:
-			data.err = i18n.T("Invalid file name: ", "文件名无效：") + name
+			data.err = i18n.T("Bad name: ", "名称无效：") + name
 		case projectMemoryFileExit:
-			data.err = i18n.T("Memory file does not exist: ", "记忆文件不存在：") + name
+			data.err = i18n.T("Missing: ", "不存在：") + name
 		default:
-			data.err = i18n.T("Cannot read memory file: ", "无法读取记忆文件：") + projectMemoryExitReason(result)
+			data.err = i18n.T("Read failed: ", "读取失败：") + projectMemoryExitReason(result)
 		}
 		return data
 	}
@@ -171,10 +171,10 @@ func fetchProjectMemoryFile(ctx context.Context, client projectMemoryRPC, target
 
 func projectMemoryExitReason(result hc.ExecResult) string {
 	if msg := strings.TrimSpace(result.Stderr); msg != "" && result.Code != nil {
-		return fmt.Sprintf(i18n.T("exit code %d: %s", "退出码 %d：%s"), *result.Code, msg)
+		return fmt.Sprintf(i18n.T("exit %d: %s", "退出 %d：%s"), *result.Code, msg)
 	}
 	if result.Code != nil {
-		return fmt.Sprintf(i18n.T("exit code %d", "退出码 %d"), *result.Code)
+		return fmt.Sprintf(i18n.T("exit %d", "退出 %d"), *result.Code)
 	}
 	return i18n.T("Unknown error", "未知错误")
 }

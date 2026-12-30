@@ -100,6 +100,14 @@ type filesPanelState struct {
 	workspace  filesWorkspace
 	navigation filesData
 
+	// Chat file diff sections built for one diff content. Their
+	// DiffStates are kept across frames like the git panel's sections;
+	// rebuilding them per render would redo the diff computation and
+	// lose expanded separators every frame.
+	cachedChatDiff     []gitDiffSection
+	cachedChatDiffSig  string
+	cachedChatDiffDone bool
+
 	notice string
 
 	rpc filesRPC
@@ -425,7 +433,7 @@ func fetchFilesFrom(ctx context.Context, source filesSource, req filesRequest) f
 			}
 			data := filesData{file: req.file, err: err.Error()}
 
-			if err.Error() == "路径不存在" && chatFileFallbackAllowed(req) && source.rpc != nil {
+			if isFilesPathMissingErr(err) && chatFileFallbackAllowed(req) && source.rpc != nil {
 				if fb := fetchChatFileFallback(ctx, source.rpc, req); fb != nil {
 					data.err, data.fallback = "", fb
 					if len(fb.hits) == 0 {

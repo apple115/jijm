@@ -236,10 +236,11 @@ func (a *App) openChatAttachment(item ChatItem, index int) {
 	if c != nil {
 		link = a.remoteChatLinkForHost(a.chatHostID(c))
 	}
+	docs := a.localDocs
 	go func() {
 		var data []byte
-		if a.localDocs != nil {
-			if local, missing, err := readChatBlobBytes(a.localDocs, attachment.BlobID); !missing && err == nil {
+		if docs != nil {
+			if local, missing, err := readChatBlobBytes(docs, attachment.BlobID); !missing && err == nil {
 				data = local
 			}
 		}

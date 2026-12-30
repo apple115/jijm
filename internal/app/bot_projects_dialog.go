@@ -132,13 +132,11 @@ func (a *App) botProjectsListBody(d *botProjectsDialogState) {
 	dialogHeader(jui.IconBot, i18n.T("Bot projects", "Bot 的项目"), "",
 		"cancel bot projects", func() { a.closeBotProjects() })
 	ui.Column().Label("manage bot projects").Style(s.Width(s.Fill), s.Gap(jui.Space12)).Children(func() {
-		ui.Text(i18n.Tf(
-			"Assign local projects to %s. Each project keeps its own chats, files and memory.",
-			"把本地项目交给 %s 负责。每个项目保留自己的对话、文件和记忆。", botEntryName(bot, nil))).
+		ui.Text(i18n.Tf("Assign projects to %s.", "分配项目给 %s。", botEntryName(bot, nil))).
 			Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		choices := a.botProjectChoices(d.homeID)
 		if len(choices) == 0 {
-			ui.Text(i18n.T("No local projects to assign.", "没有可分配的本地项目。")).
+			ui.Text(i18n.T("No local projects", "无本地项目")).
 				Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space8, 0))
 			return
 		}
@@ -165,15 +163,15 @@ func (a *App) botProjectsListBody(d *botProjectsDialogState) {
 func (a *App) botProjectRow(d *botProjectsDialogState, project Project) {
 	ownerName := a.projectOwnerName(project)
 	owned := a.projectOwnedBy(project, d.homeID, d.botID)
-	actionText, actionTip := i18n.T("Assign", "指派给这个 Bot"), i18n.T("Assign this project to the Bot", "把这个项目交给这个 Bot 负责")
+	actionText, actionTip := i18n.T("Assign", "指派"), ""
 	if owned {
-		actionText, actionTip = i18n.T("Remove", "解除负责"), i18n.T("Stop this Bot from owning the project", "让这个 Bot 不再负责这个项目")
+		actionText, actionTip = i18n.T("Remove", "移除"), ""
 	} else if ownerName != "" {
-		actionText = i18n.T("Change owner", "更改负责人")
+		actionText = i18n.T("Reassign", "改派")
 	}
 	ownerText := i18n.T("Unassigned", "未分配")
 	if ownerName != "" {
-		ownerText = i18n.T("Current owner: "+ownerName, "当前负责人："+ownerName)
+		ownerText = i18n.Tf("Owner: %s", "负责：%s", ownerName)
 	}
 	ui.Column().Label("bot project "+project.ID).
 		Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM),
@@ -208,18 +206,18 @@ func (a *App) botOwnerConfirmBody(d *botProjectsDialogState) {
 	newName := botEntryName(bot, nil)
 	oldName := a.projectOwnerName(target)
 	clear := change.homeID == "" && change.botID == ""
-	title, detail := i18n.T("Assign owner", "指派负责人"), ""
+	title, detail := i18n.T("Assign", "指派"), ""
 	if clear {
-		title = i18n.T("Remove owner", "解除负责")
+		title = i18n.T("Remove", "移除")
 		if oldName == "" {
 			oldName = BotDefaultName
 		}
-		detail = i18n.Tf("%s no longer owns this project", "%s 不再负责这个项目", oldName)
+		detail = i18n.Tf("Unassign %s", "解除 %s", oldName)
 	} else if oldName != "" {
-		title = i18n.T("Transfer ownership", "转移所有权")
-		detail = i18n.Tf("from %s to %s", "从 %s 转给 %s", oldName, newName)
+		title = i18n.T("Reassign", "改派")
+		detail = i18n.Tf("%s → %s", "%s → %s", oldName, newName)
 	} else {
-		detail = i18n.Tf("%s will own this project", "%s 将负责这个项目", newName)
+		detail = i18n.Tf("Assign to %s", "交给 %s", newName)
 	}
 	dialogHeader(jui.IconBot, title, target.Name, "cancel bot owner change", func() {
 		d.confirm = nil

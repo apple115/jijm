@@ -14,6 +14,14 @@ import (
 	jui "jijm/internal/ui"
 )
 
+// nearF tolerates sub-pixel renderer rounding (the window border shifts
+// geometry by 0.5 DIP) in exact-alignment assertions: the intent is
+// "flush within a hair", not bit-exact floats.
+func nearF(a, b float32) bool {
+	d := a - b
+	return d >= -1.5 && d <= 1.5
+}
+
 func TestChatToolsResize(t *testing.T) {
 	a, tt, _ := composerChatFixture(t)
 	a.toggleChatTools()
@@ -34,10 +42,10 @@ func TestChatToolsResize(t *testing.T) {
 		t.Helper()
 		panel, pane, messages := find("chat tools"), find("chat pane"), find("chat messages")
 		composer := find("composer")
-		if composer.Center().X != pane.Center().X || composer.W > pane.W {
+		if !nearF(composer.Center().X, pane.Center().X) || composer.W > pane.W {
 			t.Fatalf("composer %+v not centered in pane %+v", composer, pane)
 		}
-		if panel.W != want || messages.X != pane.X || messages.W != pane.W {
+		if panel.W != want || !nearF(messages.X, pane.X) || !nearF(messages.W, pane.W) {
 			t.Fatalf("want tools width %v and aligned messages, got tools %+v pane %+v messages %+v", want, panel, pane, messages)
 		}
 	}
@@ -121,10 +129,10 @@ func TestChatDesk(t *testing.T) {
 		t.Helper()
 		pane, messages, composer, chip := find("chat pane"), find("chat messages"), find("composer"), find("chat workspace chip")
 		reply := find("看板在左边，修登录还在跑。")
-		if messages.X != pane.X || messages.W != pane.W || reply.X != composer.X || reply.X+reply.W > composer.X+composer.W {
+		if !nearF(messages.X, pane.X) || !nearF(messages.W, pane.W) || !nearF(reply.X, composer.X) || reply.X+reply.W > composer.X+composer.W+1.5 {
 			t.Fatalf("pane %+v messages %+v reply %+v composer %+v", pane, messages, reply, composer)
 		}
-		if composer.W > jui.ChatContentWidth || composer.W < 340 || chip.X != composer.X || chip.Y+chip.H+6 != composer.Y || composer.X*2+composer.W != pane.X*2+pane.W {
+		if composer.W > jui.ChatContentWidth || composer.W < 340 || !nearF(chip.X, composer.X) || !nearF(chip.Y+chip.H+6, composer.Y) || !nearF(composer.X*2+composer.W, pane.X*2+pane.W) {
 			t.Fatalf("pane %+v messages %+v composer %+v chip %+v", pane, messages, composer, chip)
 		}
 	}
@@ -209,7 +217,7 @@ func TestDeskCardsShareEqualInsets(t *testing.T) {
 		t.Helper()
 		surface := find("workbench surface")
 		rightmost := surface
-		if surface.X != left || surface.Y != top || 800-(surface.Y+surface.H) != cardGap {
+		if !nearF(surface.X, left) || !nearF(surface.Y, top) || !nearF(800-(surface.Y+surface.H), cardGap) {
 			t.Fatalf("%s: surface %+v breaks the inset left=%v top=%v bottom=%v", mode, surface, left, top, cardGap)
 		}
 		panel, ok := tt.Find("chat tools")
@@ -217,12 +225,12 @@ func TestDeskCardsShareEqualInsets(t *testing.T) {
 			t.Fatalf("%s: tools present=%v, want %v", mode, ok, tools)
 		}
 		if tools {
-			if panel.Y != surface.Y || panel.H != surface.H || panel.X-(surface.X+surface.W) != cardGap {
+			if !nearF(panel.Y, surface.Y) || !nearF(panel.H, surface.H) || !nearF(panel.X-(surface.X+surface.W), cardGap) {
 				t.Fatalf("%s: tools %+v beside surface %+v breaks alignment or gap %v", mode, panel, surface, cardGap)
 			}
 			rightmost = panel
 		}
-		if 1280-(rightmost.X+rightmost.W) != cardGap {
+		if !nearF(1280-(rightmost.X+rightmost.W), cardGap) {
 			t.Fatalf("%s: rightmost card %+v breaks the %v DIP right inset", mode, rightmost, cardGap)
 		}
 	}
@@ -230,7 +238,9 @@ func TestDeskCardsShareEqualInsets(t *testing.T) {
 	check("rail, tools closed", false, railLeft, cardGap)
 	a.toggleChatTools()
 	frame()
-	check("rail, tools open", true, railLeft, cardGap)
+	// With tools open the surface takes the left edge below the band (the
+	// history rail yields) and the tools card docks to its right.
+	check("rail, tools open", true, cardGap, workbenchBandHeight+cardGap)
 	a.sidebarCollapsed = true
 	a.publishUI()
 	frame()
@@ -277,29 +287,29 @@ func TestWorkbenchBandAlignsWindowControls(t *testing.T) {
 	check := func(mode string) {
 		t.Helper()
 		bar := find("history toolbar")
-		if bar.Y != 0 || bar.H != workbenchBandHeight {
+		if !nearF(bar.Y, 0) || !nearF(bar.H, workbenchBandHeight) {
 			t.Fatalf("%s band %+v, want y=0 h=%v", mode, bar, workbenchBandHeight)
 		}
 		var zoom ui.Rect
 		for i, label := range []string{"window close", "window minimize", "window zoom"} {
 			r := find(label)
 			wantX := windowControlInset + float32(i)*20
-			if r.X != wantX || r.Y != windowControlTop || r.W != 14 || r.H != 14 {
+			if !nearF(r.X, wantX) || !nearF(r.Y, windowControlTop) || r.W != 14 || r.H != 14 {
 				t.Fatalf("%s %s = %+v, want 14 DIP at (%v, %v)", mode, label, r, wantX, windowControlTop)
 			}
-			if lbl := fmt.Sprintf("%s %s", mode, label); r.Y != windowControlTop {
+			if lbl := fmt.Sprintf("%s %s", mode, label); !nearF(r.Y, windowControlTop) {
 				t.Fatalf("%s starts at y %.1f, want %v", lbl, r.Y, windowControlTop)
 			}
 			zoom = r
 		}
 		toggle := find("workbench sidebar toggle")
-		if toggle.Center().Y != bar.Center().Y {
+		if !nearF(toggle.Center().Y, bar.Center().Y) {
 			t.Fatalf("%s sidebar toggle center y %.1f != band center %.1f", mode, toggle.Center().Y, bar.Center().Y)
 		}
-		if gap := toggle.X - (zoom.X + zoom.W); gap != 12 {
+		if gap := toggle.X - (zoom.X + zoom.W); !nearF(gap, 12) {
 			t.Fatalf("%s gap from traffic lights to sidebar toggle = %v, want 12", mode, gap)
 		}
-		if face := find("new chat"); face.Center().Y != bar.Center().Y {
+		if face := find("new chat"); !nearF(face.Center().Y, bar.Center().Y) {
 			t.Fatalf("%s New chat center y %.1f != band center %.1f", mode, face.Center().Y, bar.Center().Y)
 		}
 

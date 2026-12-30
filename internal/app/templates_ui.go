@@ -130,10 +130,9 @@ func templateKindDescription(kind TemplateKind) string {
 }
 
 func (a *App) templateChoices(state *templateCheckState) {
-	t := ui.Current().Theme()
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Label("template choices").Children(func() {
 		ui.For(state.precheck.Statuses, func(status TemplateStatus) TemplateKind { return status.Kind }, func(status TemplateStatus) {
-			glyph, color, tip := templateStatusAppearance(t, status, state.homeErr)
+			glyph, color, tip := templateStatusAppearance(status, state.homeErr)
 			b := ui.ButtonBase().Key(string(status.Kind)).Style(s.Width(s.Fill), s.Justify(s.Start), s.Gap(jui.Space8), s.Padding(jui.Space12, jui.Space8), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).Label("select template " + string(status.Kind)).Tooltip(tip).Children(func() {
 				ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color))
 				ui.Column().Style(s.Gap(jui.SpaceTight), s.MinWidth(0), s.Grow(1)).Children(func() {
@@ -154,8 +153,7 @@ func (a *App) templateChoices(state *templateCheckState) {
 }
 
 func (a *App) templateDetails(status TemplateStatus, state *templateCheckState) {
-	t := ui.Current().Theme()
-	glyph, color, tip := templateStatusAppearance(t, status, state.homeErr)
+	glyph, color, tip := templateStatusAppearance(status, state.homeErr)
 	summary := summarizePrecheck(state.precheck, state.homeErr)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("template details").Children(func() {
 		ui.Column().Style(s.Gap(jui.SpaceTight), s.Width(s.Fill)).Children(func() {
@@ -200,14 +198,14 @@ func (a *App) templateDetails(status TemplateStatus, state *templateCheckState) 
 	})
 }
 
-func templateStatusAppearance(t *ui.Theme, status TemplateStatus, homeErr string) (*ui.SVG, s.Color, string) {
-	ic, color, tip := jui.IconCheck, t.TextMuted, status.Path
+func templateStatusAppearance(status TemplateStatus, homeErr string) (*ui.SVG, s.Color, string) {
+	ic, color, tip := jui.IconCheck, s.Palette.TextMuted, status.Path
 	switch kindState(status, homeErr) {
 	case templateMissing:
-		ic, color = jui.IconAlert, t.Warning
+		ic, color = jui.IconAlert, s.Palette.Warning
 		tip = "缺失：" + status.Path
 	case templateFailed:
-		ic, color = jui.IconAlert, t.Danger
+		ic, color = jui.IconAlert, s.Palette.Danger
 		switch {
 		case homeErr != "":
 			tip = homeErr

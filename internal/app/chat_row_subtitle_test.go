@@ -64,14 +64,14 @@ func TestChatRowSubtitleWaitingStates(t *testing.T) {
 		{Kind: ChatPermission, PermissionState: permissionPending, ToolName: "Bash", ToolDetail: "go test ./..."},
 	}, now)
 	label, text := chatRowSubtitle(chat, chatRowApproval, Run{}, now)
-	if label != "Waiting for approval" || text != "go test ./..." {
+	if label != "Approval" || text != "go test ./..." {
 		t.Fatalf("approval subtitle = %q / %q", label, text)
 	}
 	chat.items[1] = ChatItem{Kind: ChatPermission, PermissionState: permissionPending,
 		Questions: []ChatQuestion{{Header: "选择范围", Question: "跑全部还是只跑 app？"}}}
 	chat.touchItems()
 	label, text = chatRowSubtitle(chat, chatRowQuestion, Run{}, now)
-	if label != "Needs your answer" || text != "选择范围" {
+	if label != "Needs reply" || text != "选择范围" {
 		t.Fatalf("question subtitle = %q / %q", label, text)
 	}
 }

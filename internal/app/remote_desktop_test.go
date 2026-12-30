@@ -45,17 +45,17 @@ func (m *memSecretStore) Delete(key string) error {
 }
 
 type fakeRDSession struct {
-	mu           sync.Mutex
-	closed       bool
-	keys         []uint16
-	releasedAll  int
-	cadCount     int
-	clipboard    string
-	resizedW     int
-	resizedH     int
+	mu          sync.Mutex
+	closed      bool
+	keys        []uint16
+	releasedAll int
+	cadCount    int
+	clipboard   string
+	resizedW    int
+	resizedH    int
 }
 
-func (f *fakeRDSession) SendPointer(int, int, uint8) {}
+func (f *fakeRDSession) SendPointer(int, int, uint8)  {}
 func (f *fakeRDSession) SendWheel(int, int, int, int) {}
 func (f *fakeRDSession) SendKey(sc uint16, _ bool, _ uint32, down bool) {
 	f.mu.Lock()
@@ -97,16 +97,20 @@ type fakePresenter struct {
 	closed    bool
 }
 
-func (p *fakePresenter) NativeView() uintptr                                { return 0 }
-func (p *fakePresenter) PresentBGRA([]byte, int, int, int, rd.DirtyRect)    {}
-func (p *fakePresenter) SetScaleMode(m rd.ScaleMode)                        { p.scaleMode = m }
-func (p *fakePresenter) SetBackingScale(float64)                            {}
-func (p *fakePresenter) FrameSize() (int, int)                              { return 1280, 720 }
-func (p *fakePresenter) FallbackBitmap() *ui.Bitmap                         { return nil }
-func (p *fakePresenter) Close()                                             { p.closed = true }
+func (p *fakePresenter) NativeView() uintptr                             { return 0 }
+func (p *fakePresenter) PresentBGRA([]byte, int, int, int, rd.DirtyRect) {}
+func (p *fakePresenter) SetScaleMode(m rd.ScaleMode)                     { p.scaleMode = m }
+func (p *fakePresenter) SetBackingScale(float64)                         {}
+func (p *fakePresenter) FrameSize() (int, int)                           { return 1280, 720 }
+func (p *fakePresenter) FallbackBitmap() *ui.Bitmap                      { return nil }
+func (p *fakePresenter) Close()                                          { p.closed = true }
 
 func TestRemoteDesktopInlineCreateSecretsCertAndCleanup(t *testing.T) {
 	a := newWebAssetTestApp(t)
+	// Route submit through a queue drained below: with no window/frame loop
+	// the default submitRaw drops callbacks, so OnCertPrompt would never land.
+	posted := make(chan func(), 64)
+	a.post = func(fn func()) { posted <- fn }
 	secrets := newMemSecretStore()
 	a.assets.secrets = secrets
 
@@ -167,6 +171,12 @@ func TestRemoteDesktopInlineCreateSecretsCertAndCleanup(t *testing.T) {
 	// Wait briefly for async startRDP goroutine to emit cert prompt.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case fn := <-posted:
+			fn()
+			continue
+		default:
+		}
 		if e := a.remoteDesktopEntry(asset.ID); e != nil && e.certPrompt != nil {
 			break
 		}
@@ -194,6 +204,12 @@ func TestRemoteDesktopInlineCreateSecretsCertAndCleanup(t *testing.T) {
 	// Wait for submit() to apply StateConnected.
 	deadline = time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case fn := <-posted:
+			fn()
+			continue
+		default:
+		}
 		if e := a.remoteDesktopEntry(asset.ID); e != nil && e.state == rd.StateConnected && e.session != nil {
 			break
 		}

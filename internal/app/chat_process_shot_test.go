@@ -175,7 +175,7 @@ func TestProcessWindowNamesAnInterruptedStep(t *testing.T) {
 	a.remoteChats["host-1"].snapshot.Items = nil
 	a.remoteChats["host-1"].hostChats = map[string]remote.ChatSummary{c.meta.ID: {Status: "idle", TurnRunning: boolPtr(false)}}
 	tt.Frame()
-	if !tt.HasText("Interrupted · 1 step unfinished") {
+	if !tt.HasText("Interrupted · 1 left") {
 		t.Fatalf("interrupted step not named: %q", tt.Texts())
 	}
 	if tt.HasExactText("3 steps") {

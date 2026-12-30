@@ -117,7 +117,7 @@ func (a *App) chatAgentStatusChipInner(chat *chatState, snap chatAgentStatusSnap
 		s.Padding(padY, jui.Space12),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
-	).Tooltip(i18n.T("See what this chat is running and what is pending", "查看这个对话正在跑和待办的事")).OnClick(func() {
+	).Tooltip(i18n.T("Activity", "活动")).OnClick(func() {
 		chat.agentStatus.expanded = true
 		a.publishUI()
 	}).Children(func() {
@@ -218,7 +218,7 @@ func (a *App) chatAgentStatusCardInner(chat *chatState, snap chatAgentStatusSnap
 			s.BorderColor(s.Palette.Border),
 			s.BorderWidth(0, 0, 1, 0),
 		).Children(func() {
-			ui.Text(i18n.T("Agent activity", "Agent 活动")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
+			ui.Text(i18n.T("Activity", "活动")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			if snap.engine != "" {
 				agentStatusTag(snap.engine, s.Palette.TextMuted, s.Palette.SurfaceHover)
 			}
@@ -279,7 +279,7 @@ func (a *App) chatAgentActivityRow(chat *chatState, act chatAgentActivity, busy 
 
 		title := strings.TrimSpace(act.Title)
 		if title == "" {
-			title = i18n.T("(no content provided)", "（未提供内容）")
+			title = i18n.T("(empty)", "（空）")
 		}
 		ui.Text(title).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
 
@@ -330,19 +330,19 @@ func (a *App) stopActivity(chat *chatState, act chatAgentActivity) {
 func activityStopInstruction(act chatAgentActivity) string {
 	switch act.Stop.Tool {
 	case "TaskStop":
-		return fmt.Sprintf(i18n.T("Call TaskStop to stop the background task %s (%s).", "请调用 TaskStop 停止后台任务 %s（%s）。"), act.Stop.ID, act.Title)
+		return fmt.Sprintf(i18n.T("TaskStop %s", "TaskStop %s"), act.Stop.ID)
 	case "CronDelete":
-		return fmt.Sprintf(i18n.T("Call CronDelete to cancel the scheduled loop %s.", "请调用 CronDelete 取消定时循环 %s。"), act.Stop.ID)
+		return fmt.Sprintf(i18n.T("CronDelete %s", "CronDelete %s"), act.Stop.ID)
 	case "ScheduleWakeup":
-		return i18n.T("Call ScheduleWakeup with stop: true to stop the current scheduled loop.", "请调用 ScheduleWakeup 并传入 stop: true 停止当前定时循环。")
+		return i18n.T("ScheduleWakeup stop", "ScheduleWakeup stop")
 	case "manage_task":
-		return fmt.Sprintf(i18n.T("Call manage_task to cancel task %s.", "请调用 manage_task 取消任务 %s。"), act.Stop.ID)
+		return fmt.Sprintf(i18n.T("Cancel task %s", "取消 %s"), act.Stop.ID)
 	case "manage_subagents":
-		return fmt.Sprintf(i18n.T("Call manage_subagents to stop the sub-agent %s.", "请调用 manage_subagents 停止子代理 %s。"), act.Stop.ID)
+		return fmt.Sprintf(i18n.T("Stop sub-agent %s", "停止 %s"), act.Stop.ID)
 	case "swarm":
-		return fmt.Sprintf(i18n.T("Use swarm kill to stop %s.", "请用 swarm 的 kill 停掉 %s。"), act.Stop.ID)
+		return fmt.Sprintf(i18n.T("swarm kill %s", "swarm kill %s"), act.Stop.ID)
 	default:
-		return fmt.Sprintf(i18n.T("Use %s to stop %s.", "请用 %s 停掉 %s。"), act.Stop.Tool, act.Stop.ID)
+		return fmt.Sprintf(i18n.T("%s stop %s", "%s 停止 %s"), act.Stop.Tool, act.Stop.ID)
 	}
 }
 
@@ -358,7 +358,7 @@ func agentActivityKindLabel(act chatAgentActivity) string {
 	switch act.Kind {
 	case chatActivityLoop:
 		if act.Recurring {
-			return i18n.T("Scheduled", "定时")
+			return i18n.T("Cron", "定时")
 		}
 		return i18n.T("One-shot", "单次")
 	case chatActivityTodo:
@@ -368,7 +368,7 @@ func agentActivityKindLabel(act chatAgentActivity) string {
 		case "invoke_subagent":
 			return i18n.T("Sub-agent", "子 Agent")
 		case "manage_subagents":
-			return i18n.T("Manage sub-agents", "管理子 Agent")
+			return i18n.T("Sub-agents", "子 Agent")
 		}
 		if act.Tool == "" {
 			return i18n.T("Background", "后台")
@@ -384,7 +384,7 @@ func agentActivityMeta(act chatAgentActivity) string {
 		parts = append(parts, act.Schedule)
 	}
 	if act.CreatedAtMs > 0 {
-		parts = append(parts, i18n.T("Created at ", "创建于 ")+time.UnixMilli(act.CreatedAtMs).Local().Format("15:04"))
+		parts = append(parts, i18n.T("Created ", "创建 ")+time.UnixMilli(act.CreatedAtMs).Local().Format("15:04"))
 	}
 	if act.ExpiresAtMs > 0 {
 		parts = append(parts, i18n.T("Expires ", "到期 ")+time.UnixMilli(act.ExpiresAtMs).Local().Format("15:04"))
@@ -400,13 +400,13 @@ func agentStatusStatusStyle(status string) (string, s.Color, s.Color) {
 	case chatActivityRunning:
 		return i18n.T("Running", "运行中"), s.Palette.Warning, s.Palette.SurfaceHover
 	case chatActivityDone:
-		return i18n.T("Done", "已完成"), s.Palette.Success, s.Palette.SurfaceHover
+		return i18n.T("Done", "完成"), s.Palette.Success, s.Palette.SurfaceHover
 	case chatActivityFailed:
 		return i18n.T("Failed", "失败"), s.Palette.Danger, s.Palette.SurfaceHover
 	case chatActivityCancelled:
 		return i18n.T("Cancelled", "已取消"), s.Palette.TextMuted, s.Palette.SurfaceHover
 	default:
-		return i18n.T("Waiting", "等待"), s.Palette.TextMuted, s.Palette.SurfaceHover
+		return i18n.T("Queued", "排队"), s.Palette.TextMuted, s.Palette.SurfaceHover
 	}
 }
 

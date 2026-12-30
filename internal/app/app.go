@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -62,10 +63,21 @@ type App struct {
 	sshResources sshResourcePanel
 	win          *mygo.Window
 	frames       *frameLoop
-	themeSig     themeSignature
-	uiRev        *ui.Store[uint64]
-	uiCtx        *uiContext
-	chatRows     *ui.Signal[[]chatRow]
+	idleMu       sync.Mutex
+	idleHidden   bool
+	idleHiddenAt time.Time
+	idleStage    int
+	idleTimer    *time.Timer
+	// windowFactory recreates the main window after the deep idle stage
+	// destroyed it; snapshotWin is the frozen-frame placeholder shown
+	// meanwhile, and winDestroyed marks the between state.
+	windowFactory func()
+	snapshotWin   *mygo.Window
+	winDestroyed  bool
+	themeSig      themeSignature
+	uiRev         *ui.Store[uint64]
+	uiCtx         *uiContext
+	chatRows      *ui.Signal[[]chatRow]
 
 	chatListRows *ui.Signal[[]chatListRow]
 	diagramRev   *ui.Signal[int]
@@ -76,6 +88,11 @@ type App struct {
 	docRefreshBusy  map[string]bool
 	docRefreshAgain map[string]bool
 	binds           uiBindings
+	lastSyncedDraft string
+	rebindSelCtx    *uiContext
+	rebindSel       *ui.Selector[hostRebindSelKey]
+	confirmSelCtx   *uiContext
+	confirmSel      *ui.Selector[confirmDeleteSelKey]
 	folds           map[string]*foldState
 	power           powerState
 	resizeTimer     *time.Timer
@@ -130,6 +147,8 @@ type App struct {
 	activityPendingRead map[string]bool
 
 	sidebarCollapsed    bool
+	compactRailOpen     bool
+	compactBoardOpen    bool
 	sidebarRestoreWidth float32
 	viewSerial          int
 	sidebarMemo         sidebarFrameMemo
@@ -384,12 +403,25 @@ func New(hcPath string) *App {
 
 func (a *App) AttachWindow(w *mygo.Window) {
 	a.win = w
-	a.frames = newFrameLoop(w.Update)
+	if a.frames == nil {
+		a.frames = newFrameLoop(w.Update)
+	} else {
+		a.frames.setRun(w.Update)
+	}
+	// A WebView from a previous (destroyed) window is dead; the mobile link
+	// sheet recreates it lazily via the factory bound below.
+	a.linkWeb = nil
 	w.OnResize(a.noteWindowSize)
+	w.OnHide(func() { a.noteWindowHidden(true) })
+	w.OnShow(func() { a.noteWindowHidden(false) })
+	w.OnMinimize(func() { a.noteWindowHidden(true) })
+	w.OnRestore(func() { a.noteWindowHidden(false) })
+	w.OnReadyToShow(func() { a.closeSnapshotWindow() })
 	a.attachDiagrams(w)
 	a.attachLinkWeb(w)
 	a.attachWebAssets(w)
 
+	a.noteWindowHidden(false)
 	a.applyPendingReveal()
 }
 
@@ -424,6 +456,7 @@ func (a *App) StartDesktop(parent context.Context, attachWindow func()) {
 	if ctx == nil {
 		return
 	}
+	a.windowFactory = attachWindow
 	open := a.localDocumentsOpener()
 	post := mygo.RunOnMain
 	if a.post != nil {
@@ -479,6 +512,7 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 	if _, proxied := a.localDocs.(*localHostDocStore); !proxied {
 		a.loadProjects()
 		a.loadChats()
+		a.loadWebAssets()
 	}
 	a.startHCClient(ctx)
 	a.startPower()
@@ -489,7 +523,6 @@ func (a *App) finishStart(ctx context.Context, opened localDocumentsOpen, cfg se
 func (a *App) loadConfig() {
 	cfg, err := readSettings()
 	a.applyConfig(cfg, err)
-		a.loadWebAssets()
 }
 
 func (a *App) submit(fn func()) {
@@ -814,7 +847,7 @@ func (a *App) send(text string) {
 	if ChatRoleOf(c.meta) != ChatRoleBot {
 		if c.btw.open {
 			if len(attachments) > 0 {
-				a.notify(i18n.T("Asides do not support attachments", "旁白不支持附件"), true)
+				a.notify(i18n.T("No attachments in aside", "旁白不支持附件"), true)
 				return
 			}
 			if q, ok := parseBtwCommand(text); ok {
@@ -830,7 +863,7 @@ func (a *App) send(text string) {
 		if len(attachments) == 0 {
 			if q, ok := parseBtwCommand(text); ok {
 				if q == "" {
-					a.notify(i18n.T("Type your aside question after /btw", "请在 /btw 后输入想顺手问的问题"), true)
+					a.notify(i18n.T("Usage: /btw <question>", "用法：/btw <问题>"), true)
 					return
 				}
 				a.clearDraft(c)
@@ -871,16 +904,16 @@ func (a *App) stopActiveChatTurn() {
 
 func (a *App) composerStopReady(chat *chatState) (bool, string) {
 	if chat == nil {
-		return false, i18n.T("No open chat", "没有打开的聊天")
+		return false, i18n.T("No chat", "无打开对话")
 	}
 	l := a.remoteChatLinkForHost(chat.meta.HostID)
 	if l == nil || l.ChatID() != chat.meta.ID || l.State() != remoteChatOnline {
-		return false, i18n.T("Host not connected; cannot interrupt", "host 未连接，无法中断")
+		return false, i18n.T("Host offline", "主机离线")
 	}
 	if !l.projected() {
-		return false, i18n.T("Waiting for host sync; cannot interrupt", "等待 host 同步，无法中断")
+		return false, i18n.T("Syncing…", "同步中…")
 	}
-	return true, i18n.T("Interrupt the task running on the host", "中断 host 上正在运行的任务")
+	return true, i18n.T("Interrupt", "中断")
 }
 
 type launchSpec struct {

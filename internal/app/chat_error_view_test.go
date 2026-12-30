@@ -36,14 +36,14 @@ func TestParseErrorNotice(t *testing.T) {
 		{
 			name:        "429 JSON quota extracts clean message and folds raw JSON",
 			raw:         quota429,
-			wantTitle:   "Pi Rate limited (429)",
+			wantTitle:   "Pi Rate limit (429)",
 			wantSummary: "OpenCode Go: Free usage limit reached. This workspace has OpenCode Go: switch to an OpenCode Go model to keep going (in OpenCode, /connect -> OpenCode Go, then /models). Details: https://opencode.ai/console/wrk_01KZWGR867Z49CQ87PG7PZPMG7/go (HTTP 429, FreeLimitGoActiveError)",
 			wantDetail:  true,
 		},
 		{
 			name:        "generic engine execution error",
 			raw:         "Claude 错误：error_during_execution\nNo conversation found with session ID missing-session",
-			wantTitle:   "Claude Execution failed",
+			wantTitle:   "Claude Failed",
 			wantSummary: "No conversation found with session ID missing-session",
 			wantDetail:  false,
 		},
@@ -55,14 +55,14 @@ func TestParseErrorNotice(t *testing.T) {
 		{
 			name:        "api 429 without engine header",
 			raw:         "magpie API error (429): usage limit reached",
-			wantTitle:   "Rate limited (429)",
+			wantTitle:   "Rate limit (429)",
 			wantSummary: "magpie API error (429): usage limit reached",
 			wantDetail:  false,
 		},
 		{
 			name:        "nested json error payload",
 			raw:         `{"error":{"message":"invalid api key provided"}}`,
-			wantTitle:   "Authentication failed",
+			wantTitle:   "Auth failed",
 			wantSummary: "invalid api key provided",
 			wantDetail:  true,
 		},
@@ -91,7 +91,7 @@ func TestErrorNoticeFoldsVerboseDetailAndCopiesRaw(t *testing.T) {
 	tt := renderNotice(t, ChatItem{ID: "err-429", Kind: ChatNotice, Text: raw429, IsErr: true})
 	tt.Frame()
 
-	if !tt.HasText("Pi Rate limited (429)") {
+	if !tt.HasText("Pi Rate limit (429)") {
 		t.Fatalf("missing parsed title: %q", tt.Texts())
 	}
 	if !tt.HasText("OpenCode Go: Free usage limit reached.") {
@@ -188,7 +188,7 @@ func TestErrorNoticeAlignsWithReadingColumn(t *testing.T) {
 	if diff := errBox.X - assist.X; diff < -2 || diff > 2 {
 		t.Fatalf("error notice X = %.1f, assistant X = %.1f (want left-aligned within 2 DIP)", errBox.X, assist.X)
 	}
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Pi Rate limited (429)") {
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "Pi Rate limit (429)") {
 		t.Fatalf("expected structured 429 title in thread: %q", tt.Texts())
 	}
 }

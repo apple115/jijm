@@ -160,10 +160,10 @@ func TestBotMemoryFiltersGroupTheRightRows(t *testing.T) {
 		return out
 	}
 	want := map[string]map[string]int{
-		botMemoryFilterAll:      {"Project memory": 4, "Global memory": 1, "Goal": 1},
-		botMemoryFilterCore:     {"Project memory": 2, "Global memory": 1},
-		botMemoryFilterFact:     {"Project memory": 2},
-		botMemoryFilterDecision: {"Project memory": 1},
+		botMemoryFilterAll:      {"Project": 4, "Global": 1, "Goal": 1},
+		botMemoryFilterCore:     {"Project": 2, "Global": 1},
+		botMemoryFilterFact:     {"Project": 2},
+		botMemoryFilterDecision: {"Project": 1},
 		botMemoryFilterGoal:     {"Goal": 1},
 		botMemoryFilterPending:  {"Pending": 1},
 		botMemoryFilterDeleted:  {"Deleted": 1},
@@ -197,10 +197,10 @@ func TestBotMemoryPageShowsListAndSelectedDetail(t *testing.T) {
 			t.Fatalf("filter chip %q missing: %q", label, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find("memory group Project memory 4"); !ok {
+	if _, ok := tt.Find("memory group Project 4"); !ok {
 		t.Fatalf("the All list has no Project memory group with 4 rows: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("memory group Global memory 1"); !ok {
+	if _, ok := tt.Find("memory group Global 1"); !ok {
 		t.Fatalf("the All list has no Global memory group: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("memory group Goal 1"); !ok {

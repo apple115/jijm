@@ -28,7 +28,7 @@ func emptyHCState() hcState { return hc.EmptyState() }
 func (a *App) applyConfig(cfg settingsState, err error) {
 	if err != nil {
 		cfg = settingsState{}
-		a.notify(i18n.T("Settings file is corrupted; using defaults", "设置文件损坏，已使用默认值"), true)
+		a.notify(i18n.T("Bad settings; defaults", "设置损坏，用默认"), true)
 	}
 	a.cfg = cfg
 	i18n.Set(i18n.Resolve(cfg.Language))
@@ -127,6 +127,37 @@ func (a *App) Stop() {
 		a.mobileDictation.svc.Cancel()
 		a.mobileDictation.svc = nil
 	}
+	a.stopIdleTimers()
+	if a.resizeTimer != nil {
+		a.resizeTimer.Stop()
+		a.resizeTimer = nil
+	}
+	if a.liveGit != nil {
+		a.liveGit.cancel()
+		a.liveGit = nil
+	}
+	a.stopRemoteGitWatch()
+	a.closeProjectHostLink()
+	if a.assets.sleepTimer != nil {
+		a.assets.sleepTimer.Stop()
+		a.assets.sleepTimer = nil
+	}
+	for _, view := range a.assets.views {
+		if view != nil && view.web != nil {
+			view.web.Destroy()
+			view.web = nil
+		}
+	}
+	if a.assets.rd != nil {
+		for id := range a.assets.rd.entries {
+			a.destroyRemoteDesktopSession(id)
+		}
+		if a.assets.rd.idleTimer != nil {
+			a.assets.rd.idleTimer.Stop()
+			a.assets.rd.idleTimer = nil
+		}
+	}
+	a.closeSnapshotWindow()
 	a.stopDiagrams()
 	a.stopUIBlocks()
 	if a.chatsSaveTimer != nil {
@@ -262,26 +293,26 @@ func (a *App) finishRead(address string, result hc.ReadResult, err error) {
 
 func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if chat == nil {
-		return false, i18n.T("No open chat", "没有打开的聊天")
+		return false, i18n.T("No chat", "无打开对话")
 	}
 	if chat.btw.open {
 		if chat.btw.working {
-			return false, i18n.T("Aside is still replying", "旁白还在回复中")
+			return false, i18n.T("Aside busy", "旁白回复中")
 		}
 		return true, ""
 	}
 	if chat.sending {
-		return false, i18n.T("Previous message is still processing; send again shortly", "上一条消息还在处理，稍后再发送")
+		return false, i18n.T("Sending previous", "上条处理中")
 	}
 	if a.localDocs == nil || a.chatHostID(chat) == "" {
-		return false, i18n.T("Wait for the workspace connection, then send", "等待工作区连接后再发送")
+		return false, i18n.T("Connecting…", "连接中…")
 	}
 	text, images, attachments := chat.draft, chat.images, chat.attachments
 	if chat.meta.ID == a.activeChatID {
 		text, images, attachments = a.draft, a.draftImages, a.draftAttachments
 	}
 	if strings.TrimSpace(text) == "" && len(images) == 0 && len(attachments) == 0 {
-		return false, i18n.T("Type a message to send", "输入消息后发送")
+		return false, i18n.T("Empty message", "消息为空")
 	}
 	if len(attachments) > remote.MaxChatAttachments {
 		return false, errAttachmentCount.Error()
@@ -405,7 +436,7 @@ func isNotFound(err error) bool {
 func runError(kind string, err error) string {
 	var rpc *hc.RPCError
 	if errors.As(err, &rpc) && strings.Contains(rpc.Message, "not_found") {
-		return i18n.T("Missing template jijm-", "缺少模板 jijm-") + kind + i18n.T(" (~/.config/herdr-core/templates)", "（~/.config/herdr-core/templates）")
+		return i18n.T("Missing template jijm-", "缺少模板 jijm-") + kind + i18n.T(" (templates)", " (templates)")
 	}
 	return i18n.T("Startup failed: ", "启动失败：") + err.Error()
 }
@@ -422,10 +453,10 @@ func (a *App) connHint() (label, hint string) {
 		if a.hcResolveErr != nil {
 			return "hc", a.hcResolveErr.Error()
 		}
-		return "hc", i18n.T("hc is not installed; install herdr-core and restart jijm", "未安装 hc；安装 herdr-core 后重启 jijm")
+		return "hc", i18n.T("Install herdr-core", "请装 herdr-core")
 	}
 	if a.conn.Err != nil {
 		return "hc", a.conn.Err.Error()
 	}
-	return "hc", i18n.T("Run hc server start in a terminal", "在终端运行 hc server start")
+	return "hc", i18n.T("hc server start", "hc server start")
 }

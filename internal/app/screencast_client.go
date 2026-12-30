@@ -315,29 +315,33 @@ func (s *castInputSender) checkWatchdog() {
 }
 
 type mobileCastState struct {
-	phase           castPhase
-	hostID          string
-	errMsg          string
-	canControl      bool
-	canType         bool
-	locked          bool
-	keyboardOpen    bool
-	selectedAppName string
-	sourceAspect    float64
-	sourceLogicalW  float64
-	sourceLogicalH  float64
-	pointerX        float64
-	pointerY        float64
-	camera          castCamera
-	pipActive       bool
-	pipSupported    bool
-	appsOpen        bool
-	appsLoading     bool
-	appsErr         string
-	appsQuery       string
-	windows         []screencast.Window
-	installedApps   []screencast.App
-	keyInput        string
+	phase        castPhase
+	hostID       string
+	errMsg       string
+	canControl   bool
+	canType      bool
+	locked       bool
+	keyboardOpen bool
+	// closedSafeBottom is the window's bottom inset while the keyboard is
+	// away (home indicator); cast layout uses it even with the keyboard up
+	// so the stage keeps its size and the keyboard covers the rest.
+	closedSafeBottom float64
+	selectedAppName  string
+	sourceAspect     float64
+	sourceLogicalW   float64
+	sourceLogicalH   float64
+	pointerX         float64
+	pointerY         float64
+	camera           castCamera
+	pipActive        bool
+	pipSupported     bool
+	appsOpen         bool
+	appsLoading      bool
+	appsErr          string
+	appsQuery        string
+	windows          []screencast.Window
+	installedApps    []screencast.App
+	keyInput         string
 
 	client *remote.ScreenCastClient
 	sender *castInputSender
@@ -476,7 +480,11 @@ func (a *App) startScreenCastSession(hostID string) {
 		return
 	}
 	view := a.ensureCastView()
-	ctx, cancel := context.WithCancel(context.Background())
+	parent := a.runCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
 	st.cancel = cancel
 
 	totalW, totalH := 390.0, 844.0
@@ -499,7 +507,7 @@ func (a *App) startScreenCastSession(hostID string) {
 	stageW := max(1, totalW-safeLeft-safeRight)
 	stageH := max(1, totalH-safeTop-safeBottom)
 	if !isPad && totalH > totalW {
-		stageW, stageH, _ = castPortraitLayoutMetrics(totalW, totalH, safeTop, safeRight, safeBottom, safeLeft, false)
+		stageW, stageH, _ = castPortraitLayoutMetrics(totalW, totalH, safeTop, safeRight, safeBottom, safeLeft)
 	}
 	spec := castAdaptiveVirtualSpec(stageW, stageH, isPad)
 	if spec.Width > 0 && spec.Height > 0 {
@@ -513,6 +521,7 @@ func (a *App) startScreenCastSession(hostID string) {
 		Codec:      "h264",
 	}
 
+	initialAspect := st.sourceAspect
 	go func() {
 		client, err := remote.DialScreenCast(ctx, cfg, req)
 		if err != nil {
@@ -545,6 +554,10 @@ func (a *App) startScreenCastSession(hostID string) {
 			},
 		)
 		go sender.Run(ctx)
+		defer func() {
+			sender.Close()
+			_ = client.Close()
+		}()
 		a.submit(func() {
 			if st.gen != gen {
 				sender.Close()
@@ -556,15 +569,14 @@ func (a *App) startScreenCastSession(hostID string) {
 		})
 
 		playing := false
-		lastAspect := st.sourceAspect
+		lastAspect := initialAspect
 		cursors := client.Cursors()
 		acks := client.Acks()
+		errorsCh := client.Errors()
 
 		for {
 			select {
 			case <-ctx.Done():
-				sender.Close()
-				_ = client.Close()
 				return
 			case seq, ok := <-acks:
 				if !ok {
@@ -580,9 +592,10 @@ func (a *App) startScreenCastSession(hostID string) {
 				if view != nil {
 					view.SetCursorImage(shape.PNG, shape.Width, shape.Height, shape.HotX, shape.HotY, shape.Scale, shape.Hidden)
 				}
-			case msg, ok := <-client.Errors():
+			case msg, ok := <-errorsCh:
 				if !ok {
-					return
+					errorsCh = nil
+					continue
 				}
 				a.submit(func() {
 					if st.gen != gen {
@@ -595,7 +608,6 @@ func (a *App) startScreenCastSession(hostID string) {
 				})
 			case frame, ok := <-client.Frames():
 				if !ok {
-					sender.Close()
 					a.submit(func() {
 						if st.gen != gen {
 							return

@@ -72,7 +72,7 @@ func guiEndpointCache(dir string) string { return filepath.Join(dir, "host.local
 func localHostRecord(ep remote.LocalEndpoint, deviceID string) hostcore.HostRecord {
 	return hostcore.HostRecord{
 		HostID:      ep.HostID,
-		Name:        i18n.T("This Mac", "本机"),
+		Name:        i18n.T("Local", "本机"),
 		Kind:        ep.HostKind,
 		WorkspaceID: ep.WorkspaceID,
 		DeviceID:    deviceID,

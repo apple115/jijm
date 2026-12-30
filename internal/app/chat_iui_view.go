@@ -177,13 +177,9 @@ func (a *App) iuiFloatSig(key iui.BlockKey, path string, val float64) *ui.Signal
 	vs := a.ensureUIBlockViews()
 	ck := iuiCtrlKey{block: key, path: path}
 	sig := vs.floats[ck]
-	if sig == nil {
+	if sig == nil || sig.Peek() != val {
 		sig = ui.NewSignal(val)
 		vs.floats[ck] = sig
-		return sig
-	}
-	if sig.Peek() != val {
-		sig.Set(val)
 	}
 	return sig
 }
@@ -192,13 +188,9 @@ func (a *App) iuiBoolSig(key iui.BlockKey, path string, val bool) *ui.Signal[boo
 	vs := a.ensureUIBlockViews()
 	ck := iuiCtrlKey{block: key, path: path}
 	sig := vs.bools[ck]
-	if sig == nil {
+	if sig == nil || sig.Peek() != val {
 		sig = ui.NewSignal(val)
 		vs.bools[ck] = sig
-		return sig
-	}
-	if sig.Peek() != val {
-		sig.Set(val)
 	}
 	return sig
 }
@@ -207,13 +199,9 @@ func (a *App) iuiStringSig(key iui.BlockKey, path string, val string) *ui.Signal
 	vs := a.ensureUIBlockViews()
 	ck := iuiCtrlKey{block: key, path: path}
 	sig := vs.strings[ck]
-	if sig == nil {
+	if sig == nil || sig.Peek() != val {
 		sig = ui.NewSignal(val)
 		vs.strings[ck] = sig
-		return sig
-	}
-	if sig.Peek() != val {
-		sig.Set(val)
 	}
 	return sig
 }
@@ -222,13 +210,9 @@ func (a *App) iuiIntSig(key iui.BlockKey, path string, val int) *ui.Signal[int] 
 	vs := a.ensureUIBlockViews()
 	ck := iuiCtrlKey{block: key, path: path}
 	sig := vs.ints[ck]
-	if sig == nil {
+	if sig == nil || sig.Peek() != val {
 		sig = ui.NewSignal(val)
 		vs.ints[ck] = sig
-		return sig
-	}
-	if sig.Peek() != val {
-		sig.Set(val)
 	}
 	return sig
 }
@@ -656,7 +640,7 @@ func (a *App) renderIUINode(key iui.BlockKey, origin chatFileOrigin, n *iui.VNod
 					ui.Text(n.Label).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(t.Text))
 				}
 				ui.Spacer()
-				ui.Text(formatIUINumber(valSig.Get())).Style(s.Font("monospace"), s.FontSize(textSize(textInterface, 0)), s.TextColor(t.TextMuted))
+				ui.Text(func() string { return formatIUINumber(valSig.Get()) }).Style(s.Font("monospace"), s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 			})
 			var slider ui.Element
 			if n.Step > 0 {
@@ -789,31 +773,32 @@ func (a *App) renderIUITable(key iui.BlockKey, ctrlID, ctrlPath string, n *iui.V
 	for i, r := range n.Rows {
 		rows[i] = indexedRow{id: i, row: r}
 	}
-	order := sortSig.Get()
-	if order.Column != "" {
-		sort.SliceStable(rows, func(i, j int) bool {
-			va, vb := rows[i].row[order.Column], rows[j].row[order.Column]
-			cmp := compareTableVals(va, vb)
-			if order.Descending {
-				return cmp > 0
-			}
-			return cmp < 0
-		})
-	}
-
 	height := float32(min(360, max(96, 36+len(rows)*30)))
-	tb := ui.Table(rows, func(r indexedRow) int { return r.id }, cols, func(r indexedRow, col int) {
-		val := r.row[cols[col].ID]
-		ui.Text(formatTableCell(val)).Style(s.FontSize(textSize(textInterface, 0)*0.94), s.TextColor(t.Text), s.SingleLine(true))
+	ui.DynamicOn(sortSig.Get, func(order ui.SortOrder) {
+		sorted := append([]indexedRow(nil), rows...)
+		if order.Column != "" {
+			sort.SliceStable(sorted, func(i, j int) bool {
+				va, vb := sorted[i].row[order.Column], sorted[j].row[order.Column]
+				cmp := compareTableVals(va, vb)
+				if order.Descending {
+					return cmp > 0
+				}
+				return cmp < 0
+			})
+		}
+		tb := ui.Table(sorted, func(r indexedRow) int { return r.id }, cols, func(r indexedRow, col int) {
+			val := r.row[cols[col].ID]
+			ui.Text(formatTableCell(val)).Style(s.FontSize(textSize(textInterface, 0)*0.94), s.TextColor(s.Palette.Text), s.SingleLine(true))
+		})
+		tb.RowHeight(30).Sort(sortSig).Key(ctrlID).Style(
+			s.Width(s.Fill),
+			s.Height(height),
+			s.Radius(jui.RadiusSM),
+			s.BorderWidth(0.5),
+			s.BorderColor(s.Palette.Border),
+			s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
+		)
 	})
-	tb.RowHeight(30).Sort(sortSig).Key(ctrlID).Style(
-		s.Width(s.Fill),
-		s.Height(height),
-		s.Radius(jui.RadiusSM),
-		s.BorderWidth(0.5),
-		s.BorderColor(t.Border),
-		s.Background(jui.RaisedSurface(t)),
-	)
 }
 
 func (a *App) renderIUIChart(ctrlID string, n *iui.VNode, t *ui.Theme) {

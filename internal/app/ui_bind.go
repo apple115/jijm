@@ -73,6 +73,12 @@ func (a *App) syncBindings() {
 	for _, sync := range a.binds.syncs {
 		sync()
 	}
+	if a.draft != a.lastSyncedDraft {
+		a.lastSyncedDraft = a.draft
+		if chat := a.active(); chat != nil {
+			a.refreshSlash(chat, a.draft)
+		}
+	}
 }
 
 type foldState struct {

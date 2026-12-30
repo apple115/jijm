@@ -264,7 +264,6 @@ func (a *App) newWorkerTask() ui.Element {
 }
 
 func (a *App) newWorkerTemplateStatus() {
-	c := ui.Current()
 	key := pathPickerOn(a.newWorker.On)
 	if key == "" {
 		key = localTemplateKey
@@ -282,7 +281,7 @@ func (a *App) newWorkerTemplateStatus() {
 	}
 	for _, status := range state.precheck.Statuses {
 		if string(status.Kind) == a.newWorker.Kind {
-			glyph, color, tip := templateStatusAppearance(c.Theme(), status, state.homeErr)
+			glyph, color, tip := templateStatusAppearance(status, state.homeErr)
 			ui.Icon(glyph).Style(s.FontSize(12), s.TextColor(color)).Tooltip(tip)
 			ui.Text("jijm-"+string(status.Kind)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0))
 			return
@@ -329,10 +328,10 @@ func (a *App) confirmRename() {
 	limit := a.renameLimit()
 	switch {
 	case name == "":
-		d.err = i18n.T("Name cannot be empty", "名称不能为空")
+		d.err = i18n.T("Name required", "须填名称")
 		return
 	case len([]rune(name)) > limit:
-		d.err = fmt.Sprintf(i18n.T("Name is at most %d characters", "名称最多 %d 个字符"), limit)
+		d.err = fmt.Sprintf(i18n.T("Max %d chars", "最多 %d 字"), limit)
 		return
 	}
 	d.err = ""
@@ -673,19 +672,71 @@ func (a *App) confirmDeleteView() {
 	})
 }
 
+type confirmDeleteSelKey struct {
+	open      bool
+	anchor    string
+	kind      string
+	id        string
+	projectID string
+}
+
+func (a *App) initRootSelectors(c *ui.Context) {
+	a.confirmSelCtx = c
+	a.confirmSel = ui.NewSelector(sel(a, func() confirmDeleteSelKey {
+		d := a.confirmDialog
+		projectID := ""
+		if d.kind == deleteBotKind {
+			projectID = d.projectID
+		}
+		return confirmDeleteSelKey{
+			open:      d.open,
+			anchor:    d.anchor,
+			kind:      d.kind,
+			id:        d.id,
+			projectID: projectID,
+		}
+	}))
+	a.rebindSelCtx = c
+	a.rebindSel = ui.NewSelector(sel(a, func() hostRebindSelKey {
+		r := a.sidebarState.rebind
+		return hostRebindSelKey{open: r.open, kind: r.kind, id: r.id}
+	}))
+}
+
+func (a *App) confirmDeleteSelector() *ui.Selector[confirmDeleteSelKey] {
+	c := ui.Current()
+	if a.confirmSel == nil || a.confirmSelCtx != c {
+		a.confirmSelCtx = c
+		a.confirmSel = ui.NewSelector(sel(a, func() confirmDeleteSelKey {
+			d := a.confirmDialog
+			projectID := ""
+			if d.kind == deleteBotKind {
+				projectID = d.projectID
+			}
+			return confirmDeleteSelKey{
+				open:      d.open,
+				anchor:    d.anchor,
+				kind:      d.kind,
+				id:        d.id,
+				projectID: projectID,
+			}
+		}))
+	}
+	return a.confirmSel
+}
+
 func (a *App) confirmDeletePopover(anchorEl ui.Element, site, kind, id, projectID string, place ui.Placement) {
 	target := &a.confirmDialog
-	targetOpen := sel(a, func() bool {
-		d := a.confirmDialog
-		return d.open && d.anchor == site && d.kind == kind && d.id == id &&
-			(kind != deleteBotKind || d.projectID == projectID)
-	})
-	ui.Show(targetOpen, func() {
+	confirmSel := a.confirmDeleteSelector()
+	if kind != deleteBotKind {
+		projectID = ""
+	}
+	key := confirmDeleteSelKey{open: true, anchor: site, kind: kind, id: id, projectID: projectID}
+	ui.Show(func() bool { return confirmSel.Is(key) }, func() {
 		c := ui.Current()
-		t := c.Theme()
 		ui.Popover(anchorEl, a.bindBool(&target.open), func(panel ui.Element) {
-			panel.Style(jui.MenuStyleForPlacement(place), s.Width(300), s.Padding(jui.Space12), s.Gap(jui.Space12), s.Radius(jui.RadiusMD),
-				s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+			panel.Style(jui.MenuStyleForPlacement(place), s.Width(func() float32 { return min(float32(300), max(220, c.Size().Get().Width-24)) }), s.Padding(jui.Space12), s.Gap(jui.Space12), s.Radius(jui.RadiusMD),
+				s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 24, Spread: 0, Color: s.RGBA(27, 27, 24, 0.12)})).
 				Label("confirm delete popover")
 			a.confirmDeleteBody()
@@ -736,9 +787,12 @@ func (a *App) confirmDeleteBody() {
 					a.publishUI()
 				})
 			}
-			actionButton(actionDanger, "删除", "confirm delete action", "", refused.Get(), func() {
-				a.confirmDelete()
-				a.publishUI()
+			ui.Dynamic(func() {
+				disabled := refused.Get()
+				actionButton(actionDanger, "删除", "confirm delete action", "", disabled, func() {
+					a.confirmDelete()
+					a.publishUI()
+				})
 			})
 		})
 	})

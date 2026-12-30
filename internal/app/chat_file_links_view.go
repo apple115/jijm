@@ -171,6 +171,16 @@ func (a *App) assistantChangeFiles(item ChatItem, origin chatFileOrigin) []chatF
 			refs[i].AfterText = sn.after
 			refs[i].Added, refs[i].Deleted = core.LineDiffCounts(sn.before, sn.after)
 			refs[i].Counted = true
+			// Counts are the net first-before -> last-after change, so the
+			// patch must be rebuilt from those snapshots too. Keeping the
+			// concatenated per-operation patches would show every
+			// intermediate edit, including ones later overwritten.
+			patch, _, _ := core.UnifiedPatch(refs[i].Path, sn.before, sn.after)
+			if strings.Contains(patch, "\n@@") {
+				refs[i].Patch = patch
+			} else {
+				refs[i].Patch = ""
+			}
 			continue
 		}
 		if !refs[i].Counted && len(refs[i].Ops) > 0 {

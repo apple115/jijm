@@ -14,6 +14,14 @@ import (
 
 const mobileIPadSidebarWidth float32 = 300
 
+func mobileIPadSidebarWidthFor(w float32) float32 {
+	return min(mobileIPadSidebarWidth, max(220, w*0.32))
+}
+
+func mobileIPadToolsWidthFor(w float32) float32 {
+	return min(float32(340), max(260, w*0.34))
+}
+
 func (a *App) mobileIPadView() {
 	c := ui.Current()
 	sidebarOpen := sel(a, func() bool { return a.mobileUI.ipadSidebarOpen })
@@ -35,7 +43,7 @@ func (a *App) mobileIPadView() {
 				ui.Show(showTools, func() {
 					ui.Box().Style(
 						jui.DrawerMotion(),
-						s.Width(340), s.NoShrink(true), s.Height(s.Fill),
+						s.Width(func() float32 { return mobileIPadToolsWidthFor(c.Size().Get().Width) }), s.NoShrink(true), s.Height(s.Fill),
 						s.BorderWidth(0, 0, 0, 0.5), s.BorderColor(s.Palette.Border),
 						s.Background(s.Palette.Background),
 					).Children(a.chatTools)
@@ -91,13 +99,13 @@ func (a *App) mobileIPadStageHeader() {
 			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
 				ui.Dynamic(func() {
 					if chat := a.active(); chat != nil {
-						chatEngineIcon(chatEngineID(chat.meta), 15)
+						chatEngineIcon(string(chatEngineID(chat.meta)), 15)
 					}
 				})
 			})
 			ui.Text(title).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(14.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
-				a.mobileIconButton(jui.IconSearch, "pad.searchChat", i18n.T("Search", "查找"), nil, a.openChatSearch)
+				a.mobileIconButton(jui.IconSearch, "pad.searchChat", i18n.T("Find", "查找"), nil, a.openChatSearch)
 				a.mobileIconButton(jui.IconMonitor, "pad.cast", i18n.T("Screen Cast", "投屏"), nil, func() {
 					a.openScreenCast(a.mobilePrimaryHostID())
 				})
@@ -129,6 +137,7 @@ func (a *App) mobileIPadStageHeader() {
 }
 
 func (a *App) mobileIPadSidebar() {
+	c := ui.Current()
 	connected := sel(a, a.mobileConnectedHostCount)
 	paired := sel(a, a.mobileHasPairedHosts)
 	showArchive := sel(a, func() bool { return a.mobileUI.ipadShowArchive })
@@ -136,7 +145,7 @@ func (a *App) mobileIPadSidebar() {
 
 	ui.Column().Label("ipad sidebar").Style(
 		jui.DrawerMotion(),
-		s.Width(mobileIPadSidebarWidth), s.NoShrink(true), s.Height(s.Fill),
+		s.Width(func() float32 { return mobileIPadSidebarWidthFor(c.Size().Get().Width) }), s.NoShrink(true), s.Height(s.Fill),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 0.5, 0, 0), s.BorderColor(s.Palette.Border),
 	).Children(func() {
@@ -149,12 +158,12 @@ func (a *App) mobileIPadSidebar() {
 			pill.Children(func() {
 				ui.Text(func() string {
 					if connected.Get() > 0 {
-						return fmt.Sprintf(i18n.T("%d Mac online", "%d 台 Mac 在线"), connected.Get())
+						return fmt.Sprintf(i18n.T("%d online", "%d 在线"), connected.Get())
 					}
 					if paired.Get() {
-						return i18n.T("Offline", "未连接")
+						return i18n.T("Offline", "离线")
 					}
-					return i18n.T("Pair a Mac", "配对 Mac")
+					return i18n.T("Pair", "配对")
 				}).Style(s.Grow(1), s.MinWidth(0), mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true))
 				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(func() s.Color {
 					if connected.Get() > 0 {
@@ -171,7 +180,7 @@ func (a *App) mobileIPadSidebar() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Padding(jui.SpaceTight, jui.Space12, jui.Space8, jui.Space12)).Children(func() {
-			ui.TextInput(filterSig).Label("pad.filter").Placeholder(i18n.T("Filter chats…", "搜索对话…")).
+			ui.TextInput(filterSig).Label("pad.filter").Placeholder(i18n.T("Filter…", "筛选…")).
 				Style(s.Width(s.Fill), s.Height(32), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 					s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 					mobileFontSize(13)).
@@ -188,7 +197,7 @@ func (a *App) mobileIPadSidebar() {
 				if showArchive.Get() {
 					archived := mobileArchivedChats(a.chats)
 					if len(archived) == 0 {
-						ui.Text(i18n.T("No archived chats", "暂无归档对话")).Style(s.Padding(jui.Space12, jui.Space8), mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
+						ui.Text(i18n.T("No archived", "暂无归档")).Style(s.Padding(jui.Space12, jui.Space8), mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 						return
 					}
 					for _, ch := range archived {
@@ -228,9 +237,9 @@ func (a *App) mobileIPadSidebar() {
 						}
 					}
 				}
-				groups := a.historyGroups()
+				groups := a.historyGroupsForFrame()
 				if len(groups) == 0 && len(matchedStandalone) == 0 {
-					ui.Text(i18n.T("No conversations yet", "暂无对话")).Style(s.Padding(jui.Space12, jui.Space8), mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("No chats", "暂无对话")).Style(s.Padding(jui.Space12, jui.Space8), mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 					return
 				}
 				botsCollapsed := a.sidebarView().collapsedBots["_standalone"]
@@ -245,7 +254,7 @@ func (a *App) mobileIPadSidebar() {
 						if botsCollapsed && q == "" {
 							chevron = jui.IconChevronRight
 						}
-						toggle := ui.ButtonBase().Label("pad.bots.toggle").Tooltip(i18n.T("Collapse Bots", "收起 Bot 列表")).Style(s.Width(32), s.Height(32), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+						toggle := ui.ButtonBase().Label("pad.bots.toggle").Tooltip(i18n.T("Hide Bots", "收起 Bot")).Style(s.Width(32), s.Height(32), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 						toggle.Children(func() { ui.Icon(chevron).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted)) })
 						toggle.OnClick(func() {
 							sv := a.sidebarView()
@@ -307,7 +316,7 @@ func (a *App) mobileIPadSidebar() {
 							a.publishUI()
 						})
 						if g.schedules {
-							clock := ui.ButtonBase().Label("pad.projectSchedules."+projID).Tooltip(i18n.T("Scheduled tasks", "定时任务")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+							clock := ui.ButtonBase().Label("pad.projectSchedules."+projID).Tooltip(i18n.T("Schedules", "定时任务")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 							clock.Children(func() { ui.Icon(jui.IconClock).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
 							clock.OnClick(func() {
 								a.selectedProjectID = projID
@@ -315,7 +324,7 @@ func (a *App) mobileIPadSidebar() {
 							})
 						}
 						if projID != "" {
-							globe := ui.ButtonBase().Label("pad.projectNewWebAsset."+projID).Tooltip(i18n.T("New web page", "快捷新建网页")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+							globe := ui.ButtonBase().Label("pad.projectNewWebAsset."+projID).Tooltip(i18n.T("New web", "新建网页")).Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 							globe.Children(func() { ui.Icon(jui.IconGlobe).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)) })
 							globe.OnClick(func() { a.mobileQuickCreateWebAssetForProject(projID) })
 						}
@@ -356,9 +365,9 @@ func (a *App) mobileIPadSidebar() {
 				ui.Icon(jui.IconArchive).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 				ui.Text(func() string {
 					if showArchive.Get() {
-						return i18n.T("Active chats", "返回对话")
+						return i18n.T("Active", "活跃")
 					}
-					return i18n.T("Archived chats", "已归档对话")
+					return i18n.T("Archived", "已归档")
 				}).Style(mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			})
 			toggle.OnClick(func() {
@@ -386,7 +395,7 @@ func (a *App) mobileSidebarChatItem(chat *chatState) {
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Menu(func(m *ui.Menu) {
 		m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideRight, Align: s.Center}))
-		m.Item(i18n.T("New web page", "快捷新建网页")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
+		m.Item(i18n.T("New web", "新建网页")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
 			a.mobileQuickCreateWebAssetForChat(id)
 		})
 		m.Item(i18n.T("Rename", "重命名")).OnClick(func() {
@@ -544,7 +553,7 @@ func (a *App) mobileBotBody(tabPtr *int) {
 				if len(entries) == 0 {
 					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(jui.Space24), s.Gap(jui.Space8)).Children(func() {
 						ui.Icon(jui.IconBot).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted))
-						ui.Text(i18n.T("No bots available yet", "暂无可用 Bot")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
+						ui.Text(i18n.T("No bots", "暂无 Bot")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
 						a.mobilePillButton(i18n.T("New Bot", "新建 Bot"), "bot.picker.new", false, func() {
 							a.openNewBotDialog("")
 							a.publishUI()

@@ -92,7 +92,7 @@ func (a *App) workerLine(id string) (workerLine, bool) {
 }
 
 func (a *App) workerUnavailable(id string) {
-	text := i18n.T("hc not connected", "hc 未连接")
+	text := i18n.T("hc offline", "hc 离线")
 	a.setWorkerLine(id, text, true)
 	a.notify(text, true)
 }
@@ -133,7 +133,7 @@ func (a *App) sendWorkerMessage() {
 	}
 	ops := a.workerRPC()
 	if ops == nil {
-		s.err = i18n.T("hc not connected", "hc 未连接")
+		s.err = i18n.T("hc offline", "hc 离线")
 		a.workerUnavailable(s.runID)
 		return
 	}
@@ -161,7 +161,7 @@ func (a *App) finishWorkerSend(seq int, runID, address string, err error) {
 		a.notify(i18n.T("Send failed: ", "发送失败：")+msg, true)
 	} else {
 		a.clearWorkerLine(runID)
-		a.notify(i18n.T("Message sent", "消息已发送"), false)
+		a.notify(i18n.T("Sent", "已发送"), false)
 	}
 	a.reconcileRuns()
 
@@ -210,11 +210,11 @@ func (a *App) finishInterruptRun(runID, address string, result hc.InterruptResul
 		a.setWorkerLine(runID, msg, true)
 		a.notify(i18n.T("Interrupt failed: ", "中断失败：")+msg, true)
 	case result.Outcome == "still_working":
-		a.setWorkerLine(runID, i18n.T("Interrupt result: ", "中断结果：")+result.Outcome, true)
+		a.setWorkerLine(runID, i18n.T("Interrupt: ", "中断：")+result.Outcome, true)
 		a.notify(i18n.T("Still running", "仍在运行"), true)
 	default:
-		a.setWorkerLine(runID, i18n.T("Interrupt result: ", "中断结果：")+result.Outcome, false)
-		a.notify(i18n.T("Interrupt result: ", "中断结果：")+result.Outcome, false)
+		a.setWorkerLine(runID, i18n.T("Interrupt: ", "中断：")+result.Outcome, false)
+		a.notify(i18n.T("Interrupt: ", "中断：")+result.Outcome, false)
 	}
 	a.readLater(address, 0)
 	a.reconcileRuns()
@@ -278,7 +278,7 @@ func (a *App) confirmRunAction() {
 	a.worker.confirm = workerConfirmState{}
 	r, ok := a.runByID(c.runID)
 	if !ok {
-		text := i18n.T("Worker no longer listed", "worker 已不在列表")
+		text := i18n.T("Worker gone", "worker 已移除")
 		a.setWorkerLine(c.runID, text, true)
 		a.notify(text, true)
 		return
@@ -294,7 +294,7 @@ func (a *App) confirmRunAction() {
 func (a *App) killRun(r Run) {
 	if r.State != "live" {
 
-		text := i18n.T("Worker no longer running", "worker 已不在运行")
+		text := i18n.T("Not running", "未运行")
 		a.setWorkerLine(r.ID, text, false)
 		a.notify(text, false)
 		return
@@ -338,7 +338,7 @@ func (a *App) finishKillRun(runID, address string, term hc.Terminal, err error) 
 func (a *App) rmRun(r Run) {
 	if r.State == "live" {
 
-		text := i18n.T("Worker is still running; stop it before removing", "worker 仍在运行，先结束再移除")
+		text := i18n.T("Stop worker first", "先结束再移除")
 		a.setWorkerLine(r.ID, text, true)
 		a.notify(text, true)
 		return
@@ -389,7 +389,7 @@ func (a *App) reconcileRuns() {
 		result, err := ops.List(ctx)
 		a.submit(func() {
 			if err != nil {
-				a.notify(i18n.T("Failed to refresh run list: ", "刷新 run 列表失败：")+err.Error(), true)
+				a.notify(i18n.T("Refresh failed: ", "刷新失败：")+err.Error(), true)
 				return
 			}
 

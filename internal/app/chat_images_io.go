@@ -146,7 +146,7 @@ func fetchHostChatImage(ctx context.Context, l *remoteChatLink, chatID, itemID s
 	return result.Data, ""
 }
 
-func (a *App) startChatImageLoad(key, dest string, dirs []string) {
+func (a *App) startChatImageJob(key string, load func() chatImageEntry) {
 	if a.chatImageLoading[key] {
 		return
 	}
@@ -157,35 +157,26 @@ func (a *App) startChatImageLoad(key, dest string, dirs []string) {
 		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
 	}
 	sem := a.chatImageSem
-	dirsCopy := append([]string(nil), dirs...)
 	a.chatImageLoading[key] = true
 	gen := a.chatImageGen
 	go func() {
 		sem <- struct{}{}
-		entry := loadChatImageOffThread(dest, dirsCopy)
+		entry := load()
 		<-sem
 		a.submit(func() { a.installChatImageLoad(key, gen, entry) })
 	}()
 }
 
-func (a *App) startChatImageRecheck(key, dest string, dirs []string, prev chatImageEntry) {
-	if a.chatImageLoading[key] {
-		return
-	}
-	if a.chatImageLoading == nil {
-		a.chatImageLoading = make(map[string]bool)
-	}
-	if a.chatImageSem == nil {
-		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
-	}
-	sem := a.chatImageSem
+func (a *App) startChatImageLoad(key, dest string, dirs []string) {
 	dirsCopy := append([]string(nil), dirs...)
-	a.chatImageLoading[key] = true
-	gen := a.chatImageGen
-	go func() {
-		sem <- struct{}{}
-		entry := recheckChatImageOffThread(dest, dirsCopy, prev)
-		<-sem
-		a.submit(func() { a.installChatImageLoad(key, gen, entry) })
-	}()
+	a.startChatImageJob(key, func() chatImageEntry {
+		return loadChatImageOffThread(dest, dirsCopy)
+	})
+}
+
+func (a *App) startChatImageRecheck(key, dest string, dirs []string, prev chatImageEntry) {
+	dirsCopy := append([]string(nil), dirs...)
+	a.startChatImageJob(key, func() chatImageEntry {
+		return recheckChatImageOffThread(dest, dirsCopy, prev)
+	})
 }

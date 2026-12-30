@@ -445,11 +445,5 @@ func goalStatusColor(t *ui.Theme, status memory.GoalStatus) s.Color {
 }
 
 func botGoalAge(at, now time.Time) string {
-	if at.IsZero() {
-		return ""
-	}
-	if at.After(now) {
-		at = now
-	}
-	return relativeTime(at.Unix(), now)
+	return chatHeaderAge(at, now)
 }

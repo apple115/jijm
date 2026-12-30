@@ -265,14 +265,14 @@ func (a *App) mobileProjectWebAssets(projectID string) []core.Asset {
 	return out
 }
 
-func (a *App) mobileChatWebAssets(chatID string) []core.Asset {
+func (a *App) chatAssetsFiltered(chatID string, webOnly bool) []core.Asset {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
 		return nil
 	}
 	var out []core.Asset
 	for _, item := range a.assets.items {
-		if item.EffectiveKind() != core.AssetKindWeb {
+		if webOnly && item.EffectiveKind() != core.AssetKindWeb {
 			continue
 		}
 		if item.ChatID == chatID {
@@ -280,6 +280,10 @@ func (a *App) mobileChatWebAssets(chatID string) []core.Asset {
 		}
 	}
 	return out
+}
+
+func (a *App) mobileChatWebAssets(chatID string) []core.Asset {
+	return a.chatAssetsFiltered(chatID, true)
 }
 
 func (a *App) webAssetMaxLiveLimit() int {
@@ -373,17 +377,7 @@ func (a *App) projectWebAssets(projectID string) []core.Asset {
 }
 
 func (a *App) chatWebAssets(chatID string) []core.Asset {
-	chatID = strings.TrimSpace(chatID)
-	if chatID == "" {
-		return nil
-	}
-	var out []core.Asset
-	for _, item := range a.assets.items {
-		if item.ChatID == chatID {
-			out = append(out, item)
-		}
-	}
-	return out
+	return a.chatAssetsFiltered(chatID, false)
 }
 
 func (a *App) projectHasWebAssets(projectID string) bool {

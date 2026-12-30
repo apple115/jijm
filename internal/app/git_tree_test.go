@@ -2,7 +2,6 @@ package app
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -117,40 +116,6 @@ func TestFindGitTreeCommitPrefersRefsAndNeverFilters(t *testing.T) {
 	}
 	if got, ok := findGitTreeCommit(commits, "  ", local); ok || got.Hash != "" {
 		t.Fatalf("blank query found %q", got.Hash)
-	}
-}
-
-func TestGitTreeCommitTooltipCarriesOmittedDetails(t *testing.T) {
-	now := time.Unix(1_800_000_000, 0)
-	commit := model.Commit{
-		Hash: "merge1234567890", Short: "merge12", Subject: "Merge topic",
-		Author: "Ada", Email: "ada@example.test", Time: now.Add(-2 * time.Hour).Unix(),
-		Parents: "left1234567890 right1234567890", Refs: "HEAD -> main, tag: v1.0",
-	}
-	byHash := map[string]model.Commit{
-		"left1234567890":  {Hash: "left1234567890", Short: "left123"},
-		"right1234567890": {Hash: "right1234567890", Short: "right12"},
-	}
-	rows := layoutGitGraph([]model.Commit{
-		commit,
-		{Hash: "left1234567890", Parents: "right1234567890"},
-		{Hash: "right1234567890"},
-	})
-	refs := parseGitTreeRefs(commit.Refs, map[string]bool{"main": true})
-	tip := gitTreeCommitTooltip(commit, rows[0], refs, byHash, now)
-	for _, want := range []string{
-		"Merge topic", "merge1234567890", "作者: Ada <ada@example.test>",
-		"节点: 合并提交", "父提交: left123、right12", "引用:", "HEAD → main", "v1.0",
-	} {
-		if !strings.Contains(tip, want) {
-			t.Errorf("tooltip missing %q:\n%s", want, tip)
-		}
-	}
-	root := model.Commit{Hash: "root", Short: "root123", Subject: "init", Author: "Ada"}
-	rootRows := layoutGitGraph([]model.Commit{root})
-	rootTip := gitTreeCommitTooltip(root, rootRows[0], nil, nil, now)
-	if !strings.Contains(rootTip, "节点: 根提交") || !strings.Contains(rootTip, "父提交: 无（根提交）") {
-		t.Fatalf("root tooltip = %q", rootTip)
 	}
 }
 

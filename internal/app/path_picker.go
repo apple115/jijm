@@ -275,7 +275,7 @@ func (a *App) loadHostPathPicker(value string) {
 		p.loading = false
 		p.err = a.projectHostActionReason(p.hostID)
 		if p.err == "" {
-			p.err = i18n.T("Host offline", "host 离线")
+			p.err = i18n.T("Host offline", "主机离线")
 		}
 		return
 	}
@@ -294,7 +294,7 @@ func (a *App) openLocalFilePicker(value string) {
 	a.seedRecents("")
 	p.path = localPickerStart(value)
 	if value != "" && !filepath.IsAbs(value) {
-		p.fieldErr = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
+		p.fieldErr = fmt.Sprintf(i18n.T("Not absolute: %q", "非绝对路径：%q"), value)
 	} else if value != "" {
 		p.picked = filepath.Clean(value)
 	}
@@ -311,7 +311,7 @@ func (a *App) openLocalDirPicker(value string) {
 	a.seedRecents("")
 	p.path = localDirPickerStart(value)
 	if value != "" && !filepath.IsAbs(value) {
-		p.fieldErr = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
+		p.fieldErr = fmt.Sprintf(i18n.T("Not absolute: %q", "非绝对路径：%q"), value)
 	}
 	seq, dir := p.seq, p.path
 	go func() {
@@ -371,7 +371,7 @@ func (a *App) loadPathPicker() {
 	path := strings.TrimSpace(p.path)
 	if path == "" || !filepath.IsAbs(path) {
 		p.loading = false
-		p.err = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), path)
+		p.err = fmt.Sprintf(i18n.T("Not absolute: %q", "非绝对路径：%q"), path)
 		return
 	}
 	if p.mode == pathPickerModeFile || p.mode == pathPickerModeLocalDir {
@@ -388,7 +388,7 @@ func (a *App) loadPathPicker() {
 	client := a.hc
 	if client == nil {
 		p.loading = false
-		p.err = i18n.T("hc not connected", "hc 未连接")
+		p.err = i18n.T("hc offline", "hc 离线")
 		return
 	}
 
@@ -442,22 +442,22 @@ func (a *App) pathPickerConfirmReason() string {
 	p := &a.pathPicker
 	switch {
 	case p.loading:
-		return i18n.T("Reading directory", "正在读取目录")
+		return i18n.T("Loading…", "加载中…")
 	case p.fieldErr != "":
-		return i18n.T("Fix the selected path first", "先修正所选的路径")
+		return i18n.T("Fix path", "修正路径")
 	case p.err != "":
 		if p.hostID != "" {
 			if reason := a.projectHostActionReason(p.hostID); reason != "" {
 				return reason
 			}
 		}
-		return i18n.T("Path unavailable; retry reading first", "路径不可用，先重试读取")
+		return i18n.T("Retry first", "先重试读取")
 	case p.mode == pathPickerModeFile && p.picked == "":
-		return i18n.T("Select a file to confirm", "选择一个文件后可确认")
+		return i18n.T("Select file", "选择文件")
 	case p.path == "":
-		return i18n.T("Path cannot be empty", "路径不能为空")
+		return i18n.T("Path required", "须填路径")
 	case !filepath.IsAbs(p.path):
-		return i18n.T("Path must be absolute", "路径必须是绝对路径")
+		return i18n.T("Abs path", "须绝对路径")
 	}
 	return ""
 }

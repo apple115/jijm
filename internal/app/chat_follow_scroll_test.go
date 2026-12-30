@@ -186,3 +186,60 @@ func TestMobileFingerScrollUpStopsFollowing(t *testing.T) {
 		t.Fatal("back at the end: chatFollowEnd must be true again")
 	}
 }
+
+func TestMobileReenteringChatOpensAtLatest(t *testing.T) {
+	dir := t.TempDir()
+	core.SetAppDataDir(dir)
+	t.Cleanup(func() { core.SetAppDataDir("") })
+
+	a := NewMobile()
+	c := newChatState("Reenter chat", "")
+	for turn := 1; turn <= 4; turn++ {
+		reply := longAssistant(fmt.Sprintf("a%d", turn), fmt.Sprintf("turn%d assistant marker", turn))
+		if turn == 4 {
+			reply.Text = "turn4 assistant marker\nshort reply\n"
+		}
+		c.items = append(c.items,
+			ChatItem{ID: fmt.Sprintf("u%d", turn), Kind: ChatUser, Text: fmt.Sprintf("turn%d user marker", turn)},
+			reply,
+		)
+	}
+	c.touchItems()
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: c.meta.ID})
+	a.publishChatRows()
+	a.publishUI()
+
+	tt := ui.NewTester(a.MobileView, 390, 844)
+	settleFrames(tt, 12)
+	if _, ok := tt.Find("turn4 user marker"); !ok {
+		t.Fatalf("first entry should show the latest turn: %q", tt.Texts()[:min(8, len(tt.Texts()))])
+	}
+
+	// Read history, then leave the chat and come back from the list.
+	tt.FingerDown(ui.Point{X: 150, Y: 350})
+	for i := 1; i <= 8; i++ {
+		tt.FingerMove(ui.Point{X: 150, Y: 350 + float32(i)*20})
+		tt.Frame()
+	}
+	tt.FingerUp(ui.Point{X: 150, Y: 510})
+	glideFrames(tt, 14)
+	settleFrames(tt, 4)
+	if a.chatFollowEnd {
+		t.Fatal("scrolled up: chatFollowEnd must be false while reading history")
+	}
+
+	a.phonePop()
+	settleFrames(tt, 4)
+	a.mobileOpenChat(c.meta.ID)
+	settleFrames(tt, 16)
+
+	if _, ok := tt.Find("turn4 user marker"); !ok {
+		t.Fatalf("re-entering the chat should show the latest turn (follow=%v), texts: %q", a.chatFollowEnd, tt.Texts()[:min(12, len(tt.Texts()))])
+	}
+	if !a.chatFollowEnd {
+		t.Fatal("re-entering the chat should follow the end again")
+	}
+}

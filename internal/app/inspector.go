@@ -197,41 +197,62 @@ func (a *App) chatPaneWidth() float32 {
 	return a.chatPaneWidthAt(c)
 }
 
+func chatSidePaddingFor(paneW float32) float32 {
+	switch {
+	case paneW < 520:
+		return 12
+	case paneW < 720:
+		return 20
+	default:
+		return chatSidePadding
+	}
+}
+
 func (a *App) chatPaneWidthAt(c *ui.Context) float32 {
 	width := c.Size().Get().Width
 	if a.mobileMode {
+		if a.mobileUI.sketchOpen || a.mobileUI.activeMod == mobileModSketch {
+			if width < 980 {
+				return min(float32(400), max(260, width-24))
+			}
+			if a.paper.ipadFocus {
+				return max(200, width)
+			}
+			return max(200, a.mobilePaperChatWidth(width))
+		}
 		if width >= mobileWideBreakpoint {
 			if a.mobileUI.ipadSidebarOpen {
-				width -= mobileIPadSidebarWidth
+				width -= mobileIPadSidebarWidthFor(width)
 			}
 			if a.mobileUI.ipadShowTools && a.mobileUI.activeMod == mobileModChat && c.Size().Get().Width >= 1000 {
-				width -= 340
+				width -= mobileIPadToolsWidthFor(c.Size().Get().Width)
 			}
 		}
 		return max(200, width)
 	}
 	if a.chatDeskVisible() {
 		room := a.deskCardWidth(width)
-		if a.chatToolsVisible() {
+		if a.deskToolsDockedVisible(width) {
 			room -= a.effectiveToolsWidth(a.inspector.toolsWidth.Get(), room) + cardGap
 		}
-		return room - 1
+		return max(0, room-1)
 	}
 	width -= workbenchPageInset + 1
-	if !a.sidebarCollapsed {
+	if !a.historyHidden(c.Size().Get().Width) {
 		width -= workbenchRailWidth
 	}
 	return max(0, width)
 }
 
 func (a *App) chatColumnWidth() float32 {
-	if a.mobileMode && a.chatPaneWidth() < mobileWideBreakpoint {
-		return max(0, a.chatPaneWidth()-24)
+	paneW := a.chatPaneWidth()
+	if a.mobileMode && paneW < mobileWideBreakpoint {
+		return max(0, paneW-24)
 	}
 	if chat := a.activeBotChat(); chat != nil && !a.botMemoryVisible(chat) {
-		return max(0, a.chatPaneWidth()-2*jui.ChatMessagePadding)
+		return max(0, paneW-2*jui.ChatMessagePadding)
 	}
-	return max(0, min(jui.ChatContentWidth, a.chatPaneWidth()-2*chatSidePadding))
+	return max(0, min(jui.ChatContentWidth, paneW-2*chatSidePaddingFor(paneW)))
 }
 
 func (a *App) chatColumnMargin(bottom float32) []float32 {

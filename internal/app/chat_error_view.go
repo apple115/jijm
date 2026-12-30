@@ -24,7 +24,7 @@ type parsedErrorNotice struct {
 func parseErrorNotice(raw string) parsedErrorNotice {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return parsedErrorNotice{title: i18n.T("Execution error", "执行出错")}
+		return parsedErrorNotice{title: i18n.T("Error", "出错")}
 	}
 
 	head, rest, hasRest := splitFirstLine(raw)
@@ -57,16 +57,16 @@ func parseErrorNotice(raw string) parsedErrorNotice {
 	} else if hasHeader {
 		switch {
 		case subtype == "" || subtype == "error_during_execution":
-			title = prefix + i18n.T("Execution failed", "执行失败")
+			title = prefix + i18n.T("Failed", "失败")
 		default:
 			title = head
 		}
 		summary = cleanBody
 	} else if unwrappedJSON {
 		if statusCode != "" {
-			title = fmt.Sprintf(i18n.T("Request failed (%s)", "请求失败 (%s)"), statusCode)
+			title = fmt.Sprintf(i18n.T("Failed (%s)", "失败 (%s)"), statusCode)
 		} else {
-			title = i18n.T("Request failed", "请求失败")
+			title = i18n.T("Failed", "失败")
 		}
 		summary = cleanBody
 	} else if hasRest {
@@ -190,25 +190,25 @@ func classifyErrorTitle(prefix, subtype, statusCode, cleanBody, rawBody string) 
 	switch {
 	case statusCode == "429" || strings.Contains(lower, "insufficient_quota") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "usage limit"):
 		if statusCode == "429" {
-			return prefix + i18n.T("Rate limited (429)", "请求受限 (429)")
+			return prefix + i18n.T("Rate limit (429)", "限流 (429)")
 		}
-		return prefix + i18n.T("Rate limited", "请求受限")
+		return prefix + i18n.T("Rate limit", "限流")
 	case statusCode == "401" || statusCode == "403" || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "invalid_api_key") || strings.Contains(lower, "invalid api key") || strings.Contains(lower, "authentication"):
 		if statusCode != "" {
-			return fmt.Sprintf(i18n.T("%sAuthentication failed (%s)", "%s认证失败 (%s)"), prefix, statusCode)
+			return fmt.Sprintf(i18n.T("%sAuth failed (%s)", "%s认证失败 (%s)"), prefix, statusCode)
 		}
-		return prefix + i18n.T("Authentication failed", "认证失败")
+		return prefix + i18n.T("Auth failed", "认证失败")
 	case strings.Contains(lower, "unexpected eof") || strings.Contains(lower, "connection lost") || strings.Contains(lower, "connection reset") || strings.Contains(lower, "econnreset") || strings.Contains(lower, "broken pipe"):
 		return prefix + i18n.T("Connection lost", "连接中断")
 	case strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
-		return prefix + i18n.T("Request timed out", "请求超时")
+		return prefix + i18n.T("Timeout", "超时")
 	case statusCode == "500" || statusCode == "502" || statusCode == "503" || statusCode == "504" || strings.Contains(lower, "overloaded") || strings.Contains(lower, "service unavailable"):
 		if statusCode != "" {
-			return fmt.Sprintf(i18n.T("%sService temporarily unavailable (%s)", "%s服务暂时不可用 (%s)"), prefix, statusCode)
+			return fmt.Sprintf(i18n.T("%sUnavailable (%s)", "%s不可用 (%s)"), prefix, statusCode)
 		}
-		return prefix + i18n.T("Service temporarily unavailable", "服务暂时不可用")
+		return prefix + i18n.T("Unavailable", "不可用")
 	case strings.EqualFold(subtype, "error_max_turns"):
-		return prefix + i18n.T("Maximum turns reached", "已达最大轮次")
+		return prefix + i18n.T("Max turns", "达最大轮次")
 	default:
 		return ""
 	}
@@ -265,9 +265,9 @@ func (a *App) errorNoticeMessage(item ChatItem) {
 					s.Hover(s.Background(s.Palette.SurfaceHover)),
 				).Tooltip(func() string {
 					if open.Get() {
-						return i18n.T("Hide raw error", "收起原始错误")
+						return i18n.T("Hide raw", "收起原文")
 					}
-					return i18n.T("View full raw error", "查看完整原始错误")
+					return i18n.T("Raw error", "查看原文")
 				})
 				toggle.Children(func() {
 					ui.Dynamic(func() {
@@ -341,7 +341,7 @@ func (a *App) errorNoticeMessage(item ChatItem) {
 							s.Align(s.Center),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(s.Palette.SurfaceHover)),
-						).Tooltip(i18n.T("Copy full error details", "复制完整错误信息"))
+						).Tooltip(i18n.T("Copy error", "复制错误"))
 						copyBtn.Children(func() {
 							ui.Icon(jui.IconClipboard).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 							ui.Text(i18n.T("Copy", "复制")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))

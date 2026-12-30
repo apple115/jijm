@@ -183,7 +183,7 @@ func motionReduced() (reduced bool) {
 		}
 	}()
 	c := ui.Current()
-	return c != nil && c.Preferences().ReduceMotion
+	return c != nil && ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 }
 
 func reducedMotion() s.Attr {
@@ -810,19 +810,20 @@ func RecedeMotion(active func() bool) s.Attr {
 	return s.Of(
 		s.Scale(func() float32 {
 			if active() {
-				return 0.95
+				return 0.975
 			}
 			return 1
 		}),
-		s.Blur(func() float32 {
+		s.Opacity(func() float32 {
 			if active() {
-				return 4
+				return 0.92
 			}
-			return 0
+			return 1
 		}),
 		ui.Animate(&ui.Transition{
 			Animation: ui.Animation{Duration: 360 * time.Millisecond, Ease: RecedeCurve()},
 			Pose:      true,
+			Opacity:   true,
 		}),
 	)
 }

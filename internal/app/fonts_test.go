@@ -102,7 +102,7 @@ func TestFontMissingSavedFamilyFallsBackWithoutRewriting(t *testing.T) {
 func TestFontPickerSearchCommitCancelAndReset(t *testing.T) {
 	settingsFile(t)
 	a := managementFixture("settings", "light")
-	tt := ui.NewTester(a.View, float32(600), float32(800))
+	tt := ui.NewTester(a.View, float32(600), float32(860))
 	tt.Frame()
 	settingsGoTo(t, tt, "appearance")
 	for _, row := range []struct {

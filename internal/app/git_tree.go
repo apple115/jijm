@@ -3,7 +3,6 @@ package app
 import (
 	"slices"
 	"strings"
-	"time"
 
 	"jijm/internal/model"
 )
@@ -149,49 +148,4 @@ func gitTreeNodeKindLabel(kind gitNodeKind) string {
 	default:
 		return "普通提交 · 单父提交"
 	}
-}
-
-func gitTreeCommitTooltip(commit model.Commit, row gitGraphRow, refs []gitTreeRef, byHash map[string]model.Commit, now time.Time) string {
-	lines := []string{commit.Subject, commit.Hash}
-	author := strings.TrimSpace(commit.Author)
-	email := strings.TrimSpace(commit.Email)
-	switch {
-	case author != "" && email != "":
-		lines = append(lines, "作者: "+author+" <"+email+">")
-	case author != "":
-		lines = append(lines, "作者: "+author)
-	case email != "":
-		lines = append(lines, "作者: "+email)
-	}
-	if commit.Time > 0 {
-		when := time.Unix(commit.Time, 0).Format("2006-01-02 15:04")
-		if age := relativeTime(commit.Time, now); age != "" {
-			when += " · " + age
-		}
-		lines = append(lines, "时间: "+when)
-	}
-	lines = append(lines, "节点: "+gitTreeNodeKindLabel(gitNodeKindOf(commit, row)))
-	parents := gitCommitParents(commit)
-	if len(parents) == 0 {
-		lines = append(lines, "父提交: 无（根提交）")
-	} else {
-		short := make([]string, 0, len(parents))
-		for _, parent := range parents {
-			name := parent
-			if known, ok := byHash[parent]; ok && known.Short != "" {
-				name = known.Short
-			} else if len(name) > 7 {
-				name = name[:7]
-			}
-			short = append(short, name)
-		}
-		lines = append(lines, "父提交: "+strings.Join(short, "、"))
-	}
-	if len(refs) > 0 {
-		lines = append(lines, "引用:")
-		for _, ref := range refs {
-			lines = append(lines, "  "+ref.Label)
-		}
-	}
-	return strings.Join(lines, "\n")
 }

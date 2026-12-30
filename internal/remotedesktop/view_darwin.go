@@ -11,7 +11,6 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -250,8 +249,6 @@ func setLayerContentsScale(layer objc.ID, scale float64) {
 func (p *darwinPresenter) NativeView() uintptr {
 	return p.nsView.Load()
 }
-
-func (p *darwinPresenter) FallbackBitmap() *ui.Bitmap { return nil }
 
 func (p *darwinPresenter) FrameSize() (int, int) {
 	p.mu.Lock()

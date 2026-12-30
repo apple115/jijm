@@ -43,9 +43,9 @@ func (a *App) projectSchedulesButton(projectID string) {
 		Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			s.When(active, s.Background(s.Palette.SurfacePressed)),
 			s.Hover(s.Background(s.Palette.SurfaceHover))).
-		Tooltip(i18n.T("Scheduled runs", i18n.T("Scheduled tasks", "定时任务")))
+		Tooltip(i18n.T("Schedules", "定时任务"))
 	b.Children(func() {
-		ui.Icon(jui.IconClock).Style(s.FontSize(14), s.TextColor(jui.InkTertiaryColor(ui.Current().Theme())))
+		ui.Icon(jui.IconClock).Style(s.FontSize(14), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 	})
 	b.OnClick(func() {
 		a.selectedProjectID = project.ID
@@ -57,16 +57,16 @@ func (a *App) projectSchedulesButton(projectID string) {
 
 func (a *App) scheduleDeskPage() {
 	d := a.schedules
-	name := i18n.T("Scheduled tasks", "定时任务")
+	name := i18n.T("Schedules", "定时任务")
 	if d != nil {
 		if p := strings.TrimSpace(d.project.Name); p != "" {
-			name = i18n.T("Scheduled tasks · ", "定时任务 · ") + p
+			name = i18n.T("Schedules · ", "定时任务 · ") + p
 		}
 	}
 	ui.Column().Label("schedules page").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(46), s.NoShrink(true), s.Padding(0, jui.Space16), s.Gap(jui.Space8), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 0.5, 0)).DragWindow().Children(func() {
 			ui.Text(name).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1))
-			iconButton(iconClose, "close schedules", i18n.T("Back to the conversation", "返回对话"), false, func() {
+			iconButton(iconClose, "close schedules", i18n.T("Back", "返回"), false, func() {
 				a.workbenchPage = pageChat
 				a.publishUI()
 			})
@@ -99,22 +99,23 @@ func (a *App) ensureSchedulesPage() {
 
 func (a *App) schedulePageWide() bool {
 	width := ui.Current().Size().Get().Width
-	if !a.sidebarCollapsed {
-		width -= workbenchRailWidth
+	if a.mobileMode {
+		return width >= 880
 	}
-	return width >= 880
+	return a.deskCardWidth(width) >= 880
 }
 
 func (a *App) workbenchSchedulesPage() {
 	key := sel(a, func() string {
 		d := a.schedules
+		wide := a.schedulePageWide()
 		if d == nil {
-			return "nil"
+			return fmt.Sprintf("nil|%t", wide)
 		}
 		if d.task == nil {
-			return fmt.Sprintf("%p|none|%t", d, d.busy)
+			return fmt.Sprintf("%p|none|%t|%t", d, d.busy, wide)
 		}
-		return fmt.Sprintf("%p|%p|%s|%t|%t", d, d.task, d.task.ID, d.busy, d.remove)
+		return fmt.Sprintf("%p|%p|%s|%t|%t|%t", d, d.task, d.task.ID, d.busy, d.remove, wide)
 	})
 	ui.DynamicOn(key.Get, func(string) {
 		a.schedulePageBody()
@@ -128,8 +129,8 @@ func (a *App) schedulePageBody() {
 	if d == nil {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 			ui.Icon(jui.IconClock).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted))
-			ui.Text(i18n.T("Scheduled tasks", "定时任务")).Style(s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
-			ui.Text(i18n.T("No scheduled-task service available for this project", "当前项目没有可用的定时任务服务")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Text(i18n.T("Schedules", "定时任务")).Style(s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
+			ui.Text(i18n.T("Service unavailable", "服务不可用")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
 		return
 	}
@@ -144,7 +145,7 @@ func (a *App) schedulePageBody() {
 		return
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(300), s.NoShrink(true), s.Height(s.Fill), s.Padding(jui.Space16), s.Gap(jui.Space8),
+		ui.Column().Style(s.Width(func() float32 { return min(float32(300), max(220, c.Size().Get().Width*0.30)) }), s.NoShrink(true), s.Height(s.Fill), s.Padding(jui.Space16), s.Gap(jui.Space8),
 			s.Background(jui.InspectorSurface(t)), s.BorderWidth(0, 0.5, 0, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 			a.schedulePageList(d)
 		})
@@ -159,17 +160,16 @@ func (a *App) schedulePageBody() {
 }
 
 func (a *App) schedulePageList(d *scheduleDialog) {
-	t := ui.Current().Theme()
 	if a.mobileMode && !a.schedulePageWide() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Baseline), s.NoShrink(true)).Children(func() {
 			ui.Text(d.project.Name).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0)).Tooltip(d.project.Path)
-			ui.Text(strconv.Itoa(len(d.tasks))).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Text(strconv.Itoa(len(d.tasks))).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 		})
 	} else {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Baseline), s.NoShrink(true)).Children(func() {
 			ui.Icon(jui.IconClock).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
-			ui.Text(i18n.T("Scheduled tasks", "定时任务")).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1))
-			ui.Text(strconv.Itoa(len(d.tasks))).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Text(i18n.T("Schedules", "定时任务")).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1))
+			ui.Text(strconv.Itoa(len(d.tasks))).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(11), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 		})
 		ui.Text(d.project.Name).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(d.project.Path)
 	}
@@ -177,9 +177,9 @@ func (a *App) schedulePageList(d *scheduleDialog) {
 }
 
 func (a *App) schedulePageDetail(d *scheduleDialog) {
-	title := i18n.T("New scheduled task", "新建定时任务")
+	title := i18n.T("New schedule", "新建定时任务")
 	if d.task != nil && d.task.ID != "" {
-		title = i18n.T("Edit scheduled task", "编辑定时任务")
+		title = i18n.T("Edit schedule", "编辑定时任务")
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Icon(jui.IconClock).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
@@ -192,11 +192,10 @@ func (a *App) schedulePageDetail(d *scheduleDialog) {
 }
 
 func (a *App) schedulePageEmptyDetail() {
-	t := ui.Current().Theme()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
-		ui.Icon(jui.IconClock).Style(s.FontSize(28), s.TextColor(jui.InkTertiaryColor(t)))
-		ui.Text(i18n.T("Select a scheduled task on the left", "选择左侧的定时任务")).Style(s.FontSize(13), s.TextColor(s.Palette.Text))
-		ui.Text(i18n.T("or create a new one", "或者新建一个")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+		ui.Icon(jui.IconClock).Style(s.FontSize(28), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
+		ui.Text(i18n.T("Select task", "选择任务")).Style(s.FontSize(13), s.TextColor(s.Palette.Text))
+		ui.Text(i18n.T("or create new", "或新建")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
@@ -230,7 +229,7 @@ func (a *App) scheduleList(d *scheduleDialog) {
 	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Column().Style(s.Gap(jui.Space8), s.Width(s.Fill)).Children(func() {
 			ui.Show(empty, func() {
-				ui.Text(i18n.T("This project has no scheduled tasks yet", "这个项目还没有定时任务")).Style(s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("No schedules", "暂无定时任务")).Style(s.TextColor(s.Palette.TextMuted))
 			})
 			ui.DynamicOn(tasksKey.Get, func(string) {
 				for _, task := range d.tasks {
@@ -242,14 +241,13 @@ func (a *App) scheduleList(d *scheduleDialog) {
 }
 
 func (a *App) scheduleRow(d *scheduleDialog, task scheduleTask) {
-	t := ui.Current().Theme()
 	selected := d.task != nil && d.task.ID != "" && d.task.ID == task.ID
 	rowStyle := s.Of(
 		s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	)
 	if selected {
-		rowStyle = s.Of(rowStyle, s.Radius(jui.RadiusSM), s.Background(jui.SidebarSelectedFill(t)))
+		rowStyle = s.Of(rowStyle, s.Radius(jui.RadiusSM), s.Background(func() s.Color { return jui.SidebarSelectedFill(ui.Current().Theme()) }))
 	} else {
 		rowStyle = s.Of(rowStyle, s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border))
 	}
@@ -283,7 +281,7 @@ func (a *App) scheduleRow(d *scheduleDialog, task scheduleTask) {
 			task.Enabled = !task.Enabled
 			a.scheduleAction(d, "schedule.save", task)
 		})
-		playBtn := jui.IconButton(jui.IconPlay, "run schedule", i18n.T("Run now", "立即发起"), d.busy, func() {
+		playBtn := jui.IconButton(jui.IconPlay, "run schedule", i18n.T("Run", "运行"), d.busy, func() {
 			a.scheduleAction(d, "schedule.run", task)
 		})
 
@@ -345,12 +343,13 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 				ui.TextArea(inputSig).OnChange(func() {
 					a.syncBindings()
 					a.publishUI()
-				}).Placeholder(i18n.T("Run the tests Mondays at 9 AM", "每周一上午 9 点跑一下测试")).
+				}).Placeholder(i18n.T("e.g. Mondays 9am tests", "如：每周一 9 点跑测试")).
 					Lines(2, 3).Label("schedule natural language").
 					ReadOnly(d.busy)
 				ui.Dynamic(func() {
+					disabled := !canParse.Get()
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-						actionButton(actionNeutral, i18n.T("AI parse", "AI 解析"), "parse schedule", "", !canParse.Get(), func() {
+						actionButton(actionNeutral, i18n.T("AI parse", "AI 解析"), "parse schedule", "", disabled, func() {
 							a.scheduleParse(d)
 						})
 					})
@@ -358,9 +357,9 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 			})
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
-				a.scheduleInput(i18n.T("Task name", "任务名称"), &task.Title, d.busy)
+				a.scheduleInput(i18n.T("Name", "名称"), &task.Title, d.busy)
 				ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
-					ui.Text(i18n.T("Chat first message", "Chat 首条消息"))
+					ui.Text(i18n.T("Prompt", "首条消息"))
 					ui.TextArea(messageSig).Lines(2, 4).OnChange(func() {
 						a.syncBindings()
 						a.publishUI()
@@ -371,7 +370,7 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(jui.Space8)).Children(func() {
 					for _, preset := range []struct{ label, expression string }{
-						{i18n.T("Every 15 minutes", "每 15 分钟"), "*/15 * * * *"},
+						{i18n.T("Every 15m", "每 15 分钟"), "*/15 * * * *"},
 						{i18n.T("Daily 09:00", "每天 09:00"), "0 9 * * *"},
 						{i18n.T("Mondays 09:00", "每周一 09:00"), "0 9 * * 1"},
 					} {
@@ -395,7 +394,7 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 				ui.Show(wideFields, func() {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Start)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-							a.scheduleInput(i18n.T("Cron expression", "Cron 表达式"), &task.Expression, d.busy)
+							a.scheduleInput(i18n.T("Cron", "定时"), &task.Expression, d.busy)
 						})
 						ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 							a.scheduleInput(i18n.T("Timezone", "时区"), &task.Zone, d.busy)
@@ -403,13 +402,13 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 					})
 				}, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
-						a.scheduleInput(i18n.T("Cron expression", "Cron 表达式"), &task.Expression, d.busy)
+						a.scheduleInput(i18n.T("Cron", "定时"), &task.Expression, d.busy)
 						a.scheduleInput(i18n.T("Timezone", "时区"), &task.Zone, d.busy)
 					})
 				})
 				ui.Dynamic(func() {
 					ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
-						actionButton(actionNeutral, i18n.T("Preview times", "预览时间"), "preview schedule", "", previewDisabled.Peek(), func() {
+						actionButton(actionNeutral, i18n.T("Preview", "预览"), "preview schedule", "", previewDisabled.Peek(), func() {
 							a.schedulePreview(d)
 						})
 						if d.busy {
@@ -432,7 +431,7 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 						}
 					})
 				})
-				ui.Checkbox(a.bindBool(&task.Bypass), i18n.T("Skip permission confirmation for sessions of this task", "为这个任务的会话跳过权限确认")).Disabled(d.busy)
+				ui.Checkbox(a.bindBool(&task.Bypass), i18n.T("Skip permission prompts", "跳过权限确认")).Disabled(d.busy)
 			})
 		})
 	})
@@ -442,7 +441,7 @@ func (a *App) scheduleEditor(d *scheduleDialog) {
 			if task.ID != "" {
 				label := i18n.T("Delete", "删除")
 				if d.remove {
-					label = i18n.T("Delete permanently", "确认删除")
+					label = i18n.T("Confirm delete", "确认删除")
 				}
 				actionButton(actionDanger, label, "delete schedule", "", d.busy, func() {
 					if d.remove {

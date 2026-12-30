@@ -201,7 +201,7 @@ func TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote(t *testing.T) {
 		tt = ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 		tt.Frame()
 		firstTexts = tt.Texts()
-		gotLoader = tt.HasText("Reading GitHub…")
+		gotLoader = tt.HasText("Loading…")
 		gotNoRemote = tt.HasText("No GitHub remote")
 	})
 	if !gotLoader {
@@ -456,13 +456,13 @@ func TestRemoteGitHubPanelSurfacesDiscoveryFailure(t *testing.T) {
 
 	tt := ui.NewTester(func() { f.app.githubPanelView() }, float32(400), float32(700))
 	tt.Frame()
-	if !tt.HasText("Failed to read host repositories") {
+	if !tt.HasText("Repos failed") {
 		t.Fatalf("discovery state = %q, want it labelled as a failure", tt.Texts())
 	}
 	if !tt.HasText("host") || !tt.HasText("host discovery timed out") {
 		t.Fatalf("discovery state = %q, want the host and its error", tt.Texts())
 	}
-	if tt.HasText("No host repositories found") || tt.HasText("No GitHub remote") {
+	if tt.HasText("No repos") || tt.HasText("No GitHub remote") {
 		t.Fatalf("discovery state = %q, want neither a no-repos nor a no-remote claim", tt.Texts())
 	}
 }

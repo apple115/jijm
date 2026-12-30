@@ -527,12 +527,13 @@ func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
 	a := f.app
 	a.selectedProjectID = "p1"
 	tt := ui.NewTester(a.View, float32(1200), float32(800))
+	expandBotsForTest(t, tt)
 
 	if err := tt.RightClick("bot row Bot 2"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("Rename Bot…"); err != nil {
+	if err := tt.Click("Rename…"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.renameDialog.open || a.renameDialog.kind != renameBotKind {
@@ -587,6 +588,7 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	a.activeChatID = "bbbb0002"
 	a.loadActiveMirror(a.chatByID("bbbb0002"))
 	tt := ui.NewTester(a.View, float32(1200), float32(800))
+	expandBotsForTest(t, tt)
 
 	if err := tt.RightClick("bot row PM"); err != nil {
 		t.Fatal(err)
@@ -597,6 +599,7 @@ func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
+	expandBotsForTest(t, tt)
 
 	if err := tt.RightClick("bot row Bot 2"); err != nil {
 		t.Fatal(err)

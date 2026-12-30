@@ -39,9 +39,9 @@ func machineStatusWord(state string) string {
 	case "unreachable":
 		return i18n.T("Unreachable", "不可达")
 	case "disconnected":
-		return i18n.T("Not connected", "未连接")
+		return i18n.T("Offline", "离线")
 	case "unknown", "":
-		return i18n.T("Unknown status", "状态未知")
+		return i18n.T("Unknown", "未知")
 	}
 	return i18n.T("Unknown", "未知")
 }
@@ -51,7 +51,7 @@ func machineStateLabel(state string) string { return machineStatusWord(state) }
 func (a *App) machineStatus(machine string) (label, tip string) {
 	name := formMachine(machine)
 	if name == "local" {
-		return i18n.T("This Mac", "本机"), i18n.T("local · This Mac", "local · 本机")
+		return i18n.T("Local", "本机"), i18n.T("Local", "本机")
 	}
 	for _, m := range a.machines {
 		if m.Name == name {
@@ -148,7 +148,7 @@ func (a *App) projectTargetReady(machine, hostID string) (bool, string) {
 		return reason == "", reason
 	}
 	if a.hc == nil {
-		return false, i18n.T("hc not connected", "hc 未连接")
+		return false, i18n.T("hc offline", "hc 离线")
 	}
 	return true, ""
 }
@@ -185,11 +185,11 @@ func (a *App) projectCreateNameError() string {
 	name := cleanName(a.projectForm.Name)
 	switch {
 	case name == "":
-		return i18n.T("Name cannot be empty", "名称不能为空")
+		return i18n.T("Name required", "须填名称")
 	case len([]rune(name)) > maxProjectNameRunes:
-		return fmt.Sprintf(i18n.T("Name is at most %d characters", "名称最多 %d 个字符"), maxProjectNameRunes)
+		return fmt.Sprintf(i18n.T("Max %d chars", "最多 %d 字"), maxProjectNameRunes)
 	case projectNameTaken(a.projects, name, ""):
-		return i18n.T("A project with this name already exists", "项目名称已存在")
+		return i18n.T("Name exists", "名称已存在")
 	}
 	return a.projectPathEdit.createNameErr
 }
@@ -198,9 +198,9 @@ func (a *App) projectCreatePathError() string {
 	path := strings.TrimSpace(a.projectForm.Path)
 	switch {
 	case path == "":
-		return i18n.T("Path cannot be empty", "路径不能为空")
+		return i18n.T("Path required", "须填路径")
 	case !filepath.IsAbs(path):
-		return i18n.T("Path must be absolute", "路径必须是绝对路径")
+		return i18n.T("Abs path", "须绝对路径")
 	}
 	return a.projectPathEdit.createErr
 }
@@ -208,23 +208,23 @@ func (a *App) projectCreatePathError() string {
 func (a *App) projectCreateReason() string {
 	switch {
 	case !a.projectsLoaded:
-		return i18n.T("Project list not loaded yet", "项目列表尚未加载")
+		return i18n.T("Not loaded", "未加载")
 	case a.projectsLoading:
-		return i18n.T("Reading project list", "正在读取项目列表")
+		return i18n.T("Loading…", "加载中…")
 	case a.projectSaving:
-		return i18n.T("Creating project", "正在创建项目")
+		return i18n.T("Creating…", "创建中…")
 	}
 	f := &a.projectForm
 	if id := a.remoteProjectHostID(f.Machine, f.HostID); id != "" {
 
 		if a.docStore() == nil {
-			return i18n.T("Document service not ready", "文档服务未就绪")
+			return i18n.T("Service busy", "服务未就绪")
 		}
 		if reason := a.projectHostActionReason(id); reason != "" {
 			return reason
 		}
 	} else if a.hc == nil {
-		return i18n.T("hc not connected", "hc 未连接")
+		return i18n.T("hc offline", "hc 离线")
 	}
 	if err := a.projectCreateNameError(); err != "" {
 		return err
@@ -251,11 +251,11 @@ func (a *App) projectRenameError() string {
 	name := cleanName(st.renameName)
 	switch {
 	case name == "":
-		return i18n.T("Name cannot be empty", "名称不能为空")
+		return i18n.T("Name required", "须填名称")
 	case len([]rune(name)) > maxProjectNameRunes:
-		return fmt.Sprintf(i18n.T("Name is at most %d characters", "名称最多 %d 个字符"), maxProjectNameRunes)
+		return fmt.Sprintf(i18n.T("Max %d chars", "最多 %d 字"), maxProjectNameRunes)
 	case projectNameTaken(a.projects, name, st.renameID):
-		return i18n.T("A project with this name already exists", "项目名称已存在")
+		return i18n.T("Name exists", "名称已存在")
 	}
 	return ""
 }
@@ -264,18 +264,18 @@ func (a *App) projectRenameReason() string {
 	st := &a.projectPathEdit
 	switch {
 	case !a.projectsLoaded:
-		return i18n.T("Project list not loaded yet", "项目列表尚未加载")
+		return i18n.T("Not loaded", "未加载")
 	case a.projectsLoading:
-		return i18n.T("Reading project list", "正在读取项目列表")
+		return i18n.T("Loading…", "加载中…")
 	case a.projectSaving:
 		return i18n.T("Saving", "正在保存")
 	case a.docStore() == nil:
 
 		if p, ok := a.projectByID(st.renameID); ok &&
 			a.remoteProjectHostID(p.Machine, p.HostID) != "" {
-			return i18n.T("Document service not ready", "文档服务未就绪")
+			return i18n.T("Service busy", "服务未就绪")
 		}
-		return i18n.T("hc not connected", "hc 未连接")
+		return i18n.T("hc offline", "hc 离线")
 	}
 	return a.projectRenameError()
 }
@@ -327,7 +327,7 @@ func (a *App) fetchProjects(mode docLoadMode) {
 
 				if !a.projectsLoadErrShown && !errors.Is(err, errRemoteChatOffline) {
 					a.projectsLoadErrShown = true
-					a.notify(i18n.T("Failed to read project list: ", "读取项目列表失败：")+err.Error(), true)
+					a.notify(i18n.T("Read failed: ", "读取失败：")+err.Error(), true)
 				}
 				return
 			}
@@ -374,7 +374,7 @@ func (a *App) mutateProjectAsync(op func(DocStore) error, onSaved func()) {
 	}
 	store := a.docStore()
 	if store == nil {
-		a.notify(i18n.T("hc not connected", "hc 未连接"), true)
+		a.notify(i18n.T("hc offline", "hc 离线"), true)
 		return
 	}
 	a.projectSaving = true
@@ -402,7 +402,7 @@ func (a *App) mutateProjectAsync(op func(DocStore) error, onSaved func()) {
 				return
 			}
 			if err != nil {
-				a.notify(i18n.T("Failed to save project: ", "保存项目失败：")+err.Error(), true)
+				a.notify(i18n.T("Save failed: ", "保存失败：")+err.Error(), true)
 				return
 			}
 			a.applyProjects(loaded)
@@ -556,7 +556,7 @@ func (a *App) saveProjectRename() {
 		return
 	}
 	if !a.projectsLoaded {
-		st.renameErr = i18n.T("Project list not loaded yet", "项目列表尚未加载")
+		st.renameErr = i18n.T("Not loaded", "未加载")
 		return
 	}
 	if reason := a.projectRenameReason(); reason != "" {
@@ -572,7 +572,7 @@ func (a *App) saveProjectRename() {
 		}
 	}
 	if index < 0 {
-		st.renameErr = i18n.T("Project no longer exists", "项目已不存在")
+		st.renameErr = i18n.T("Not found", "不存在")
 		return
 	}
 	if cleanName(a.projects[index].Name) == name {
@@ -624,21 +624,21 @@ func (a *App) saveProjectPath() {
 		return
 	}
 	if !a.projectsLoaded {
-		d.err = i18n.T("Project list not loaded yet", "项目列表尚未加载")
+		d.err = i18n.T("Not loaded", "未加载")
 		return
 	}
 	path := strings.TrimSpace(a.projectForm.Path)
 	switch {
 	case path == "":
-		d.err = i18n.T("Project path cannot be empty", "项目路径不能为空")
+		d.err = i18n.T("Path required", "须填路径")
 		return
 	case !filepath.IsAbs(path):
-		d.err = i18n.T("Project path must be absolute", "项目路径必须是绝对路径")
+		d.err = i18n.T("Abs path", "须绝对路径")
 		return
 	}
 	p, ok := a.projectByID(d.id)
 	if !ok {
-		d.err = i18n.T("Project no longer exists", "项目已不存在")
+		d.err = i18n.T("Not found", "不存在")
 		return
 	}
 
@@ -647,7 +647,7 @@ func (a *App) saveProjectPath() {
 	var caller projectHostCaller
 	if hostID != "" {
 		if a.docStore() == nil {
-			d.err = i18n.T("Document service not ready", "文档服务未就绪")
+			d.err = i18n.T("Service busy", "服务未就绪")
 			return
 		}
 		if reason := a.projectHostActionReason(hostID); reason != "" {
@@ -658,7 +658,7 @@ func (a *App) saveProjectPath() {
 	} else {
 		client = a.projectExec()
 		if client == nil || a.docStore() == nil {
-			d.err = i18n.T("hc not connected", "hc 未连接")
+			d.err = i18n.T("hc offline", "hc 离线")
 			return
 		}
 	}
@@ -699,7 +699,7 @@ func (a *App) saveProjectPath() {
 			}
 			if err != nil {
 				if d := &a.projectPathEdit; d.open && d.id == id {
-					d.err = i18n.T("Path validation failed: ", "路径验证失败：") + err.Error()
+					d.err = i18n.T("Invalid path: ", "路径无效：") + err.Error()
 				}
 				return
 			}
@@ -718,7 +718,7 @@ func (a *App) commitProjectPath(id, path string, workers int) {
 	}
 	if index < 0 {
 		if d := &a.projectPathEdit; d.open && d.id == id {
-			d.err = i18n.T("Project no longer exists", "项目已不存在")
+			d.err = i18n.T("Not found", "不存在")
 		}
 		return
 	}
@@ -726,9 +726,9 @@ func (a *App) commitProjectPath(id, path string, workers int) {
 	updated.Path = path
 	a.upsertProjectAsync(updated, func() {
 		a.closeProjectPathEdit()
-		a.notify(i18n.T("Project path updated", "项目路径已更新"), false)
+		a.notify(i18n.T("Path updated", "已更新路径"), false)
 		if workers > 0 {
-			a.notify(i18n.T("Running workers still use the old directory", "已运行的 worker 仍使用旧目录"), false)
+			a.notify(i18n.T("Old dir kept", "仍用旧目录"), false)
 		}
 	})
 }
@@ -758,7 +758,7 @@ func (a *App) deleteProject(id string) {
 	}
 	if !a.projectsLoaded {
 		a.loadProjects()
-		a.notify(i18n.T("Project list not loaded yet", "项目列表尚未加载"), true)
+		a.notify(i18n.T("Not loaded", "未加载"), true)
 		return
 	}
 	p, ok := a.projectByID(id)
@@ -767,9 +767,9 @@ func (a *App) deleteProject(id string) {
 	}
 	if a.docStore() == nil {
 		if a.remoteProjectHostID(p.Machine, p.HostID) != "" {
-			a.notify(i18n.T("Document service not ready", "文档服务未就绪"), true)
+			a.notify(i18n.T("Service busy", "服务未就绪"), true)
 		} else {
-			a.notify(i18n.T("hc not connected", "hc 未连接"), true)
+			a.notify(i18n.T("hc offline", "hc 离线"), true)
 		}
 		return
 	}
@@ -783,7 +783,7 @@ func (a *App) createProject() {
 	}
 	if !a.projectsLoaded {
 		a.loadProjects()
-		a.notify(i18n.T("Project list not loaded yet", "项目列表尚未加载"), true)
+		a.notify(i18n.T("Not loaded", "未加载"), true)
 		return
 	}
 	f := &a.projectForm
@@ -793,7 +793,7 @@ func (a *App) createProject() {
 	if hostID != "" {
 
 		if a.docStore() == nil {
-			a.notify(i18n.T("Document service not ready", "文档服务未就绪"), true)
+			a.notify(i18n.T("Service busy", "服务未就绪"), true)
 			return
 		}
 		if reason := a.projectHostActionReason(hostID); reason != "" {
@@ -804,18 +804,18 @@ func (a *App) createProject() {
 	} else {
 		client = a.projectExec()
 		if client == nil || a.docStore() == nil {
-			a.notify(i18n.T("hc not connected", "hc 未连接"), true)
+			a.notify(i18n.T("hc offline", "hc 离线"), true)
 			return
 		}
 	}
 
 	path := strings.TrimSpace(f.Path)
 	if path == "" {
-		a.projectPathEdit.createErr = i18n.T("Path cannot be empty", "路径不能为空")
+		a.projectPathEdit.createErr = i18n.T("Path required", "须填路径")
 		return
 	}
 	if !filepath.IsAbs(path) {
-		a.projectPathEdit.createErr = i18n.T("Path must be absolute", "路径必须是绝对路径")
+		a.projectPathEdit.createErr = i18n.T("Abs path", "须绝对路径")
 		return
 	}
 	name := cleanName(f.Name)
@@ -824,15 +824,15 @@ func (a *App) createProject() {
 		name = projectNameFromPath(path)
 	}
 	if name == "" {
-		a.projectPathEdit.createNameErr = i18n.T("Name cannot be empty", "名称不能为空")
+		a.projectPathEdit.createNameErr = i18n.T("Name required", "须填名称")
 		return
 	}
 	if len([]rune(name)) > maxProjectNameRunes {
-		a.projectPathEdit.createNameErr = fmt.Sprintf(i18n.T("Name is at most %d characters", "名称最多 %d 个字符"), maxProjectNameRunes)
+		a.projectPathEdit.createNameErr = fmt.Sprintf(i18n.T("Max %d chars", "最多 %d 字"), maxProjectNameRunes)
 		return
 	}
 	if projectNameTaken(a.projects, name, "") {
-		a.projectPathEdit.createNameErr = i18n.T("A project with this name already exists", "项目名称已存在")
+		a.projectPathEdit.createNameErr = i18n.T("Name exists", "名称已存在")
 		return
 	}
 	machine := strings.TrimSpace(f.Machine)
@@ -875,7 +875,7 @@ func (a *App) createProject() {
 					return
 				}
 
-				a.projectPathEdit.createErr = i18n.T("Path validation failed: ", "路径验证失败：") + err.Error()
+				a.projectPathEdit.createErr = i18n.T("Invalid path: ", "路径无效：") + err.Error()
 			})
 			return
 		}
@@ -952,7 +952,7 @@ func (a *App) projectFormTargetKey() string {
 }
 
 func (a *App) projectTargetOptions() []projectTargetOption {
-	local := projectTargetOption{key: "local", label: i18n.T("This Mac", "本机")}
+	local := projectTargetOption{key: "local", label: i18n.T("Local", "本机")}
 	if id := a.localExecutionHostID(); id != "" {
 		local.key, local.hostID = "host:"+id, id
 	}
@@ -1005,7 +1005,7 @@ func (a *App) projectTargetLabel(key string) string {
 	if machine, ok := strings.CutPrefix(key, "machine:"); ok {
 		return machine
 	}
-	return i18n.T("This Mac", "本机")
+	return i18n.T("Local", "本机")
 }
 
 func (a *App) applyProjectTarget(key string) {

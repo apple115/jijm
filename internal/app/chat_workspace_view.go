@@ -66,7 +66,7 @@ func (a *App) chatGitToggle() {
 
 	chip := ui.Row().Label("chat workspace chip").Style(s.AlignSelf(s.Start), s.Height(24), s.NoShrink(true), s.MinWidth(0), s.Align(s.Center)).Children(func() {
 
-		trigger := ui.ButtonBase().KeepFocus().Label("chat workspace trigger").Tooltip(i18n.T("Repository, worktree and branch", "切换仓库、工作树与分支")).Disabled(!canPick).
+		trigger := ui.ButtonBase().KeepFocus().Label("chat workspace trigger").Tooltip(i18n.T("Repo & branch", "仓库与分支")).Disabled(!canPick).
 			Style(s.Height(24), s.Padding(0, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space4), s.Align(s.Center), s.MinWidth(0), s.Background(s.Transparent),
 				s.When(canPick, s.Hover(s.Background(s.Palette.SurfaceHover)))).
 			Children(func() {
@@ -241,7 +241,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 	errText := sel(a, func() string { return a.workspace.err })
 	loading := sel(a, func() bool { return a.git.loading || a.git.repositories.loading })
 
-	panel.Style(jui.PopoverMotion(), s.Width(300), s.MaxWidth(300), s.Padding(jui.Space8), s.Radius(jui.RadiusMD),
+	panel.Style(jui.PopoverMotion(), s.Width(func() float32 { return min(float32(300), max(220, c.Size().Get().Width-24)) }), s.Padding(jui.Space8), s.Radius(jui.RadiusMD),
 		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 24, Spread: 0, Color: s.RGBA(27, 27, 24, 0.12)})).
 		Label("chat workspace picker").Children(func() {
 		ui.Dynamic(func() {
@@ -321,16 +321,16 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 							})
 						}
 						if len(reps) == 0 && !rootOffered {
-							msg := i18n.T("No repositories found", "未找到仓库")
+							msg := i18n.T("No repos", "暂无仓库")
 							if waiting {
-								msg = i18n.T("Looking for repositories…", "正在查找仓库…")
+								msg = i18n.T("Loading…", "加载中…")
 							}
 							ui.Text(msg).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 						}
 
 					case workspacePageWorktrees:
 						if repoPath == "" {
-							ui.Text(i18n.T("Pick a repository first", "先选择仓库")).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.T("Pick repo", "先选仓库")).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 						} else {
 							currentCwd := repoPath
 							if worktreePath != "" {
@@ -372,7 +372,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 											nextRepo, nextWT = w.Path, ""
 										}
 										if !a.setActiveChatWorkspace(nextRepo, nextWT) {
-											a.workspace.err = i18n.T("This worktree is outside the project folder", "该工作树不在项目目录内")
+											a.workspace.err = i18n.T("Outside project", "超出项目")
 											a.publishUI()
 											return
 										}
@@ -398,7 +398,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 							inputSig := a.bindString(&a.workspace.newBranch)
 							row := ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, jui.Space8), s.Gap(jui.Space8), s.Align(s.Center), s.Radius(jui.RadiusSM), s.Background(s.Palette.SurfaceHover)).Children(func() {
 								ui.Icon(jui.IconBranch).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-								in := ui.TextInput(inputSig).Placeholder(i18n.T("New branch name", "新分支名"))
+								in := ui.TextInput(inputSig).Placeholder(i18n.T("Branch name", "分支名"))
 								in.OnSubmit(func() {
 									name := strings.TrimSpace(inputSig.Peek())
 									if name == "" {
@@ -416,7 +416,7 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 						}
 
 						if repoPath == "" {
-							ui.Text(i18n.T("Pick a repository first", "先选择仓库")).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.T("Pick repo", "先选仓库")).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 						}
 						curBranch := sum.branch
 						branchWT := map[string]model.Worktree{}
@@ -464,14 +464,14 @@ func (a *App) chatWorkspacePopover(panel ui.Element) {
 									onClick: func() { a.setWorkspaceOpen(false); a.publishUI() },
 								})
 							} else if waiting {
-								ui.Text(i18n.T("Reading branches…", "正在读取分支…")).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								ui.Text(i18n.T("Loading…", "加载中…")).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 							} else if repoPath != "" {
-								ui.Text(i18n.T("No branches yet", "还没有分支")).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								ui.Text(i18n.T("No branches", "无分支")).Style(s.Padding(jui.Space8, jui.Space8), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 							}
 						}
 						if pg != workspacePageNewBranch && repoPath != "" {
 							a.workspacePickerRow(workspacePickerRow{
-								label: "workspace new branch", text: i18n.T("New branch and switch…", "新建分支并切换…"), icon: jui.IconPlus,
+								label: "workspace new branch", text: i18n.T("New branch…", "新建分支…"), icon: jui.IconPlus,
 								plus: true, busy: busyNow,
 								onClick: func() {
 									a.workspace.page = workspacePageNewBranch

@@ -141,11 +141,11 @@ func githubRelativeTime(when, now time.Time) string {
 	case d < time.Minute:
 		return i18n.T("just now", "刚刚")
 	case d < time.Hour:
-		return fmt.Sprintf(i18n.T("%d min ago", "%d 分钟前"), int(d.Minutes()))
+		return fmt.Sprintf(i18n.T("%dm", "%dm"), int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf(i18n.T("%d h ago", "%d 小时前"), int(d.Hours()))
+		return fmt.Sprintf(i18n.T("%dh", "%dh"), int(d.Hours()))
 	case d < 7*24*time.Hour:
-		return fmt.Sprintf(i18n.T("%d d ago", "%d 天前"), int(d.Hours()/24))
+		return fmt.Sprintf(i18n.T("%dd", "%dd"), int(d.Hours()/24))
 	default:
 		return when.Format("2006-01-02")
 	}
@@ -153,7 +153,7 @@ func githubRelativeTime(when, now time.Time) string {
 
 func githubCheckSummary(checks []githubpkg.Check) string {
 	if len(checks) == 0 {
-		return i18n.T("No checks", "没有 checks")
+		return i18n.T("No checks", "无 checks")
 	}
 	passed := 0
 	for _, check := range checks {
@@ -200,7 +200,7 @@ func githubRunStatus(run githubpkg.WorkflowRun) string {
 	case "in_progress", "inprogress":
 		return i18n.T("In progress", "进行中")
 	case "queued", "requested", "waiting", "pending":
-		return i18n.T("Waiting", "等待中")
+		return i18n.T("Queued", "排队")
 	case "completed":
 		return i18n.T("Done", "完成")
 	default:
@@ -755,9 +755,9 @@ func githubRepoSubtitle(repo githubpkg.Repo) string {
 		return repo.Remote.Owner + " · " + branch
 	}
 	if repo.HasRemote {
-		return branch + i18n.T(" · non-GitHub remote", " · 非 GitHub remote")
+		return branch + i18n.T(" · non-GitHub", " · 非 GitHub")
 	}
-	return branch + i18n.T(" · no remote", " · 无 remote")
+	return branch + i18n.T(" · no remote", " · 无源")
 }
 
 func (a *App) githubPullRequestQuiet() bool {

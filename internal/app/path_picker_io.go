@@ -15,7 +15,7 @@ func pickerStartPath(ctx context.Context, exec execCaller, on, value string) (st
 	value = strings.TrimSpace(value)
 	if value != "" {
 		if !filepath.IsAbs(value) {
-			return "", fmt.Errorf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
+			return "", fmt.Errorf(i18n.T("Not absolute: %q", "非绝对路径：%q"), value)
 		}
 		return filepath.Clean(value), nil
 	}
@@ -90,7 +90,7 @@ func (a *App) openPathPicker(field, on string) {
 	a.seedRecents(on)
 	if value != "" && !filepath.IsAbs(value) {
 		p.loading = false
-		p.err = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
+		p.err = fmt.Sprintf(i18n.T("Not absolute: %q", "非绝对路径：%q"), value)
 		return
 	}
 	if value != "" {
@@ -100,7 +100,7 @@ func (a *App) openPathPicker(field, on string) {
 	client := a.hc
 	if client == nil {
 		p.loading = false
-		p.err = i18n.T("hc not connected", "hc 未连接")
+		p.err = i18n.T("hc offline", "hc 离线")
 		return
 	}
 
@@ -154,7 +154,7 @@ func (a *App) openHostPathPicker(field, hostID string) {
 	value := strings.TrimSpace(a.pathPickerValue(field))
 	if value != "" && !filepath.IsAbs(value) {
 		p.loading = false
-		p.err = fmt.Sprintf(i18n.T("Path %q is not absolute", "路径 %q 不是绝对路径"), value)
+		p.err = fmt.Sprintf(i18n.T("Not absolute: %q", "非绝对路径：%q"), value)
 		return
 	}
 	if value != "" {

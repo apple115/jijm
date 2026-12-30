@@ -80,9 +80,9 @@ type textSizePresetOption struct {
 func textSizePresetOptions() []textSizePresetOption {
 	return []textSizePresetOption{
 		{textPresetCompact, "compact", i18n.T("Compact", "紧凑")},
-		{textPresetStandard, "standard", i18n.T("Standard", "标准")},
-		{textPresetLarge, "large", i18n.T("Large", "偏大")},
-		{textPresetExtraLarge, "extra-large", i18n.T("Extra large", "特大")},
+		{textPresetStandard, "standard", i18n.T("M", "标准")},
+		{textPresetLarge, "large", i18n.T("L", "大")},
+		{textPresetExtraLarge, "extra-large", i18n.T("XL", "特大")},
 	}
 }
 
@@ -108,15 +108,15 @@ func (a *App) settingsUnifiedTextSizeRow() {
 				b := ui.ButtonBase().Label("text size preset "+opt.key).Style(
 					style.Height(28), style.Padding(0, jui.Space12), style.Radius(jui.RadiusSM),
 					style.Align(style.Center), style.Justify(style.Center),
-					style.When(active, style.Background(t.SurfacePressed)),
-					style.When(func() bool { return !active.Get() }, style.Hover(style.Background(t.SurfaceHover))),
+					style.When(active, style.Background(style.Palette.SurfacePressed)),
+					style.When(func() bool { return !active.Get() }, style.Hover(style.Background(style.Palette.SurfaceHover))),
 				)
 				b.Children(func() {
 					ui.Dynamic(func() {
-						color := settingsTextSecondary(t)
+						color := func() style.Color { return settingsTextSecondary(ui.Current().Theme()) }
 						weight := style.Weight(400)
 						if active.Get() {
-							color = settingsTextPrimary(t)
+							color = func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }
 							weight = 500
 						}
 						ui.Text(opt.label).Style(style.FontSize(textSize(textInterface, 0)), style.FontWeight(weight), style.TextColor(color), style.SingleLine(true))
@@ -144,7 +144,6 @@ func (a *App) settingsUnifiedTextSizeRow() {
 func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 	family := sel(a, func() string { return textSizeSampleFamily(a, category) })
 	size := sel(a, func() float32 { return textSizeWith(a.cfg.Sizes, category, 0) })
-	t := ui.Current().Theme()
 	f := &a.settingsForm
 	draft := &f.textSizeDrafts[category]
 	if *draft == "" && !f.textSizeFocus[category] {
@@ -154,7 +153,7 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 	lo, hi := textSizeBounds(category)
 	a.settingsFormRow(label+" text size", title, func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space12), style.Align(style.Center)).Children(func() {
-			ui.Text(textSizeSample(category)).Style(style.Font(family), style.FontSize(size), style.TextColor(settingsTextSecondary(t)), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).
+			ui.Text(textSizeSample(category)).Style(style.Font(family), style.FontSize(size), style.TextColor(func() style.Color { return settingsTextSecondary(ui.Current().Theme()) }), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).
 				Label(label + " text size sample")
 			ui.Row().Style(style.Gap(jui.Space4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				in := ui.TextInput(sig)
@@ -172,8 +171,8 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 				})
 				in.Label(label + " text size value")
 				in.Tooltip(fmt.Sprintf("%g–%g px · %s %g", lo, hi, i18n.T("default", "默认"), textCategoryDefault(category)))
-				in.Style(style.Width(56), style.FontSize(textSize(textInterface, -0.5)), style.FontFeatures("tnum"), style.TextColor(settingsTextPrimary(t)), style.BorderWidth(0.5), style.BorderColor(t.Border), style.Background(t.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Height(28))
-				ui.Text("px").Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(settingsTextSecondary(t)))
+				in.Style(style.Width(56), style.FontSize(textSize(textInterface, -0.5)), style.FontFeatures("tnum"), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }), style.BorderWidth(0.5), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Height(28))
+				ui.Text("px").Style(style.FontSize(textSize(textInterface, -0.5)), style.TextColor(func() style.Color { return settingsTextSecondary(ui.Current().Theme()) }))
 			})
 		})
 	})
@@ -182,9 +181,9 @@ func (a *App) settingsTextSizeRow(category textCategory, title, label string) {
 func textSizeSample(category textCategory) string {
 	switch category {
 	case textInterface:
-		return i18n.T("Interface Aa 0123", "界面 Aa 0123")
+		return i18n.T("Aa 0123", "Aa 0123")
 	case textBody:
-		return i18n.T("Body preview: let the conversation lead", "正文预览：让聊天成为主角")
+		return i18n.T("Body preview", "正文预览")
 	case textCode:
 		return "func main() { return 42 }"
 	default:

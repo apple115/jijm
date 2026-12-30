@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"jijm/internal/core"
-	"jijm/internal/hostcore"
 	"jijm/internal/i18n"
 )
 
@@ -21,16 +20,16 @@ func chatRowSubtitle(chat *chatState, activity chatRowActivity, run Run, now tim
 		if facts.hasPendingQuestion {
 			text = activityPreviewText(questionSummary(facts.pendingQuestion.Questions))
 		}
-		return i18n.T("Needs your answer", "需要你回答"), text
+		return i18n.T("Needs reply", "待回答"), text
 	case chatRowApproval:
 		if facts.hasPendingPermission {
 			text = activityPreviewText(firstChatRowText(facts.pendingPermission.ToolDetail, facts.pendingPermission.ToolName))
 		}
-		return i18n.T("Waiting for approval", "等待批准"), text
+		return i18n.T("Approval", "待批准"), text
 	case chatRowBlocked:
 		return i18n.T("Worker blocked", "worker 被阻塞"), activityPreviewText(runDetail(run))
 	case chatRowError:
-		return i18n.T("Last run failed", "上次执行出错"), activityPreviewText(facts.boardError)
+		return i18n.T("Failed", "失败"), activityPreviewText(facts.boardError)
 	case chatRowWorking:
 		if tool := runningToolText(chat); tool != "" {
 			return i18n.T("Running", "运行中"), tool
@@ -206,21 +205,8 @@ func shellFirstProgram(command string) string {
 }
 
 func latestAssistantRowText(chat *chatState) string {
-	lastUser := -1
-	for i, item := range chat.items {
-		if item.Kind == ChatUser {
-			lastUser = i
-		}
+	if chat == nil {
+		return ""
 	}
-	for i := len(chat.items) - 1; i > lastUser; i-- {
-		item := chat.items[i]
-		if item.Kind != ChatAssistant || item.Subagent || strings.TrimSpace(item.Text) == "" {
-			continue
-		}
-		if text := activityPreviewText(hostcore.ChatPreview(chat.items[:i+1])); text != "" {
-			return text
-		}
-		return activityPreviewText(item.Text)
-	}
-	return ""
+	return chat.cachedLatestAssistantText()
 }

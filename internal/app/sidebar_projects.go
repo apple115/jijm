@@ -72,10 +72,15 @@ func (a *App) sidebarView() *sidebarViewState {
 }
 
 type sidebarFrameMemo struct {
-	serial int
-	valid  bool
-	groups []sidebarProjectGroup
-	bots   []sidebarBotEntry
+	serial           int
+	valid            bool
+	frameNow         time.Time
+	groups           []sidebarProjectGroup
+	bots             []sidebarBotEntry
+	history          []historyGroup
+	historyValid     bool
+	historyFilter    string
+	historyInlineKey string
 }
 
 func (a *App) sidebarMemoForFrame() {
@@ -84,8 +89,15 @@ func (a *App) sidebarMemoForFrame() {
 	}
 	a.sidebarMemo.groups = a.sidebarProjectGroups()
 	a.sidebarMemo.bots = a.sidebarBotEntries()
+	a.sidebarMemo.frameNow = time.Now()
+	a.sidebarMemo.historyValid = false
 	a.sidebarMemo.serial = a.viewSerial
 	a.sidebarMemo.valid = true
+}
+
+func (a *App) frameTime() time.Time {
+	a.sidebarMemoForFrame()
+	return a.sidebarMemo.frameNow
 }
 
 func (a *App) sidebarGroupsForFrame() []sidebarProjectGroup {
@@ -210,7 +222,7 @@ type chatHostOption struct {
 func chatHostOptions(defaultID, localID string, states []RemoteHostState) []chatHostOption {
 	options := make([]chatHostOption, 0, len(states)+1)
 	options = append(options, chatHostOption{
-		HostID: localID, Name: i18n.T("This Mac", "本机"), Local: true, Online: true,
+		HostID: localID, Name: i18n.T("Local", "本机"), Local: true, Online: true,
 	})
 	seen := map[string]bool{localID: true}
 	for _, state := range states {
@@ -290,10 +302,29 @@ func (a *App) closeHostRebind() {
 	a.sidebarState.rebind.open = false
 }
 
+type hostRebindSelKey struct {
+	open bool
+	kind string
+	id   string
+}
+
+func (a *App) hostRebindSelector() *ui.Selector[hostRebindSelKey] {
+	c := ui.Current()
+	if a.rebindSel == nil || a.rebindSelCtx != c {
+		a.rebindSelCtx = c
+		a.rebindSel = ui.NewSelector(sel(a, func() hostRebindSelKey {
+			r := a.sidebarState.rebind
+			return hostRebindSelKey{open: r.open, kind: r.kind, id: r.id}
+		}))
+	}
+	return a.rebindSel
+}
+
 func (a *App) hostRebindPopover(anchor ui.Element, kind, id string) {
 	target := &a.sidebarState.rebind
-	targetOpen := sel(a, func() bool { return target.open && target.kind == kind && target.id == id })
-	ui.Show(targetOpen, func() {
+	rebindSel := a.hostRebindSelector()
+	key := hostRebindSelKey{open: true, kind: kind, id: id}
+	ui.Show(func() bool { return rebindSel.Is(key) }, func() {
 		current := ""
 		switch kind {
 		case hostRebindChat:
@@ -371,7 +402,7 @@ func (a *App) botHomeForChat(chat *chatState) (projectID, botID string, bot Bot,
 }
 
 func (a *App) sidebarChatBotLabel(chat *chatState) string {
-	if chat == nil || ChatRoleOf(chat.meta) == ChatRoleBot {
+	if chat == nil || chat.meta.BotID == "" || ChatRoleOf(chat.meta) == ChatRoleBot {
 		return ""
 	}
 	if _, _, bot, ok := a.botHomeForChat(chat); ok {
@@ -391,7 +422,7 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
 		a.publishUI()
 	})
-	m.Item(i18n.T("New webpage", "新建网页")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
+	m.Item(i18n.T("New web", "新建网页")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
 		a.createQuickWebAssetForChat(chat.meta.ID)
 	})
 	m.Item(i18n.T("New RDP…", "新建 RDP…")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
@@ -563,7 +594,7 @@ func (a *App) sidebarProjectPickerPanel() {
 					})).Label("project reading status " + id).
 					Tooltip(func() string {
 						if needs.Get() {
-							return i18n.T("Running or waiting for you", "正在运行或有待你处理的消息")
+							return i18n.T("Live", "有动态")
 						}
 						return ""
 					})
@@ -581,10 +612,10 @@ func (a *App) sidebarProjectPickerPanel() {
 		standalone := ui.ButtonBase().Label("sidebar new standalone bot").Style(
 			s.Width(s.Fill), s.Padding(jui.Space8, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space8), s.Align(s.Center),
 			s.Hover(s.Background(s.Palette.SurfaceHover))).
-			Tooltip(i18n.T("A Bot without a project, free to take on several projects", "不属于任何项目、可以负责多个项目的 Bot"))
+			Tooltip(i18n.T("Multi-project Bot", "可管多项目的 Bot"))
 		standalone.Children(func() {
 			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			ui.Text(i18n.T("New standalone Bot", "新建独立 Bot")).Style(
+			ui.Text(i18n.T("Standalone Bot", "独立 Bot")).Style(
 				s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true))
 		})
 		standalone.OnClick(func() {

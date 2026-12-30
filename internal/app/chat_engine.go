@@ -192,6 +192,31 @@ func (s *chatEngineStore) record(chatID string) *chatEngineRecord {
 	return record
 }
 
+type chatEngineMark uint8
+
+const (
+	chatEngineMarkClaude chatEngineMark = iota
+	chatEngineMarkCodex
+	chatEngineMarkPi
+	chatEngineMarkAgy
+)
+
+func chatEngineMarkOf(id string) chatEngineMark {
+	switch chatengine.ID(strings.ToLower(strings.TrimSpace(id))) {
+	case chatengine.Pi:
+		return chatEngineMarkPi
+	case chatengine.Codex:
+		return chatEngineMarkCodex
+	case chatengine.Agy:
+		return chatEngineMarkAgy
+	}
+	return chatEngineMarkClaude
+}
+
+func chatEngineNameOf(id string) string {
+	return chatEngineDisplayName(chatengine.ID(strings.ToLower(strings.TrimSpace(id))))
+}
+
 func chatEngineID(meta Chat) chatengine.ID {
 	switch chatengine.ID(strings.ToLower(strings.TrimSpace(meta.Engine))) {
 	case chatengine.Agy:

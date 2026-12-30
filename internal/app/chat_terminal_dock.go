@@ -167,11 +167,11 @@ func (a *App) chatTerminalHost(chat *chatState) (host.Host, string, error) {
 	}
 	if link := a.remoteChatLinkForHost(hostID); link != nil {
 		if link.State() != remoteChatOnline {
-			return nil, hostID, errors.New(i18n.T("Host is offline", "主机离线"))
+			return nil, hostID, errors.New(i18n.T("Host offline", "主机离线"))
 		}
 		h := host.NewRemoteHost(a.hostDisplayName(hostID), link, link.Caps())
 		if !h.ChatTerminals().Supported() {
-			return nil, hostID, errors.New(i18n.T("Host does not support chat terminals yet (upgrade jijm-host)", "主机版本过旧，不支持对话终端（请升级 jijm-host）"))
+			return nil, hostID, errors.New(i18n.T("Upgrade jijm-host", "请升级 jijm-host"))
 		}
 		return h, hostID, nil
 	}
@@ -180,7 +180,7 @@ func (a *App) chatTerminalHost(chat *chatState) (host.Host, string, error) {
 			return h, hostID, nil
 		}
 	}
-	return nil, hostID, errors.New(i18n.T("Host is unavailable", "主机不可用"))
+	return nil, hostID, errors.New(i18n.T("Host offline", "主机离线"))
 }
 
 func (a *App) hostChatTerminals() host.ChatTerminalsBackend {
@@ -226,6 +226,14 @@ func (a *App) hostChatTerminals() host.ChatTerminalsBackend {
 	})
 }
 
+func (a *App) activateChatTerminalDock(chat *chatState, b *chatTerminalBucket) {
+	b.open = true
+	b.err = ""
+	a.chatTerminalDock().wantFocus = true
+	a.refreshChatTerminals(chat, true)
+	a.publishUI()
+}
+
 func (a *App) toggleChatTerminalDock() {
 	chat, b := a.activeChatTerminalBucket()
 	if chat == nil || b == nil {
@@ -238,11 +246,7 @@ func (a *App) toggleChatTerminalDock() {
 		a.publishUI()
 		return
 	}
-	b.open = true
-	b.err = ""
-	a.chatTerminalDock().wantFocus = true
-	a.refreshChatTerminals(chat, true)
-	a.publishUI()
+	a.activateChatTerminalDock(chat, b)
 }
 
 func (a *App) openChatTerminalDock() {
@@ -250,11 +254,7 @@ func (a *App) openChatTerminalDock() {
 	if chat == nil || b == nil {
 		return
 	}
-	b.open = true
-	b.err = ""
-	a.chatTerminalDock().wantFocus = true
-	a.refreshChatTerminals(chat, true)
-	a.publishUI()
+	a.activateChatTerminalDock(chat, b)
 }
 
 func (a *App) newChatTerminal() {
@@ -614,9 +614,9 @@ func (a *App) watchChatTerminalConn(gen int, chatID, address string, conn host.C
 		code, hasCode, msg := info.Exit()
 		switch {
 		case hasCode && code == 0:
-			text = i18n.T("Process exited (0)", "进程已正常退出 (0)")
+			text = i18n.T("Exited (0)", "已退出 (0)")
 		case hasCode:
-			text = fmt.Sprintf(i18n.T("Process exited (%d)", "进程已退出 (%d)"), code)
+			text = fmt.Sprintf(i18n.T("Exited (%d)", "已退出 (%d)"), code)
 		case strings.TrimSpace(msg) != "":
 			text = strings.TrimSpace(msg)
 		}

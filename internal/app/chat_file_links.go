@@ -380,7 +380,7 @@ func (a *App) showRemoteChatLinkHostOffline(target filesTarget) {
 	a.files.loading = false
 
 	a.files.remote.loaded = false
-	a.files.data = filesData{err: i18n.T("Host offline", "host 离线")}
+	a.files.data = filesData{err: i18n.T("Host offline", "主机离线")}
 	a.publishUI()
 }
 

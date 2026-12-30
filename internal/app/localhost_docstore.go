@@ -137,6 +137,10 @@ func (s *localHostDocStore) SetReplicaHost(string) {}
 
 func (s *localHostDocStore) SetActiveChatDoc(string) {}
 
+// EvictIdleDocs is a no-op for the proxy: it holds no loaded docs, and the
+// host-side service runs regardless of this window's visibility.
+func (s *localHostDocStore) EvictIdleDocs() {}
+
 func (s *localHostDocStore) SweepOrphanBlobsAsync(time.Duration, func(error)) {}
 
 func (s *localHostDocStore) SetDocumentChangeHook(fn func(string)) {
@@ -675,10 +679,6 @@ func (s *localHostDocStore) DeleteTerminalPreset(string) error {
 	return errLocalHostDocUnsupported
 }
 
-func (s *localHostDocStore) RepairChatProjectBindings() (int, error) { return 0, nil }
-func (s *localHostDocStore) RepairChatSessionHosts() (int, error)    { return 0, nil }
-
-func (s *localHostDocStore) BlobRange(blobID string, offset, length int64) ([]byte, int64, bool, error) {
 func (s *localHostDocStore) Assets() []core.Asset {
 	var result struct {
 		Assets []core.Asset `json:"assets"`
@@ -710,6 +710,10 @@ func (s *localHostDocStore) DeleteAsset(id string) error {
 	return nil
 }
 
+func (s *localHostDocStore) RepairChatProjectBindings() (int, error) { return 0, nil }
+func (s *localHostDocStore) RepairChatSessionHosts() (int, error)    { return 0, nil }
+
+func (s *localHostDocStore) BlobRange(blobID string, offset, length int64) ([]byte, int64, bool, error) {
 	if offset < 0 || length < 0 {
 		return nil, 0, false, fmt.Errorf("localhostdoc: negative blob range offset=%d length=%d", offset, length)
 	}

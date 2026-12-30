@@ -1,12 +1,16 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"jijm/internal/model"
 	jui "jijm/internal/ui"
 )
 
@@ -24,7 +28,7 @@ func (a *App) chatFileDiffView() {
 		if data == nil || req.diff == nil {
 			return
 		}
-		scope := "本次工具改动；逐次操作累计"
+		scope := "本次改动差异"
 		ic := iconChatDiff
 		if req.diff.workspace {
 			scope, ic = "当前工作区差异：暂存区 + 未暂存 + 未跟踪", jui.IconGit
@@ -43,7 +47,7 @@ func (a *App) chatFileDiffView() {
 			})
 		})
 		box := ui.Column().Key(req.seq).Style(style.Grow(1), style.Width(style.Fill))
-		sections := chatDiffSections(req, data)
+		sections := a.cachedChatDiffSections(req, data)
 		box.Children(func() {
 			for i := range sections {
 				s := &sections[i]
@@ -63,6 +67,44 @@ func (a *App) chatFileDiffView() {
 			}
 		})
 	})
+}
+
+// cachedChatDiffSections returns the sections for this diff content,
+// rebuilding them (and their DiffStates) only when the content changes.
+// The git panel keeps its sections the same way; building them on every
+// render would recompute each patch's diff and drop separator state
+// on every frame.
+func (a *App) cachedChatDiffSections(req filesRequest, data *chatFileDiffData) []gitDiffSection {
+	sig := chatFileDiffSig(req, data)
+	if a.files.cachedChatDiffDone && a.files.cachedChatDiffSig == sig {
+		return a.files.cachedChatDiff
+	}
+	sections := chatDiffSections(req, data)
+	a.files.cachedChatDiff = sections
+	a.files.cachedChatDiffSig = sig
+	a.files.cachedChatDiffDone = true
+	return sections
+}
+
+func chatFileDiffSig(req filesRequest, data *chatFileDiffData) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|%t|%d|%d|%t|", req.file, req.diff.workspace, data.added, data.deleted, data.counted)
+	h.Write([]byte(req.diff.patch))
+	h.Write([]byte{0})
+	writeDiff := func(d model.Diff) {
+		fmt.Fprintf(h, "%t|%s|", d.Truncated, d.Note)
+		h.Write([]byte(d.Text))
+		h.Write([]byte{0})
+	}
+	fd := data.patch
+	fmt.Fprintf(h, "%s|%t|%t|", fd.Path, fd.Untracked, fd.Truncated)
+	writeDiff(fd.Staged)
+	writeDiff(fd.Work)
+	for _, u := range fd.UntrackedEntries {
+		fmt.Fprintf(h, "%s|%t|", u.Path, u.Dir)
+		writeDiff(u.Diff)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 func chatDiffSections(req filesRequest, data *chatFileDiffData) []gitDiffSection {

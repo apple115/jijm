@@ -14,14 +14,14 @@ func chatToolStateColor(t *ui.Theme, item ChatItem) s.Color {
 	return t.TextMuted
 }
 
-func chatParkedEventColor(t *ui.Theme, ev chatParkedEvent) s.Color {
+func chatParkedEventColor(ev chatParkedEvent) s.Color {
 	switch {
 	case ev.Failed:
-		return t.Danger
-	case ev.State == "运行中" || ev.State == "等待":
-		return t.Warning
+		return s.Palette.Danger
+	case ev.Active:
+		return s.Palette.Warning
 	default:
-		return t.TextMuted
+		return s.Palette.TextMuted
 	}
 }
 

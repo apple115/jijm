@@ -68,7 +68,7 @@ func (a *App) mobileEngineEnvSection(hostID string) {
 	textSig := a.bindString(&a.mobileUI.engineEnvText)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Children(func() {
 		ui.Text(i18n.T("Env Vars", "环境变量")).Style(mobileFontSize(11.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-		ui.Text(i18n.T("One export per line, stored on this host. '#' disables a line; a [pi]/[claude]/[codex]/[agy] header scopes the lines under it to that engine. Takes effect at the next engine start.", "每行一条 export，保存在这台主机上。# 开头表示停用；[pi]/[claude]/[codex]/[agy] 分段只对该引擎生效。保存后下一会话生效。")).Style(mobileFontSize(11.5), s.TextColor(s.Palette.TextMuted))
+		ui.Text(i18n.T("export/line · # off", "每行一条 · # 停用")).Style(mobileFontSize(11.5), s.TextColor(s.Palette.TextMuted))
 		if a.mobileUI.engineEnvHostID == hostID {
 			if a.mobileUI.engineEnvLoading {
 				ui.Text(i18n.T("Loading…", "加载中…")).Style(mobileFontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -83,7 +83,7 @@ func (a *App) mobileEngineEnvSection(hostID string) {
 						applied++
 					}
 				}
-				ui.Text(fmt.Sprintf(i18n.T("%d entries · %d applied on this host", "%d 条 · %d 条已在本机应用"), len(a.mobileUI.engineEnvEntries), applied)).Style(mobileFontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Text(fmt.Sprintf(i18n.T("%d · %d applied", "%d 条 · %d 已生效"), len(a.mobileUI.engineEnvEntries), applied)).Style(mobileFontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			}
 		}
 		ui.TextArea(textSig).Label("settings.engineEnv.text").

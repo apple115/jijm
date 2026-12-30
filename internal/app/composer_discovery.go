@@ -208,17 +208,23 @@ func (a *App) composerDiscoveryView(chat *chatState, in *ui.TextAreaElement, box
 	if chat == nil {
 		return
 	}
+	c := ui.Current()
 	draft := a.bindString(&a.draft)
-	var last composerDiscoveryPoll
-	ui.Effect(func() {
-		_ = draft.Get()
-		if ui.Untrack(func() bool { return a.pollComposerDiscovery(chat, in, draft, &last) }) {
+	last := composerDiscoveryPoll{
+		text:      draft.Peek(),
+		focused:   in.Focused(),
+		composing: in.Composing(),
+		caps:      a.composerCapabilitiesSignature(chat),
+	}
+	last.start, last.end = in.TextSelection()
+	in.OnChange(func() {
+		if a.pollComposerDiscovery(chat, in, draft, &last) {
 			a.publishUI()
 		}
 	})
 	ui.AfterFrame(func() {
 		if ui.Untrack(func() bool { return a.pollComposerDiscovery(chat, in, draft, &last) }) {
-			a.publishUI()
+			c.Post(func() { a.publishUI() })
 		}
 	})
 	a.composerSlashView(chat, in, box)

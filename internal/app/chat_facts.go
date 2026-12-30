@@ -1,6 +1,10 @@
 package app
 
-import "strings"
+import (
+	"strings"
+
+	"jijm/internal/hostcore"
+)
 
 type chatFacts struct {
 	rev                  int
@@ -16,6 +20,46 @@ type chatFacts struct {
 	turns                int
 	lastUserPrompt       string
 	boardError           string
+	previewReady         bool
+	preview              string
+	latestAssistantReady bool
+	latestAssistantText  string
+}
+
+func (c *chatState) cachedPreview() string {
+	f := c.itemFacts()
+	if !f.previewReady {
+		f.preview = strings.TrimSpace(hostcore.ChatPreview(c.items))
+		f.previewReady = true
+	}
+	return f.preview
+}
+
+func (c *chatState) cachedLatestAssistantText() string {
+	f := c.itemFacts()
+	if f.latestAssistantReady {
+		return f.latestAssistantText
+	}
+	lastUser := -1
+	for i, item := range c.items {
+		if item.Kind == ChatUser {
+			lastUser = i
+		}
+	}
+	for i := len(c.items) - 1; i > lastUser; i-- {
+		item := c.items[i]
+		if item.Kind != ChatAssistant || item.Subagent || strings.TrimSpace(item.Text) == "" {
+			continue
+		}
+		if text := activityPreviewText(hostcore.ChatPreview(c.items[:i+1])); text != "" {
+			f.latestAssistantText = text
+		} else {
+			f.latestAssistantText = activityPreviewText(item.Text)
+		}
+		break
+	}
+	f.latestAssistantReady = true
+	return f.latestAssistantText
 }
 
 func (c *chatState) itemFacts() *chatFacts {

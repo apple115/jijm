@@ -2,8 +2,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 )
+
+const wirePathMissingErr = "路径不存在"
+
+func isFilesPathMissingErr(err error) bool {
+	return err != nil && (errors.Is(err, os.ErrNotExist) || err.Error() == wirePathMissingErr)
+}
 
 type filesFallback struct {
 	hits    []filesHit
@@ -27,7 +35,7 @@ func fetchChatFileFallback(ctx context.Context, client filesRPC, req filesReques
 
 func filesPathMissing(ctx context.Context, client filesRPC, target filesTarget, path string) bool {
 	_, err := runFilesOperation(ctx, client, target, filesOperation{Op: "stat", Path: path})
-	return err != nil && err.Error() == "路径不存在"
+	return isFilesPathMissingErr(err)
 }
 
 func chatFileNoMatch(fb *filesFallback) string {

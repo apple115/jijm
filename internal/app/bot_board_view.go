@@ -118,7 +118,7 @@ type botHeaderRowState struct {
 	name          string
 	subtitle      string
 	tip           string
-	status        string
+	status        botStatus
 	statusColor   s.Color
 	assignedCount int
 	canDelete     bool
@@ -155,7 +155,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 			var summary string
 			switch len(names) {
 			case 0:
-				summary = i18n.T("No assigned projects", "未分配项目")
+				summary = i18n.T("Unassigned", "未分配")
 			case 1, 2:
 				summary = strings.Join(names, " · ")
 			default:
@@ -169,7 +169,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 				tip += "\n"
 			}
 			if len(names) == 0 {
-				tip += i18n.T("Projects: none assigned", "负责项目：未分配")
+				tip += i18n.T("Unassigned", "未分配")
 			} else {
 				tip += i18n.T("Projects: ", "负责项目：") + strings.Join(names, "、")
 			}
@@ -181,7 +181,7 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 			if tip != "" {
 				tip += "\n"
 			}
-			tip += "项目：" + projectName
+			tip += i18n.Tf("Project: %s", "项目：%s", projectName)
 		}
 		status, statusColor := a.sidebarBotCardState(t, project, chat)
 		return botHeaderRowState{
@@ -196,12 +196,13 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 		a.botMemoryHeaderContent(chat, state.Peek().projectName)
 	}, func() {
 		botID := botChatScopeID(chat)
+		narrow := ui.NewMemo(func() bool { return a.chatPaneWidth() < 480 })
 		a.botHeaderAvatar(projectID, botID)
 		ui.Column().Style(s.Gap(jui.SpaceTight), s.MinWidth(0), s.Shrink(1)).Children(func() {
-			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 				ui.Text(func() string { return state.Get().name }).Label(func() string { return "bot header name " + state.Get().name }).
 					Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true)).Tooltip(func() string { return state.Get().name })
-				ui.Text(func() string { return botStatusEnglish(state.Get().status) }).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(func() s.Color { return state.Get().statusColor }), s.SingleLine(true))
+				ui.Text(func() string { return state.Get().status.english() }).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(func() s.Color { return state.Get().statusColor }), s.SingleLine(true))
 			})
 			ui.Show(func() bool { return state.Get().subtitle != "" }, func() {
 				ui.Text(func() string { return state.Get().subtitle }).Label(func() string { return "bot header subtitle " + state.Get().subtitle }).
@@ -209,25 +210,43 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 			})
 		})
 		ui.Spacer()
-		projectsBtn := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Background(s.Palette.
-			SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("bot projects header").Tooltip(i18n.T("Manage projects", "管理项目")).
+		projectsBtn := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.NoShrink(true),
+			s.PaddingX(func() float32 {
+				if narrow.Get() {
+					return 6
+				}
+				return jui.Space8
+			}),
+			s.Gap(jui.Space4), s.Background(s.Palette.
+				SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("bot projects header").Tooltip(i18n.T("Projects", "项目")).
 			Children(func() {
 				ui.Icon(iconFolder).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-				ui.Text(func() string {
-					if n := state.Get().assignedCount; n > 0 {
-						return i18n.Tf("Projects %d", "项目 %d", n)
-					}
-					return i18n.T("Projects", "项目")
-				}).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Show(func() bool { return !narrow.Get() }, func() {
+					ui.Text(func() string {
+						if n := state.Get().assignedCount; n > 0 {
+							return i18n.Tf("Projects %d", "项目 %d", n)
+						}
+						return i18n.T("Projects", "项目")
+					}).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				})
 			})
 		projectsBtn.OnClick(func() {
 			a.openBotProjects(projectID, botID)
 		})
-		mem := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Background(s.Palette.
-			SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("open memory").Tooltip("View project memory").
+		mem := ui.ButtonBase().Style(s.Height(24), s.Radius(200), s.NoShrink(true),
+			s.PaddingX(func() float32 {
+				if narrow.Get() {
+					return 6
+				}
+				return jui.Space8
+			}),
+			s.Gap(jui.Space4), s.Background(s.Palette.
+				SurfaceHover), s.Hover(s.Background(s.Palette.SurfacePressed))).Label("open memory").Tooltip(i18n.T("Memory", "记忆")).
 			Children(func() {
 				ui.Icon(iconMemory).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-				ui.Text("Memory").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Show(func() bool { return !narrow.Get() }, func() {
+					ui.Text(i18n.T("Memory", "记忆")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				})
 			})
 		mem.OnClick(func() {
 			a.openBotMemory(projectID, botID)
@@ -246,26 +265,26 @@ func (a *App) botChatHeaderContent(chat *chatState) {
 			}
 			a.confirmDeletePopover(del, confirmAnchorBotBoard, deleteBotKind, gateID, projectID, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 8})
 		})
-		iconButton(iconGear, "settings", "Settings", false, a.openSettings)
+		iconButton(iconGear, "settings", i18n.T("Settings", "设置"), false, a.openSettings)
 		iconButton(iconPlus, "new bot", i18n.T("New Bot", "新建 Bot"), false, func() { a.openNewBotDialog(""); a.publishUI() })
 	})
 }
 
 func (a *App) botMemoryHeaderContent(chat *chatState, projectName string) {
 	back := ui.ButtonBase().Style(s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusSM), s.Gap(jui.Space4), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover))).
-		Label("memory back").Tooltip("Back to conversation").Children(func() {
+		Label("memory back").Children(func() {
 		ui.Icon(iconArrowLeft).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		ui.Text("Back").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+		ui.Text(i18n.T("Back", "返回")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 	})
 	back.OnClick(func() {
 		a.closeBotMemory()
 	})
 	ui.Icon(iconMemory).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted)).Label("memory header icon")
-	ui.Text("Memory").Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.
+	ui.Text(i18n.T("Memory", "记忆")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.
 		Text), s.SingleLine(true), s.NoShrink(true))
 	a.botMemoryTabControl()
 	ui.Spacer()
-	jui.IconButton(jui.IconRefresh, "refresh memory", "重新读取记忆", false, func() {
+	jui.IconButton(jui.IconRefresh, "refresh memory", i18n.T("Refresh", "刷新"), false, func() {
 		a.loadBotMemory(a.botSurface.memoryProjectID, a.botSurface.memoryBotID)
 	})
 }
@@ -421,41 +440,65 @@ func (a *App) sidebarBotEntriesForProject(projectID string) []sidebarBotEntry {
 	return entries
 }
 
-func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (string, s.Color) {
+type botStatus uint8
+
+const (
+	botStatusIdle botStatus = iota
+	botStatusRunning
+	botStatusWaiting
+	botStatusBlocked
+	botStatusOffline
+)
+
+func (st botStatus) label() string {
+	switch st {
+	case botStatusRunning:
+		return i18n.T("Running", "运行中")
+	case botStatusWaiting:
+		return i18n.T("Needs you", "待你处理")
+	case botStatusBlocked:
+		return i18n.T("Blocked", "被阻塞")
+	case botStatusOffline:
+		return i18n.T("Offline", "离线")
+	default:
+		return i18n.T("Idle", "空闲")
+	}
+}
+
+func (st botStatus) english() string {
+	switch st {
+	case botStatusRunning:
+		return "Running"
+	case botStatusWaiting:
+		return "Waiting"
+	case botStatusBlocked:
+		return "Blocked"
+	case botStatusOffline:
+		return "Offline"
+	default:
+		return "Idle"
+	}
+}
+
+func (a *App) sidebarBotCardState(t *ui.Theme, project Project, chat *chatState) (botStatus, s.Color) {
 	if a.sidebarBotHostOffline(project) {
-		return "离线", jui.InkTertiaryColor(t)
+		return botStatusOffline, jui.InkTertiaryColor(t)
 	}
 	if chat != nil {
 		activity, _ := a.chatActivityFor(chat)
 		switch activity {
 		case chatRowQuestion, chatRowApproval:
-			return "等你", t.Warning
+			return botStatusWaiting, t.Warning
 		case chatRowBlocked:
-			return "被阻塞", t.Warning
+			return botStatusBlocked, t.Warning
 		case chatRowWorking:
-			return "运行中", t.Danger
+			return botStatusRunning, t.Danger
 		}
 		if a.remoteChatWorking(chat) {
-			return "运行中", t.Danger
+			return botStatusRunning, t.Danger
 		}
 	}
-	return "空闲", t.Success
-}
-
-func botStatusEnglish(status string) string {
-	switch status {
-	case "空闲":
-		return "Idle"
-	case "运行中":
-		return "Running"
-	case "等你":
-		return "Waiting"
-	case "被阻塞":
-		return "Blocked"
-	case "离线":
-		return "Offline"
-	}
-	return status
+	return botStatusIdle, t.Success
 }
 
 func (a *App) sidebarBotHostOffline(project Project) bool {

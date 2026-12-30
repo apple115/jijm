@@ -34,10 +34,10 @@ func TestRenameValidatesInPlaceWithoutTruncating(t *testing.T) {
 	if err := tt.Click("confirm rename"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.renameDialog.open || a.renameDialog.err != "Name cannot be empty" {
+	if !a.renameDialog.open || a.renameDialog.err != "Name required" {
 		t.Fatalf("empty name: open=%v err=%q", a.renameDialog.open, a.renameDialog.err)
 	}
-	if !tt.HasText("Name cannot be empty") || len(a.notices) != 0 {
+	if !tt.HasText("Name required") || len(a.notices) != 0 {
 		t.Fatalf("inline error missing or a toast was used: %q notices=%+v", tt.Texts(), a.notices)
 	}
 
@@ -53,7 +53,7 @@ func TestRenameValidatesInPlaceWithoutTruncating(t *testing.T) {
 	if !a.renameDialog.open || c.meta.Title != "chat 1" {
 		t.Fatalf("long name changed the title: open=%v title=%q", a.renameDialog.open, c.meta.Title)
 	}
-	if !tt.HasText("Name is at most 64 characters") {
+	if !tt.HasText("Max 64 chars") {
 		t.Fatalf("limit missing: %q", tt.Texts())
 	}
 }
@@ -124,7 +124,7 @@ func TestPairingResetAsksWithTheDeviceCount(t *testing.T) {
 	if !a.mobilePairing.resetOpen {
 		t.Fatal("reset did not ask first")
 	}
-	if !tt.HasText("Remove all 1 devices?") {
+	if !tt.HasText("Remove 1 devices?") {
 		t.Fatalf("confirmation does not name the count: %q", tt.Texts())
 	}
 	if !tt.Focused("cancel reset pairing") {
@@ -186,7 +186,7 @@ func TestSettingsLabelsModelAndAppearance(t *testing.T) {
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, float32(1200), float32(800))
 	tt.Frame()
-	for _, want := range []string{"language", "theme", "Follow system"} {
+	for _, want := range []string{"language", "theme", "System"} {
 		if !tt.HasText(want) {
 			t.Errorf("settings row missing %q: %q", want, tt.Texts())
 		}

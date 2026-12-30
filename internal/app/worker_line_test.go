@@ -117,7 +117,7 @@ func TestAgentStatusCardStopsAHostWorker(t *testing.T) {
 		t.Fatalf("open the card: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Agent activity") {
+	if !tt.HasText("Activity") {
 		t.Fatalf("card did not open: %q", tt.Texts())
 	}
 	if !tt.HasText("claude · t7") && !tt.HasText("t7") {

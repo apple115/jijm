@@ -581,6 +581,139 @@ func TestTurnChangeRefsPrefersObservedAndNetSnapshotCounts(t *testing.T) {
 	}
 }
 
+func TestChatChangeDiffShowsNetSnapshotChange(t *testing.T) {
+	// Two edits to one file in a turn: a,b -> a,b,c -> a,b,d. The row
+	// counts are the net +1/-0; 查看本次改动差异 must show that net diff,
+	// not every intermediate operation (+c, then -c/+d).
+	tools := []ChatItem{
+		{ID: "tool:1", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{
+				Path: "a.go", Tool: true, Counted: true, Added: 1, Deleted: 0,
+				Patch:          "--- a.go\n+++ a.go\n@@ -1,2 +1,3 @@\n a\n b\n+c\n",
+				BeforeSnapshot: "b1", AfterSnapshot: "a1",
+				BeforeText: "a\nb\n", AfterText: "a\nb\nc\n",
+			}}},
+		{ID: "tool:2", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{
+				Path: "a.go", Tool: true, Counted: true, Added: 1, Deleted: 1,
+				Patch:          "--- a.go\n+++ a.go\n@@ -1,3 +1,3 @@\n a\n b\n-c\n+d\n",
+				BeforeSnapshot: "a1", AfterSnapshot: "a2",
+				BeforeText: "a\nb\nc\n", AfterText: "a\nb\nd\n",
+			}}},
+	}
+	a, tt, origin, _ := chatChangeFixture(t, tools)
+	reply := a.active().items[len(a.active().items)-1]
+	refs := a.assistantChangeFiles(reply, origin)
+	if len(refs) != 1 || refs[0].Added != 1 || refs[0].Deleted != 0 {
+		t.Fatalf("row refs = %+v, want one net +1/-0 row", refs)
+	}
+	if strings.Contains(refs[0].Patch, "+c") || !strings.Contains(refs[0].Patch, "+d") {
+		t.Fatalf("patch = %q, want the net diff only", refs[0].Patch)
+	}
+	if err := tt.RightClick("chat file a.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("查看本次改动差异"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.files.data.diff == nil {
+		t.Fatalf("no diff data, err=%q req=%+v", a.files.data.err, a.files.req)
+	}
+	if a.files.data.diff.added != 1 || a.files.data.diff.deleted != 0 {
+		t.Fatalf("diff header +%d -%d, want +1 -0", a.files.data.diff.added, a.files.data.diff.deleted)
+	}
+	if text := a.files.data.diff.patch.Work.Text; strings.Contains(text, "+c") || strings.Contains(text, "-c") || !strings.Contains(text, "+d") {
+		t.Fatalf("shown patch = %q, want only the net +d", text)
+	}
+}
+
+func TestAgentChangeDiffStateReusedAcrossFrames(t *testing.T) {
+	// The inline diff's DiffState must survive frames while the texts
+	// stay the same, so the editor keeps its computed diff and expanded
+	// separators instead of remounting from scratch every render.
+	a, tt, _, _ := chatChangeFixture(t, []ChatItem{
+		{ID: "tool:1", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{
+				Path: "a.go", Tool: true, Counted: true, Added: 1, Deleted: 1,
+				Patch:          "--- a.go\n+++ a.go\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n",
+				BeforeSnapshot: "b1", AfterSnapshot: "a1",
+				BeforeText: "a\nb\n", AfterText: "a\nc\n",
+			}}},
+	})
+	a.openAgentChanges()
+	tt.Frame()
+	files := a.agentChangeFiles()
+	if len(files) != 1 {
+		t.Fatalf("files = %+v", files)
+	}
+	key := files[0].key()
+	st := &a.agentChanges
+	st.ensure()
+	st.expanded[key] = true
+	a.loadAgentChangeFile(files[0])
+	tt.Frame()
+	first := st.diffs[key]
+	if first.state == nil {
+		t.Fatal("expanded diff built no DiffState")
+	}
+	tt.Frame()
+	tt.Frame()
+	again := st.diffs[key]
+	if again.state != first.state || again.sig != first.sig {
+		t.Fatalf("diff state rebuilt across frames: %p -> %p", first.state, again.state)
+	}
+	// New texts must build a new state rather than show the old diff.
+	chat := a.active()
+	for i := range chat.items {
+		for j := range chat.items[i].Files {
+			if chat.items[i].Files[j].Path == "a.go" {
+				chat.items[i].Files[j].AfterText = "a\nd\n"
+				chat.items[i].Files[j].AfterSnapshot = "a2"
+			}
+		}
+	}
+	chat.touchItems()
+	a.loadActiveMirror(chat)
+	newFile := a.agentChangeFiles()[0]
+	if newFile.key() != key {
+		t.Fatalf("file key changed: %q -> %q", key, newFile.key())
+	}
+	st.expanded[key] = true
+	a.loadAgentChangeFile(newFile)
+	tt.Frame()
+	if rebuilt := st.diffs[key]; rebuilt.state == first.state {
+		t.Fatal("diff state kept after its texts changed")
+	}
+}
+
+func TestChatFileDiffSectionsReusedAcrossFrames(t *testing.T) {
+	a, tt, _, _ := chatChangeFixture(t, []ChatItem{
+		{ID: "tool:1", ToolName: "Edit", ToolDone: true, ToolOK: true,
+			Files: []chatFileRef{{
+				Path: "a.go", Tool: true, Counted: true, Added: 1, Deleted: 1,
+				Patch: "--- a.go\n+++ a.go\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n",
+			}}},
+	})
+	if err := tt.RightClick("chat file a.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("查看本次改动差异"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(a.files.cachedChatDiff) == 0 || a.files.cachedChatDiff[0].state == nil {
+		t.Fatalf("chat diff sections = %+v", a.files.cachedChatDiff)
+	}
+	first := a.files.cachedChatDiff[0].state
+	sig := a.files.cachedChatDiffSig
+	tt.Frame()
+	tt.Frame()
+	if len(a.files.cachedChatDiff) == 0 || a.files.cachedChatDiff[0].state != first || a.files.cachedChatDiffSig != sig {
+		t.Fatalf("chat diff sections rebuilt across frames: sig %q -> %q", sig, a.files.cachedChatDiffSig)
+	}
+}
+
 func TestMobileInlineChangeFileShowsOnlyThisRefsOps(t *testing.T) {
 	a, _, origin, _ := chatChangeFixture(t, []ChatItem{
 		{ID: "tool:write", ToolName: "Write", ToolDone: true, ToolOK: true,

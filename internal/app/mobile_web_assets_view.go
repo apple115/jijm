@@ -181,7 +181,7 @@ func (a *App) mobileWebAssetCanvas(assetID string, showPill bool, onBack func())
 	asset, _, ok := a.webAssetByID(assetID)
 	if !ok || asset.EffectiveKind() != core.AssetKindWeb {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space12)).Children(func() {
-			ui.Text(i18n.T("Web page removed", "网页已移除")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
+			ui.Text(i18n.T("Removed", "已移除")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
 			if onBack != nil {
 				a.mobilePillButton(i18n.T("Back", "返回"), "mobile.asset.missingBack", true, onBack)
 			}
@@ -273,10 +273,10 @@ func (a *App) mobileWebAssetCanvas(assetID string, showPill bool, onBack func())
 				pill.OnClick(func() {
 					if cur := st.Peek().liveURL; cur != "" {
 						c.WriteClipboard(cur)
-						a.notify(i18n.T("Link copied", "链接已复制"), false)
+						a.notify(i18n.T("Copied", "已复制"), false)
 					}
 				})
-				a.linkFloatBtn(jui.IconRefresh, "mobile.asset.reload", i18n.T("Reload", "刷新"), func() {
+				a.linkFloatBtn(jui.IconRefresh, "mobile.asset.reload", i18n.T("Refresh", "刷新"), func() {
 					a.refreshWebAsset(assetID)
 				})
 				more := ui.ButtonBase().Label("mobile.asset.more").Tooltip(i18n.T("More", "更多")).Style(
@@ -302,18 +302,18 @@ func (a *App) populateMobileWebAssetMenu(m *ui.Menu, assetID string, popOnDelete
 	if !ok || asset.EffectiveKind() != core.AssetKindWeb {
 		return
 	}
-	m.Item(i18n.T("Back", "后退")).Icon(jui.MenuIcon(jui.IconChevronLeft)).OnClick(func() {
+	m.Item(i18n.T("Back", "返回")).Icon(jui.MenuIcon(jui.IconChevronLeft)).OnClick(func() {
 		a.goBackWebAsset(assetID)
 	})
 	m.Item(i18n.T("Forward", "前进")).Icon(jui.MenuIcon(jui.IconChevronRight)).OnClick(func() {
 		a.goForwardWebAsset(assetID)
 	})
 	if a.canSaveCurrentWebAsset(assetID) {
-		m.Item(i18n.T("Save current page", "保存当前页")).Icon(jui.MenuIcon(jui.IconCheck)).OnClick(func() {
+		m.Item(i18n.T("Save page", "保存页面")).Icon(jui.MenuIcon(jui.IconCheck)).OnClick(func() {
 			a.saveCurrentWebAsset(assetID)
 		})
 	}
-	m.Item(i18n.T("Open in Safari", "在 Safari 打开")).Icon(jui.MenuIcon(jui.IconExternal)).OnClick(func() {
+	m.Item(i18n.T("Safari", "Safari 打开")).Icon(jui.MenuIcon(jui.IconExternal)).OnClick(func() {
 		live := a.webAssetLiveURL(asset)
 		if a.uiCtx != nil && ui.SafeToOpen(live) {
 			a.uiCtx.OpenURL(live)
@@ -322,11 +322,11 @@ func (a *App) populateMobileWebAssetMenu(m *ui.Menu, assetID string, popOnDelete
 		}
 	})
 	m.Separator()
-	m.Item(i18n.T("Edit…", "编辑名称与地址…")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() {
+	m.Item(i18n.T("Edit…", "编辑…")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() {
 		a.openMobileAssetEditSheet(assetID, asset.ProjectID, asset.ChatID)
 	})
 	if asset.ChatID != "" && strings.TrimSpace(asset.ProjectID) != "" {
-		m.Item(i18n.T("Move to project", "提升为项目共享")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() {
+		m.Item(i18n.T("Promote", "提升至项目")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() {
 			a.promoteWebAssetToProject(assetID)
 		})
 	}
@@ -364,7 +364,7 @@ func (a *App) mobilePhoneChatWebAssetsButton() {
 		}
 		return n
 	})
-	btn := ui.ButtonBase().Label("chat.webAssets").Tooltip(i18n.T("Web pages", "网页资产")).Style(
+	btn := ui.ButtonBase().Label("chat.webAssets").Tooltip(i18n.T("Web", "网页")).Style(
 		s.Height(34), s.MinWidth(34), s.Padding(0, jui.Space4), s.Radius(jui.RadiusSM),
 		s.Gap(3), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
@@ -397,10 +397,10 @@ func (a *App) mobilePhoneChatWebAssetsButton() {
 		if len(chatAssets) > 0 || len(projAssets) > 0 {
 			m.Separator()
 		}
-		m.Item(i18n.T("New web page", "快捷新建网页")).Icon(jui.MenuIcon(jui.IconPlus)).OnClick(func() {
+		m.Item(i18n.T("New web", "新建网页")).Icon(jui.MenuIcon(jui.IconPlus)).OnClick(func() {
 			a.mobileQuickCreateWebAssetForChat(chat.meta.ID)
 		})
-		m.Item(i18n.T("Add URL…", "输入网址添加…")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
+		m.Item(i18n.T("Add URL…", "添加网址…")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
 			a.openMobileAssetEditSheet("", chat.meta.ProjectID, chat.meta.ID)
 		})
 	}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: s.End}})
@@ -467,19 +467,19 @@ func (a *App) mobilePhoneAssetActionSheet() {
 						})
 					}
 					if a.canSaveCurrentWebAsset(assetID) {
-						actionRow(jui.IconCheck, i18n.T("Save current page", "保存当前页"), false, func() {
+						actionRow(jui.IconCheck, i18n.T("Save page", "保存页面"), false, func() {
 							a.saveCurrentWebAsset(assetID)
 						})
 					}
-					actionRow(jui.IconPencil, i18n.T("Edit name & URL…", "编辑名称与地址…"), false, func() {
+					actionRow(jui.IconPencil, i18n.T("Edit…", "编辑…"), false, func() {
 						a.openMobileAssetEditSheet(assetID, asset.ProjectID, asset.ChatID)
 					})
 					if asset.ChatID != "" && strings.TrimSpace(asset.ProjectID) != "" {
-						actionRow(jui.IconFolder, i18n.T("Move to project", "提升为项目共享"), false, func() {
+						actionRow(jui.IconFolder, i18n.T("Promote", "提升至项目"), false, func() {
 							a.promoteWebAssetToProject(assetID)
 						})
 					}
-					actionRow(jui.IconExternal, i18n.T("Open in Safari", "在 Safari 打开"), false, func() {
+					actionRow(jui.IconExternal, i18n.T("Safari", "Safari 打开"), false, func() {
 						live := a.webAssetLiveURL(asset)
 						if a.uiCtx != nil && ui.SafeToOpen(live) {
 							a.uiCtx.OpenURL(live)
@@ -524,9 +524,9 @@ func (a *App) mobileAssetEditSheetView() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 					ui.Text(func() string {
 						if isEditing.Get() {
-							return i18n.T("Edit web page", "编辑网页")
+							return i18n.T("Edit", "编辑")
 						}
-						return i18n.T("Add web page", "添加网页")
+						return i18n.T("Add", "添加")
 					}).Style(s.Grow(1), mobileFontSize(15.5), s.FontWeight(600), s.TextColor(s.Palette.Text))
 					closeBtn := ui.ButtonBase().Label("mobile.assetEdit.close").Style(
 						s.Width(30), s.Height(30), s.Radius(jui.RadiusLG),
@@ -540,14 +540,14 @@ func (a *App) mobileAssetEditSheetView() {
 					Style(s.Width(s.Fill), s.Height(42), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						mobileFontSize(14))
-				ui.TextInput(titleSig).OnSubmit(a.submitMobileAssetEditSheet).Label("mobile.assetEdit.title").Placeholder(i18n.T("Name (optional)", "名称（可选）")).
+				ui.TextInput(titleSig).OnSubmit(a.submitMobileAssetEditSheet).Label("mobile.assetEdit.title").Placeholder(i18n.T("Name", "名称")).
 					Style(s.Width(s.Fill), s.Height(42), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(s.Palette.Background), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						mobileFontSize(14))
 				ui.Show(sel(a, func() bool { return errText.Get() != "" }), func() {
 					ui.Text(errText).Style(mobileFontSize(12.5), s.TextColor(s.Palette.Danger))
 				})
-				saveBtn := a.mobilePillButton(i18n.T("Save & Open", "保存并打开"), "mobile.assetEdit.submit", true, a.submitMobileAssetEditSheet)
+				saveBtn := a.mobilePillButton(i18n.T("Save", "保存"), "mobile.assetEdit.submit", true, a.submitMobileAssetEditSheet)
 				saveBtn.Style(s.Width(s.Fill), s.Height(42))
 			})
 		})

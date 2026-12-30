@@ -194,7 +194,11 @@ func TestSettingsProjectsWideAndNarrowLayouts(t *testing.T) {
 			if _, ok := tt.Find("projects dialog"); ok {
 				t.Fatalf("the old projects dialog is still drawn: %q", tt.Texts())
 			}
-			requireDialogBounds(t, tt, "settings rail", "settings nav projects", "close settings")
+			navLabel := "settings rail"
+			if size[0] < int(deskCompactBreakpoint) {
+				navLabel = "settings compact nav"
+			}
+			requireDialogBounds(t, tt, navLabel, "settings nav projects", "close settings")
 			requireDialogBounds(t, tt, "settings frame", "new project")
 			requireDialogBounds(t, tt, "settings form", "project count", "project row jijm",
 				"project row design-system", "project row research-notes-and-component-experiments")

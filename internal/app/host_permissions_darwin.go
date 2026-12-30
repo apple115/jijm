@@ -28,10 +28,10 @@ func hostPermissionGuideExecutable() string {
 func (a *App) openHostPermissionGuide(permission string) {
 	exe := hostPermissionGuideExecutable()
 	if exe == "" {
-		a.notify(i18n.T("jijm-host was not found; reinstall jijm to grant screen permissions.", "找不到 jijm-host，请重新安装 jijm 后再授权。"), true)
+		a.notify(i18n.T("jijm-host missing", "缺 jijm-host，请重装"), true)
 		return
 	}
 	if err := platform.StartDetached(exe, "permissions", "guide", permission); err != nil {
-		a.notify(i18n.Tf("Cannot open the permission guide: %v", "无法打开权限引导：%v", err), true)
+		a.notify(i18n.Tf("Guide failed: %v", "引导失败：%v", err), true)
 	}
 }

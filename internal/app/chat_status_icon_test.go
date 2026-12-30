@@ -20,7 +20,7 @@ func TestChatEngineGlyphs(t *testing.T) {
 		chatengine.Pi:     jui.IconPi,
 		chatengine.Agy:    jui.IconAntigravity,
 	} {
-		glyph, _, ok := chatEngineGlyph(id, false)
+		glyph, _, ok := chatEngineGlyph(string(id), false)
 		if !ok || glyph != want {
 			t.Errorf("chatEngineGlyph(%q) = %v, %v; want the engine mark", id, glyph, ok)
 		}

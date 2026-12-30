@@ -1177,7 +1177,7 @@ func chatUserExecLabel(item ChatItem, health remoteChatHealth) (label, tip strin
 		default:
 			if health.Connecting() {
 				label = i18n.T("Connecting", "连接中")
-				tip = i18n.T("Connecting to host; messages deliver once connected", "正在连接 host，连接后消息会送到")
+				tip = i18n.T("Connecting… queued", "连接中，上线后送达")
 				if health.Err != "" {
 					tip += i18n.T("\nLast error: ", "\n上次错误：") + health.Err
 				}
@@ -1238,12 +1238,12 @@ func chatUserRetryable(item ChatItem) bool {
 
 func chatUserRetryBlockedTip(health remoteChatHealth) string {
 	if health.Connecting() {
-		return i18n.T("Connecting to host; retry once connected", "正在连接 host，连上后才能重试")
+		return i18n.T("Connecting…", "连接中…")
 	}
 	if health.Err != "" {
-		return i18n.T("Host offline; cannot retry: ", "host 离线，无法重试：") + health.Err
+		return i18n.T("Host offline: ", "主机离线：") + health.Err
 	}
-	return i18n.T("Host offline; cannot retry", "host 离线，无法重试")
+	return i18n.T("Host offline", "主机离线")
 }
 
 func (a *App) retryRemoteUserItem(c *chatState, item ChatItem) {
@@ -1695,7 +1695,7 @@ func (a *App) liveToolID() string {
 func chatToolStateLabel(item ChatItem, live bool) string {
 	switch {
 	case !item.ToolDone && (item.ToolUnknown || !live):
-		return i18n.T("Unknown status", "状态未知")
+		return i18n.T("Unknown", "未知")
 	case !item.ToolDone:
 		return i18n.T("Running", "运行中")
 	case !item.ToolOK:
@@ -1708,6 +1708,7 @@ func chatToolStateLabel(item ChatItem, live bool) string {
 type chatParkedEvent struct {
 	Name   string
 	State  string
+	Active bool
 	Failed bool
 	Raw    string
 }
@@ -1765,7 +1766,12 @@ func chatParkedEventOf(text string) (chatParkedEvent, bool) {
 		name = "worker"
 	}
 	label, failed := chatParkedStateLabel(state)
-	return chatParkedEvent{Name: name, State: label, Failed: failed, Raw: raw}, true
+	active := false
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "blocked", "waiting", "needs_input", "working", "running":
+		active = true
+	}
+	return chatParkedEvent{Name: name, State: label, Active: active, Failed: failed, Raw: raw}, true
 }
 
 func chatParkedStateLabel(state string) (string, bool) {

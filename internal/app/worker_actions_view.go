@@ -24,7 +24,7 @@ func (a *App) workerSendRow(errText string, busy bool) {
 			style.BorderWidth(0.5),
 			style.BorderColor(style.Palette.Border),
 		).Children(func() {
-			ui.TextArea(text).Lines(1, 5).Placeholder(i18n.T("Message this worker… Enter to send, Esc to cancel", "发送给这个 worker…Enter 发送，Esc 取消")).OnTextKey(func(k ui.TextKey) bool {
+			ui.TextArea(text).Lines(1, 5).Placeholder(i18n.T("Message worker… (↩ / Esc)", "发消息… (↩ / Esc)")).OnTextKey(func(k ui.TextKey) bool {
 				switch {
 				case k.Key == ui.KeyEnter && k.Mods == 0:
 					a.sendWorkerMessage()

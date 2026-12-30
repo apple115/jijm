@@ -52,6 +52,11 @@ func main() {
 	}
 
 	mygo.App.OnNotificationClick(shell.RevealNotification)
+	mygo.App.OnActivate(func(hasVisible bool) {
+		if !hasVisible {
+			shell.ActivateFromDock()
+		}
+	})
 	platform.RegisterNotificationActions(func(id, action string) {
 		mygo.RunOnMain(func() { shell.HandleNotificationAction(id, action) })
 	})

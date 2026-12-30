@@ -84,8 +84,33 @@ func (a *App) effectiveToolsWidth(requested, room float32) float32 {
 	return fitToolsWidth(requested, room)
 }
 
+const (
+	deskCompactBreakpoint float32 = 760
+	deskToolsDockMinWidth float32 = chatMinWidth + toolsMinWidth + cardGap
+	deskUltraNarrowWidth  float32 = 440
+)
+
 func (a *App) historyHidden(width float32) bool {
-	return a.sidebarCollapsed || a.chatToolsVisible() && width < historyWidth+chatToolsWidth+4*cardGap+440
+	return a.sidebarCollapsed || width < deskCompactBreakpoint ||
+		(a.chatToolsVisible() && width < historyWidth+chatToolsWidth+4*cardGap+440)
+}
+
+func (a *App) deskToolsOverlay(window float32) bool {
+	return a.deskCardWidth(window) < deskToolsDockMinWidth
+}
+
+func (a *App) deskToolsDockedVisible(window float32) bool {
+	return a.chatToolsVisible() && !a.deskToolsOverlay(window)
+}
+
+func (a *App) deskToolsOverlayVisible(window float32) bool {
+	if !a.deskToolsOverlay(window) {
+		return false
+	}
+	if chat := a.activeBotChat(); chat != nil && !a.botMemoryVisible(chat) {
+		return a.compactBoardOpen
+	}
+	return a.chatToolsVisible()
 }
 
 const (
@@ -130,14 +155,16 @@ func fitToolsWidth(requested, room float32) float32 {
 	return max(toolsMinWidth, min(requested, room-cardGap-chatMinWidth))
 }
 
-func (a *App) chatDesk(base *ui.Theme) {
+func (a *App) chatDesk() {
 	size := ui.Current().Size()
 	compact := sel(a, func() bool { return a.historyHidden(size.Get().Width) })
-	tools := sel(a, a.chatToolsVisible)
+	dockedTools := sel(a, func() bool { return a.deskToolsDockedVisible(size.Get().Width) })
+	overlayTools := sel(a, func() bool { return a.deskToolsOverlayVisible(size.Get().Width) })
+	railOverlay := sel(a, func() bool { return a.compactRailOpen && a.historyHidden(size.Get().Width) })
 	a.inspector.toolsWidth = ui.NewSignal(float32(0))
-	dock := sidebarBackdrop(base)
-	card := s.Of(s.Background(base.Background), s.Radius(jui.RadiusMD), s.BorderWidth(.5), s.BorderColor(base.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(dock)).Children(func() {
+	dock := func() s.Color { return sidebarBackdrop(ui.Current().Theme()) }
+	card := s.Of(s.Background(s.Palette.Background), s.Radius(jui.RadiusMD), s.BorderWidth(.5), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip), s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.RGBA(27, 27, 24, .06)}))
+	ui.Column().Style(s.Position(s.Relative), s.Width(s.Fill), s.Height(s.Fill), s.Background(dock)).Children(func() {
 		ui.Show(compact, func() { a.chatDeskBar(true) })
 
 		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Padding(0, cardGap, cardGap, cardGap)).Children(func() {
@@ -148,27 +175,71 @@ func (a *App) chatDesk(base *ui.Theme) {
 					a.deskRail()
 				})
 			})
-			ui.Themed(workbenchPageAppearance(base)).Label("workbench surface").Style(card, s.Grow(1), s.MinWidth(0), s.Margin(cardGap, 0, 0, 0)).Children(a.deskSurface)
-			ui.Show(tools, func() {
+			ui.Column().Label("workbench surface").Style(card, s.Grow(1), s.MinWidth(0), s.Margin(cardGap, 0, 0, 0)).Children(a.deskSurface)
+			ui.Show(dockedTools, func() {
 				room := sel(a, func() float32 { return a.deskCardWidth(size.Get().Width) })
 				requested := a.inspector.toolsWidth
 				ui.OnCleanup(func() { requested.Set(0) })
 				width := func() float32 { return a.effectiveToolsWidth(requested.Get(), room.Get()) }
-				a.chatToolsGrip(base, requested, room)
-				ui.Themed(workbenchPageAppearance(base)).Label("chat tools").Style(card, s.Width(width), s.NoShrink(true), s.Margin(cardGap, 0, 0, 0)).Children(a.deskTools)
+				a.chatToolsGrip(requested, room)
+				ui.Column().Label("chat tools").Style(card, s.Width(width), s.NoShrink(true), s.Margin(cardGap, 0, 0, 0)).Children(a.deskTools)
 			})
+		})
+
+		ui.Show(railOverlay, func() {
+			ui.Box().Label("compact rail scrim").Style(
+				s.Position(s.Absolute), s.Top(workbenchBandHeight), s.Left(0), s.Right(0), s.Bottom(0),
+				s.ZIndex(25), s.Background(func() s.Color { return jui.DialogScrim(ui.Current().Theme()) }),
+			).OnClick(func() {
+				a.compactRailOpen = false
+				a.publishUI()
+			})
+			ui.Column().Label("workbench chat list drawer").Style(
+				jui.DrawerMotion(),
+				s.Position(s.Absolute), s.Top(workbenchBandHeight+cardGap), s.Left(cardGap), s.Bottom(cardGap),
+				s.ZIndex(26),
+				s.Width(func() float32 { return min(historyWidth, max(240, size.Get().Width-36)) }),
+				s.Background(dock), s.Radius(jui.RadiusMD), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip),
+			).Children(func() {
+				a.deskRail()
+			})
+		})
+
+		ui.Show(overlayTools, func() {
+			ui.Box().Label("compact tools scrim").Style(
+				s.Position(s.Absolute), s.Top(workbenchBandHeight), s.Left(0), s.Right(0), s.Bottom(0),
+				s.ZIndex(30), s.Background(func() s.Color { return jui.DialogScrim(ui.Current().Theme()) }),
+			).OnClick(func() {
+				if chat := a.activeBotChat(); chat != nil && !a.botMemoryVisible(chat) {
+					a.compactBoardOpen = false
+				} else {
+					a.git.open = false
+				}
+				a.publishUI()
+			})
+			ui.Column().Label("chat tools").Style(
+				card, jui.DrawerMotion(),
+				s.Position(s.Absolute), s.Top(workbenchBandHeight+cardGap), s.Right(cardGap), s.Bottom(cardGap),
+				s.ZIndex(31),
+				s.Width(func() float32 { return min(chatToolsWidth, max(260, size.Get().Width-24)) }),
+			).Children(a.deskTools)
 		})
 	})
 }
 
-func (a *App) chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui.Memo[float32]) {
+func (a *App) chatToolsGrip(requested *ui.Signal[float32], room *ui.Memo[float32]) {
 	hover, dragging := ui.NewSignal(false), ui.NewSignal(false)
 	grip := ui.Box().Label("chat tools resize").KeepFocus().Style(
 		s.Width(cardGap), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorResizeEW), s.Margin(cardGap, 0, 0, 0),
-	).Tooltip(i18n.T("Drag to resize, double-click to reset", "拖动调整宽度，双击恢复默认"))
+	).Tooltip(i18n.T("Drag resize · 2× reset", "拖动调整 · 双击重置"))
 	grip.Children(func() {
-		ui.Box().Style(s.Width(3), s.Height(36), s.Radius(jui.RadiusXS), s.Background(t.Text.Alpha(.22)),
-			s.When(func() bool { return hover.Get() || dragging.Get() }, s.Background(t.Text.Alpha(.55))))
+		ui.Box().Style(s.Width(3), s.Height(36), s.Radius(jui.RadiusXS), s.Background(func() s.Color {
+			t := ui.Current().Theme()
+			if hover.Get() || dragging.Get() {
+				return t.Text.Alpha(.55)
+			}
+			return t.Text.Alpha(.22)
+		}))
 	})
 	grip.OnHover(func(in bool) { hover.Set(in) })
 	var startX, startWidth float32
@@ -195,6 +266,7 @@ func (a *App) chatToolsGrip(t *ui.Theme, requested *ui.Signal[float32], room *ui
 }
 
 func (a *App) chatDeskBar(compact bool) {
+	size := ui.Current().Size()
 	bar := ui.Row().Label("history toolbar").Style(s.Width(s.Fill), s.Height(workbenchBandHeight), s.NoShrink(true), s.Align(s.Center), s.Gap(6)).DragWindow()
 	left := cardGap
 	if compact {
@@ -210,11 +282,17 @@ func (a *App) chatDeskBar(compact bool) {
 		if compact {
 			icon = iconPanelLeftOpen
 		}
-		iconButton(icon, "workbench sidebar toggle", i18n.T("Toggle history", "切换历史对话"), false, func() {
+		iconButton(icon, "workbench sidebar toggle", i18n.T("History", "历史"), false, func() {
+			width := a.uiCtx.Size().Peek().Width
+			if compact && width < deskCompactBreakpoint {
+				a.compactRailOpen = !a.compactRailOpen
+				a.publishUI()
+				return
+			}
 			if !compact || a.sidebarCollapsed {
 				a.toggleSidebar()
 			}
-			if compact && a.historyHidden(a.uiCtx.Size().Peek().Width) {
+			if compact && a.historyHidden(width) {
 				a.toggleGitPanel()
 			}
 			a.publishUI()
@@ -222,33 +300,46 @@ func (a *App) chatDeskBar(compact bool) {
 		if compact {
 			a.workbenchBandProjectSwitcher()
 			a.compactBotPicker()
+			showBoardToggle := sel(a, func() bool {
+				chat := a.activeBotChat()
+				return chat != nil && !a.botMemoryVisible(chat) && a.deskToolsOverlay(size.Get().Width)
+			})
+			ui.Show(showBoardToggle, func() {
+				iconButton(jui.IconBoard, "compact bot board toggle", i18n.T("Board", "看板"), false, func() {
+					a.compactBoardOpen = !a.compactBoardOpen
+					a.publishUI()
+				})
+			})
 		}
 		ui.Spacer()
-		a.newChatButton()
+		a.newChatButton(compact)
 	})
 }
 
 func generalChatName() string { return i18n.T("Chat", "对话") }
 
-func (a *App) newChatButton() {
-	t := ui.Current().Theme()
+func (a *App) newChatButton(compact bool) {
+	size := ui.Current().Size()
+	showLabel := sel(a, func() bool { return !compact || size.Get().Width >= deskUltraNarrowWidth })
 	bar := ui.Row().Style(s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Radius(jui.RadiusMD), s.Background(s.Palette.Text))
 	bar.Children(func() {
-		hover := s.Hover(s.Background(t.Background.Alpha(.15)))
+		hover := s.Hover(s.Opacity(0.88))
 		b := ui.ButtonBase().Label("new chat").Style(s.Height(26), s.Padding(0, jui.Space8, 0, jui.Space12), s.Gap(jui.Space4), s.Radius(jui.RadiusMD, 0, 0, jui.RadiusMD), s.Align(s.Center), hover)
 		b.Tooltip(func() string {
 			if p, ok := a.projectByID(a.newChatProjectID()); ok {
-				return i18n.Tf("New chat in %s (⌘N)", "在%s中新建对话 (⌘N)", p.Name)
+				return i18n.Tf("New in %s (⌘N)", "新建于 %s (⌘N)", p.Name)
 			}
 			return i18n.T("New chat (⌘N)", "新建对话 (⌘N)")
 		})
 		b.Children(func() {
 			ui.Icon(jui.IconPlus).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
-			ui.Text(i18n.T("New chat", "新建对话")).Style(s.FontSize(11.5), s.TextColor(s.Palette.Background), s.SingleLine(true))
+			ui.Show(showLabel, func() {
+				ui.Text(i18n.T("New chat", "新建对话")).Style(s.FontSize(11.5), s.TextColor(s.Palette.Background), s.SingleLine(true))
+			})
 		})
 		b.OnClick(func() { a.newChat(); a.publishUI() })
-		ui.Box().Style(s.Width(1), s.Height(14), s.Background(t.Background.Alpha(.3)))
-		arrow := ui.ButtonBase().Label("new chat destinations").Tooltip(i18n.T("Choose where to start a chat", "选择新对话的归属")).
+		ui.Box().Style(s.Width(1), s.Height(14), s.Background(func() s.Color { return ui.Current().Theme().Background.Alpha(.3) }))
+		arrow := ui.ButtonBase().Label("new chat destinations").Tooltip(i18n.T("Choose target", "选择归属")).
 			Style(s.Width(26), s.Height(26), s.Radius(0, jui.RadiusMD, jui.RadiusMD, 0), s.Align(s.Center), s.Justify(s.Center), hover)
 		arrow.Children(func() {
 			ui.Icon(jui.IconChevronDown).Style(s.FontSize(10), s.TextColor(s.Palette.Background))
@@ -272,7 +363,7 @@ func (a *App) newChatButton() {
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
 	})
 	workbenchPopover(bar, a.bindBool(&a.newChatHostPicker), func(ui.Element) {
-		a.hostPickerPanel(hostPickerConfig{key: "new chat host", panel: "new chat hosts", heading: i18n.T("New chat on", "选择主机"), checkedID: a.defaultChatHostID(), options: a.newChatHostOptions(), onChoose: a.chooseNewChatHost})
+		a.hostPickerPanel(hostPickerConfig{key: "new chat host", panel: "new chat hosts", heading: i18n.T("Host", "主机"), checkedID: a.defaultChatHostID(), options: a.newChatHostOptions(), onChoose: a.chooseNewChatHost})
 	})
 }
 
@@ -280,7 +371,7 @@ func (a *App) deskRail() {
 	settings := sel(a, func() bool { return a.settingsOpen })
 	ui.Show(settings, func() {
 		ui.Column().Label("settings rail").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(jui.Space12)).Children(func() {
-			ui.Text("Settings").Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space8))
+			ui.Text(i18n.T("Settings", "设置")).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Padding(jui.Space4, jui.Space4, jui.Space8, jui.Space8))
 			a.settingsRailBody()
 		})
 	}, func() {
@@ -364,6 +455,25 @@ type historyGroup struct {
 	inlineKey       string
 }
 
+func (a *App) historyGroupsForFrame() []historyGroup {
+	a.sidebarMemoForFrame()
+	inlineKey := ""
+	if a.assets.inline.open {
+		inlineKey = a.assets.inline.projectID + ":" + a.assets.inline.anchorKey + ":" + a.assets.inline.editingID
+	}
+	if a.sidebarMemo.historyValid &&
+		a.sidebarMemo.historyFilter == a.workbenchChatFilter &&
+		a.sidebarMemo.historyInlineKey == inlineKey {
+		return a.sidebarMemo.history
+	}
+	groups := a.historyGroups()
+	a.sidebarMemo.history = groups
+	a.sidebarMemo.historyFilter = a.workbenchChatFilter
+	a.sidebarMemo.historyInlineKey = inlineKey
+	a.sidebarMemo.historyValid = true
+	return groups
+}
+
 func (a *App) historyGroups() []historyGroup {
 	var groups []historyGroup
 	for _, g := range a.sidebarGroupsForFrame() {
@@ -405,8 +515,14 @@ func sameSidebarBot(a, b sidebarBotEntry) bool {
 }
 
 func (a *App) chatHistory() {
-	t := ui.Current().Theme()
-	groups := selFunc(a, a.historyGroups, sameHistoryGroups)
+	groups := selFunc(a, a.historyGroupsForFrame, sameHistoryGroups)
+	activeChatID := sel(a, func() string {
+		if a.assets.activeID != "" {
+			return ""
+		}
+		return a.activeChatID
+	})
+	activeChatSel := ui.NewSelector(activeChatID)
 	groupIDs := selFunc(a, func() []string {
 		groups := groups.Get()
 		ids := make([]string, len(groups))
@@ -423,9 +539,9 @@ func (a *App) chatHistory() {
 	chatsView := sel(a, func() bool { return !a.workbenchActivity })
 	activityNeeds := sel(a, a.workbenchActivityNeedCount)
 	filterSig := a.bindString(&a.workbenchChatFilter)
-	historyHighlight := newSlidingListHighlight("history", t, a.activeChatHighlightKey)
+	historyHighlight := newSlidingListHighlight("history", a.activeChatHighlightKey)
 	ui.Row().Label("workbench chat list header").DragWindow().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
-		ui.Icon(jui.IconClock).Label("history icon").Tooltip(i18n.T("Chat history", "历史对话")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
+		ui.Icon(jui.IconClock).Label("history icon").Tooltip(i18n.T("History", "历史")).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
 		ui.Text(func() string {
 			n := 0
 			for _, g := range groups.Get() {
@@ -462,14 +578,19 @@ func (a *App) chatHistory() {
 			a.publishUI()
 		})
 		chip := ui.ButtonBase().Style(s.Height(22), s.Radius(jui.RadiusSM), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
-			s.When(activityOpen, sidebarActiveRow(t)),
+			s.Dynamic(func() s.Attr {
+				if activityOpen.Get() {
+					return sidebarActiveRow(ui.Current().Theme())
+				}
+				return s.Of()
+			}),
 			s.When(activityOpen, s.BorderColor(s.Palette.Text.Alpha(.16))),
 			s.When(func() bool { return !activityOpen.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover)))).
-			Label("activity chip").Tooltip(i18n.T("Activity: what needs you, new replies, and running chats", "动态：待你处理、新回复和正在运行的对话"))
+			Label("activity chip").Tooltip(i18n.T("Pending & running", "待处理与运行中"))
 		chip.Children(func() {
 			ui.Icon(jui.IconActivity).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true),
 				s.When(activityOpen, s.TextColor(s.Palette.Text)))
-			ui.Text(i18n.T("Activity", "动态")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
+			ui.Text(i18n.T("Activity", "活动")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
 				s.When(activityOpen, s.TextColor(s.Palette.Text)))
 			ui.Show(sel(a, func() bool { return activityNeeds.Get() > 0 }), func() {
 				ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
@@ -531,7 +652,7 @@ func (a *App) chatHistory() {
 			historyHighlight.setContainer(list)
 			list.Children(func() {
 				ui.For(groupIDs, func(projectID string) string { return projectID }, func(projectID string) {
-					a.historyGroupView(projectID, groupIDs, tr, historyHighlight)
+					a.historyGroupView(projectID, groups, groupIDs, activeChatSel, tr, historyHighlight)
 				})
 				historyHighlight.box()
 			})
@@ -539,10 +660,9 @@ func (a *App) chatHistory() {
 	})
 }
 
-func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr s.Attr, historyHighlight *slidingListHighlight) {
-	t := ui.Current().Theme()
-	group := selFunc(a, func() historyGroup {
-		for _, g := range a.historyGroups() {
+func (a *App) historyGroupView(projectID string, groups *ui.Memo[[]historyGroup], groupIDs *ui.Memo[[]string], activeSel *ui.Selector[string], tr s.Attr, historyHighlight *slidingListHighlight) {
+	group := ui.NewMemoFunc(func() historyGroup {
+		for _, g := range groups.Get() {
 			if g.projectID == projectID {
 				return g
 			}
@@ -579,9 +699,8 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 			toggle.Children(func() {
 				// Leading slot: a folder at rest (open folder when expanded),
 				// swapped for a chevron while the whole row is hovered/focused.
-				slotFade := ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true})
-				rest := s.Of(s.Opacity(1), s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0)), slotFade)
-				hoveredIcon := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), slotFade)
+				rest := historySlotRest
+				hoveredIcon := historySlotHovered
 				slot := ui.Box().Label("project leading "+g.projectID).Style(s.Position(s.Relative), s.Width(18), s.Height(18), s.NoShrink(true))
 				slot.Children(func() {
 					if g.projectID != "" {
@@ -598,17 +717,17 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 						chevron = jui.IconChevronRight
 					}
 					ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), hoveredIcon).Children(func() {
-						ui.Icon(chevron).Style(s.FontSize(12), s.TextColor(jui.InkTertiaryColor(t)))
+						ui.Icon(chevron).Style(s.FontSize(12), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 					})
 				})
 				ui.Text(g.name).Style(s.FontSize(textSize(textInterface, 1)), s.FontWeight(600), s.MinWidth(0), s.MaxWidth(176), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).Tooltip(g.name)
 				if len(g.chats) > 0 {
-					ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(textSize(textInterface, 0)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+					ui.Text(strconv.Itoa(len(g.chats))).Style(s.FontSize(textSize(textInterface, 0)), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 				}
 				// Row-end actions stay hidden until this row is hovered/focused;
 				// a gradient scrim in the hover color melts them into the row
 				// instead of seating them in a solid block (same as chat rows).
-				reveal := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)), s.When(a.mobileMode, s.Opacity(1)), slotFade)
+				reveal := chatRowReveal(a.mobileMode)
 				end := s.Palette.SurfaceHover
 				fade := ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
 					{Color: end.Alpha(0), At: 0},
@@ -646,7 +765,7 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(jui.Space4), s.Padding(0, 0, jui.Space4, 0)).Children(func() {
 				for _, entry := range entries {
-					a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(t.Text.Alpha(.04))), historyHighlight)
+					a.workbenchBotRow(entry, s.Of(s.MaxWidth(historyWidth), s.Background(func() s.Color { return ui.Current().Theme().Text.Alpha(.04) })), historyHighlight)
 				}
 			})
 		})
@@ -655,16 +774,15 @@ func (a *App) historyGroupView(projectID string, groupIDs *ui.Memo[[]string], tr
 			if index < 0 {
 				index = 0
 			}
-			a.workbenchChatRow(chat, tr, historyHighlight, index)
+			a.workbenchChatRow(chat, tr, historyHighlight, index, activeSel)
 			a.webAssetChatSection(chat.meta.ID)
 		})
 	})
 }
 
 func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
-	t := ui.Current().Theme()
 	collapsed := sel(a, func() bool { return a.sidebarView().collapsedBots["_standalone"] })
-	highlight := newSlidingListHighlight("bots-tray", t, a.activeChatHighlightKey)
+	highlight := newSlidingListHighlight("bots-tray", a.activeChatHighlightKey)
 	ui.Column().Label("bots tray").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(jui.SpaceTight, 0, jui.Space16, 0)).Children(func() {
 		ui.Dynamic(func() {
 			highlight.begin()
@@ -673,15 +791,15 @@ func (a *App) sidebarBotsTray(standalone *ui.Memo[[]sidebarBotEntry]) {
 			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Padding(0, jui.Space4, 0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center)).Label("bots section").Children(func() {
 				ui.Text(i18n.T("Bots", "Bot")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 				if len(entries) > 0 {
-					ui.Text(strconv.Itoa(len(entries))).Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(jui.InkTertiaryColor(t)))
+					ui.Text(strconv.Itoa(len(entries))).Style(s.FontSize(textSize(textInterface, -1)), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 				}
 				ui.Spacer()
 				if len(entries) > 0 {
 					ic := jui.IconChevronDown
-					tip := i18n.T("Collapse Bots", "收起 Bot 列表")
+					tip := i18n.T("Hide Bots", "收起 Bot")
 					if isCollapsed {
 						ic = jui.IconChevronRight
-						tip = i18n.T("Expand Bots", "展开 Bot 列表")
+						tip = i18n.T("Show Bots", "展开 Bot")
 					}
 					toggle := ui.ButtonBase().Label("bots section toggle").Tooltip(tip).
 						Style(s.Width(20), s.Height(20), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
@@ -729,13 +847,13 @@ func (a *App) historyChatActions(projectID string, name func() string) {
 	}
 	if projectID != "" {
 		addDesktop := button("history add remote desktop "+key, func() string {
-			return i18n.Tf("New remote desktop (RDP / VNC) in %s", "在%s中新建远程桌面 (RDP / VNC)", name())
+			return i18n.Tf("New desktop · %s", "新建桌面 · %s", name())
 		}, jui.IconMonitor)
 		addDesktop.OnClick(func() {
 			a.openAssetInlineAddForProject(projectID, core.AssetKindRDP)
 		})
 		addWeb := button("history add web "+key, func() string {
-			return i18n.Tf("New webpage in %s", "在%s中新建网页", name())
+			return i18n.Tf("New web · %s", "新建网页 · %s", name())
 		}, jui.IconGlobe)
 		addWeb.OnClick(func() {
 			a.createQuickWebAssetForProject(projectID)
@@ -745,7 +863,7 @@ func (a *App) historyChatActions(projectID string, name func() string) {
 		if projectID == "" {
 			return i18n.T("New chat", "新建对话")
 		}
-		return i18n.Tf("New chat in %s", "在%s中新建对话", name())
+		return i18n.Tf("New · %s", "新建 · %s", name())
 	}, jui.IconPlus)
 	plus.OnClick(func() {
 		a.newChatForProject(projectID)
@@ -778,7 +896,7 @@ func (a *App) compactBotPicker() {
 		ui.Dynamic(func() {
 			list := entries.Get()
 			if len(list) == 0 {
-				ui.Text(i18n.T("No bots", "没有 Bot")).Style(s.FontSize(12), s.Padding(jui.Space8, jui.Space8), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("No bots", "暂无 Bot")).Style(s.FontSize(12), s.Padding(jui.Space8, jui.Space8), s.TextColor(s.Palette.TextMuted))
 				return
 			}
 			for _, entry := range list {

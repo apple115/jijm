@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"jijm/internal/core"
 	"jijm/internal/host"
+	"jijm/internal/i18n"
 	"jijm/internal/remote"
 )
 
@@ -63,12 +65,22 @@ func (a *App) restartHostName(chat *chatState) string {
 }
 
 func (state remoteChatRestartState) hint(name string) string {
+	name = strings.TrimSpace(name)
 	switch state {
 	case remoteChatRestartOffline:
+		if name == "" {
+			return i18n.T("Host offline", "主机离线")
+		}
 		return "主机「" + name + "」未连接"
 	case remoteChatRestartChecking:
+		if name == "" {
+			return i18n.T("Checking remote restart…", "正在确认是否支持远端重启…")
+		}
 		return "正在确认主机「" + name + "」是否支持远端重启…"
 	case remoteChatRestartUnsupported:
+		if name == "" {
+			return i18n.T("Update jijm host to restart", "更新 jijm host 后即可远端重启")
+		}
 		return "更新主机「" + name + "」上的 jijm host 后即可远端重启"
 	default:
 		return ""

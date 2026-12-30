@@ -391,7 +391,7 @@ func (a *App) composerEngineView(chat *chatState, box ui.Element) {
 	chip := ui.ButtonBase().Key("engine chip").KeepFocus().Label("chat engine").
 		Tooltip(tip).Style(style.Padding(0), style.Radius(0), style.Gap(jui.Space4))
 	chip.Children(func() {
-		ui.DynamicOn(label.Get, func(string) { chatEngineIcon(chatEngineID(chat.meta), 12) })
+		ui.DynamicOn(label.Get, func(string) { chatEngineIcon(string(chatEngineID(chat.meta)), 12) })
 		ui.Dynamic(func() {
 			switch {
 			case chat.enginePending:

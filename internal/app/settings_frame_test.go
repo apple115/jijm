@@ -64,7 +64,7 @@ func TestSettingsFramePathsShowsProgramPaths(t *testing.T) {
 	tt.Frame()
 	settingsGoTo(t, tt, "paths")
 	requireSidebarRect(t, tt, "hc path")
-	if !tt.HasText("Program paths") || tt.HasText("GitHub") || tt.HasText("gh path") {
+	if !tt.HasText("Paths") || tt.HasText("GitHub") || tt.HasText("gh path") {
 		t.Fatalf("unexpected paths: %q", tt.Texts())
 	}
 }
@@ -74,7 +74,7 @@ func TestSettingsFrameConnectionsShowsMobileAndHosts(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(900), float32(900))
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
-	for _, want := range []string{"mobile port", "Remote hosts", "No remote hosts yet"} {
+	for _, want := range []string{"mobile port", "Remote hosts", "No hosts"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Fatalf("%q missing from the connections page: %q", want, tt.Texts())
 		}

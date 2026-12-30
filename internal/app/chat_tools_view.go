@@ -36,8 +36,8 @@ func (a *App) chatGitSummary() chatGitSummary {
 	data := a.git.data
 	cwd, unsupported := a.liveGitTarget()
 	if unsupported {
-		summary.warning = i18n.T("Manual", "手动刷新")
-		summary.tip = i18n.T("Live updates unavailable for this target", "此目标未启用实时监听")
+		summary.warning = i18n.T("Manual", "手动")
+		summary.tip = i18n.T("No live watch", "无实时监听")
 	}
 	if live := a.liveGit; live != nil && live.cwd == cwd {
 		data.Status, data.Stat = live.status, live.stat
@@ -80,7 +80,7 @@ func (a *App) toggleChatTools() {
 func (a *App) chatToolHeader(label string, controls func()) {
 	ui.Row().Label(label).Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, jui.Space8, 0, jui.Space12), s.Gap(jui.Space4), s.Align(s.Center)).DragWindow().Children(func() {
 		controls()
-		iconButton(iconClose, "close chat tools", i18n.T("Close panel", "收起面板"), false, a.toggleChatTools).Style(s.NoShrink(true))
+		iconButton(iconClose, "close chat tools", i18n.T("Close", "关闭"), false, a.toggleChatTools).Style(s.NoShrink(true))
 	})
 }
 
@@ -164,7 +164,7 @@ func (a *App) chatGitPanel() {
 				ui.Row().Style(s.Grow(1))
 			})
 			iconButton(jui.IconRefresh, "refresh git", i18n.T("Refresh", "刷新"), false, a.refreshGitPanel)
-			iconButton(iconClose, "close chat tools", i18n.T("Close panel", "收起面板"), false, a.toggleChatTools).Style(s.NoShrink(true))
+			iconButton(iconClose, "close chat tools", i18n.T("Close", "关闭"), false, a.toggleChatTools).Style(s.NoShrink(true))
 		})
 		a.gitActionNotice()
 		message := sel(a, func() string {
@@ -172,13 +172,13 @@ func (a *App) chatGitPanel() {
 				return host + " · " + a.remoteChatHealth().Word()
 			}
 			if a.git.loading && len(a.git.data.Status.Entries) == 0 {
-				return i18n.T("Loading…", "正在加载…")
+				return i18n.T("Loading…", "加载中…")
 			}
 			if a.git.data.Err != "" && a.git.data.Status.Branch == "" {
 				return a.git.data.Err
 			}
 			if a.git.req.runID == "" {
-				return i18n.T("No repository selected", "未选择仓库")
+				return i18n.T("No repo", "未选仓库")
 			}
 			return ""
 		})
@@ -223,8 +223,8 @@ func (a *App) chatGitChangesPane() {
 		})
 	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space4), s.Padding(jui.Space16)).Children(func() {
-			ui.Text(i18n.T("Working tree clean", "工作区干净")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
-			ui.Text(i18n.T("No uncommitted changes", "没有未提交的变更")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)))
+			ui.Text(i18n.T("Clean", "干净")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+			ui.Text(i18n.T("No changes", "无改动")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(jui.InkTertiaryColor(t)))
 		})
 	})
 }
@@ -288,7 +288,7 @@ func (a *App) chatGitHistoryPane() {
 			})
 		})
 	}, func() {
-		ui.Text(i18n.T("No history", "没有历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space12, jui.Space12))
+		ui.Text(i18n.T("No history", "无历史")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space12, jui.Space12))
 	})
 }
 
@@ -335,7 +335,7 @@ func (a *App) chatGitCommitFiles(sections []gitDiffSection, selectedFile int, lo
 		return
 	}
 	if len(sections) == 0 {
-		ui.Text(i18n.T("No files changed", "该提交没有文件变更")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, jui.Space32, jui.Space8, jui.Space12))
+		ui.Text(i18n.T("No changes", "无改动")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, jui.Space32, jui.Space8, jui.Space12))
 		return
 	}
 	ui.Column().Label("git commit files").Style(s.Width(s.Fill), s.Padding(0, jui.Space4, jui.Space4, jui.Space8)).Children(func() {

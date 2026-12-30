@@ -107,15 +107,17 @@ func TestLoneToolFoldsAndExpands(t *testing.T) {
 	if _, ok := tt.Find(step); !ok {
 		t.Fatalf("process step line missing: %q", tt.Texts())
 	}
-	if tt.HasText("file_path") {
-		t.Fatalf("raw JSON is visible while collapsed: %q", tt.Texts())
+	// The expanded detail no longer dumps the raw tool JSON; with no recorded
+	// output it shows the "(no output)" placeholder instead.
+	if tt.HasText("(no output)") {
+		t.Fatalf("detail is visible while collapsed: %q", tt.Texts())
 	}
 	if err := tt.Click(step); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("file_path") {
-		t.Fatalf("raw JSON is missing when expanded: %q", tt.Texts())
+	if !tt.HasText("(no output)") {
+		t.Fatalf("expanded detail placeholder missing: %q", tt.Texts())
 	}
 }
 

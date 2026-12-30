@@ -206,7 +206,7 @@ func TestWorkerSendSuccessUsesNoForceAndReconciles(t *testing.T) {
 	if a.worker.send.runID != "" {
 		t.Fatal("a successful send should put the composer away")
 	}
-	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "Message sent") {
+	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "Sent") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 
@@ -457,7 +457,7 @@ func TestWorkerActionFailuresAreNotSilent(t *testing.T) {
 	runWorkerPost(t, posted)
 	found := false
 	for _, n := range a.notices {
-		if n.isErr && strings.Contains(n.text, "Failed to refresh run list") {
+		if n.isErr && strings.Contains(n.text, "Refresh failed") {
 			found = true
 		}
 	}
@@ -503,8 +503,8 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 			t.Errorf("tooltip %q missing for %q: %q", want, label, tt.Texts())
 		}
 	}
-	tip("send worker message", "Send message")
-	tip("more worker actions", "More actions")
+	tip("send worker message", "Send")
+	tip("more worker actions", "More")
 }
 
 func TestReconcileRunsDropsStaleSnapshot(t *testing.T) {
@@ -742,7 +742,7 @@ func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
 		t.Fatal("a stale reply must not reopen the composer")
 	}
 	if len(a.notices) != 1 || a.notices[0].isErr ||
-		!strings.Contains(a.notices[0].text, "Message sent") {
+		!strings.Contains(a.notices[0].text, "Sent") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 	runWorkerPost(t, posted)
@@ -769,10 +769,10 @@ func TestKillConfirmationReportsRunNoLongerLive(t *testing.T) {
 		t.Fatalf("kill ran after the run finished: %d", kills)
 	}
 	line, ok := a.workerLine(r.ID)
-	if !ok || !strings.Contains(line.text, "no longer running") {
+	if !ok || !strings.Contains(line.text, "Not running") {
 		t.Fatalf("kill no-op was silent: line %+v", line)
 	}
-	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "no longer running") {
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "Not running") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 }
@@ -801,10 +801,10 @@ func TestRemoveConfirmationReportsRunStillLive(t *testing.T) {
 		t.Fatalf("rm ran on a live run: %d", rms)
 	}
 	line, ok := a.workerLine(r.ID)
-	if !ok || !line.isErr || !strings.Contains(line.text, "still running") {
+	if !ok || !line.isErr || !strings.Contains(line.text, "Stop worker first") {
 		t.Fatalf("rm no-op was silent: line %+v", line)
 	}
-	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "still running") {
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "Stop worker first") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 }

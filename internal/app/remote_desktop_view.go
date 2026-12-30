@@ -340,17 +340,16 @@ func (a *App) handleRemoteDesktopKey(assetID string, ev ui.KeyEvent, down bool) 
 }
 
 func (a *App) remoteDesktopConnectingView(asset core.Asset) {
-	t := ui.Current().Theme()
 	ui.Column().Label("remote desktop connecting").Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8), s.Padding(jui.Space24),
 	).Children(func() {
-		ui.Icon(jui.IconMonitor).Style(s.FontSize(22), s.TextColor(jui.InkTertiaryColor(t)))
+		ui.Icon(jui.IconMonitor).Style(s.FontSize(22), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 		ui.Text(asset.DisplayTitle()).Style(s.FontSize(textSize(textInterface, 2)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 		ui.Text(fmt.Sprintf("%s:%d", asset.Host, asset.EffectivePort())).Style(
 			s.FontSize(textSize(textInterface, -0.5)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted),
 		)
-		ui.Text(i18n.T("Connecting…", "正在连接…")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+		ui.Text(i18n.T("Connecting…", "连接中…")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		cancel := ui.ButtonBase().Label("remote desktop cancel connect").Style(
 			s.Height(28), s.Padding(0, jui.Space12), s.Margin(jui.Space8, 0, 0, 0),
 			s.Radius(jui.RadiusSM), s.Background(s.Palette.SurfaceHover),
@@ -362,10 +361,9 @@ func (a *App) remoteDesktopConnectingView(asset core.Asset) {
 }
 
 func (a *App) remoteDesktopCertCard(asset core.Asset, prompt *remoteDesktopCertPrompt) {
-	t := ui.Current().Theme()
-	title := i18n.T("Trust this RDP server certificate?", "是否信任此 RDP 服务器证书？")
+	title := i18n.T("Trust RDP cert?", "信任 RDP 证书？")
 	if prompt.Mismatch {
-		title = i18n.T("Warning: RDP server certificate changed", "警告：RDP 服务器证书已变更")
+		title = i18n.T("RDP cert changed", "RDP 证书已变")
 	}
 	ui.Column().Label("remote desktop cert prompt").Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
@@ -375,9 +373,9 @@ func (a *App) remoteDesktopCertCard(asset core.Asset, prompt *remoteDesktopCertP
 			s.FontSize(22),
 			s.TextColor(func() s.Color {
 				if prompt.Mismatch {
-					return t.Warning
+					return ui.Current().Theme().Warning
 				}
-				return jui.InkTertiaryColor(t)
+				return jui.InkTertiaryColor(ui.Current().Theme())
 			}),
 		)
 		ui.Text(title).Style(s.FontSize(textSize(textInterface, 2)), s.FontWeight(600), s.TextColor(s.Palette.Text))
@@ -390,10 +388,10 @@ func (a *App) remoteDesktopCertCard(asset core.Asset, prompt *remoteDesktopCertP
 			s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 		).Children(func() {
 			ui.Column().Style(s.Gap(jui.Space4)).Children(func() {
-				ui.Text("SHA-256").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)))
+				ui.Text("SHA-256").Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 				ui.Text(prompt.Fingerprint).Style(s.Font("monospace"), s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Text))
 				if prompt.Mismatch && prompt.PreviousFP != "" {
-					ui.Text(i18n.T("Previously trusted:", "此前信任的指纹：")).Style(
+					ui.Text(i18n.T("Previous:", "原指纹：")).Style(
 						s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.Warning), s.Margin(jui.Space4, 0, 0, 0),
 					)
 					ui.Text(prompt.PreviousFP).Style(s.Font("monospace"), s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
@@ -411,7 +409,7 @@ func (a *App) remoteDesktopCertCard(asset core.Asset, prompt *remoteDesktopCertP
 			trust := ui.ButtonBase().Label("rdp cert trust").Style(
 				s.Height(28), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM), s.Background(s.Palette.Text),
 			).Children(func() {
-				ui.Text(i18n.T("Trust & Connect", "信任并连接")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.AccentText))
+				ui.Text(i18n.T("Trust", "信任")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.AccentText))
 			})
 			trust.OnClick(func() { a.acceptRemoteDesktopCert(asset.ID) })
 		})
@@ -419,7 +417,6 @@ func (a *App) remoteDesktopCertCard(asset core.Asset, prompt *remoteDesktopCertP
 }
 
 func (a *App) remoteDesktopFallbackCard(asset core.Asset, entry *remoteDesktopEntry) {
-	t := ui.Current().Theme()
 	userSig := a.bindString(&entry.userDraft)
 	pwSig := a.bindString(&entry.passwordDraft)
 	showPW := ui.NewSignal(entry.showPassword)
@@ -427,7 +424,7 @@ func (a *App) remoteDesktopFallbackCard(asset core.Asset, entry *remoteDesktopEn
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8), s.Padding(jui.Space24),
 	).Children(func() {
-		ui.Icon(jui.IconMonitor).Style(s.FontSize(22), s.TextColor(jui.InkTertiaryColor(t)))
+		ui.Icon(jui.IconMonitor).Style(s.FontSize(22), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 		ui.Text(asset.DisplayTitle()).Style(s.FontSize(textSize(textInterface, 2)), s.FontWeight(600), s.TextColor(s.Palette.Text))
 		ui.Text(fmt.Sprintf("%s · %s:%d", asset.RemoteHint(), asset.Host, asset.EffectivePort())).Style(
 			s.FontSize(textSize(textInterface, -0.5)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted),
@@ -437,17 +434,17 @@ func (a *App) remoteDesktopFallbackCard(asset core.Asset, entry *remoteDesktopEn
 				s.MaxWidth(480), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Danger),
 			)
 		} else {
-			ui.Text(i18n.T("Disconnected", "未连接")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.TextMuted))
+			ui.Text(i18n.T("Offline", "离线")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.TextMuted))
 		}
 
 		if asset.EffectiveKind() == core.AssetKindRDP {
 			ui.Row().Style(
-				s.Width(260), s.Height(28), s.Padding(0, jui.Space8), s.Margin(jui.Space4, 0, 0, 0),
+				s.Width(s.Fill), s.MaxWidth(260), s.Height(28), s.Padding(0, jui.Space8), s.Margin(jui.Space4, 0, 0, 0),
 				s.Align(s.Center), s.Radius(jui.RadiusSM),
 				s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			).Children(func() {
 				userInput := ui.TextInputBase(userSig)
-				userInput.Placeholder(i18n.T("Username (e.g. Administrator)", "用户名（如 Administrator）"))
+				userInput.Placeholder(i18n.T("Username", "用户名"))
 				userInput.Label("remote desktop retry username")
 				userInput.Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text))
 				userInput.OnChange(func() {
@@ -465,13 +462,13 @@ func (a *App) remoteDesktopFallbackCard(asset core.Asset, entry *remoteDesktopEn
 
 		// Inline password retry field (updates Keychain if non-empty) with show/hide toggle.
 		ui.Row().Style(
-			s.Width(260), s.Height(28), s.Padding(0, jui.Space4, 0, jui.Space8), s.Gap(jui.Space4),
+			s.Width(s.Fill), s.MaxWidth(260), s.Height(28), s.Padding(0, jui.Space4, 0, jui.Space8), s.Gap(jui.Space4),
 			s.Align(s.Center), s.Radius(jui.RadiusSM),
 			s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 		).Children(func() {
 			pwInput := ui.TextInputBase(pwSig)
 			pwInput.Password(func() bool { return !showPW.Get() })
-			pwInput.Placeholder(i18n.T("Password (leave empty to reuse)", "输入密码（留空沿用已保存密码）"))
+			pwInput.Placeholder(i18n.T("Password (keep)", "密码（留空保留）"))
 			pwInput.Label("remote desktop retry password")
 			pwInput.Style(s.Grow(1), s.MinWidth(0), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text))
 			pwInput.OnChange(func() {
@@ -487,16 +484,20 @@ func (a *App) remoteDesktopFallbackCard(asset core.Asset, entry *remoteDesktopEn
 			eye := ui.ButtonBase().Label("toggle retry password visibility").
 				Tooltip(func() string {
 					if showPW.Get() {
-						return i18n.T("Hide password", "隐藏密码")
+						return i18n.T("Hide", "隐藏")
 					}
-					return i18n.T("Show password", "显示密码")
+					return i18n.T("Show", "显示")
 				}).
 				Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 			eye.Children(func() {
 				ui.Icon(jui.IconEye).Style(
 					s.FontSize(12),
-					s.When(showPW, s.TextColor(s.Palette.Text)),
-					s.When(func() bool { return !showPW.Get() }, s.TextColor(jui.InkTertiaryColor(t))),
+					s.TextColor(func() s.Color {
+						if showPW.Get() {
+							return ui.Current().Theme().Text
+						}
+						return jui.InkTertiaryColor(ui.Current().Theme())
+					}),
 				)
 			})
 			eye.OnClick(func() {

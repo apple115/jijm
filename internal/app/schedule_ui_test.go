@@ -35,7 +35,7 @@ func TestScheduleEditorOpensFromProjectRail(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	for _, label := range []string{"schedule natural language", "parse schedule", "schedule message", "Cron expression", "Timezone", "save schedule"} {
+	for _, label := range []string{"schedule natural language", "parse schedule", "schedule message", "Cron", "Timezone", "save schedule"} {
 		if _, ok := tester.Find(label); !ok {
 			t.Errorf("schedule editor is missing %q", label)
 		}

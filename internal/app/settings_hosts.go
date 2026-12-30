@@ -188,7 +188,7 @@ func (a *App) settingsRemoteHosts() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("remote hosts settings").Children(func() {
 			if len(states) == 0 {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space12, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
-					ui.Text(i18n.T("No remote hosts yet", i18n.T("No remote hosts yet", "还没有添加远端 host"))).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(ui.Current().Theme())), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+					ui.Text(i18n.T("No hosts", "暂无主机")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(func() s.Color { return settingsTextSecondary(ui.Current().Theme()) }), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 					a.addRemoteHostButton()
 				})
 				return
@@ -205,8 +205,8 @@ func (a *App) settingsRemoteHosts() {
 }
 
 func (a *App) addRemoteHostButton() {
-	actionButton(actionNeutral, i18n.T("Add host…", i18n.T("Add host…", "添加 host…")), "add remote host",
-		i18n.T("Paste the pairing link from the host", i18n.T("Paste a pairing link from a host", "粘贴 host 生成的配对链接")), false, a.openAddRemoteHost)
+	actionButton(actionNeutral, i18n.T("Add…", "添加…"), "add remote host",
+		i18n.T("Paste pairing link", "粘贴链接"), false, a.openAddRemoteHost)
 }
 
 func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.Attr) {
@@ -221,11 +221,10 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 	case remoteHostConnected:
 		color, statusTip = s.Palette.Success, i18n.T("Connected", "已连接")
 	case remoteHostFailed:
-		color, statusTip = s.Palette.Danger, i18n.T("Connection error", "连接出错")
+		color, statusTip = s.Palette.Danger, i18n.T("Error", "出错")
 	}
-	t := ui.Current().Theme()
 	row := ui.Column().Key("remote host "+state.HostID).Style(tr).
-		Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space12, jui.Space16), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(t.Border))
+		Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space12, jui.Space16), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border))
 	if f.hosts.revealHostID == state.HostID {
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		f.hosts.revealHostID = ""
@@ -234,22 +233,22 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 	row.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Group().Children(func() {
 			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(jui.RadiusXS), s.Background(color), s.NoShrink(true)).Tooltip(statusTip)
-			ui.Text(name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(settingsTextPrimary(t)), s.SingleLine(true), s.NoShrink(true)).Tooltip(state.HostID)
-			ui.Text(syncLine).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+			ui.Text(name).Style(s.FontSize(textSize(textInterface, -0.5)), s.FontWeight(500), s.TextColor(func() s.Color { return settingsTextPrimary(ui.Current().Theme()) }), s.SingleLine(true), s.NoShrink(true)).Tooltip(state.HostID)
+			ui.Text(syncLine).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(func() s.Color { return settingsTextSecondary(ui.Current().Theme()) }), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 			if status == remoteHostOffline {
 				a.spinner("sync-host-"+state.HostID, s.Palette.TextMuted)
 			}
-			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(settingsTextSecondary(t)), s.SingleLine(true), s.NoShrink(true))
+			ui.Text(remoteHostKindLabel(state.Kind)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return settingsTextSecondary(ui.Current().Theme()) }), s.SingleLine(true), s.NoShrink(true))
 			actions := ui.Row().Style(s.Gap(jui.Space4), s.NoShrink(true),
 				s.Opacity(0.55),
 				s.GroupHover(s.Opacity(1)),
 				s.GroupFocusWithin(s.Opacity(1)),
 				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}))
 			actions.Children(func() {
-				settingsIconButton(iconRefresh, "sync remote host "+state.HostID, i18n.T("Sync now", "立即同步"), false,
+				settingsIconButton(iconRefresh, "sync remote host "+state.HostID, i18n.T("Sync", "同步"), false,
 					func() { a.syncRemoteHostNow(state.HostID) })
 				if !state.Local {
-					settingsIconButton(iconTrash, "remove remote host "+state.HostID, i18n.T("Remove pairing", "移除配对"), false,
+					settingsIconButton(iconTrash, "remove remote host "+state.HostID, i18n.T("Remove", "移除"), false,
 						func() { a.requestRemoveRemoteHost(state.HostID) })
 				}
 			})
@@ -263,11 +262,11 @@ func (a *App) settingsRemoteHostRow(state RemoteHostState, now time.Time, tr s.A
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Padding(jui.Space16, 0, jui.Space8, 0)).Children(func() {
-			ui.Text(i18n.T("Remove this host?", "移除这台 host？")).Style(s.FontSize(textSize(textInterface, 0.5)), s.FontWeight(600), s.TextColor(settingsTextPrimary(t)), s.Width(s.Fill))
-			ui.Text(i18n.T("Only this Mac's pairing record is deleted; documents and sessions on the host are unaffected.", "只删除本机的配对记录，host 上的文档和会话不受影响。")).
-				Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.Width(s.Fill))
+			ui.Text(i18n.T("Remove host?", "移除主机？")).Style(s.FontSize(textSize(textInterface, 0.5)), s.FontWeight(600), s.TextColor(func() s.Color { return settingsTextPrimary(ui.Current().Theme()) }), s.Width(s.Fill))
+			ui.Text(i18n.T("Unpairs Mac only.", "仅删本机配对。")).
+				Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(func() s.Color { return settingsTextSecondary(ui.Current().Theme()) }), s.Width(s.Fill))
 			destructiveFooter("cancel remove remote host", i18n.T("Remove", "移除"), "confirm remove remote host",
-				i18n.T("Remove the pairing record from this Mac", "从本机移除配对记录"), "", false,
+				i18n.T("Unpair Mac", "移除配对"), "", false,
 				a.cancelRemoveRemoteHost, a.confirmRemoveRemoteHost)
 		})
 	})

@@ -27,6 +27,19 @@ func newFrameLoop(run func(func())) *frameLoop {
 	return f
 }
 
+// setRun swaps the flush target, e.g. from a destroyed window's Update to
+// mygo.RunOnMain while no window exists, and back on re-attach. The loop
+// goroutine itself is reused for the app's lifetime, so swapping never
+// needs to close it from inside a flush batch.
+func (f *frameLoop) setRun(run func(func())) {
+	if f == nil || run == nil {
+		return
+	}
+	f.mu.Lock()
+	f.run = run
+	f.mu.Unlock()
+}
+
 func (f *frameLoop) post(fn func()) {
 	if f == nil || fn == nil {
 		return
@@ -67,8 +80,9 @@ func (f *frameLoop) flush() {
 	}
 	batch := f.queue
 	f.queue = nil
+	run := f.run
 	f.mu.Unlock()
-	f.run(func() {
+	run(func() {
 		for _, fn := range batch {
 			fn()
 		}

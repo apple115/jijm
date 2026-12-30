@@ -13,7 +13,6 @@ import (
 )
 
 func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
-	t := ui.Current().Theme()
 	editing := sel(a, func() bool { return a.assets.inline.open && a.assets.inline.editingID == asset.ID })
 	ui.Show(editing, func() {
 		a.webAssetInlineFormView(projectLevel)
@@ -72,7 +71,12 @@ func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
 			s.Padding(0, jui.Space8),
 			s.Gap(jui.Space4),
 			s.Align(s.Center),
-			s.When(active, sidebarActiveRow(t)),
+			s.Dynamic(func() s.Attr {
+				if active.Get() {
+					return sidebarActiveRow(ui.Current().Theme())
+				}
+				return s.Of()
+			}),
 			s.When(func() bool { return !active.Get() }, s.Hover(s.Background(s.Palette.SurfaceHover))),
 			ui.LiveOpacity(func() float32 {
 				if sleeping.Get() && !active.Get() {
@@ -90,17 +94,17 @@ func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
 					base := liveHost.Get() + " · " + liveURL.Get()
 					switch rdState.Get() {
 					case rd.StateConnected:
-						return base + i18n.T(" (connected)", "（已连接）")
+						return base + i18n.T(" · on", " · 已连")
 					case rd.StateConnecting:
-						return base + i18n.T(" (connecting…)", "（连接中…）")
+						return base + i18n.T(" · …", " · 连接中")
 					case rd.StateError:
-						return base + i18n.T(" (error)", "（连接失败）")
+						return base + i18n.T(" · err", " · 失败")
 					default:
-						return base + i18n.T(" (disconnected)", "（未连接）")
+						return base + i18n.T(" · off", " · 断开")
 					}
 				}
 				if sleeping.Get() {
-					return liveURL.Get() + i18n.T(" (sleeping)", "（已休眠省内存）")
+					return liveURL.Get() + i18n.T(" · sleep", " · 休眠")
 				}
 				return liveURL.Get()
 			})
@@ -110,8 +114,12 @@ func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
 					ui.Box().Style(s.Position(s.Relative), s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 						ui.Icon(jui.IconMonitor).Style(
 							s.FontSize(12), s.NoShrink(true),
-							s.When(active, s.TextColor(s.Palette.Text)),
-							s.When(func() bool { return !active.Get() }, s.TextColor(jui.InkTertiaryColor(t))),
+							s.TextColor(func() s.Color {
+								if active.Get() {
+									return ui.Current().Theme().Text
+								}
+								return jui.InkTertiaryColor(ui.Current().Theme())
+							}),
 						)
 						ui.DynamicOn(rdState.Get, func(st rd.State) {
 							if st != rd.StateConnected && st != rd.StateConnecting {
@@ -139,8 +147,12 @@ func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
 						}
 						ui.Icon(jui.IconGlobe).Style(
 							s.FontSize(12), s.NoShrink(true),
-							s.When(active, s.TextColor(s.Palette.Text)),
-							s.When(func() bool { return !active.Get() }, s.TextColor(jui.InkTertiaryColor(t))),
+							s.TextColor(func() s.Color {
+								if active.Get() {
+									return ui.Current().Theme().Text
+								}
+								return jui.InkTertiaryColor(ui.Current().Theme())
+							}),
 						)
 					})
 				}
@@ -156,7 +168,7 @@ func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
 					ui.Text(liveHost).Style(
 						s.FontSize(textSize(textInterface, -2)),
 						s.Font("monospace"),
-						s.TextColor(jui.InkTertiaryColor(t)),
+						s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }),
 						s.NoShrink(true),
 						s.GroupHover(s.Opacity(0)),
 					)
@@ -182,7 +194,7 @@ func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
 			ui.DynamicOn(active.Get, func(isActive bool) {
 				end := s.Palette.SurfaceHover
 				if isActive {
-					end = sidebarActiveFill(t)
+					end = sidebarActiveFill(ui.Current().Theme())
 				}
 				fade := ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
 					{Color: end.Alpha(0), At: 0},
@@ -202,22 +214,22 @@ func (a *App) webAssetRow(asset core.Asset, projectLevel bool) {
 				s.Align(s.Center), s.Gap(1), reveal,
 			).Children(func() {
 				if isRemote {
-					a.chatRowAction(t, "asset reconnect "+asset.ID, jui.IconRefresh, i18n.T("Reconnect", "重新连接"), hovered, func() {
+					a.chatRowAction("asset reconnect "+asset.ID, jui.IconRefresh, i18n.T("Reconnect", "重连"), hovered, func() {
 						a.reconnectRemoteDesktopAsset(asset.ID)
 					})
-					a.chatRowAction(t, "asset external "+asset.ID, jui.IconExternal, i18n.T("Open in external app", "外部应用打开"), hovered, func() {
+					a.chatRowAction("asset external "+asset.ID, jui.IconExternal, i18n.T("Open externally", "外部打开"), hovered, func() {
 						a.openRemoteDesktopExternal(asset.ID)
 					})
 				} else {
-					a.chatRowAction(t, "asset refresh "+asset.ID, jui.IconRefresh, i18n.T("Reload", "刷新"), hovered, func() {
+					a.chatRowAction("asset refresh "+asset.ID, jui.IconRefresh, i18n.T("Refresh", "刷新"), hovered, func() {
 						a.refreshWebAsset(asset.ID)
 					})
-					a.chatRowAction(t, "asset external "+asset.ID, jui.IconExternal, i18n.T("Open in browser", "外部浏览器打开"), hovered, func() {
+					a.chatRowAction("asset external "+asset.ID, jui.IconExternal, i18n.T("Browser", "浏览器打开"), hovered, func() {
 						a.openWebAssetExternal(asset.ID)
 					})
 				}
 				if asset.ChatID != "" && asset.ProjectID != "" {
-					a.chatRowAction(t, "asset promote "+asset.ID, jui.IconArrowLeft, i18n.T("Promote to project", "提升到项目"), hovered, func() {
+					a.chatRowAction("asset promote "+asset.ID, jui.IconArrowLeft, i18n.T("Promote", "提升至项目"), hovered, func() {
 						a.promoteWebAssetToProject(asset.ID)
 					})
 				}
@@ -234,38 +246,38 @@ func (a *App) remoteDesktopMenuItems(m *ui.Menu, asset core.Asset) {
 	scaleNative := entry != nil && entry.scaleMode == rd.ScaleNative
 	rawMods := entry != nil && entry.rawModifiers
 
-	m.Item(i18n.T("Reconnect", "重新连接")).Icon(jui.IconRefreshMenu).OnClick(func() {
+	m.Item(i18n.T("Reconnect", "重连")).Icon(jui.IconRefreshMenu).OnClick(func() {
 		a.reconnectRemoteDesktopAsset(asset.ID)
 	})
 	if connected {
-		m.Item(i18n.T("Send Ctrl+Alt+Del", "发送 Ctrl+Alt+Del")).OnClick(func() {
+		m.Item(i18n.T("Ctrl+Alt+Del", "Ctrl+Alt+Del")).OnClick(func() {
 			a.sendRemoteDesktopCAD(asset.ID)
 		})
 	}
-	scaleLabel := i18n.T("Scale: Fit", "缩放：自适应")
+	scaleLabel := i18n.T("Fit", "自适应")
 	if scaleNative {
-		scaleLabel = i18n.T("Scale: 1:1", "缩放：1:1 像素")
+		scaleLabel = i18n.T("1:1", "1:1")
 	}
 	m.Item(scaleLabel).OnClick(func() {
 		a.toggleRemoteDesktopScaleMode(asset.ID)
 	})
-	m.Item(i18n.T("Map ⌘C/V → Ctrl+C/V", "⌘C/V 映射为 Ctrl+C/V")).Checked(!rawMods).OnClick(func() {
+	m.Item(i18n.T("⌘C/V → Ctrl+C/V", "⌘C/V → Ctrl+C/V")).Checked(!rawMods).OnClick(func() {
 		a.toggleRemoteDesktopRawModifiers(asset.ID)
 	})
-	m.Item(i18n.T("Open in external app", "外部应用打开")).OnClick(func() {
+	m.Item(i18n.T("Open externally", "外部打开")).OnClick(func() {
 		a.openRemoteDesktopExternal(asset.ID)
 	})
 	m.Separator()
-	m.Item(i18n.T("Edit…", "编辑连接…")).Icon(jui.IconPencilMenu).OnClick(func() {
+	m.Item(i18n.T("Edit…", "编辑…")).Icon(jui.IconPencilMenu).OnClick(func() {
 		a.openWebAssetInlineEdit(asset.ID)
 	})
 	if asset.ChatID != "" && asset.ProjectID != "" {
-		m.Item(i18n.T("Promote to project", "提升到项目资源")).Icon(jui.IconFolderMenu).OnClick(func() {
+		m.Item(i18n.T("Promote", "提升至项目")).Icon(jui.IconFolderMenu).OnClick(func() {
 			a.promoteWebAssetToProject(asset.ID)
 		})
 	}
 	if connected || connecting {
-		m.Item(i18n.T("Disconnect", "断开连接")).OnClick(func() {
+		m.Item(i18n.T("Disconnect", "断开")).OnClick(func() {
 			a.disconnectRemoteDesktopAsset(asset.ID)
 		})
 	}
@@ -277,32 +289,32 @@ func (a *App) remoteDesktopMenuItems(m *ui.Menu, asset core.Asset) {
 
 func (a *App) webAssetMenuItems(m *ui.Menu, asset core.Asset) {
 	m.Style(jui.MenuStyle())
-	m.Item(i18n.T("Back", "后退")).OnClick(func() {
+	m.Item(i18n.T("Back", "返回")).OnClick(func() {
 		a.goBackWebAsset(asset.ID)
 	})
 	m.Item(i18n.T("Forward", "前进")).OnClick(func() {
 		a.goForwardWebAsset(asset.ID)
 	})
-	m.Item(i18n.T("Reload", "刷新")).Icon(jui.IconRefreshMenu).OnClick(func() {
+	m.Item(i18n.T("Refresh", "刷新")).Icon(jui.IconRefreshMenu).OnClick(func() {
 		a.refreshWebAsset(asset.ID)
 	})
-	m.Item(i18n.T("Open in browser", "外部浏览器打开")).OnClick(func() {
+	m.Item(i18n.T("Browser", "浏览器打开")).OnClick(func() {
 		a.openWebAssetExternal(asset.ID)
 	})
 	m.Item(i18n.T("DevTools", "开发者工具")).OnClick(func() {
 		a.toggleWebAssetDevTools(asset.ID)
 	})
 	if a.canSaveCurrentWebAsset(asset.ID) {
-		m.Item(i18n.T("Save current page", "保存当前页")).OnClick(func() {
+		m.Item(i18n.T("Save page", "保存页面")).OnClick(func() {
 			a.saveCurrentWebAsset(asset.ID)
 		})
 	}
 	m.Separator()
-	m.Item(i18n.T("Edit…", "重命名 / 改地址…")).Icon(jui.IconPencilMenu).OnClick(func() {
+	m.Item(i18n.T("Edit…", "编辑…")).Icon(jui.IconPencilMenu).OnClick(func() {
 		a.openWebAssetInlineEdit(asset.ID)
 	})
 	if asset.ChatID != "" && asset.ProjectID != "" {
-		m.Item(i18n.T("Promote to project", "提升到项目网页")).Icon(jui.IconFolderMenu).OnClick(func() {
+		m.Item(i18n.T("Promote", "提升至项目")).Icon(jui.IconFolderMenu).OnClick(func() {
 			a.promoteWebAssetToProject(asset.ID)
 		})
 	}
@@ -339,8 +351,8 @@ func (a *App) webAssetChatSection(chatID string) {
 	inlineHere := sel(a, func() bool {
 		return a.assets.inline.open && a.assets.inline.editingID == "" && a.assets.inline.anchorKey == webAssetChatAnchor(chatID)
 	})
-	t := ui.Current().Theme()
 	ui.Dynamic(func() {
+		t := ui.Current().Theme()
 		list := assets.Get()
 		showInline := inlineHere.Get()
 		if len(list) == 0 && !showInline {
@@ -381,7 +393,6 @@ func (a *App) webAssetInlineFormView(projectLevel bool) {
 }
 
 func (a *App) remoteDesktopInlineFormView(projectLevel bool, kind core.AssetKind) {
-	t := ui.Current().Theme()
 	f := &a.assets.inline
 	hostSig := a.bindString(&f.host)
 	userSig := a.bindString(&f.username)
@@ -412,15 +423,15 @@ func (a *App) remoteDesktopInlineFormView(projectLevel bool, kind core.AssetKind
 	if projectLevel {
 		leftPad = jui.Space8
 	}
-	hairline := t.Border.Mix(t.TextMuted, 0.3)
+	hairline := func() s.Color { t := ui.Current().Theme(); return t.Border.Mix(t.TextMuted, 0.3) }
 
 	hostPlaceholder := "10.0.0.5:3389"
 	if kind == core.AssetKindVNC {
 		hostPlaceholder = "10.0.0.5:5900"
 	}
-	pwPlaceholder := i18n.T("Password (Keychain)", "密码（存钥匙串）")
+	pwPlaceholder := i18n.T("Password", "密码")
 	if f.hasSavedPassword {
-		pwPlaceholder = i18n.T("Password (leave empty to keep)", "密码（留空保持不变）")
+		pwPlaceholder = i18n.T("Password (keep)", "密码（留空保留）")
 	}
 
 	ui.Column().Label("remote desktop inline form").Style(
@@ -445,10 +456,14 @@ func (a *App) remoteDesktopInlineFormView(projectLevel bool, kind core.AssetKind
 			s.Gap(jui.Space4),
 			s.Align(s.Center),
 			s.BorderWidth(0, 0, 0.5, 0),
-			s.When(hostFocused, s.BorderColor(t.Text)),
-			s.When(func() bool { return !hostFocused.Get() }, s.BorderColor(hairline)),
+			s.BorderColor(func() s.Color {
+				if hostFocused.Get() {
+					return ui.Current().Theme().Text
+				}
+				return hairline()
+			}),
 		).Children(func() {
-			ui.Icon(jui.IconMonitor).Style(s.FontSize(12), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Icon(jui.IconMonitor).Style(s.FontSize(12), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 			hostInput := ui.TextInputBase(hostSig)
 			hostInput.OnTextKey(keyHandler)
 			hostInput.OnChange(func() {
@@ -474,7 +489,7 @@ func (a *App) remoteDesktopInlineFormView(projectLevel bool, kind core.AssetKind
 			userInput.OnChange(func() {
 				a.assets.inline.username = userSig.Peek()
 			})
-			userInput.Placeholder(i18n.T("Username (e.g. Administrator)", "用户名（如 Administrator）")).
+			userInput.Placeholder(i18n.T("Username", "用户名")).
 				Label("remote asset user input").
 				Style(s.Width(s.Fill), s.Height(20), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text))
 		}
@@ -493,16 +508,20 @@ func (a *App) remoteDesktopInlineFormView(projectLevel bool, kind core.AssetKind
 			eye := ui.ButtonBase().Label("toggle inline password visibility").
 				Tooltip(func() string {
 					if showInlinePW.Get() {
-						return i18n.T("Hide password", "隐藏密码")
+						return i18n.T("Hide", "隐藏")
 					}
-					return i18n.T("Show password", "显示密码")
+					return i18n.T("Show", "显示")
 				}).
 				Style(s.Width(18), s.Height(18), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
 			eye.Children(func() {
 				ui.Icon(jui.IconEye).Style(
 					s.FontSize(11),
-					s.When(showInlinePW, s.TextColor(s.Palette.Text)),
-					s.When(func() bool { return !showInlinePW.Get() }, s.TextColor(jui.InkTertiaryColor(t))),
+					s.TextColor(func() s.Color {
+						if showInlinePW.Get() {
+							return ui.Current().Theme().Text
+						}
+						return jui.InkTertiaryColor(ui.Current().Theme())
+					}),
 				)
 			})
 			eye.OnClick(func() { showInlinePW.Set(!showInlinePW.Peek()) })
@@ -513,7 +532,7 @@ func (a *App) remoteDesktopInlineFormView(projectLevel bool, kind core.AssetKind
 		titleInput.OnChange(func() {
 			a.assets.inline.title = titleSig.Peek()
 		})
-		titleInput.Placeholder(i18n.T("Name (optional)", "名称（可选）")).
+		titleInput.Placeholder(i18n.T("Name", "名称")).
 			Label("remote asset title input").
 			Style(s.Width(s.Fill), s.Height(20), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.TextMuted))
 
@@ -527,12 +546,12 @@ func (a *App) remoteDesktopInlineFormView(projectLevel bool, kind core.AssetKind
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			if canToggleScope {
-				a.inlineScopeTextButton(i18n.T("Chat", "当前对话"), "chat", scope)
+				a.inlineScopeTextButton(i18n.T("Chat", "对话"), "chat", scope)
 				a.inlineScopeTextButton(i18n.T("Project", "项目"), "project", scope)
 			}
 			ui.Spacer()
 			cancel := ui.ButtonBase().Label("cancel remote asset inline").Style(s.Height(20)).Children(func() {
-				ui.Text(i18n.T("Cancel", "取消")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
+				ui.Text(i18n.T("Cancel", "取消")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 			})
 			cancel.OnClick(a.cancelWebAssetInline)
 
@@ -545,18 +564,17 @@ func (a *App) remoteDesktopInlineFormView(projectLevel bool, kind core.AssetKind
 }
 
 func (a *App) inlineKindTextButton(label string, target, active core.AssetKind) {
-	t := ui.Current().Theme()
 	on := target == active
 	b := ui.ButtonBase().Label("asset kind "+string(target)).Style(
 		s.Height(18),
 		s.BorderWidth(0, 0, 1, 0),
-		s.When(on, s.BorderColor(t.Text)),
+		s.When(on, s.BorderColor(s.Palette.Text)),
 		s.When(!on, s.BorderColor(s.Transparent)),
 	).Children(func() {
 		ui.Text(label).Style(
 			s.FontSize(textSize(textInterface, -1)),
 			s.When(on, s.TextColor(s.Palette.Text), s.FontWeight(600)),
-			s.When(!on, s.TextColor(jui.InkTertiaryColor(t))),
+			s.When(!on, s.TextColor(s.Palette.TextMuted)),
 		)
 	})
 	b.OnClick(func() {
@@ -567,7 +585,6 @@ func (a *App) inlineKindTextButton(label string, target, active core.AssetKind) 
 }
 
 func (a *App) webOnlyInlineFormView(projectLevel bool) {
-	t := ui.Current().Theme()
 	f := &a.assets.inline
 	urlSig := a.bindString(&f.url)
 	titleSig := a.bindString(&f.title)
@@ -596,7 +613,7 @@ func (a *App) webOnlyInlineFormView(projectLevel bool) {
 	if projectLevel {
 		leftPad = jui.Space8
 	}
-	hairline := t.Border.Mix(t.TextMuted, 0.3)
+	hairline := func() s.Color { t := ui.Current().Theme(); return t.Border.Mix(t.TextMuted, 0.3) }
 
 	ui.Column().Label("web asset inline form").Style(
 		s.Width(s.Fill),
@@ -613,10 +630,14 @@ func (a *App) webOnlyInlineFormView(projectLevel bool) {
 			s.Gap(jui.Space4),
 			s.Align(s.Center),
 			s.BorderWidth(0, 0, 0.5, 0),
-			s.When(urlFocused, s.BorderColor(t.Text)),
-			s.When(func() bool { return !urlFocused.Get() }, s.BorderColor(hairline)),
+			s.BorderColor(func() s.Color {
+				if urlFocused.Get() {
+					return ui.Current().Theme().Text
+				}
+				return hairline()
+			}),
 		).Children(func() {
-			ui.Icon(jui.IconGlobe).Style(s.FontSize(12), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+			ui.Icon(jui.IconGlobe).Style(s.FontSize(12), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 			urlInput := ui.TextInputBase(urlSig)
 			urlInput.OnTextKey(keyHandler)
 			urlInput.OnChange(func() {
@@ -641,7 +662,7 @@ func (a *App) webOnlyInlineFormView(projectLevel bool) {
 		titleInput.OnChange(func() {
 			a.assets.inline.title = titleSig.Peek()
 		})
-		titleInput.Placeholder(i18n.T("Name (optional)", "名称（可选）")).
+		titleInput.Placeholder(i18n.T("Name", "名称")).
 			Label("web asset title input").
 			Style(s.Width(s.Fill), s.Height(20), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.TextMuted))
 
@@ -655,12 +676,12 @@ func (a *App) webOnlyInlineFormView(projectLevel bool) {
 
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			if canToggleScope {
-				a.inlineScopeTextButton(i18n.T("Chat", "当前对话"), "chat", scope)
+				a.inlineScopeTextButton(i18n.T("Chat", "对话"), "chat", scope)
 				a.inlineScopeTextButton(i18n.T("Project", "项目"), "project", scope)
 			}
 			ui.Spacer()
 			cancel := ui.ButtonBase().Label("cancel web asset inline").Style(s.Height(20)).Children(func() {
-				ui.Text(i18n.T("Cancel", "取消")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
+				ui.Text(i18n.T("Cancel", "取消")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 			})
 			cancel.OnClick(a.cancelWebAssetInline)
 
@@ -673,18 +694,17 @@ func (a *App) webOnlyInlineFormView(projectLevel bool) {
 }
 
 func (a *App) inlineScopeTextButton(label, target string, active *ui.Memo[string]) {
-	t := ui.Current().Theme()
 	on := sel(a, func() bool { return active.Get() == target })
 	b := ui.ButtonBase().Label("asset scope "+target).Style(
 		s.Height(18),
 		s.BorderWidth(0, 0, 1, 0),
-		s.When(on, s.BorderColor(t.Text)),
+		s.When(on, s.BorderColor(s.Palette.Text)),
 		s.When(func() bool { return !on.Get() }, s.BorderColor(s.Transparent)),
 	).Children(func() {
 		ui.Text(label).Style(
 			s.FontSize(textSize(textInterface, -1)),
 			s.When(on, s.TextColor(s.Palette.Text), s.FontWeight(600)),
-			s.When(func() bool { return !on.Get() }, s.TextColor(jui.InkTertiaryColor(t))),
+			s.When(func() bool { return !on.Get() }, s.TextColor(s.Palette.TextMuted)),
 		)
 	})
 	b.OnClick(func() {
@@ -733,7 +753,9 @@ func (a *App) webAssetPage(assetID string) {
 			})
 			return
 		}
-		a.webAssetFallback(asset, errText.Get())
+		ui.Dynamic(func() {
+			a.webAssetFallback(asset, errText.Get())
+		})
 	})
 }
 
@@ -751,12 +773,12 @@ func (a *App) webAssetFallback(asset core.Asset, errMsg string) {
 		}
 		ui.Row().Style(s.Gap(jui.Space12), s.Margin(jui.Space8, 0, 0, 0)).Children(func() {
 			retry := ui.ButtonBase().Label("web asset retry").Style(s.Height(28), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM), s.Background(s.Palette.SurfaceHover)).Children(func() {
-				ui.Text(i18n.T("Reload", "重试")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
+				ui.Text(i18n.T("Retry", "重试")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text))
 			})
 			retry.OnClick(func() { a.refreshWebAsset(asset.ID) })
 
 			ext := ui.ButtonBase().Label("web asset open external").Style(s.Height(28), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM), s.Background(s.Palette.Text)).Children(func() {
-				ui.Text(i18n.T("Open in browser", "外部浏览器打开")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.AccentText))
+				ui.Text(i18n.T("Browser", "浏览器打开")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.AccentText))
 			})
 			ext.OnClick(func() { a.openWebAssetExternal(asset.ID) })
 		})

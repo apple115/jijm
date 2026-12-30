@@ -11,7 +11,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/chatengine"
 	"jijm/internal/core"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
@@ -88,16 +87,16 @@ func (a *App) mobileOnboardingView() {
 				ui.Icon(jui.IconMonitor).Style(s.FontSize(28), s.TextColor(s.Palette.Text))
 			})
 			ui.Text("jijm").Style(mobileFontSize(28), s.FontWeight(700), s.TextColor(s.Palette.Text))
-			ui.Text(i18n.T("Connect to your Mac host to continue conversations, review diffs, use terminals, and cast screens.", "连接到你的 Mac 主机，随时继续对话、查看变更、操作终端和远程投屏。")).Style(
+			ui.Text(i18n.T("Pair with your Mac host.", "配对 Mac 主机开始使用。")).Style(
 				mobileFontSize(14), s.TextColor(s.Palette.TextMuted), s.MaxWidth(360),
 			)
-			a.mobilePillButton(i18n.T("Scan Pairing QR Code", "扫码配对 Mac"), "onboarding.scan", true, func() {
+			a.mobilePillButton(i18n.T("Scan QR", "扫码"), "onboarding.scan", true, func() {
 				a.mobileUI.qrOpen = true
 				a.publishUI()
 			}).Style(s.Width(s.Fill), s.MaxWidth(360), s.Height(44))
 
 			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(360), s.Gap(jui.Space8), s.Padding(jui.Space8, 0, 0, 0)).Children(func() {
-				ui.Text(i18n.T("Or paste a jijm://pair URI", "或粘贴 jijm://pair 配对链接")).Style(mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("Or paste jijm://pair", "或粘贴配对链接")).Style(mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
 				ui.TextInput(pairSig).Label("onboarding.pairField").Placeholder("jijm://pair?...").
 					Style(s.Width(s.Fill), s.Height(40), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM),
 						s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
@@ -109,7 +108,7 @@ func (a *App) mobileOnboardingView() {
 					if pairing.Get() {
 						return i18n.T("Pairing…", "配对中…")
 					}
-					return i18n.T("Connect Host", "连接主机")
+					return i18n.T("Connect", "连接")
 				}, "onboarding.pairSubmit", false, func() {
 					a.HandleIncomingPairingURL(a.mobileUI.pairInput)
 				})
@@ -131,7 +130,7 @@ func (a *App) mobilePhoneListView() {
 		if a.mobileUI.phoneTab == phoneTabBot {
 			return "bot"
 		}
-		if a.mobileUI.phoneProjectFilter != "" && (a.mobileUI.phoneSearchOn || a.mobileUI.phoneTab != phoneTabChat || len(a.historyGroups()) == 0) {
+		if a.mobileUI.phoneProjectFilter != "" && (a.mobileUI.phoneSearchOn || a.mobileUI.phoneTab != phoneTabChat || len(a.historyGroupsForFrame()) == 0) {
 			return "filter:" + a.mobileUI.phoneProjectFilter
 		}
 		return ""
@@ -151,7 +150,7 @@ func (a *App) mobilePhoneListView() {
 			).Children(func() {
 				switch {
 				case mode == "archive":
-					ui.Text(i18n.T("Archived", "已归档对话")).Style(s.Grow(1), mobileFontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("Archived", "已归档")).Style(s.Grow(1), mobileFontSize(13), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 					exit := ui.ButtonBase().Label("phone.exitArchive").Style(
 						s.Height(26), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD), s.NoShrink(true),
 						s.Align(s.Center), s.Justify(s.Center),
@@ -222,7 +221,7 @@ func (a *App) mobilePhoneListView() {
 					s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				).Children(func() {
 					ui.Icon(jui.IconSearch).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-					ui.TextInput(searchSig).Label("phone.searchField").Placeholder(i18n.T("Search conversations…", "搜索对话…")).
+					ui.TextInput(searchSig).Label("phone.searchField").Placeholder(i18n.T("Search…", "搜索…")).
 						Style(s.Grow(1), s.MinWidth(0), s.Height(34), s.BorderWidth(0), s.Background(s.Transparent), mobileFontSize(14)).
 						OnChange(a.publishUI)
 					clr := ui.ButtonBase().Label("phone.searchClose").Style(
@@ -252,9 +251,9 @@ func (a *App) mobilePhoneListView() {
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 			).PopoverMenuButton(func(m *ui.Menu) {
 				m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideTop, Align: s.Start}))
-				archiveLabel := i18n.T("Show archived chats", "查看归档对话")
+				archiveLabel := i18n.T("Archived", "已归档")
 				if a.mobileUI.phoneArchive {
-					archiveLabel = i18n.T("Show active chats", "查看活跃对话")
+					archiveLabel = i18n.T("Active", "活跃")
 				}
 				m.Item(archiveLabel).Icon(jui.MenuIcon(jui.IconArchive)).OnClick(func() {
 					a.mobileUI.phoneArchive = !a.mobileUI.phoneArchive
@@ -264,16 +263,16 @@ func (a *App) mobilePhoneListView() {
 					a.phonePush(phoneRoute{kind: phoneRouteSettings})
 					a.publishUI()
 				})
-				m.Item(i18n.T("Reconnect hosts", "重连主机")).Icon(jui.MenuIcon(jui.IconRefresh)).OnClick(a.mobileReconnectAll)
+				m.Item(i18n.T("Reconnect", "重连")).Icon(jui.MenuIcon(jui.IconRefresh)).OnClick(a.mobileReconnectAll)
 				m.Separator()
-				m.Item(i18n.T("Remote Control", "远程控制")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
+				m.Item(i18n.T("Screen Cast", "投屏")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
 					a.openScreenCast(a.mobilePrimaryHostID())
 				})
 				m.Item("Bot").Icon(jui.MenuIcon(jui.IconBot)).OnClick(func() {
 					a.mobileUI.phoneTab = phoneTabBot
 					a.publishUI()
 				})
-				m.Item(i18n.T("Sketch pad", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() {
+				m.Item(i18n.T("Sketch", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() {
 					a.mobileUI.sketchOpen = true
 					a.publishUI()
 				})
@@ -331,8 +330,8 @@ func (a *App) mobilePhoneListView() {
 							a.publishUI()
 						})
 					}
-					seg(phoneTabChat, "phone.tab.chat", i18n.T("Chats", "对话"), false)
-					seg(phoneTabActivity, "phone.tab.activity", i18n.T("Activity", "动态"), true)
+					seg(phoneTabChat, "phone.tab.chat", i18n.T("Chats", "对话列表"), false)
+					seg(phoneTabActivity, "phone.tab.activity", i18n.T("Activity", "活动"), true)
 				})
 
 				searchBtn := ui.ButtonBase().Label("phone.searchToggle").Tooltip(i18n.T("Search", "搜索")).Style(
@@ -389,7 +388,7 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 		}
 		return out
 	}
-	groups := a.historyGroups()
+	groups := a.historyGroupsForFrame()
 	filterKey := a.mobileUI.phoneProjectFilter
 	if filterKey != "" {
 		hasFilter := false
@@ -495,7 +494,7 @@ func (a *App) mobileChatListEntries() []mobileChatListEntry {
 }
 
 func (a *App) mobileChatGroupName(projID string) string {
-	for _, g := range a.historyGroups() {
+	for _, g := range a.historyGroupsForFrame() {
 		if g.projectID == projID {
 			return g.name
 		}
@@ -511,7 +510,7 @@ func (a *App) mobileChatGroupName(projID string) string {
 
 func (a *App) mobileChatGroupMatchedCount(projID string) int {
 	q := strings.ToLower(strings.TrimSpace(a.mobileUI.phoneSearch))
-	for _, g := range a.historyGroups() {
+	for _, g := range a.historyGroupsForFrame() {
 		if g.projectID != projID {
 			continue
 		}
@@ -527,7 +526,7 @@ func (a *App) mobileChatGroupMatchedCount(projID string) int {
 }
 
 func (a *App) mobileChatGroupTotal(projID string) int {
-	for _, g := range a.historyGroups() {
+	for _, g := range a.historyGroupsForFrame() {
 		if g.projectID == projID {
 			return len(g.chats)
 		}
@@ -539,10 +538,10 @@ func (a *App) mobilePhoneChatList() {
 	entries := selFunc(a, a.mobileChatListEntries, slices.Equal)
 	archived := sel(a, func() bool { return a.mobileUI.phoneArchive })
 	showEmpty := sel(a, func() bool {
-		return !a.mobileUI.phoneArchive && len(a.historyGroups()) == 0
+		return !a.mobileUI.phoneArchive && len(a.historyGroupsForFrame()) == 0
 	})
 	showBreathing := sel(a, func() bool {
-		return !a.mobileUI.phoneArchive && !a.mobileUI.phoneSearchOn && len(a.historyGroups()) > 0
+		return !a.mobileUI.phoneArchive && !a.mobileUI.phoneSearchOn && len(a.historyGroupsForFrame()) > 0
 	})
 	ui.ScrollView().Label("phone.chatList").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, jui.Space8, 0)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
@@ -552,7 +551,7 @@ func (a *App) mobilePhoneChatList() {
 			ui.Show(showBreathing, a.mobilePhoneOneUIHeader)
 			ui.Show(showEmpty, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space48, jui.Space16), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
-					ui.Text(i18n.T("No chats yet", "暂无对话")).Style(mobileFontSize(15), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("No chats", "暂无对话")).Style(mobileFontSize(15), s.TextColor(s.Palette.TextMuted))
 					a.mobilePillButton(i18n.T("New chat", "新建对话"), "phone.emptyNewChat", true, func() {
 						a.mobileNewChat("")
 					})
@@ -595,7 +594,7 @@ func (a *App) mobilePhoneOneUIHeader() {
 	title := sel(a, func() string {
 		fk := a.mobileUI.phoneProjectFilter
 		if fk == "" {
-			return i18n.T("Chats", "对话")
+			return i18n.T("Chats", "对话列表")
 		}
 		if fk == "general" {
 			return generalChatName()
@@ -607,13 +606,13 @@ func (a *App) mobilePhoneOneUIHeader() {
 	})
 	subtitle := sel(a, func() string {
 		fk := a.mobileUI.phoneProjectFilter
-		groups := a.historyGroups()
+		groups := a.historyGroupsForFrame()
 		if fk == "" {
 			total := 0
 			for _, g := range groups {
 				total += len(g.chats)
 			}
-			return i18n.Tf("All projects · %d chats", "全部项目 · %d 个对话", total)
+			return i18n.Tf("All · %d", "全部 · %d", total)
 		}
 		count := 0
 		for _, g := range groups {
@@ -626,7 +625,7 @@ func (a *App) mobilePhoneOneUIHeader() {
 				break
 			}
 		}
-		return i18n.Tf("%d chats", "%d 个对话", count)
+		return i18n.Tf("%d", "%d", count)
 	})
 	ui.Column().Label("phone.oneuiHeader").Style(
 		s.Width(s.Fill), s.Height(196), s.NoShrink(true),
@@ -677,7 +676,7 @@ func (a *App) mobilePhoneProjectHeader(projID string) {
 		s.Width(s.Fill), s.Padding(jui.Space12, jui.Space12, jui.Space8, jui.Space16), s.Gap(jui.Space4),
 		s.Align(s.Center),
 	).Children(func() {
-		row := ui.ButtonBase().Label("phone.group."+key).Tooltip(i18n.T("Collapse or expand group", "折叠或展开分组")).Style(
+		row := ui.ButtonBase().Label("phone.group."+key).Tooltip(i18n.T("Toggle", "折叠")).Style(
 			s.Grow(1), s.MinWidth(0), s.Gap(jui.Space8),
 			s.Align(s.Center), s.Justify(s.Start), s.Radius(jui.RadiusSM),
 			s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
@@ -697,7 +696,7 @@ func (a *App) mobilePhoneProjectHeader(projID string) {
 			a.mobileTogglePhoneGroup(key)
 		})
 		if projID != "" {
-			globe := ui.ButtonBase().Label("phone.group.newAsset."+key).Tooltip(i18n.T("New web page", "快捷新建网页")).Style(
+			globe := ui.ButtonBase().Label("phone.group.newAsset."+key).Tooltip(i18n.T("New web", "新建网页")).Style(
 				s.Width(28), s.Height(28), s.Radius(jui.RadiusSM), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)),
@@ -837,7 +836,7 @@ func (a *App) mobilePhoneActivityList() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			ui.Show(sel(a, func() bool { return len(ids.Get()) == 0 }), func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space48, jui.Space16), s.Align(s.Center)).Children(func() {
-					ui.Text(i18n.T("All quiet right now", "当前没有待处理动态")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("All quiet", "暂无活动")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 			ui.For(ids, func(id string) string { return id }, func(chatID string) {
@@ -906,7 +905,7 @@ func (a *App) mobilePhoneBotList() {
 			})
 			ui.Show(sel(a, func() bool { return len(keys.Get()) == 0 }), func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space48, jui.Space16), s.Align(s.Center)).Children(func() {
-					ui.Text(i18n.T("No bots configured", "暂无 Bot")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("No bots", "暂无 Bot")).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 			ui.For(keys, func(k string) string { return k }, func(key string) {
@@ -983,7 +982,7 @@ func (a *App) mobilePhoneChatView() {
 					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 						ui.DynamicOn(engine.Get, func(id string) {
 							if id != "" {
-								chatEngineIcon(chatengine.ID(id), 15)
+								chatEngineIcon(id, 15)
 							}
 						})
 						ui.Text(title).Style(mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
@@ -1033,7 +1032,7 @@ func (a *App) mobilePhoneChatView() {
 					s.Width(34), s.Height(34), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Justify(s.Center),
 				).Menu(func(m *ui.Menu) {
 					m.Style(jui.MenuStyleAt(1, 0))
-					m.Item(i18n.T("Workbench (Changes / Files)", "工作区（变更 / 文件）")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() {
+					m.Item(i18n.T("Workbench", "工作区")).Icon(jui.MenuIcon(jui.IconFolder)).OnClick(func() {
 						a.mobileUI.phoneWBTab = wbTabGit
 						a.inspector.tab = inspectorGit
 						a.git.open = true
@@ -1046,17 +1045,17 @@ func (a *App) mobilePhoneChatView() {
 						a.phonePush(phoneRoute{kind: phoneRouteTerminal, chatID: a.activeChatID})
 						a.publishUI()
 					})
-					m.Item(i18n.T("Remote Control", "远程控制")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
+					m.Item(i18n.T("Screen Cast", "投屏")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
 						a.openScreenCast(a.mobilePrimaryHostID())
 					})
 					m.Item(i18n.T("Sketch", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() { a.mobileUI.sketchOpen = true; a.publishUI() })
-					m.Item(i18n.T("Search in chat", "查找")).OnClick(a.openChatSearch)
+					m.Item(i18n.T("Find", "查找")).OnClick(a.openChatSearch)
 					if chat := a.active(); chat != nil {
 						projID := chat.meta.ProjectID
 						label := i18n.T("New chat", "新建对话")
 						if projID != "" {
 							if p, ok := a.projectByID(projID); ok {
-								label = i18n.Tf("New chat in %s", "在「%s」新建对话", p.Name)
+								label = i18n.Tf("New · %s", "新建 · %s", p.Name)
 							}
 						}
 						m.Separator()
@@ -1078,14 +1077,14 @@ func (a *App) mobilePhoneProjectSheet() {
 	open := sel(a, func() bool { return a.mobileUI.phoneProjectSheet })
 	groups := selFunc(a, func() []string {
 		out := []string{}
-		for _, g := range a.historyGroups() {
+		for _, g := range a.historyGroupsForFrame() {
 			out = append(out, g.projectID)
 		}
 		return out
 	}, slices.Equal)
 	total := sel(a, func() int {
 		n := 0
-		for _, g := range a.historyGroups() {
+		for _, g := range a.historyGroupsForFrame() {
 			n += len(g.chats)
 		}
 		return n
@@ -1292,7 +1291,7 @@ func (a *App) mobilePhoneChatActionSheet() {
 				ob := overlay.Bounds()
 				viewH := ob.H
 				if viewH <= 0 {
-					viewH = ui.Current().Size().Get().Height
+					viewH = ui.Current().Size().Peek().Height
 				}
 				rb := a.mobileUI.phoneChatActionRect
 				rowTop := rb.Y - ob.Y
@@ -1304,11 +1303,11 @@ func (a *App) mobilePhoneChatActionSheet() {
 				}
 
 				renameLabel := i18n.T("Rename", "重命名")
-				deleteLabel := i18n.T("Delete chat", "删除对话")
-				confirmLabel := i18n.T("Tap again to delete", "再次点击确认删除")
-				archiveLabel := i18n.T("Archive chat", "归档对话")
+				deleteLabel := i18n.T("Delete", "删除")
+				confirmLabel := i18n.T("Tap to confirm", "再点确认")
+				archiveLabel := i18n.T("Archive", "归档")
 				if archived {
-					archiveLabel = i18n.T("Restore to active chats", "恢复到活跃对话")
+					archiveLabel = i18n.T("Restore", "恢复")
 				}
 				widest := float32(0)
 				for _, l := range []string{renameLabel, deleteLabel, archiveLabel} {

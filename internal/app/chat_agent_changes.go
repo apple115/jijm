@@ -99,6 +99,34 @@ type agentChangesState struct {
 	expanded map[string]bool
 	whole    map[string]bool
 	counts   map[string]agentChangeCachedCounts
+	diffs    map[string]agentChangeDiffCache
+}
+
+// agentChangeDiffCache holds a DiffState built for one pair of texts.
+// The editor's DiffState is meant to be kept across frames: it caches
+// the computed diff, highlights and expanded separators, all of which
+// a freshly made state per render would redo (and lose) every frame.
+type agentChangeDiffCache struct {
+	sig   string
+	state *editor.DiffState
+}
+
+func (st *agentChangesState) diffState(key, sig string, build func() *editor.DiffState) *editor.DiffState {
+	st.ensure()
+	if c, ok := st.diffs[key]; ok && c.sig == sig && c.state != nil {
+		return c.state
+	}
+	state := build()
+	st.diffs[key] = agentChangeDiffCache{sig: sig, state: state}
+	return state
+}
+
+func agentChangeTextsSig(a, b string) string {
+	h := sha256.New()
+	h.Write([]byte(a))
+	h.Write([]byte{0})
+	h.Write([]byte(b))
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 func (st *agentChangesState) ensure() {
@@ -116,6 +144,9 @@ func (st *agentChangesState) ensure() {
 	}
 	if st.counts == nil {
 		st.counts = map[string]agentChangeCachedCounts{}
+	}
+	if st.diffs == nil {
+		st.diffs = map[string]agentChangeDiffCache{}
 	}
 }
 
@@ -428,12 +459,12 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 					if bErr != nil || aErr != nil || !bOK || !aOK {
 						st.files[key] = agentChangeContent{
 							sig: sig, snapshot: true, loaded: true,
-							err: i18n.T("Full file is not on this device; showing only this edit", "完整文件不在本机，仅显示本次编辑"),
+							err: i18n.T("Edit only (not local)", "仅显示编辑（非本机）"),
 						}
 					} else if len(bData) > agentChangeMaxBytes || len(aData) > agentChangeMaxBytes {
 						st.files[key] = agentChangeContent{
 							sig: sig, snapshot: true, loaded: true,
-							err: i18n.T("File is too large to diff here", "文件过大，无法在此对比"),
+							err: i18n.T("Too large to diff", "文件过大"),
 						}
 					} else {
 						st.files[key] = agentChangeContent{
@@ -449,7 +480,7 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 	}
 	read, ok := a.agentChangeReader(f)
 	if !ok {
-		st.files[key] = agentChangeContent{sig: sig, err: i18n.T("Host is offline", "Host 离线，无法读取文件"), loaded: true}
+		st.files[key] = agentChangeContent{sig: sig, err: i18n.T("Host offline", "主机离线"), loaded: true}
 		return
 	}
 	st.seq++
@@ -471,7 +502,7 @@ func (a *App) loadAgentChangeFile(f agentChangeFile) {
 			case errText != "":
 				st.files[key] = agentChangeContent{sig: sig, err: errText, loaded: true}
 			case len(text) > agentChangeMaxBytes || strings.IndexByte(text, 0) >= 0:
-				st.files[key] = agentChangeContent{sig: sig, err: i18n.T("File is too large to diff here", "文件过大，无法在此对比"), loaded: true}
+				st.files[key] = agentChangeContent{sig: sig, err: i18n.T("Too large to diff", "文件过大"), loaded: true}
 			default:
 				st.files[key] = agentChangeContent{sig: sig, text: text, loaded: true}
 			}
@@ -519,14 +550,14 @@ func (a *App) agentChangeReader(f agentChangeFile) (func() (string, string), boo
 
 func agentChangeReadErr(err error) string {
 	if err != nil {
-		return i18n.T("Could not read the file", "无法读取文件") + ": " + err.Error()
+		return i18n.T("Read failed", "读取失败") + ": " + err.Error()
 	}
-	return i18n.T("Could not read the file", "无法读取文件")
+	return i18n.T("Read failed", "读取失败")
 }
 
 func (a *App) agentChangeToggle() {
 	open := sel(a, a.agentChangesOpen)
-	a.chatStatusToggle("agent changes toggle", i18n.T("Agent changes in this conversation", "查看本会话 Agent 的改动"), open, iconChatDiff, func() {
+	a.chatStatusToggle("agent changes toggle", i18n.T("Agent changes", "Agent 改动"), open, iconChatDiff, func() {
 		a.toggleAgentChanges()
 		a.publishUI()
 	})
@@ -585,8 +616,8 @@ func (a *App) agentChangesPanel() {
 			list := snap.Get().files
 			if len(list) == 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space4), s.Padding(jui.Space16)).Children(func() {
-					ui.Text(i18n.T("No agent changes yet", "还没有 Agent 改动")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
-					ui.Text(i18n.T("Files the Agent writes or edits in this conversation appear here", "Agent 在本会话写过或改过的文件会出现在这里")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("No changes", "无改动")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+					ui.Text("").Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
 				})
 				return
 			}
@@ -627,7 +658,7 @@ func (a *App) agentChangeRow(f agentChangeFile) {
 		}
 		if f.Confidence == "inferred" {
 			ui.Text(i18n.T("inferred", "推断")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).
-				Tooltip(i18n.T("Attributed while this was the only active file-writing tool", "仅在该工具独占写文件时推断归属"))
+				Tooltip(i18n.T("Inferred writer", "独占写入推断"))
 		}
 		if len(f.Ops) > 1 {
 			ui.Textf("%d 次编辑", len(f.Ops)).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
@@ -662,7 +693,7 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 			case content.loading && !content.loaded:
 				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					a.spinner("agent-change-diff", s.Palette.TextMuted)
-					ui.Text(i18n.T("Loading snapshot…", "正在加载快照…")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("Loading…", "加载中…")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
 				})
 				return
 			case content.loaded && content.err == "":
@@ -683,7 +714,7 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 			case content.loading && !content.loaded:
 				ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 					a.spinner("agent-change-diff", s.Palette.TextMuted)
-					ui.Text(i18n.T("Reading the file…", "正在读取文件…")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("Loading…", "加载中…")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted))
 				})
 				return
 			case !content.loaded || content.err != "":
@@ -693,7 +724,7 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 				}
 				msg := content.err
 				if msg == "" {
-					msg = i18n.T("Could not read the file", "无法读取文件")
+					msg = i18n.T("Read failed", "读取失败")
 				}
 				ui.Text(msg).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12)).Selectable()
 				return
@@ -710,30 +741,32 @@ func (a *App) agentChangeBody(f agentChangeFile, key string) {
 			a.agentChangeSnippets(f, "")
 			return
 		}
-		stt := newGitDiffState()
-		stt.FitContent = true
-		stt.ContextLines = 3
-		stt.ExpansionLines = 100
+		stt := st.diffState(key, agentChangeTextsSig(before, after), func() *editor.DiffState {
+			s := newGitDiffState()
+			s.FitContent = true
+			s.ContextLines = 3
+			s.ExpansionLines = 100
+			oldBuf := editor.NewBuffer(before)
+			newBuf := editor.NewBuffer(after)
+			if lang := limnEditorLanguage(f.Path); lang != nil {
+				oldBuf.SetLanguage(lang)
+				newBuf.SetLanguage(lang)
+			}
+			s.Old, s.New = oldBuf, newBuf
+			return s
+		})
 		stt.ExpandUnchanged = st.whole[key]
-		c := ui.Current()
-		stt.Theme = gitDiffTheme(c.Theme())
-		oldBuf := editor.NewBuffer(before)
-		newBuf := editor.NewBuffer(after)
-		if lang := limnEditorLanguage(f.Path); lang != nil {
-			oldBuf.SetLanguage(lang)
-			newBuf.SetLanguage(lang)
-		}
-		stt.Old, stt.New = oldBuf, newBuf
+		stt.Theme = gitDiffTheme(ui.Untrack(func() *ui.Theme { return ui.Current().Theme() }))
 		ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Padding(0, jui.Space8, 0, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
-			ui.Text(i18n.T("Whole-file context", "整文件上下文")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Text(i18n.T("Full file", "整文件")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			ui.Spacer()
 			wholeBtn := ui.ButtonBase().Label("agent change whole "+f.Path).
 				Style(s.Height(20), s.Padding(0, jui.Space8), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
 					s.When(st.whole[key], s.Background(s.Palette.SurfacePressed)),
 					s.When(!st.whole[key], s.Hover(s.Background(s.Palette.SurfaceHover)))).
-				Tooltip(i18n.T("Show the whole file", "显示整个文件"))
+				Tooltip("")
 			wholeBtn.Children(func() {
-				ui.Text(i18n.T("Whole file", "整文件")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Text(i18n.T("Full file", "整文件")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			})
 			wholeBtn.OnClick(func() {
 				st.ensure()
@@ -761,25 +794,28 @@ func (a *App) agentChangeDiffView(stt *editor.DiffState, path string) {
 		editor.DiffView(stt).Style(s.Width(s.Fill))
 		return
 	}
-	w := ui.Current().Size().Get().Width
-	if w <= 0 {
-		w = 390
-	}
+	size := ui.Current().Size()
 	ui.ScrollView().Label("agent change diff scroll "+path).Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).Children(func() {
-		editor.DiffView(stt).Style(s.Width(w * 2))
+		editor.DiffView(stt).Style(s.Width(func() s.Length {
+			w := size.Get().Width
+			if w <= 0 {
+				w = 390
+			}
+			return s.Length(w * 2)
+		}))
 	})
 }
 
 func (a *App) agentChangeSnippets(f agentChangeFile, note string) {
 	if note == "" {
-		note = i18n.T("The file changed outside these edits, so only the edits themselves can be shown", "该文件在此之外还有改动，这里只显示编辑本身")
+		note = i18n.T("External edits · diff only", "含外部改动，仅示编辑")
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Padding(jui.Space8, jui.Space12, jui.Space8, jui.Space12)).Children(func() {
 		ui.Text(note).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.TextMuted))
 		for _, op := range f.Ops {
 			switch op.Kind {
 			case "write":
-				ui.Text(i18n.T("Wrote the whole file", "写入了整个文件")).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("Full write", "整文件写入")).Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 				a.agentChangeSnippetLines(core.SplitLines(op.NewText), '+')
 			case "replace":
 				if op.OldText != "" {
@@ -798,18 +834,24 @@ func (a *App) agentChangeSnippets(f agentChangeFile, note string) {
 func (a *App) agentChangePatchSnippet(f agentChangeFile, patch string) {
 	if patches, err := editor.ParsePatch(patch); err == nil {
 		rendered := false
-		for _, p := range patches {
+		st := &a.agentChanges
+		for i := range patches {
+			p := patches[i]
 			if len(p.Hunks) == 0 {
 				continue
 			}
-			stt := newGitDiffState()
-			stt.FitContent = true
-			stt.Theme = gitDiffTheme(ui.Current().Theme())
-			stt.SetPatch(p)
-			if lang := limnEditorLanguage(f.Path); lang != nil {
-				stt.Old.SetLanguage(lang)
-				stt.New.SetLanguage(lang)
-			}
+			patchKey := fmt.Sprintf("%s\x00patch\x00%d", f.key(), i)
+			stt := st.diffState(patchKey, agentChangeTextsSig(patch, f.Path), func() *editor.DiffState {
+				s := newGitDiffState()
+				s.FitContent = true
+				s.SetPatch(p)
+				if lang := limnEditorLanguage(f.Path); lang != nil {
+					s.Old.SetLanguage(lang)
+					s.New.SetLanguage(lang)
+				}
+				return s
+			})
+			stt.Theme = gitDiffTheme(ui.Untrack(func() *ui.Theme { return ui.Current().Theme() }))
 			a.agentChangeDiffView(stt, f.Path)
 			rendered = true
 		}
@@ -841,7 +883,7 @@ func (a *App) agentChangeSnippetLines(lines []string, kind byte) {
 	if len(lines) == 0 {
 		return
 	}
-	rows := func(width s.Length) {
+	rows := func(width func() s.Length) {
 		ui.Column().Style(s.Width(width), s.Gap(jui.SpaceTight)).Children(func() {
 			for _, line := range lines {
 				a.agentChangeDiffLine(kind, line)
@@ -849,15 +891,18 @@ func (a *App) agentChangeSnippetLines(lines []string, kind byte) {
 		})
 	}
 	if !a.mobileMode {
-		rows(s.Fill)
+		rows(func() s.Length { return s.Fill })
 		return
 	}
-	w := ui.Current().Size().Get().Width
-	if w <= 0 {
-		w = 390
-	}
+	size := ui.Current().Size()
 	ui.ScrollView().Label("agent change snippet scroll").Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Overflow(s.ScrollX)).Children(func() {
-		rows(s.Length(w * 2))
+		rows(func() s.Length {
+			w := size.Get().Width
+			if w <= 0 {
+				w = 390
+			}
+			return s.Length(w * 2)
+		})
 	})
 }
 

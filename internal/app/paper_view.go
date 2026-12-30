@@ -48,7 +48,7 @@ func paperToneColors(t board.Tone) (bg, border, accent s.Color) {
 
 func (a *App) paperToolsToggle() {
 	open := sel(a, func() bool { return a.chatToolsVisible() && a.inspector.tab == inspectorPaper })
-	a.chatStatusToggle("chat paper toggle", i18n.T("Paper (Doc & Board)", "纸面（文档与画板）"), open, jui.IconBoard, func() {
+	a.chatStatusToggle("chat paper toggle", i18n.T("Paper", "纸面"), open, jui.IconBoard, func() {
 		a.setWorkspaceOpen(false)
 		if a.chatToolsVisible() && a.inspector.tab == inspectorPaper {
 			a.toggleChatTools()
@@ -68,7 +68,6 @@ func (a *App) paperPanel() {
 		}
 		return string(p.Kind) + ":" + p.ID
 	})
-	t := ui.Current().Theme()
 
 	ui.Column().Label("paper panel").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Background(paperBgColor), s.Overflow(s.Clip)).
 		OnKey(func(ev ui.KeyEvent) bool {
@@ -108,7 +107,7 @@ func (a *App) paperPanel() {
 		Children(func() {
 			// Chrome (tabs, toolbar, inline forms, doc content) updates on rev.
 			ui.DynamicOn(rev.Get, func(uint64) {
-				a.paperHeader(t)
+				a.paperHeader()
 				a.paperToolbar()
 				if a.paper.err != "" {
 					ui.Row().Style(s.Width(s.Fill), s.Padding(6, 12), s.Background(s.Hex("#FBF2F1")), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(paperRedColor.Alpha(0.3))).Children(func() {
@@ -137,11 +136,11 @@ func (a *App) paperPanel() {
 		})
 }
 
-func (a *App) paperHeader(t *ui.Theme) {
+func (a *App) paperHeader() {
 	ui.Row().Label("paper header").DragWindow().Style(
 		s.Width(s.Fill), s.Height(36), s.NoShrink(true),
 		s.Padding(0, 8, 0, 10), s.Gap(4), s.Align(s.Center),
-		s.Background(t.Surface), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(t.Border),
+		s.Background(s.Palette.Surface), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 	).Children(func() {
 		// Page tabs
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(3), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
@@ -156,11 +155,11 @@ func (a *App) paperHeader(t *ui.Theme) {
 				ui.ButtonBase().KeepFocus().Label("paper tab "+pg.ID).Style(
 					s.Height(24), s.Padding(0, 8), s.Radius(jui.RadiusSM), s.Align(s.Center), s.NoShrink(true),
 					s.When(isActive, s.Background(paperBgColor), s.BorderWidth(0.5), s.BorderColor(paperBorderColor)),
-					s.When(!isActive, s.Background(s.Transparent), s.Hover(s.Background(t.SurfaceHover))),
+					s.When(!isActive, s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover))),
 				).Children(func() {
-					col := t.TextMuted
+					col := s.Palette.TextMuted
 					if isActive {
-						col = t.Text
+						col = s.Palette.Text
 					}
 					ui.Text(prefix+pg.Title).Style(s.FontSize(11), s.FontWeight(500), s.TextColor(col), s.SingleLine(true))
 				}).OnClick(func() { a.paperSelectPage(pg.ID) })
@@ -177,7 +176,7 @@ func (a *App) paperHeader(t *ui.Theme) {
 			}
 			ui.Row().Style(s.Gap(3), s.Align(s.Center), s.Padding(0, 4), s.NoShrink(true)).Children(func() {
 				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dotCol))
-				ui.Text(a.paper.status).Style(s.FontSize(10), s.TextColor(t.TextMuted), s.SingleLine(true))
+				ui.Text(a.paper.status).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			})
 		}
 
@@ -192,7 +191,7 @@ func (a *App) paperHeader(t *ui.Theme) {
 			a.publishUI()
 		})
 		iconButton(jui.IconRefresh, "refresh paper", i18n.T("Refresh", "刷新"), false, a.refreshPaper)
-		iconButton(iconClose, "close paper tools", i18n.T("Close panel", "收起面板"), false, a.toggleChatTools)
+		iconButton(iconClose, "close paper tools", i18n.T("Close", "关闭"), false, a.toggleChatTools)
 	})
 }
 
@@ -725,15 +724,14 @@ func (a *App) paperDocBlock(page *board.Page, b board.DocBlock) {
 
 func (a *App) settingsPaperIntegration() {
 	c := ui.Current()
-	t := c.Theme()
 	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(8)).Children(func() {
-		ui.Text(i18n.T("Optional MCP / Skill integration (off by default — never auto-injected into chats).", "可选 MCP / Skill 接入（默认关闭，不会自动向任何会话注入提示词或工具）。")).
-			Style(s.FontSize(12), s.TextColor(settingsTextSecondary(t)))
+		ui.Text(i18n.T("MCP / Skill (off)", "MCP / Skill（默认关）")).
+			Style(s.FontSize(12), s.TextColor(func() s.Color { return settingsTextSecondary(ui.Current().Theme()) }))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			paperActionBtn(i18n.T("Copy MCP JSON", "复制 MCP 配置"), paperBlueColor, func() {
+			paperActionBtn(i18n.T("Copy MCP", "复制 MCP"), paperBlueColor, func() {
 				c.WriteClipboard(paperMCPSnippet())
 			})
-			paperActionBtn(i18n.T("Copy Skill path", "复制 Skill 路径"), paperMutedColor, func() {
+			paperActionBtn(i18n.T("Copy Skill", "复制 Skill"), paperMutedColor, func() {
 				c.WriteClipboard(paperSkillPathHint())
 			})
 		})

@@ -126,8 +126,8 @@ func TestRenderAppearanceShowsChoicesFontsAndSizes(t *testing.T) {
 	}
 	tt, _ := renderPage(t, m)
 	for _, want := range []string{
-		"Aa 0123 · Interface", "Body preview: let the chat take the stage", "$ hc server start · ok",
-		"模型 id 不能包含空格", "Dark", "Small", "Standard", "Large", "Extra large",
+		"Aa 0123", "Body preview", "$ hc server start · ok",
+		"模型 id 不能包含空格", "Dark", "S", "M", "L", "XL",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("%q missing from the appearance page: %q", want, tt.Texts())
@@ -164,9 +164,9 @@ func TestRenderPathsShowsProgramsAndPresets(t *testing.T) {
 	}
 	tt, _ := renderPage(t, m)
 	for _, want := range []string{
-		"Binary locations", "GitHub", "hc path", "claude path", "gh path", "github repos path",
-		"Terminal quick launch", "terminal preset row agy", "terminal preset row claude",
-		"2 hosts with overrides", "terminal preset editor", "Edit terminal preset", "名称和默认命令不能为空",
+		"Paths", "GitHub", "hc path", "claude path", "gh path", "github repos path",
+		"Quick launch", "terminal preset row agy", "terminal preset row claude",
+		"2 overrides", "terminal preset editor", "Edit preset", "名称和默认命令不能为空",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("%q missing from the paths page: %q", want, tt.Texts())
@@ -192,7 +192,7 @@ func TestNavAndCloseEmitCommands(t *testing.T) {
 
 func TestTextSizeButtonEmitsCommand(t *testing.T) {
 	tt, got := renderPage(t, Model{Text: testText()})
-	if err := tt.Click("body text size Large"); err != nil {
+	if err := tt.Click("body text size L"); err != nil {
 		t.Fatal(err)
 	}
 	want := SetTextSize{Category: TextBody, Preset: 2}

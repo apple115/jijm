@@ -57,7 +57,7 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 
 	all = append(all, commandPaletteItem{
 		id:       "cmd:new-chat",
-		category: i18n.T("Action", "指令"),
+		category: i18n.T("Action", "操作"),
 		title:    i18n.T("New chat", "新建对话"),
 		shortcut: "⌘N",
 		icon:     jui.IconPlus,
@@ -65,7 +65,7 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 	})
 	all = append(all, commandPaletteItem{
 		id:       "cmd:toggle-terminal",
-		category: i18n.T("Action", "指令"),
+		category: i18n.T("Action", "操作"),
 		title:    i18n.T("Toggle terminal", "切换终端"),
 		shortcut: "⌘J",
 		icon:     jui.IconPrompt,
@@ -73,7 +73,7 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 	})
 	all = append(all, commandPaletteItem{
 		id:       "cmd:new-terminal",
-		category: i18n.T("Action", "指令"),
+		category: i18n.T("Action", "操作"),
 		title:    i18n.T("New terminal", "新建终端"),
 		shortcut: "⌘T",
 		icon:     jui.IconPrompt,
@@ -84,7 +84,7 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		all = append(all, commandPaletteItem{
 			id:       "cmd:search-chat",
 			category: i18n.T("Chat", "对话"),
-			title:    i18n.T("Find in current chat", "搜索当前对话"),
+			title:    i18n.T("Find in chat", "搜索对话"),
 			subtitle: sidebarChatTitle(chat.meta.Title),
 			shortcut: "⌘F",
 			icon:     jui.IconSearch,
@@ -93,7 +93,7 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		all = append(all, commandPaletteItem{
 			id:       "cmd:rename-chat",
 			category: i18n.T("Chat", "对话"),
-			title:    i18n.T("Rename current chat", "重命名当前对话"),
+			title:    i18n.T("Rename chat", "重命名对话"),
 			subtitle: sidebarChatTitle(chat.meta.Title),
 			icon:     jui.IconPencil,
 			run:      func() { a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title) },
@@ -102,17 +102,17 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 			all = append(all, commandPaletteItem{
 				id:       "cmd:archive-chat",
 				category: i18n.T("Chat", "对话"),
-				title:    i18n.T("Archive current chat", "归档当前对话"),
-				subtitle: i18n.T("Reversible with Undo", "隐藏对话，可随时撤销或恢复"),
+				title:    i18n.T("Archive chat", "归档对话"),
+				subtitle: i18n.T("Undoable", "可撤销"),
 				icon:     jui.IconArchive,
 				run:      func() { a.archiveChatFromSidebar(chat) },
 			})
 		}
 	}
 
-	sidebarLabel := i18n.T("Collapse sidebar", "折叠侧边栏")
+	sidebarLabel := i18n.T("Hide sidebar", "收起侧栏")
 	if a.sidebarCollapsed {
-		sidebarLabel = i18n.T("Expand sidebar", "展开侧边栏")
+		sidebarLabel = i18n.T("Show sidebar", "展开侧栏")
 	}
 	all = append(all, commandPaletteItem{
 		id:       "cmd:toggle-sidebar",
@@ -128,9 +128,9 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 		title string
 		icon  *ui.SVG
 	}{
-		{inspectorGit, i18n.T("Go to Git", "切换到 Git"), jui.IconGit},
-		{inspectorFiles, i18n.T("Go to Files", "切换到文件"), iconFolder},
-		{inspectorAgentChanges, i18n.T("Go to Agent changes", "切换到 Agent 改动"), iconChatDiff},
+		{inspectorGit, i18n.T("Git", "Git"), jui.IconGit},
+		{inspectorFiles, i18n.T("Files", "文件"), iconFolder},
+		{inspectorAgentChanges, i18n.T("Agent changes", "Agent 改动"), iconChatDiff},
 	} {
 		tab := nav.tab
 		all = append(all, commandPaletteItem{
@@ -145,19 +145,19 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 	archivedCount := len(a.archivedChats())
 	archiveSub := ""
 	if archivedCount > 0 {
-		archiveSub = i18n.Tf("%d archived", "%d 个归档对话", archivedCount)
+		archiveSub = i18n.Tf("%d archived", "%d 已归档", archivedCount)
 	}
 	all = append(all, commandPaletteItem{
 		id:       "cmd:chat",
 		category: i18n.T("Navigate", "导航"),
-		title:    i18n.T("Back to the conversation", "回到对话"),
+		title:    i18n.T("Back", "返回"),
 		icon:     jui.IconChat,
 		run:      func() { a.setWorkbenchPage(pageChat) },
 	})
 	all = append(all, commandPaletteItem{
 		id:       "cmd:archive",
 		category: i18n.T("View", "视图"),
-		title:    i18n.T("Open Archive", "打开归档"),
+		title:    i18n.T("Archive", "归档"),
 		subtitle: archiveSub,
 		icon:     jui.IconArchive,
 		run:      func() { a.openArchive() },
@@ -165,7 +165,7 @@ func (a *App) commandPaletteItems() []commandPaletteItem {
 	all = append(all, commandPaletteItem{
 		id:       "cmd:settings",
 		category: i18n.T("View", "视图"),
-		title:    i18n.T("Open Settings", "打开设置"),
+		title:    i18n.T("Settings", "设置"),
 		shortcut: "⌘,",
 		icon:     jui.IconGear,
 		run:      func() { a.openSettings() },
@@ -263,7 +263,7 @@ func (a *App) commandPaletteView() {
 			}
 
 			jui.SearchField(a.bindString(&a.commandPalette.query), jui.SearchFieldOptions{
-				Placeholder: i18n.T("Type a command or jump to a chat, project…", "输入指令，或搜索对话、项目快速跳转…"),
+				Placeholder: i18n.T("Search commands, chats…", "搜索命令、对话…"),
 				Label:       "command palette input",
 				Height:      36,
 				IconSize:    14,
@@ -316,7 +316,7 @@ func (a *App) commandPaletteView() {
 			if len(items) == 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space24, jui.Space12), s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {
 					ui.Icon(jui.IconSearch).Style(s.FontSize(18), s.TextColor(s.Palette.TextMuted))
-					ui.Text(i18n.T("No matching commands or items", "没有匹配的指令或项目")).
+					ui.Text(i18n.T("No matches", "无匹配")).
 						Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 				})
 				return
@@ -357,7 +357,7 @@ func (a *App) commandPaletteView() {
 			if !a.mobileMode {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(jui.Space4, jui.Space8, 0, jui.Space8), s.Gap(jui.Space12), s.Align(s.Center),
 					s.BorderColor(s.Palette.Border), s.BorderWidth(0.5, 0, 0, 0)).Children(func() {
-					ui.Text(i18n.T("↑↓ select · Enter run · Esc close", "↑↓ 选择 · Enter 执行 · Esc 关闭")).
+					ui.Text(i18n.T("↑↓ · ↩ · Esc", "↑↓ · ↩ · Esc")).
 						Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
 					ui.Spacer()
 					ui.Textf("%d", len(items)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(jui.InkTertiaryColor(t)))

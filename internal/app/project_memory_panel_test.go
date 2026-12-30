@@ -172,7 +172,7 @@ func TestFetchProjectMemoryRejectsANameWithASeparator(t *testing.T) {
 		file:   "../secret.md",
 	})
 
-	if !strings.Contains(data.err, "Invalid file name") {
+	if !strings.Contains(data.err, "Bad name") {
 		t.Fatalf("err = %q", data.err)
 	}
 	if len(fake.specs()) != 0 {

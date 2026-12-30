@@ -418,10 +418,7 @@ func TestBotRowsOpenTheirOwnChatAndHeader(t *testing.T) {
 	tt := ui.NewTester(f.app.View, float32(1200), float32(800))
 	tt.Frame()
 
-	if err := tt.Click("bot row Bot"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	openBotFromCard(t, tt, "Bot")
 	if f.app.activeChatID != f.primary.meta.ID {
 		t.Fatalf("the row opened %q, want %q", f.app.activeChatID, f.primary.meta.ID)
 	}

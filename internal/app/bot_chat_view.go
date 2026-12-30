@@ -161,8 +161,6 @@ func (a *App) botIncomingRow(item ChatItem, first bool) {
 }
 
 func (a *App) botIncomingBubble(item ChatItem) {
-	c := ui.Current()
-	t := c.Theme()
 	origin := a.messageFileOrigin(item)
 	body := func() {
 		if strings.TrimSpace(item.Text) != "" {
@@ -174,14 +172,16 @@ func (a *App) botIncomingBubble(item ChatItem) {
 		ui.Column().Label("bot text incoming "+item.ID).Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(body)
 		return
 	}
-	bg := s.Hex("#FAFAF8")
-	if t.Dark {
-		bg = s.Palette.Surface
+	bg := func() s.Color {
+		if ui.Current().Theme().Dark {
+			return ui.Current().Theme().Surface
+		}
+		return s.Hex("#FAFAF8")
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
 		ui.Column().Style(s.MaxWidth(func() float32 { return a.botBubbleMaxWidth() }), s.Shrink(1)).Children(func() {
 			ui.Column().Label("bot bubble incoming "+item.ID).
-				Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Background(bg), s.BorderWidth(0.5), s.BorderColor(t.Border.Mix(t.Background, 0.5)), s.Gap(jui.Space8)).Children(body)
+				Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Background(bg), s.BorderWidth(0.5), s.BorderColor(func() s.Color { t := ui.Current().Theme(); return t.Border.Mix(t.Background, 0.5) }), s.Gap(jui.Space8)).Children(body)
 			botBubbleTime(item, s.Palette.TextMuted)
 		})
 	})
@@ -498,9 +498,7 @@ func (a *App) botLaunchRow(chat *chatState) {
 	ui.Row().Label("bot launch row").Style(s.Width(width), s.NoShrink(true), s.Gap(jui.Space8), s.Align(s.Center), s.Margin(margin)).
 		Children(func() {
 			ui.DynamicOn(chatID.Get, func(string) {
-				c := ui.Current()
-				t := c.Theme()
-				ui.Text("Launch").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+				ui.Text("Launch").Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 				chat := a.active()
 				if chat == nil {
 					return
@@ -516,14 +514,12 @@ func (a *App) botLaunchRow(chat *chatState) {
 }
 
 func (a *App) botLaunchChip(label, text string, glyph *ui.SVG, tip string, onClick func()) {
-	c := ui.Current()
-	t := c.Theme()
 	chipH := float32(24)
 	if a.mobileMode {
 		chipH = 32
 	}
 	b := ui.ButtonBase().Style(s.Height(chipH), s.Radius(jui.RadiusPill), s.Padding(0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center), s.BorderWidth(0.5), s.BorderColor(s.Palette.
-		Border), s.Background(jui.RaisedSurface(t)), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label).Tooltip(tip).
+		Border), s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label).Tooltip(tip).
 		Children(func() {
 			ui.Icon(glyph).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			ui.Text(text).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(s.Palette.Text), s.SingleLine(true))

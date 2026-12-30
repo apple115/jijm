@@ -476,7 +476,7 @@ func TestProjectPathSaveRequiresAnAbsolutePath(t *testing.T) {
 	if a.projectSaving {
 		t.Fatal("an invalid path must not start a save")
 	}
-	if a.projectPathEdit.err != "Project path must be absolute" {
+	if a.projectPathEdit.err != "Abs path" {
 		t.Fatalf("err = %q", a.projectPathEdit.err)
 	}
 	if exec.calls != 0 || len(store.upserts) != 0 {
@@ -518,7 +518,7 @@ func TestProjectPathSaveRefusedWhenThePathIsNotADirectory(t *testing.T) {
 	if !a.projectPathEdit.open {
 		t.Fatal("a failed check must keep the editor open")
 	}
-	if !strings.Contains(a.projectPathEdit.err, "Path validation failed") {
+	if !strings.Contains(a.projectPathEdit.err, "Invalid path") {
 		t.Fatalf("err = %q", a.projectPathEdit.err)
 	}
 	if len(store.upserts) != 0 {
@@ -573,7 +573,7 @@ func TestProjectPathSavePreservesConcurrentAddition(t *testing.T) {
 	}
 	found := false
 	for _, n := range a.notices {
-		if strings.Contains(n.text, "Project path updated") {
+		if strings.Contains(n.text, "Path updated") {
 			found = true
 		}
 	}
@@ -602,7 +602,7 @@ func TestProjectPathSaveWarnsThatRunningWorkersKeepTheOldDirectory(t *testing.T)
 
 	found := false
 	for _, n := range a.notices {
-		if n.text == "Running workers still use the old directory" {
+		if n.text == "Old dir kept" {
 			found = true
 		}
 	}

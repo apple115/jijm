@@ -16,7 +16,11 @@ import (
 func (a *App) View() {
 	c := ui.Current()
 	a.uiCtx = c
+	a.initRootSelectors(c)
 	a.applyTheme()
+	ui.Effect(func() {
+		a.noteWindowHidden(c.WindowHidden().Get())
+	})
 	c.SetTooltipStyle(jui.TooltipMotion())
 
 	c.SetMenuPresentation(ui.PopoverMenus)
@@ -57,12 +61,18 @@ func (a *App) View() {
 			a.closeCommandPalette()
 		case a.settingsOpen:
 			a.closeSettingsFromEscape()
+		case a.compactRailOpen:
+			a.compactRailOpen = false
+			a.publishUI()
 		case a.archive.open:
 			a.closeArchive()
 		}
-	})
+	}))
 	a.startHousekeeping()
-	ui.Column().Label("window").Style(s.Width(s.Fill), s.Height(s.Fill), s.BorderWidth(0.5), s.BorderColor(c.Theme().Border.Mix(c.Theme().TextMuted, 0.4)), s.Overflow(s.Clip)).Children(func() {
+	ui.Column().Label("window").Style(s.Width(s.Fill), s.Height(s.Fill), s.BorderWidth(0.5), s.BorderColor(func() s.Color {
+		t := c.Theme()
+		return t.Border.Mix(t.TextMuted, 0.4)
+	}), s.Overflow(s.Clip)).Children(func() {
 		a.installMotionToasts(c)
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), jui.RecedeMotion(a.overlayRecede)).Children(func() {
 			a.workbenchView()
@@ -443,8 +453,10 @@ func (a *App) conversationColumn() {
 			a.botLaunchRow(a.active())
 			a.botComposer()
 		}, func() {
-			if a.mobileMode && ui.Current().Size().Get().Width >= mobileWideBreakpoint {
-
+			c := ui.Current()
+			ui.Show(sel(a, func() bool {
+				return a.mobileMode && c.Size().Get().Width >= mobileWideBreakpoint && (a.mobileUI.sketchOpen || a.mobileUI.activeMod == mobileModSketch)
+			}), func() {
 				ui.Row().Label("ipad composer status line").Style(s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center), s.Height(32), s.Gap(jui.SpaceTight), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					a.chatGitToggle()
 					ui.Spacer()
@@ -453,16 +465,20 @@ func (a *App) conversationColumn() {
 					a.chatToolsToggle()
 					a.chatTerminalToggle()
 				})
-			}
+			})
 			if !a.mobileMode && a.chatDeskVisible() {
 
-				ui.Row().Label("composer status line").Style(s.Width(s.Fill), s.AlignSelf(s.Start), s.Height(24), s.Gap(jui.SpaceTight), s.Align(s.Center), s.Margin(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
-					a.chatGitToggle()
+				ui.Row().Label("composer status line").Style(s.Width(s.Fill), s.AlignSelf(s.Start), s.Height(24), s.Gap(jui.SpaceTight), s.Align(s.Center), s.Margin(0, 0, 6, 0), s.NoShrink(true), s.Overflow(s.Clip)).Children(func() {
+					ui.Box().Style(s.MinWidth(0), s.Shrink(1), s.Overflow(s.Clip)).Children(func() {
+						a.chatGitToggle()
+					})
 					ui.Spacer()
-					a.agentChangeToggle()
-					a.paperToolsToggle()
-					a.chatToolsToggle()
-					a.chatTerminalToggle()
+					ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(jui.SpaceTight)).Children(func() {
+						a.agentChangeToggle()
+						a.paperToolsToggle()
+						a.chatToolsToggle()
+						a.chatTerminalToggle()
+					})
 				})
 			}
 			a.composer()
@@ -472,7 +488,6 @@ func (a *App) conversationColumn() {
 
 func (a *App) chatEmptyGuide() {
 	c := ui.Current()
-	t := c.Theme()
 	chat := a.active()
 	var contextLabel string
 	var inProject bool
@@ -481,7 +496,7 @@ func (a *App) chatEmptyGuide() {
 			inProject = true
 			host := strings.TrimSpace(p.Machine)
 			if host == "" {
-				host = i18n.T("Local", "本地")
+				host = i18n.T("Local", "本机")
 			}
 			contextLabel = p.Name + " " + host
 		} else if a.chatIsRemote(chat) {
@@ -490,56 +505,67 @@ func (a *App) chatEmptyGuide() {
 	}
 	prefill := func(text string) {
 		a.draft = text
+		a.refreshSlash(a.active(), text)
 		a.chatSearch.restoreComposer = true
 		a.syncBindings()
 		a.publishUI()
 	}
-	ui.Column().Label("chat messages").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space12), s.Padding(jui.Space24)).Children(func() {
+	size := c.Size()
+	tightGuide := sel(a, func() bool {
+		sz := size.Get()
+		return sz.Height < 520 || a.chatPaneWidth() < 420
+	})
+	ui.Column().Label("chat messages").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space12), s.Padding(func() float32 {
+		if tightGuide.Get() {
+			return 12
+		}
+		return jui.Space24
+	})).Children(func() {
 		ui.Icon(jui.IconChat).Style(s.FontSize(28), s.TextColor(s.Palette.TextMuted)).Label("empty chat")
 		if contextLabel != "" {
 			ui.Row().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusPill), s.Background(s.Palette.Surface), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Children(func() {
 				ui.Text(contextLabel).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			})
 		}
-		ui.Text(i18n.T("Type a message to start, or / for commands", "输入消息开始对话，或输入 / 查看指令")).
+		ui.Text(i18n.T("Type a message or /", "输入消息或 /")).
 			Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.Center), s.Wrap(true)).Children(func() {
 			if inProject {
-				a.chatStarterChip(i18n.T("Explore codebase", "了解项目结构"), func() {
-					prefill(i18n.T("Summarize the structure and key entry points of this project.", "帮我梳理这个项目的目录结构和核心入口。"))
+				a.chatStarterChip(i18n.T("Explore", "了解结构"), func() {
+					prefill(i18n.T("Repo overview.", "梳理目录与入口。"))
 				})
-				a.chatStarterChip(i18n.T("Review changes", "查看最近改动"), func() {
-					prefill(i18n.T("Check the current git status and summarize recent changes.", "检查当前 Git 状态并总结最近的改动。"))
+				a.chatStarterChip(i18n.T("Recent diff", "最近改动"), func() {
+					prefill(i18n.T("Git changes.", "总结 Git 改动。"))
 				})
 			}
 			a.chatStarterChip(i18n.T("/ Commands", "/ 指令"), func() {
 				prefill("/")
 			})
-			paletteLabel := i18n.T("Command palette (⌘⇧P)", "命令面板 (⌘⇧P)")
+			paletteLabel := i18n.T("Commands (⌘⇧P)", "命令 (⌘⇧P)")
 			if a.mobileMode {
-				paletteLabel = i18n.T("Command palette", "命令面板")
+				paletteLabel = i18n.T("Commands", "命令")
 			}
 			a.chatStarterChip(paletteLabel, func() {
 				a.openCommandPalette()
 			})
 		})
 		if !a.mobileMode {
-			ui.Text(i18n.T("Enter to send · Shift+Enter newline · ⌘F find in chat", "Enter 发送 · Shift+Enter 换行 · ⌘F 页内搜索")).
-				Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(jui.InkTertiaryColor(t)))
+			ui.Show(func() bool { return !tightGuide.Get() }, func() {
+				ui.Text(i18n.T("↩ send · ⇧↩ newline · ⌘F", "↩ 发送 · ⇧↩ 换行 · ⌘F")).
+					Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
+			})
 		}
 	})
 }
 
 func (a *App) chatStarterChip(label string, onClick func()) {
-	c := ui.Current()
-	t := c.Theme()
 	chipHeight, chipPadX := float32(26), float32(10)
 	if a.mobileMode {
 		chipHeight, chipPadX = 36, 14
 	}
 	b := ui.ButtonBase().Style(
 		s.Height(chipHeight), s.Padding(0, chipPadX), s.Radius(jui.RadiusPill),
-		s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
+		s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 	).Label("starter " + label)
 	b.Children(func() {
@@ -577,11 +603,11 @@ func (a *App) chatHeader() {
 			} else if chat != nil {
 
 				title := sidebarChatTitle(chat.meta.Title)
-				chatEngineIcon(chatEngineID(chat.meta), 14)
+				chatEngineIcon(string(chatEngineID(chat.meta)), 14)
 				ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(1), s.MaxWidth(280)).Tooltip(title)
 				chatStatusIndicator("chat header status", a.chatStatusViewFor(chat), runningToolText(chat))
 				if chatArchived(chat) {
-					ui.Text(i18n.T("Archived", "已归档")).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(i18n.T("This chat is archived; restore it from Archive", "此对话已归档；可从归档中恢复"))
+					ui.Text(i18n.T("Archived", "已归档")).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
 				}
 				ui.Spacer()
 			} else {
@@ -590,7 +616,7 @@ func (a *App) chatHeader() {
 			if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
 				a.chatArchiveButton(len(a.archivedChats()))
 				iconButton(iconSearch, "chat search", "Search chat", false, a.openChatSearch)
-				iconButton(iconGear, "settings", "Settings", false, a.openSettings)
+				iconButton(iconGear, "settings", i18n.T("Settings", "设置"), false, a.openSettings)
 				iconButton(iconPlus, "new chat", "New chat", false, a.newChat)
 			}
 		})
@@ -610,8 +636,6 @@ func (a *App) chatRestartBanner() {
 }
 
 func (a *App) chatArchiveButton(count int) ui.Element {
-	c := ui.Current()
-	t := c.Theme()
 	tip := i18n.T("Archive", "归档")
 	if count > 0 {
 		tip = i18n.Tf("Archive (%d)", "归档 (%d)", count)
@@ -624,7 +648,7 @@ func (a *App) chatArchiveButton(count int) ui.Element {
 	).Label("chat archive").Tooltip(tip).Children(func() {
 		ui.Icon(iconArchive).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		if count > 0 {
-			ui.Text(fmt.Sprint(count)).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true))
+			ui.Text(fmt.Sprint(count)).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.SingleLine(true), s.NoShrink(true))
 		}
 	})
 	b.OnClick(a.openArchive)
@@ -737,6 +761,7 @@ const (
 	toolFoldSummary
 	toolFoldError
 	toolFoldMessage
+	toolFoldImageGroup
 )
 
 type toolFoldRef struct {
@@ -801,6 +826,8 @@ func toolFoldFooterLabel(key string, kind toolFoldKind) string {
 		name = "error detail"
 	case toolFoldMessage:
 		name = "message"
+	case toolFoldImageGroup:
+		name = "image group"
 	}
 	return "collapse " + name + " " + key
 }
@@ -839,16 +866,19 @@ func (a *App) toolFoldRow(item ChatItem, lineSize float32) {
 	line := chatToolRowFoldLine(item)
 	parts := ui.CollapsibleBase(open)
 	parts.Trigger.Key("tool:" + key)
-	parts.Trigger.Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.SpaceTight, 0), s.Align(s.Center))
+	parts.Trigger.Style(s.Width(s.Fill), s.Gap(6), s.Padding(jui.SpaceTight, 0), s.Align(s.Center))
 	parts.Trigger.Label("tool row " + line).Tooltip(func() string {
 		if open.Get() {
 			return "点击收起"
 		}
 		return "点击查看完整命令与输出"
 	}).Children(func() {
-		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.Rotate(func() float32 {
-			return chatDisclosureAngle(open.Get())
-		})).Label("tool row disclosure")
+		verb := chatToolVerbName(item)
+		if glyph, glyphColor, glyphSize, ok := chatToolGlyph(chatToolIconKind(item)); ok {
+			ui.Icon(glyph).Style(s.FontSize(glyphSize+2), s.TextColor(glyphColor), s.NoShrink(true)).Label(verb).Tooltip(verb)
+		} else {
+			ui.Text(verb).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+		}
 		live := sel(a, func() bool { return a.liveToolID() == item.ID })
 		ui.Dynamic(func() {
 			switch {
@@ -858,8 +888,33 @@ func (a *App) toolFoldRow(item ChatItem, lineSize float32) {
 				a.spinner("tool:"+item.ID, s.Palette.TextMuted)
 			}
 		})
-		ui.Text(line).Style(s.FontSize(lineSize), s.Font("monospace"), s.TextColor(s.Palette.
-			TextMuted), s.SingleLine(true), s.Grow(1))
+		arg, middle := chatProcessToolArg(item)
+		ui.Dynamic(func() {
+			if open.Get() {
+				ui.Text(chatProcessToolFullArg(item, arg)).Style(s.FontSize(lineSize), s.LineHeight(1.5), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0))
+			} else {
+				argText := ui.Text(arg).Style(s.FontSize(lineSize), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				if middle {
+					argText.TruncateMiddle()
+				}
+			}
+		})
+		add, del, lines := chatProcessToolCounts(item)
+		metaSize := textSize(textCode, -1.5)
+		if add+del > 0 {
+			ui.Spans([]ui.Span{
+				{Text: fmt.Sprintf("+%d ", add), Style: s.Of(s.Font("monospace"), s.FontSize(metaSize), s.TextColor(s.Palette.Success), s.SingleLine(true), s.NoShrink(true))},
+				{Text: fmt.Sprintf("−%d", del), Style: s.Of(s.Font("monospace"), s.FontSize(metaSize), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.NoShrink(true))},
+			}).Style(s.NoShrink(true))
+		} else if lines > 0 {
+			ui.Text(fmt.Sprintf("%d lines", lines)).Style(s.Font("monospace"), s.FontSize(metaSize), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+		}
+		if duration := chatToolDuration([]ChatItem{item}); duration != "" {
+			ui.Text(duration).Style(s.Font("monospace"), s.FontSize(metaSize), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true))
+		}
+		ui.Icon(jui.IconDown).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true), s.Rotate(func() float32 {
+			return chatDisclosureAngle(open.Get())
+		}), ui.Animate(processPoseTransition(180*time.Millisecond))).Label("tool row disclosure")
 	})
 	parts.Panel(func(panel ui.Element) {
 		panel.Style(s.Gap(jui.Space8), s.Padding(jui.Space4, 0, jui.SpaceTight, 0)).Children(func() {
@@ -872,8 +927,6 @@ func (a *App) toolFoldRow(item ChatItem, lineSize float32) {
 }
 
 func (a *App) toolFailureRow(key string, tools []ChatItem, label string) {
-	c := ui.Current()
-	t := c.Theme()
 	open := a.foldSignal(key, toolFoldFailure)
 	_, failed, _ := chatToolGroupCounts(tools)
 	line := chatToolFailureLine(tools)
@@ -885,7 +938,7 @@ func (a *App) toolFailureRow(key string, tools []ChatItem, label string) {
 	tip += "\n点击查看完整命令与输出"
 	parts := ui.CollapsibleBase(open)
 	parts.Trigger.Key("failure:" + key)
-	parts.Trigger.Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Background(jui.ChatFailureSurface(t)))
+	parts.Trigger.Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusSM), s.Align(s.Center), s.Background(func() s.Color { return jui.ChatFailureSurface(ui.Current().Theme()) }))
 	parts.Trigger.Label(label).Tooltip(tip).Children(func() {
 		ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 		ui.Text(chatToolGroupFailureLabel(failed)).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(500), s.TextColor(s.Palette.
@@ -911,40 +964,8 @@ func (a *App) toolFailureRow(key string, tools []ChatItem, label string) {
 }
 
 func (a *App) toolDetail(item ChatItem) {
-	c := ui.Current()
-	t := c.Theme()
 	ui.Column().Style(s.Gap(jui.Space4)).Children(func() {
-		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
-			ui.Text(chatToolVerbName(item)).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.
-				TextMuted), s.SingleLine(true), s.NoShrink(true))
-			live := sel(a, func() bool { return a.liveToolID() == item.ID })
-			ui.Dynamic(func() {
-				if state := chatToolStateLabel(item, live.Get()); state != "" {
-					ui.Icon(jui.IconDot).Style(s.FontSize(5), s.TextColor(chatToolStateColor(t, item)))
-					ui.Text(state).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(chatToolStateColor(t, item)), s.SingleLine(true))
-				}
-			})
-		})
-		if input := chatToolExpandedInput(item); input != "" {
-			ui.Text(input).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.Text), s.MaxLines(30)).Selectable()
-		} else {
-			ui.Text("（未记录到参数）").Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-		}
-		ui.Text("输出").Style(s.FontSize(textSize(textInterface, -1)), s.FontWeight(s.Semibold), s.TextColor(func() s.Color { return jui.InkTertiaryColor(t) }), s.SingleLine(true))
-		if summary := strings.TrimSpace(item.ToolSummary); summary != "" {
-			ui.Text(summary).Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.Text), s.MaxLines(30)).Selectable()
-		} else {
-			live := sel(a, func() bool { return a.liveToolID() == item.ID })
-			ui.Dynamic(func() {
-				label := "（未记录到输出）"
-				if live.Get() && !item.ToolDone {
-					label = "等待结果…"
-				} else if item.ToolDone {
-					label = "（无输出）"
-				}
-				ui.Text(label).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			})
-		}
+		a.chatProcessStepDetail(item)
 		if (item.ToolName == "mcp__jijm_ssh__query_logs" || item.ToolName == "mcp__jijm_ssh__docker_ps" || item.ToolName == "mcp__jijm_ssh__docker_logs") && item.ToolDone {
 			sshResourceButton("查看 SSH 操作记录", "open SSH operation record", func() { a.showSSHOperation(item) })
 		}
@@ -997,7 +1018,6 @@ const (
 )
 
 func (a *App) userMessage(item ChatItem) {
-	c := ui.Current()
 	if ev, ok := chatParkedEventOf(item.Text); ok {
 		a.parkedEventRow(item, ev)
 		return
@@ -1006,11 +1026,15 @@ func (a *App) userMessage(item ChatItem) {
 		machineGuide(func() { a.contextSummaryRow(item) })
 		return
 	}
-	t := c.Theme()
 	waiting := item.ExecState == "queued" || item.ExecState == "waiting_blob"
-	ink, imageOpacity := t.Text, float32(1)
+	ink, imageOpacity := func() s.Color {
+		if waiting {
+			return ui.Current().Theme().Text.Alpha(0.68)
+		}
+		return ui.Current().Theme().Text
+	}, float32(1)
 	if waiting {
-		ink, imageOpacity = t.Text.Alpha(0.68), 0.65
+		imageOpacity = 0.65
 	}
 	foldID, open := a.userMessageFold(item)
 	age := ""
@@ -1024,12 +1048,12 @@ func (a *App) userMessage(item ChatItem) {
 			ui.Column().Group().Style(s.Align(s.End), s.Gap(jui.Space4)).Children(func() {
 				row := ui.Row().Style(
 					s.MinHeight(30), s.Radius(jui.RadiusLG),
-					s.Background(jui.UserBubbleSurface(t)),
-					s.BorderWidth(0.5), s.BorderColor(jui.UserBubbleBorder(t)),
+					s.Background(func() s.Color { return jui.UserBubbleSurface(ui.Current().Theme()) }),
+					s.BorderWidth(0.5), s.BorderColor(func() s.Color { return jui.UserBubbleBorder(ui.Current().Theme()) }),
 					s.Gap(jui.Space12), s.Padding(10, 14), s.Align(s.Start),
 				).Label("user turn")
 				if waiting {
-					row.Tooltip(i18n.T("Waiting for the model", "等待模型读取"))
+					row.Tooltip(i18n.T("Waiting", "等待中"))
 				}
 
 				var cut ui.Reader[bool]
@@ -1084,7 +1108,7 @@ func hasLongUnbrokenToken(text string) bool {
 	return false
 }
 
-func (a *App) userMessagePartialText(item ChatItem, ink s.Color, open *ui.Signal[bool]) ui.Reader[bool] {
+func (a *App) userMessagePartialText[C s.ColorValue](item ChatItem, ink C, open *ui.Signal[bool]) ui.Reader[bool] {
 	attrs := []s.Attr{
 		s.Font(func() string { return a.fontFamily(fontBody) }),
 		s.FontSize(textSize(textBody, 0)), s.LineHeight(1.5), s.FontWeight(400),
@@ -1148,9 +1172,7 @@ func (a *App) parkedEventRow(item ChatItem, ev chatParkedEvent) {
 }
 
 func (a *App) parkedEventRowBody(item ChatItem, ev chatParkedEvent, nameSize float32) {
-	c := ui.Current()
-	t := c.Theme()
-	color := chatParkedEventColor(t, ev)
+	color := chatParkedEventColor(ev)
 	ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.Padding(jui.SpaceTight, 0)).
 		Label("worker event " + ev.Name).Tooltip(ev.Raw).Children(func() {
 		ui.Icon(jui.IconDot).Style(s.FontSize(6), s.TextColor(color), s.NoShrink(true))
@@ -1194,8 +1216,6 @@ func (a *App) runCard(r Run) {
 }
 
 func (a *App) runCardBody(r Run) {
-	c := ui.Current()
-	t := c.Theme()
 	openPtr := a.openCards[r.ID]
 	if openPtr == nil {
 		closed := false
@@ -1210,9 +1230,9 @@ func (a *App) runCardBody(r Run) {
 	card := ui.Column()
 	switch {
 	case failed:
-		card.Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.SpaceTight), s.Background(jui.ChatFailureSurface(t)))
+		card.Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.SpaceTight), s.Background(func() s.Color { return jui.ChatFailureSurface(ui.Current().Theme()) }))
 	case blocked:
-		card.Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.SpaceTight), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
+		card.Style(s.Padding(jui.Space8, jui.Space12), s.Radius(jui.RadiusMD), s.Gap(jui.SpaceTight), s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border))
 	default:
 		card.Style(s.Padding(jui.Space8, 0), s.Gap(jui.SpaceTight), s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border))
 	}
@@ -1229,7 +1249,7 @@ func (a *App) runCardBody(r Run) {
 				titleStyle = s.Of(titleStyle, s.FontSize(textSize(textInterface, 0)))
 			}
 			ui.Text(r.Title()).Style(titleStyle)
-			ui.Text(chatRunStateLabel(r)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(statusColor(t, r.Status)), s.SingleLine(true), s.NoShrink(true))
+			ui.Text(chatRunStateLabel(r)).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(statusColor(r.Status)), s.SingleLine(true), s.NoShrink(true))
 			ui.Spacer()
 			runAgeLabel(r, time.Now())
 			if p, mismatch := a.projectMismatch(r); mismatch {
@@ -1265,7 +1285,7 @@ func (a *App) runCardBody(r Run) {
 				})
 			}
 			if detail := runDetail(r); detail != "" {
-				ui.Text(detail).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(statusColor(t, r.Status)))
+				ui.Text(detail).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(statusColor(r.Status)))
 			}
 		})
 		parts.Panel(func(panel ui.Element) {
@@ -1279,8 +1299,6 @@ func (a *App) runCardBody(r Run) {
 }
 
 func (a *App) runFacts(r Run) {
-	c := ui.Current()
-	t := c.Theme()
 	if r.Cwd != "" {
 		ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
 			ui.Icon(jui.IconFolder).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
@@ -1292,7 +1310,7 @@ func (a *App) runFacts(r Run) {
 	}
 	if detail := runDetail(r); detail != "" {
 		ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
-			ui.Icon(statusIcon(r)).Style(s.FontSize(10), s.TextColor(statusColor(t, r.Status)))
+			ui.Icon(statusIcon(r)).Style(s.FontSize(10), s.TextColor(statusColor(r.Status)))
 			ui.Text(detail).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 		})
 	}
@@ -1411,7 +1429,7 @@ func (a *App) pendingPromptStrip() {
 			if question {
 				icon, label = iconHelp, "Claude question"
 			}
-			ui.Icon(icon).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Warning)).Tooltip(i18n.T("Waiting for your answer", "等待你的回答"))
+			ui.Icon(icon).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.Warning)).Tooltip(i18n.T("Needs reply", "待回答"))
 			ui.Text(label).Style(s.FontSize(textSize(textInterface, 0)), s.NoShrink(true), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			if summary != "" {
 				ui.Text(summary).Style(s.FontSize(textSize(textInterface, 0)), s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.Text), s.SingleLine(true)).
@@ -1439,7 +1457,7 @@ func (a *App) pendingPromptStrip() {
 			allow := ui.ButtonBase().Key("pending permission allow "+item.ID).KeepFocus().
 				Style(s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("pending permission allow").
-				Tooltip(i18n.T("Allow this call once (⌘Y)", "允许本次调用 (⌘Y)"))
+				Tooltip(i18n.T("Allow (⌘Y)", "允许 (⌘Y)"))
 			allow.Children(func() {
 				ui.Text(i18n.T("Allow", "允许")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Accent))
 			})
@@ -1449,7 +1467,7 @@ func (a *App) pendingPromptStrip() {
 			deny := ui.ButtonBase().Key("pending permission deny "+item.ID).KeepFocus().
 				Style(s.Padding(jui.Space4, jui.Space8), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).
 				Label("pending permission deny").
-				Tooltip(i18n.T("Deny this call; Claude receives the reason (⌘N)", "拒绝本次调用；Claude 会收到原因 (⌘N)"))
+				Tooltip(i18n.T("Deny (⌘N)", "拒绝 (⌘N)"))
 			deny.Children(func() {
 				ui.Text(i18n.T("Deny", "拒绝")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Danger))
 			})
@@ -1477,23 +1495,41 @@ func promptQuestionText(item ChatItem) string {
 	return strings.Join(lines, "\n")
 }
 
+type outboxStripKey struct{ label, tip string }
+
 func (a *App) outboxStrip() {
-	ui.Dynamic(func() {
-		_ = sel(a, func() string {
-			label, _ := chatOutboxStatus(a.active())
-			return label
-		}).Get()
+	outbox := sel(a, func() outboxStripKey {
 		label, tip := chatOutboxStatus(a.active())
-		if label == "" {
+		return outboxStripKey{label: label, tip: tip}
+	})
+	ui.DynamicOn(outbox.Get, func(k outboxStripKey) {
+		if k.label == "" {
 			return
 		}
 		ui.Row().Label("composer outbox").Style(
 			s.Width(func() float32 { return a.chatColumnWidth() }), s.AlignSelf(s.Center), s.Margin(0, 0, 4, 0),
 			s.NoShrink(true),
 		).Children(func() {
-			ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(tip)
+			ui.Text(k.label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(k.tip)
 		})
 	})
+}
+
+type composerToolbarKey struct {
+	chatID  string
+	btw     bool
+	isBot   bool
+	working bool
+}
+
+type composerSendKey struct {
+	disabled bool
+	tip      string
+}
+
+type composerStopKey struct {
+	ready bool
+	tip   string
 }
 
 func (a *App) composer() {
@@ -1501,10 +1537,9 @@ func (a *App) composer() {
 		a.mobileComposer()
 		return
 	}
-	t := ui.Current().Theme()
 	box := ui.Column().Label("composer").Style(
 		s.Width(s.Fill), s.Margin(0, 0, jui.ComposerBottomInset, 0),
-		s.Padding(10, 12), s.Radius(jui.RadiusMD), s.NoShrink(true), s.Background(jui.RaisedSurface(t)),
+		s.Padding(10, 12), s.Radius(jui.RadiusMD), s.NoShrink(true), s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
 		s.BorderWidth(func() float32 {
 			if c := a.active(); c != nil && c.btw.open {
 				return 1.5
@@ -1538,71 +1573,85 @@ func (a *App) composer() {
 			})
 		})
 
-		sig := sel(a, func() string {
+		toolbarKey := sel(a, func() composerToolbarKey {
 			chat := a.active()
-			btw := chat != nil && chat.btw.open
-			ready, note := a.composerSendReady(chat)
-			working := a.remoteChatWorking(chat)
-			stopReady, stopTip := a.composerStopReady(chat)
-			id := ""
+			k := composerToolbarKey{working: a.remoteChatWorking(chat)}
 			if chat != nil {
-				id = chat.meta.ID
+				k.chatID = chat.meta.ID
+				k.btw = chat.btw.open
+				k.isBot = ChatRoleOf(chat.meta) == ChatRoleBot
 			}
-			return fmt.Sprint(id, "|", btw, "|", working, "|", stopReady, "|", stopTip, "|", ready, "|", note, "|", strings.TrimSpace(a.draft) == "", "|", len(a.draftImages), "|", len(a.draftAttachments))
+			return k
 		})
-		ui.Dynamic(func() {
-			sig.Get()
+		sendState := sel(a, func() composerSendKey {
 			chat := a.active()
 			btwOpen := chat != nil && chat.btw.open
+			ready, note := a.composerSendReady(chat)
+			tip := "Send"
+			if btwOpen {
+				tip = "Ask about the aside"
+			}
+			if note != "" {
+				tip = tip + "（" + note + "）"
+			}
+			disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || (len(a.draftImages) == 0 && len(a.draftAttachments) == 0)))
+			return composerSendKey{disabled: disabled, tip: tip}
+		})
+		stopState := sel(a, func() composerStopKey {
+			ready, tip := a.composerStopReady(a.active())
+			return composerStopKey{ready: ready, tip: tip}
+		})
+		ui.DynamicOn(toolbarKey.Get, func(tk composerToolbarKey) {
+			chat := a.active()
 			ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
-				if btwOpen {
+				if tk.btw {
 					ui.Row().Style(s.Padding(jui.SpaceTight, jui.Space8), s.Radius(jui.RadiusXS), s.Background(s.Palette.Accent), s.NoShrink(true)).Children(func() {
 						ui.Text("/btw").Style(s.Font("monospace"), s.FontSize(textSize(textCode, -2)), s.FontWeight(s.Bold), s.TextColor(s.Palette.
 							AccentText), s.SingleLine(true))
 					})
-					ui.Text(i18n.T("Side question · Esc to exit", "追问当前旁白 · Esc 退出")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
+					ui.Text(i18n.T("Aside · Esc exit", "旁白 · Esc 退出")).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.
 						TextMuted), s.SingleLine(true), s.NoShrink(true))
 				} else if chat != nil {
-					ui.Row().Style(s.Gap(jui.Space12), s.MinWidth(0), s.Shrink(1), s.Align(s.Center)).Children(func() {
-						if ChatRoleOf(chat.meta) != ChatRoleBot {
+					ui.Row().Style(s.Gap(func() float32 {
+						if a.chatPaneWidth() < 440 {
+							return jui.Space4
+						}
+						return jui.Space12
+					}), s.MinWidth(0), s.Shrink(1), s.Overflow(s.Clip), s.Align(s.Center)).Children(func() {
+						if !tk.isBot {
 							a.composerEngineView(chat, box)
 						}
 						a.composerModelView(chat, box)
 						a.composerEffortView(chat, box)
-						if ChatRoleOf(chat.meta) != ChatRoleBot {
+						if !tk.isBot {
 							a.composerPermissionView(chat, box)
 						}
 					})
 				}
 				ui.Spacer()
-				if !btwOpen && chat != nil {
-					a.composerAttachButtons(false)
-				}
-				if !btwOpen && a.remoteChatWorking(chat) {
-					ready, tip := a.composerStopReady(chat)
-					workbenchStopButton(tip, !ready, a.stopActiveChatTurn)
-				}
-
-				ready, note := a.composerSendReady(chat)
-				tip := "Send"
-				if btwOpen {
-					tip = "Ask about the aside"
-				}
-				if note != "" {
-					tip = tip + "（" + note + "）"
-				}
-				disabled := !ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || (len(a.draftImages) == 0 && len(a.draftAttachments) == 0)))
-				b := ui.ButtonBase().Style(
-					s.Width(26), s.Height(26), s.Radius(jui.RadiusMD), s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.Palette.Text), s.Hover(s.Background(s.Palette.AccentHover)),
-				).Label("send").Tooltip(tip).Disabled(disabled)
-				b.Children(func() {
-					ui.Icon(jui.IconSend).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
-				})
-				b.OnClick(func() {
-					if !disabled {
-						a.send(a.draft)
+				ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(jui.Space4)).Children(func() {
+					if !tk.btw && chat != nil {
+						a.composerAttachButtons(false)
 					}
+					if !tk.btw && tk.working {
+						ui.DynamicOn(stopState.Get, func(st composerStopKey) {
+							workbenchStopButton(st.tip, !st.ready, a.stopActiveChatTurn)
+						})
+					}
+					b := ui.ButtonBase().Style(
+						s.Width(26), s.Height(26), s.NoShrink(true), s.Radius(jui.RadiusMD), s.Align(s.Center), s.Justify(s.Center),
+						s.Background(s.Palette.Text), s.Hover(s.Background(s.Palette.AccentHover)),
+					).Label("send").
+						Tooltip(func() string { return sendState.Get().tip }).
+						Disabled(func() bool { return sendState.Get().disabled })
+					b.Children(func() {
+						ui.Icon(jui.IconSend).Style(s.FontSize(12), s.TextColor(s.Palette.Background))
+					})
+					b.OnClick(func() {
+						if !sendState.Peek().disabled {
+							a.send(a.draft)
+						}
+					})
 				})
 			})
 		})
@@ -1611,7 +1660,6 @@ func (a *App) composer() {
 
 func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAreaElement {
 
-	c := ui.Current()
 	draft := a.bindString(&a.draft)
 	maxLines := 6
 	if a.mobileMode {
@@ -1619,16 +1667,14 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 	}
 	in := ui.TextArea(draft).Lines(1, maxLines).
 		Placeholder(func() string {
+			narrow := !a.mobileMode && a.chatPaneWidth() < 480
 			if chat := a.active(); chat != nil && chat.btw.open {
-				if a.mobileMode {
-					return i18n.T("Ask about the aside…", "追问当前旁白…")
-				}
-				return "Ask about the aside… Enter to ask, Esc to leave"
+				return i18n.T("Ask aside…", "追问旁白…")
 			}
-			if a.mobileMode {
+			if a.mobileMode || narrow {
 				return i18n.T("Message jijm…", "给 jijm 发消息…")
 			}
-			return "Message jijm… Enter to send, Shift+Enter for a new line"
+			return i18n.T("Message jijm… Enter to send, Shift+Enter for a new line", "给 jijm 发消息… ↩ 发送 · ⇧↩ 换行")
 		}).
 		OnPaste(a.pasteDraftImage)
 
@@ -1659,7 +1705,7 @@ func (a *App) composerInput(box ui.Element, minHeight, padY float32) *ui.TextAre
 		}
 		return false
 	})
-	in.Style(s.MinHeight(minHeight), s.Grow(1), s.Padding(padY, 0), s.BorderWidth(0), s.Background(s.Transparent), s.FontSize(textSize(textBody, 0)), s.LineHeight(1.5), s.PlaceholderColor(jui.InkTertiaryColor(c.Theme())))
+	in.Style(s.MinHeight(minHeight), s.Grow(1), s.Padding(padY, 0), s.BorderWidth(0), s.Background(s.Transparent), s.FontSize(textSize(textBody, 0)), s.LineHeight(1.5), s.PlaceholderColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 	in.Label("message")
 	if !a.mobileMode {
 		in.AutoFocus()
@@ -1697,9 +1743,7 @@ func (a *App) chatRunsFor(chatID string) []Run {
 }
 
 func (a *App) runEventMark(r Run, key string) {
-	c := ui.Current()
-	t := c.Theme()
-	color := statusColor(t, r.Status)
+	color := statusColor(r.Status)
 	switch r.Status {
 	case "working":
 		a.spinner(key, color)
@@ -1720,18 +1764,15 @@ func (a *App) spinner(key string, color s.Color) ui.Element {
 }
 
 func terminalChip(text string) {
-	c := ui.Current()
-	t := c.Theme()
-	ui.Text(text).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, jui.Space4), s.Radius(jui.RadiusXS), s.Background(jui.RaisedSurface(t)), s.BorderWidth(0.5), s.BorderColor(s.Palette.
+	ui.Text(text).Style(s.FontSize(textSize(textCode, -1)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, jui.Space4), s.Radius(jui.RadiusXS), s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.
 		Border), s.SingleLine(true), s.NoShrink(true))
 }
 
 func workbenchStopButton(tip string, disabled bool, fn func()) {
-	t := ui.Current().Theme()
 	b := ui.ButtonBase().Style(
 		s.Width(26), s.Height(26), s.Radius(jui.RadiusMD), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Palette.Danger),
-		s.Hover(s.Background(t.Danger.Mix(t.Text, 0.15))),
+		s.Hover(s.Background(s.Palette.Danger), s.Opacity(0.88)),
 		s.Pressed(s.Scale(0.94)),
 		s.Disabled(s.Opacity(0.35)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 110 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}),
@@ -1813,18 +1854,18 @@ func runDetail(r Run) string {
 	return r.StatusTitle
 }
 
-func statusColor(t *ui.Theme, status string) s.Color {
+func statusColor(status string) s.Color {
 	switch status {
 	case "working":
-		return t.Accent
+		return s.Palette.Accent
 	case "blocked":
-		return t.Warning
+		return s.Palette.Warning
 	case "done":
-		return t.TextMuted
+		return s.Palette.TextMuted
 	case "error", "lost", "removed":
-		return t.Danger
+		return s.Palette.Danger
 	default:
-		return t.TextMuted
+		return s.Palette.TextMuted
 	}
 }
 

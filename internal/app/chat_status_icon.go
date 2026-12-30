@@ -8,7 +8,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/chatengine"
 	"jijm/internal/i18n"
 	jui "jijm/internal/ui"
 )
@@ -134,17 +133,17 @@ func chatToolGlyph(kind chatRowToolIconKind) (*ui.SVG, s.Color, float32, bool) {
 // chatEngineGlyph maps the agent running a chat to its small mark.
 // Brand glyphs keep a tinted identity colour so they stay tellable apart
 // at title size; Pi is a plain pi drawn in ink.
-func chatEngineGlyph(id chatengine.ID, dark bool) (*ui.SVG, s.Color, bool) {
-	switch id {
-	case chatengine.Pi:
+func chatEngineGlyph(id string, dark bool) (*ui.SVG, s.Color, bool) {
+	switch chatEngineMarkOf(id) {
+	case chatEngineMarkPi:
 		return jui.IconPi, s.Palette.Text, true
-	case chatengine.Codex:
+	case chatEngineMarkCodex:
 		c := s.Hex("#5061F7")
 		if dark {
 			c = s.Hex("#8B9BFF")
 		}
 		return jui.IconCodex, c, true
-	case chatengine.Agy:
+	case chatEngineMarkAgy:
 		c := s.Hex("#4285F4")
 		if dark {
 			c = s.Hex("#7AA7FF")
@@ -159,7 +158,7 @@ func chatEngineGlyph(id chatengine.ID, dark bool) (*ui.SVG, s.Color, bool) {
 }
 
 // chatEngineIcon renders the running agent's mark beside a chat title.
-func chatEngineIcon(id chatengine.ID, size float32) {
+func chatEngineIcon(id string, size float32) {
 	glyph, color, ok := chatEngineGlyph(id, ui.Current().Theme().Dark)
 	if !ok {
 		return
@@ -167,15 +166,15 @@ func chatEngineIcon(id chatengine.ID, size float32) {
 	// LobeHub's Pi/Codex/Antigravity marks fill their box edge to edge
 	// while Claude Code's carries padding, so scale the full-bleed ones
 	// down to the same optical height as the surrounding text.
-	switch id {
-	case chatengine.Pi:
+	switch chatEngineMarkOf(id) {
+	case chatEngineMarkPi:
 		size *= 0.8
-	case chatengine.Codex:
+	case chatEngineMarkCodex:
 		size *= 0.85
-	case chatengine.Agy:
+	case chatEngineMarkAgy:
 		size *= 0.9
 	}
-	name := chatEngineDisplayName(id)
+	name := chatEngineNameOf(id)
 	ui.Icon(glyph).Style(s.FontSize(size), s.TextColor(color), s.NoShrink(true)).Label("chat engine icon").Tooltip(name)
 }
 
@@ -268,7 +267,7 @@ func chatWorkingRing(label string, tool chatRowToolIconKind, tip string) {
 			s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(chatStatusSlot), s.Height(chatStatusSlot),
 			s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			arc := ui.Icon(jui.IconLoader).Style(s.FontSize(chatStatusSlot-1), s.TextColor(color))
-			if !ui.Current().Preferences().ReduceMotion {
+			if !ui.Untrack(func() bool { return ui.Current().Preferences().ReduceMotion }) {
 				turn := ui.Loop(time.Second, ui.Linear)
 				arc.Style(s.Rotate(func() float32 { return turn.Get() * 360 }))
 			}

@@ -12,13 +12,14 @@ func (a *App) mobileSketchView() {
 	open := sel(a, func() bool { return a.mobileUI.sketchOpen })
 	c := ui.Current()
 	ui.Show(open, func() {
-		isIPad := c.Size().Get().Width >= mobileWideBreakpoint
-		ui.Box().Label("mobile.sketch.cover").Style(
-			jui.PageInMotion(),
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
-			s.Background(paperBgColor),
-		).Children(func() {
-			a.mobilePaperView(isIPad)
+		ui.DynamicOn(func() bool { return c.Size().Get().Width >= mobileWideBreakpoint }, func(isIPad bool) {
+			ui.Box().Label("mobile.sketch.cover").Style(
+				jui.PageInMotion(),
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+				s.Background(paperBgColor),
+			).Children(func() {
+				a.mobilePaperView(isIPad)
+			})
 		})
 	})
 }
@@ -73,13 +74,13 @@ func (a *App) mobileSketchBody() {
 					canvas.Redo()
 				}
 			})
-			more := ui.ButtonBase().Label("sketch.more").Tooltip(i18n.T("More actions", "更多操作")).Style(
+			more := ui.ButtonBase().Label("sketch.more").Tooltip(i18n.T("More", "更多")).Style(
 				s.Width(34), s.Height(34), s.Radius(jui.RadiusSM), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 			).PopoverMenuButton(func(m *ui.Menu) {
 				m.Style(jui.MenuStyleForPlacement(ui.Placement{Align: s.End}))
-				m.Item(i18n.T("Clear canvas", "清空画板")).Icon(jui.MenuIcon(jui.IconTrash)).Danger().OnClick(func() {
+				m.Item(i18n.T("Clear", "清空")).Icon(jui.MenuIcon(jui.IconTrash)).Danger().OnClick(func() {
 					st.confirmClear = true
 					a.publishUI()
 				})
@@ -109,7 +110,7 @@ func (a *App) mobileSketchBody() {
 				s.Width(s.Fill), s.Padding(jui.Space8, jui.Space12), s.Gap(jui.Space8), s.Align(s.Center),
 				s.Background(func() s.Color { return jui.GroupSurface(ui.Current().Theme()) }),
 			).Children(func() {
-				ui.Text(i18n.T("Clear all strokes?", "清空所有笔迹？")).Style(
+				ui.Text(i18n.T("Clear canvas?", "清空画板？")).Style(
 					s.Grow(1), s.MinWidth(0), mobileFontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text),
 				)
 				a.mobilePillButton(i18n.T("Cancel", "取消"), "sketch.clear.cancel", false, func() {
@@ -142,7 +143,7 @@ func (a *App) mobileSketchBody() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(jui.Space24)).Children(func() {
 				msg := st.errMsg
 				if msg == "" {
-					msg = i18n.T("PencilKit canvas is unavailable on this platform.", "当前平台不支持 PencilKit 画板。")
+					msg = i18n.T("PencilKit unavailable.", "不支持 PencilKit。")
 				}
 				ui.Text(msg).Style(mobileFontSize(14), s.TextColor(s.Palette.TextMuted))
 			})
@@ -179,7 +180,6 @@ func (a *App) mobileSketchBody() {
 			}, false)
 			ui.Spacer()
 			a.mobilePillButton(i18n.T("Send", "发送"), "sketch.send", true, a.sendSketchToDraft).
-				Tooltip(i18n.T("Send sketch to chat", "发送到对话")).
 				Style(s.Height(36), s.Padding(0, jui.Space16))
 		})
 	})

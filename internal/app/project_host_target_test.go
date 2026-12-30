@@ -115,7 +115,7 @@ func TestProjectHostSummaryStates(t *testing.T) {
 func TestProjectTargetSummaryKeepsLocalAndMachineCopy(t *testing.T) {
 	a := New("")
 	a.machines = []Machine{{Name: "box", State: "connected"}}
-	if got, _ := a.projectTargetSummary("", ""); got != "local · This Mac" {
+	if got, _ := a.projectTargetSummary("", ""); got != "local · Local" {
 		t.Fatalf("local summary = %q", got)
 	}
 	if got, _ := a.projectTargetSummary("box", ""); got != "box · Connected" {
@@ -144,7 +144,7 @@ func TestProjectTargetOptionsCarryBothIdentities(t *testing.T) {
 	if !slices.Equal(keys, wantKeys) {
 		t.Fatalf("keys = %q, want %q", keys, wantKeys)
 	}
-	wantLabels := []string{"This Mac", "build", "workspace", "gpu-one", "legacy-box"}
+	wantLabels := []string{"Local", "build", "workspace", "gpu-one", "legacy-box"}
 	if !slices.Equal(labels, wantLabels) {
 		t.Fatalf("labels = %q, want %q", labels, wantLabels)
 	}
@@ -192,7 +192,7 @@ func TestCreateFormOffersPairedHost(t *testing.T) {
 
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if !tt.HasText("This Mac") {
+	if !tt.HasText("Local") {
 		t.Fatalf("the create form does not offer 本机: %q", tt.Texts())
 	}
 	if err := tt.Click("machine"); err != nil {
@@ -252,7 +252,7 @@ func TestCreateProjectPairedHostRefusesAnUnreadablePath(t *testing.T) {
 	a.createProject()
 	waitPosted(t, posted, func() bool { return !a.projectSaving })
 
-	if !strings.Contains(a.projectPathEdit.createErr, "Path validation failed") ||
+	if !strings.Contains(a.projectPathEdit.createErr, "Invalid path") ||
 		!strings.Contains(a.projectPathEdit.createErr, "permission denied") {
 		t.Fatalf("create error = %q", a.projectPathEdit.createErr)
 	}

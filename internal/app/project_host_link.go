@@ -196,14 +196,14 @@ func (a *App) projectHostActionReason(hostID string) string {
 		return ""
 	}
 	if l.hostID == hostID && l.state == projectHostLinkDialing {
-		return i18n.T("Connecting to host", "正在连接 host")
+		return i18n.T("Connecting…", "连接中…")
 	}
 	if l.hostID == hostID && l.state == projectHostLinkOffline {
 		if err := strings.TrimSpace(l.err); err != "" {
-			return i18n.T("Host offline: ", "host 离线：") + err
+			return i18n.T("Host offline: ", "主机离线：") + err
 		}
 	}
-	return i18n.T("Host offline", "host 离线")
+	return i18n.T("Host offline", "主机离线")
 }
 
 func (a *App) remoteHostStateFor(hostID string) (RemoteHostState, bool) {

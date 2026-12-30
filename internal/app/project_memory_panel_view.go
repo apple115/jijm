@@ -38,18 +38,18 @@ func (a *App) projectMemoryPanelView() {
 		jui.Hairline(s.Palette.Border, false)
 		switch {
 		case !hasProject:
-			projectMemoryNotice(jui.IconMemory, i18n.T("Select a project", "选择一个项目"), i18n.T("Project memory follows the currently selected project", "项目记忆跟随当前选中的项目"))
+			projectMemoryNotice(jui.IconMemory, i18n.T("Select project", "选择项目"), "")
 			return
 		case m.data.err != "" && len(m.data.entries) == 0 && !m.loading:
 			a.projectMemoryError()
 			return
 		case m.data.empty:
-			projectMemoryNotice(jui.IconMemory, i18n.T("This project has no memory yet", "这个项目还没有记忆"), i18n.T("MEMORY.md and *.md files will appear here", "MEMORY.md 和 *.md 文件会显示在这里"))
+			projectMemoryNotice(jui.IconMemory, i18n.T("No memory", "暂无记忆"), i18n.T("MEMORY.md / *.md", "MEMORY.md / *.md"))
 			return
 		case m.loading && len(m.data.entries) == 0 && m.data.file == "":
 			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 				a.spinner("project memory loading", s.Palette.TextMuted)
-				ui.Text(i18n.T("Reading project memory…", "正在读取项目记忆…")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+				ui.Text(i18n.T("Loading…", "加载中…")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 			})
 			return
 		}
@@ -64,7 +64,7 @@ func (a *App) projectMemoryPanelView() {
 func (a *App) projectMemoryHeader(target projectMemoryTarget, hasProject bool) {
 	m := &a.projectMemory
 
-	where := i18n.T("Select a project", "选择一个项目")
+	where := i18n.T("Select project", "选择项目")
 	if hasProject {
 		dir := m.data.dir
 		if dir == "" {
@@ -74,7 +74,7 @@ func (a *App) projectMemoryHeader(target projectMemoryTarget, hasProject bool) {
 	}
 	ui.Row().Label("project memory header").Description(where).Style(s.Gap(jui.Space8), s.Height(jui.InspectorHeaderHeight), s.Padding(0, jui.Space16), s.Align(s.Center), s.BorderColor(s.Palette.
 		Border), s.BorderWidth(0, 0, 0.5, 0)).Children(func() {
-		ui.Text(i18n.T("Project memory", "项目记忆")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.SingleLine(true), s.NoShrink(true)).Tooltip(where)
+		ui.Text(i18n.T("Memory", "记忆")).Style(s.FontSize(textSize(textInterface, 0)), s.FontWeight(600), s.SingleLine(true), s.NoShrink(true)).Tooltip(where)
 		ui.Text("· memory").Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.NoShrink(true)).Tooltip(where)
 		ui.Spacer()
 		if hasProject && len(m.data.entries) > 0 {
@@ -91,9 +91,9 @@ func (a *App) projectMemoryHeader(target projectMemoryTarget, hasProject bool) {
 		reason := ""
 		switch {
 		case !hasProject:
-			reason = i18n.T("Select a project", "选择一个项目")
+			reason = i18n.T("Select project", "选择项目")
 		case m.loading:
-			reason = i18n.T("Loading", "正在加载")
+			reason = i18n.T("Loading…", "加载中…")
 		}
 		filesIconButtonReason(jui.IconRefresh, "refresh project memory", i18n.T("Refresh", "刷新"), reason,
 			!hasProject || m.loading, func() {
@@ -144,7 +144,7 @@ func (a *App) projectMemoryNarrowView() {
 	}
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(jui.SpaceTight, jui.Space8)).Children(func() {
 		ui.Row().Style(s.Padding(0, 0, jui.SpaceTight, 0), s.NoShrink(true)).Children(func() {
-			jui.IconButton(jui.IconArrowLeft, "memory back", i18n.T("Back to list", "返回列表"), false, func() {
+			jui.IconButton(jui.IconArrowLeft, "memory back", i18n.T("Back", "返回"), false, func() {
 				m.showList = true
 				a.publishUI()
 			})
@@ -162,7 +162,7 @@ func (a *App) projectMemoryList() {
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight), s.Padding(jui.Space12, jui.Space12)).Children(func() {
 		if len(m.data.entries) == 0 {
-			projectMemoryEmptyLine(i18n.T("No memory files yet", "还没有记忆文件"))
+			projectMemoryEmptyLine(i18n.T("No files", "暂无文件"))
 		}
 		for _, entry := range m.data.entries {
 			entry := entry
@@ -223,12 +223,12 @@ func (a *App) projectMemoryDocument() {
 			case m.loading && m.data.text == "":
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
 					a.spinner("project memory file", s.Palette.TextMuted)
-					ui.Text(i18n.T("Reading file…", "正在读取文件…")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+					ui.Text(i18n.T("Loading…", "加载中…")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 				})
 			case m.data.text == "":
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(jui.Space8)).Children(func() {
-					ui.Icon(jui.IconFile).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Tooltip(i18n.T("Empty file", "空文件"))
-					ui.Text(i18n.T("Empty file", "空文件")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
+					ui.Icon(jui.IconFile).Style(s.FontSize(24), s.TextColor(s.Palette.TextMuted)).Tooltip(i18n.T("Empty", "空"))
+					ui.Text(i18n.T("Empty", "空")).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted))
 				})
 			default:
 				if cards, ok := projectMemoryCards(m.data.text); ok && !m.data.truncated {

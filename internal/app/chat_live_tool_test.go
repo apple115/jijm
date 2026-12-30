@@ -39,10 +39,10 @@ func TestChatToolStateLabelNeedsLiveness(t *testing.T) {
 	if got := chatToolStateLabel(open, true); got != "Running" {
 		t.Fatalf("live label = %q", got)
 	}
-	if got := chatToolStateLabel(open, false); got != "Unknown status" {
+	if got := chatToolStateLabel(open, false); got != "Unknown" {
 		t.Fatalf("ended label = %q", got)
 	}
-	if got := chatToolStateLabel(ChatItem{Kind: ChatTool, ToolUnknown: true}, false); got != "Unknown status" {
+	if got := chatToolStateLabel(ChatItem{Kind: ChatTool, ToolUnknown: true}, false); got != "Unknown" {
 		t.Fatalf("replayed label = %q", got)
 	}
 	if got := chatToolStateLabel(ChatItem{Kind: ChatTool, ToolDone: true, ToolOK: true}, true); got != "" {

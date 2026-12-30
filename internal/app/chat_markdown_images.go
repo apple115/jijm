@@ -1,7 +1,9 @@
 package app
 
 import (
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,17 +73,22 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 	}
 	uiBase := 0
 	ui.Column().Style(s.Width(s.Fill), s.Gap(fontSize*0.5)).Children(func() {
-		for _, chunk := range chunks {
+		for chunkIndex, chunk := range chunks {
 			if len(chunk.images) > 0 {
 				if stripImages {
 
 					continue
 				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(fontSize*0.4)).Children(func() {
-					for _, ref := range chunk.images {
-						a.chatImageBlock(ref, origin, maxWidth)
-					}
-				})
+				if len(chunk.images) == 1 {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(fontSize*0.4)).Children(func() {
+						for _, ref := range chunk.images {
+							a.chatImageBlock(ref, origin, maxWidth)
+						}
+					})
+				} else {
+					foldKey := "imggrp:md:" + itemID + ":" + strconv.Itoa(chunkIndex) + ":" + chunk.images[0].dest
+					a.chatImageGroupBlock(chunk.images, origin, maxWidth, foldKey)
+				}
 				continue
 			}
 			o := a.newChatMarkdownOptions(origin, itemID, 1)
@@ -101,6 +108,75 @@ func (a *App) chatMarkdownChunks(chunks []chatMarkdownChunk, origin chatFileOrig
 			})
 		}
 	})
+}
+
+// chatImageGroupBlock renders 2+ images of one markdown paragraph as a
+// single capped adaptive block (see chatImageGroupRects). Cells crop with
+// Cover; clicking a cell opens the image as before, and the +N cell (or the
+// toggle row) expands the group in place. Single images keep chatImageBlock.
+func (a *App) chatImageGroupBlock(refs []chatImageRef, origin chatFileOrigin, maxWidth float32, foldKey string) {
+	width := min(maxWidth, float32(chatImageGroupMaxWidth))
+	if width <= 0 {
+		width = chatImageGroupMaxWidth
+	}
+	n := len(refs)
+	var open *ui.Signal[bool]
+	if n > 4 {
+		open = a.foldSignal(foldKey, toolFoldImageGroup)
+	}
+	render := func(expanded bool) {
+		t := ui.Current().Theme()
+		rects, h := chatImageGroupRects(n, width, expanded)
+		ui.Column().Style(s.Gap(jui.Space4)).Children(func() {
+			ui.Box().Style(s.Position(s.Relative), s.Width(width), s.Height(h)).Children(func() {
+				for _, r := range rects {
+					ref := refs[r.Index]
+					name := ref.alt
+					if strings.TrimSpace(name) == "" {
+						name = ref.dest
+					}
+					cell := ui.Box().Label("chat image "+name).Tooltip(name).Style(
+						s.Position(s.Absolute), s.Left(r.X), s.Top(r.Y), s.Width(r.W), s.Height(r.H),
+						s.Radius(jui.RadiusSM), s.Overflow(s.Clip), s.Hover(s.Opacity(.92)),
+					)
+					dest := ref.dest
+					if r.More > 0 {
+						cell.OnClick(func() { a.setChatImageGroupOpen(foldKey, open, true) })
+					} else {
+						cell.OnClick(func() { a.openChatImageLinkFrom(dest, origin) })
+					}
+					cell.Children(func() {
+						if src, _, _ := a.chatImageBlockSource(ref.dest, origin); src != nil {
+							ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).
+								Style(s.Width(r.W), s.Height(r.H), s.Radius(jui.RadiusSM))
+						} else {
+							ui.Box().Style(s.Width(r.W), s.Height(r.H), s.Radius(jui.RadiusSM), s.Background(t.SurfaceHover), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+								ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+									ui.Icon(jui.IconImage).Style(s.FontSize(12), s.TextColor(t.TextMuted))
+									ui.Text(name).Style(s.FontSize(textSize(textBody, -1)), s.TextColor(t.TextMuted), s.SingleLine(true), s.MaxWidth(max(0, r.W-28)))
+								})
+							})
+						}
+						if r.More > 0 {
+							chatImageMoreOverlay(r.More)
+						}
+					})
+				}
+			})
+			if n > 4 {
+				if expanded {
+					a.chatImageGroupToggleRow(foldKey, open, "收起")
+				} else {
+					a.chatImageGroupToggleRow(foldKey, open, fmt.Sprintf("展开全部 · 共 %d 张", n))
+				}
+			}
+		})
+	}
+	if open != nil {
+		ui.Dynamic(func() { render(open.Get()) })
+	} else {
+		render(false)
+	}
 }
 
 func (a *App) chatImageBlock(ref chatImageRef, origin chatFileOrigin, maxWidth float32) {

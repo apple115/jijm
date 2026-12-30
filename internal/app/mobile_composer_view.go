@@ -124,7 +124,7 @@ func (a *App) mobileComposerSendButton(chat *chatState, btwOpen bool) {
 	ready, note := a.composerSendReady(chat)
 	tip := i18n.T("Send", "发送")
 	if btwOpen {
-		tip = i18n.T("Ask about the aside", "追问当前旁白")
+		tip = i18n.T("Ask aside", "追问旁白")
 	}
 	if note != "" {
 		tip = tip + "（" + note + "）"
@@ -169,18 +169,27 @@ func (a *App) mobileComposer() {
 			return s.Horizontal
 		}
 
-		capsuleRadius := jui.RadiusXL
-		capsulePadV := jui.Space4
-		if c.Size().Get().Width >= mobileWideBreakpoint {
-			capsuleRadius = jui.RadiusMD
-			capsulePadV = jui.Space8
-		}
+		size := c.Size()
 		capsule := ui.Row().Label("mobile composer capsule").Style(
 			ui.Animate(&ui.Transition{
 				Animation: ui.Animation{Duration: jui.ScaledMs(jui.Motion().ListDuration), Ease: jui.FastOut()},
 				Pose:      true,
 			}),
-			s.Width(s.Fill), s.Padding(capsulePadV, jui.Space8), s.Gap(jui.Space8), s.Radius(capsuleRadius),
+			s.Width(s.Fill),
+			s.Padding(func() s.Edges {
+				padV := jui.Space4
+				if size.Get().Width >= mobileWideBreakpoint {
+					padV = jui.Space8
+				}
+				return s.Pad(padV, jui.Space8)
+			}),
+			s.Gap(jui.Space8),
+			s.Radius(func() float32 {
+				if size.Get().Width >= mobileWideBreakpoint {
+					return jui.RadiusMD
+				}
+				return jui.RadiusXL
+			}),
 			s.Direction(stackedAxis),
 			s.Align(func() s.Alignment {
 				if expanded.Get() {
@@ -268,7 +277,7 @@ func (a *App) mobileComposer() {
 					s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Danger),
 				)
 				stopDict.Children(func() {
-					ui.Text(i18n.T("Stop", "停止语音")).Style(mobileFontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Background), s.SingleLine(true))
+					ui.Text(i18n.T("Stop", "停止")).Style(mobileFontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Background), s.SingleLine(true))
 				})
 				stopDict.OnClick(a.toggleMobileDictation)
 			})
@@ -313,17 +322,17 @@ func (a *App) mobileComposer() {
 							m.Style(jui.MenuStyleForPlacement(ui.Placement{Side: ui.SideTop, Align: s.End}))
 							m.Item(i18n.T("Camera", "拍照")).Icon(jui.MenuIcon(jui.IconEye)).OnClick(a.pickCameraPhoto)
 							m.Item(i18n.T("Photos", "相册图片")).Icon(jui.MenuIcon(jui.IconImage)).OnClick(a.pickImages)
-							m.Item(i18n.T("Files", "添加文件")).Icon(jui.MenuIcon(jui.IconPaperclip)).OnClick(a.pickAttachments)
+							m.Item(i18n.T("Files", "文件")).Icon(jui.MenuIcon(jui.IconPaperclip)).OnClick(a.pickAttachments)
 							m.Item(i18n.T("Paste image", "粘贴图片")).Icon(jui.MenuIcon(jui.IconClipboard)).OnClick(a.pasteClipboardImage)
-							m.Item(i18n.T("Sketch", "手绘草图")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() {
+							m.Item(i18n.T("Sketch", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() {
 								a.mobileUI.sketchOpen = true
 								a.publishUI()
 							})
 						}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop, Align: s.End}})
 
-						dictTip := i18n.T("Voice dictation", "语音输入")
+						dictTip := i18n.T("Dictate", "语音")
 						if a.mobileUI.dictating {
-							dictTip = i18n.T("Stop dictation", "停止语音输入")
+							dictTip = i18n.T("Stop", "停止")
 						}
 						dictBtn := ui.ButtonBase().Label("composer.mobile.dictation").Tooltip(dictTip).Style(
 							s.Width(34), s.Height(34), s.Radius(jui.RadiusPill), s.NoShrink(true),

@@ -88,19 +88,19 @@ func TestActivityStopInstructionNamesTheEngineTool(t *testing.T) {
 	}{
 		{
 			activity: remote.ChatActivity{ID: "b81x3gxp3", Title: "gh run watch", Stop: &remote.ChatStop{Tool: "TaskStop", ID: "b81x3gxp3"}},
-			want:     "Call TaskStop to stop the background task b81x3gxp3 (gh run watch).",
+			want:     "TaskStop b81x3gxp3",
 		},
 		{
 			activity: remote.ChatActivity{ID: "cron_1", Stop: &remote.ChatStop{Tool: "CronDelete", ID: "cron_1"}},
-			want:     "Call CronDelete to cancel the scheduled loop cron_1.",
+			want:     "CronDelete cron_1",
 		},
 		{
 			activity: remote.ChatActivity{ID: "wake_1", Stop: &remote.ChatStop{Tool: "ScheduleWakeup", ID: "wake_1"}},
-			want:     "Call ScheduleWakeup with stop: true to stop the current scheduled loop.",
+			want:     "ScheduleWakeup stop",
 		},
 		{
 			activity: remote.ChatActivity{ID: "task_99", Stop: &remote.ChatStop{Tool: "manage_task", ID: "task_99"}},
-			want:     "Call manage_task to cancel task task_99.",
+			want:     "Cancel task task_99",
 		},
 	}
 	for _, tc := range cases {

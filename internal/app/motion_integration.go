@@ -45,7 +45,7 @@ func (t *motionTunerState) rowSignal(key string, initial float64) *ui.Signal[flo
 		t.rows = make(map[string]*ui.Signal[float64])
 	}
 	sig := t.rows[key]
-	if sig == nil {
+	if sig == nil || math.Abs(sig.Peek()-initial) > 1e-6 {
 		sig = ui.NewSignal(initial)
 		t.rows[key] = sig
 	}
@@ -115,13 +115,11 @@ func (a *App) overlayRecede() bool {
 }
 
 func (a *App) settingsDeveloper() {
-	t := ui.Current().Theme()
 	dev := ui.NewSignal(a.cfg.DeveloperMode)
-	a.settingsFormRow("developer mode row", i18n.T("Developer mode", "开发者模式"), func() {
+	a.settingsFormRow("developer mode row", i18n.T("Developer", "开发者"), func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
-				ui.Text(i18n.T("Motion tuning panel", "动效调参面板")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(t.Text))
-				ui.Text(i18n.T("Tune entrances live, replay the current element, and copy the motion tokens back into code.", "实时调整入场动效、重播当前元素，并把令牌复制回代码。")).Style(s.FontSize(textSize(textInterface, -1.5)), s.TextColor(t.TextMuted))
+				ui.Text(i18n.T("Motion tuner", "动效调参")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text))
 			})
 			ui.Switch(dev, "").Label("developer mode").OnChange(func() {
 				on := dev.Peek()
@@ -238,21 +236,26 @@ func (a *App) motionTunerView() {
 		return
 	}
 	c := ui.Current()
-	panelW := float32(470)
-	if w := c.Size().Get().Width - 32; w < panelW {
-		panelW = max(w, 240)
-	}
+	size := c.Size()
 	t := &a.motionTuner
 	t.ensure(c)
 	if !t.open {
 		return
 	}
-	th := c.Theme()
 	ui.Overlay(func() {
 		ui.Column().Key("motion-tuner").Style(
-			s.Position(s.Absolute), s.Right(16), s.Bottom(16), s.Width(panelW), s.MaxHeight(680),
+			s.Position(s.Absolute), s.Right(16), s.Bottom(16),
+			s.Width(func() s.Length {
+				panelW := float32(470)
+				if w := size.Get().Width - 32; w < panelW {
+					panelW = max(w, 240)
+				}
+				return s.Length(panelW)
+			}),
+			s.MaxHeight(680),
 			s.Padding(jui.Space16), s.Gap(jui.Space8), s.Radius(jui.RadiusLG),
-			s.Background(jui.RaisedSurface(th)), s.BorderWidth(0.5), s.BorderColor(th.Border),
+			s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
+			s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			s.Shadow(s.BoxShadow{Y: 14, Blur: 38, Spread: -8, Color: s.RGBA(0, 0, 0, 0.35)}),
 			jui.DialogMotion(),
 		).Label("motion tuning panel").Children(func() {
@@ -297,7 +300,7 @@ func (a *App) motionTunerHeader() {
 		})
 		tunerButton("Copy", false, func() {
 			ui.Current().WriteClipboard(jui.TokenSnippet())
-			ui.Current().Toast(i18n.T("Motion tokens copied", "动效令牌已复制"))
+			ui.Current().Toast(i18n.T("Copied", "已复制"))
 		})
 		tunerButton("×", false, func() {
 			t.open = false
@@ -332,9 +335,6 @@ func (a *App) motionTunerControls() {
 	for _, row := range tunerRows(kindIdx) {
 		cur := row.get(v)
 		sig := t.rowSignal(fmt.Sprintf("%d:%s", kindIdx, row.key), cur)
-		if math.Abs(sig.Peek()-cur) > 1e-6 {
-			sig.Set(cur)
-		}
 		r := row
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(jui.Space8)).Children(func() {
 			ui.Text(r.label).Style(s.Width(96), s.FontSize(textSize(textInterface, -0.5)), s.TextColor(s.Palette.Text), s.SingleLine(true))
@@ -463,7 +463,6 @@ func (a *App) motionTunerCurve() {
 
 func (a *App) motionTunerPreview() {
 	t := &a.motionTuner
-	th := ui.Current().Theme()
 	kindIdx := t.kind.Peek()
 	kind := tunerKindOf(kindIdx)
 	key := fmt.Sprintf("tuner-preview-%d-%d", kindIdx, t.previewGen)
@@ -471,7 +470,7 @@ func (a *App) motionTunerPreview() {
 	stage := func(child func()) {
 		ui.Box().Style(
 			s.Width(s.Fill), s.Height(110), s.Align(s.Center), s.Justify(s.Center),
-			s.Background(th.Background), s.Radius(jui.RadiusSM), s.BorderWidth(0.5), s.BorderColor(th.Border),
+			s.Background(s.Palette.Background), s.Radius(jui.RadiusSM), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			s.Overflow(s.Clip),
 		).Children(child)
 	}
@@ -484,66 +483,66 @@ func (a *App) motionTunerPreview() {
 				st = jui.SubmenuStyle()
 			}
 			ui.Column().Key(key).Style(st, s.Width(168), s.Padding(jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusSM),
-				s.Background(jui.RaisedSurface(th)), s.BorderWidth(0.5), s.BorderColor(th.Border)).Children(func() {
-				ui.Text("Rename").Style(labelStyle, s.TextColor(th.Text))
-				ui.Text("Duplicate").Style(labelStyle, s.TextColor(th.TextMuted))
+				s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Children(func() {
+				ui.Text("Rename").Style(labelStyle, s.TextColor(s.Palette.Text))
+				ui.Text("Duplicate").Style(labelStyle, s.TextColor(s.Palette.TextMuted))
 			})
 		case jui.MotionPanel:
 			ui.Box().Key(key).Style(jui.DialogMotion(), s.Width(220), s.Height(64), s.Radius(jui.RadiusMD),
-				s.Background(jui.RaisedSurface(th)), s.BorderWidth(0.5), s.BorderColor(th.Border),
+				s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("Centred panel").Style(labelStyle, s.TextColor(th.Text))
+				ui.Text("Centred panel").Style(labelStyle, s.TextColor(s.Palette.Text))
 			})
 		case jui.MotionPreview:
 			ui.Box().Key(key).Style(jui.PreviewMotion(), s.Origin(0.5, 0.5), s.Width(150), s.Height(68), s.Radius(jui.RadiusSM),
-				s.Background(jui.RaisedSurface(th)), s.BorderWidth(0.5), s.BorderColor(th.Border),
+				s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("Preview").Style(labelStyle, s.TextColor(th.Text))
+				ui.Text("Preview").Style(labelStyle, s.TextColor(s.Palette.Text))
 			})
 		case jui.MotionToolbar:
 			ui.Column().Key(key).Style(jui.ToolbarMotion(), s.Padding(jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusMD),
-				s.Background(jui.RaisedSurface(th)), s.BorderWidth(0.5), s.BorderColor(th.Border)).Children(func() {
+				s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border)).Children(func() {
 				ui.Row().Style(jui.ToolbarContentMotion(), s.Gap(jui.Space8)).Children(func() {
 					for _, label := range []string{"B", "I", "U"} {
-						ui.Box().Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusXS), s.Background(th.Surface),
+						ui.Box().Style(s.Width(24), s.Height(24), s.Radius(jui.RadiusXS), s.Background(s.Palette.Surface),
 							s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-							ui.Text(label).Style(labelStyle, s.TextColor(th.Text))
+							ui.Text(label).Style(labelStyle, s.TextColor(s.Palette.Text))
 						})
 					}
 				})
 			})
 		case jui.MotionTooltip:
 			ui.Box().Key(key).Style(jui.TooltipMotion(), s.Padding(jui.Space4, jui.Space12), s.Radius(jui.RadiusSM),
-				s.Background(th.Inverse), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("Tooltip").Style(labelStyle, s.TextColor(th.InverseText))
+				s.Background(s.Palette.Inverse), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text("Tooltip").Style(labelStyle, s.TextColor(s.Palette.InverseText))
 			})
 		case jui.MotionAccordion:
 			ui.Column().Key(key).Style(jui.AccordionPanelMotion(), s.Width(220), s.Padding(jui.Space8), s.Gap(jui.Space4), s.Radius(jui.RadiusSM),
-				s.Background(jui.RaisedSurface(th)), s.BorderWidth(0.5), s.BorderColor(th.Border), s.Overflow(s.Clip)).Children(func() {
+				s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip)).Children(func() {
 				ui.Box().Style(jui.AccordionContentMotion(), s.Width(s.Fill)).Children(func() {
-					ui.Text("Expanding section content").Style(labelStyle, s.TextColor(th.Text))
+					ui.Text("Expanding section content").Style(labelStyle, s.TextColor(s.Palette.Text))
 				})
 			})
 		case jui.MotionList:
 			ui.Row().Style(s.Gap(jui.Space8), s.Wrap(true)).Children(func() {
 				for i := range 8 {
 					ui.Box().Key(fmt.Sprintf("%s-%d", key, i)).Style(jui.ListItemMotion(i), s.Width(30), s.Height(30), s.Radius(jui.RadiusSM),
-						s.Background(th.SurfaceHover), s.BorderWidth(0.5), s.BorderColor(th.Border),
+						s.Background(s.Palette.SurfaceHover), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 						s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						ui.Text(fmt.Sprintf("%d", i+1)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(th.TextMuted))
+						ui.Text(fmt.Sprintf("%d", i+1)).Style(s.Font("monospace"), s.FontSize(textSize(textCode, -1)), s.TextColor(s.Palette.TextMuted))
 					})
 				}
 			})
 		case jui.MotionToast:
 			ui.Box().Key(key).Style(jui.ToastMotion(), s.Padding(jui.Space8, jui.Space16), s.Radius(jui.RadiusSM),
-				s.Background(th.Inverse), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("Saved").Style(labelStyle, s.TextColor(th.InverseText))
+				s.Background(s.Palette.Inverse), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text("Saved").Style(labelStyle, s.TextColor(s.Palette.InverseText))
 			})
 		default:
 			ui.Box().Key(key).Style(jui.PageInMotion(), s.Width(200), s.Height(60), s.Radius(jui.RadiusSM),
-				s.Background(jui.RaisedSurface(th)), s.BorderWidth(0.5), s.BorderColor(th.Border),
+				s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 				s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("Page / tab panel").Style(labelStyle, s.TextColor(th.Text))
+				ui.Text("Page / tab panel").Style(labelStyle, s.TextColor(s.Palette.Text))
 			})
 		}
 	})

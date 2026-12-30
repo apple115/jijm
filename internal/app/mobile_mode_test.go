@@ -582,10 +582,13 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	a.phonePush(phoneRoute{kind: phoneRouteTerminal, chatID: c1.meta.ID})
 	tt := ui.NewTester(a.MobileView, 390, 844)
 	tt.Advance(time.Second)
-	for _, removed := range []string{"mobile.terminal.tabBar", "term.back", "wb.tab.0", "wb.tab.1", "wb.tab.2", "wb.tab.3"} {
+	for _, removed := range []string{"mobile.terminal.tabBar", "wb.tab.0", "wb.tab.1", "wb.tab.2", "wb.tab.3"} {
 		if _, ok := tt.Find(removed); ok {
-			t.Fatalf("element %q must not appear inside headerless phone Terminal view", removed)
+			t.Fatalf("element %q must not appear inside phone Terminal view", removed)
 		}
+	}
+	if _, ok := tt.Find("term.back"); !ok {
+		t.Fatal("expected a visible back button on the phone/narrow-iPad Terminal view")
 	}
 	if _, ok := tt.Find("term key esc"); !ok {
 		t.Fatal("expected term key esc in terminal accessory bar")
@@ -597,6 +600,15 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	if _, ok := tt.Find("phone.scrubber.edge"); !ok {
 		t.Fatal("expected right-edge scrubber on Terminal view")
 	}
+	if err := tt.Click("term.back"); err != nil {
+		t.Fatalf("click terminal back: %v", err)
+	}
+	tt.Advance(time.Second)
+	if got := a.phoneTopRoute().kind; got == phoneRouteTerminal {
+		t.Fatalf("terminal back must leave the terminal page, route=%v", got)
+	}
+	a.phonePush(phoneRoute{kind: phoneRouteTerminal, chatID: c1.meta.ID})
+	tt.Advance(time.Second)
 
 	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: c1.meta.ID})
 	tt.Advance(time.Second)
@@ -647,10 +659,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 		"cast.keyboardToggle",
 		"cast.lockToggle",
 		"cast.close",
-		"cast.cmdC",
-		"cast.cmdV",
-		"cast.esc",
-		"cast.rightClick",
 		"cast.reconnect",
 	} {
 		rect, ok := tt.Find(want)
@@ -660,11 +668,6 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 		if rect.X < 0 || rect.X+rect.W > 390.5 {
 			t.Fatalf("portrait remote control %q is clipped horizontally: %+v", want, rect)
 		}
-	}
-	appsRect, _ := tt.Find("cast.apps")
-	keysRect, _ := tt.Find("cast.cmdC")
-	if keysRect.Y <= appsRect.Y+appsRect.H {
-		t.Fatalf("expected shortcut row below main toolbar row: apps=%+v keys=%+v", appsRect, keysRect)
 	}
 	a.castClient.pipSupported = true
 	a.publishUI()
@@ -679,15 +682,58 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	a.castClient.pipSupported = false
 	a.publishUI()
 	tt.Frame()
+	stageBefore, ok := tt.Find("cast.stageOverlay")
+	if !ok {
+		t.Fatal("expected cast stage overlay before opening keyboard")
+	}
 	if err := tt.Click("cast.keyboardToggle"); err != nil {
 		t.Fatalf("click cast.keyboardToggle: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"cast.textInput", "cast.sendText", "cast.keyboardHide"} {
-		if _, ok := tt.Find(want); !ok {
-			t.Fatalf("expected keyboard control %q when cast keyboard is open", want)
+	if _, ok := tt.Find("cast.textInput"); !ok {
+		t.Fatal("expected proxy text input when cast keyboard is open")
+	}
+	if !tt.Focused("cast.textInput") {
+		t.Fatal("expected keyboard toggle to focus the proxy text input directly")
+	}
+	for _, gone := range []string{"cast.sendText", "cast.keyboardHide", "cast.cmdC", "cast.keyboardBar"} {
+		if _, ok := tt.Find(gone); ok {
+			t.Fatalf("did not expect %q in the direct-keyboard design", gone)
 		}
 	}
+	stageAfter, ok := tt.Find("cast.stageOverlay")
+	if !ok {
+		t.Fatal("expected cast stage overlay after opening keyboard")
+	}
+	if stageAfter.W != stageBefore.W || stageAfter.H != stageBefore.H {
+		t.Fatalf("stage size must not change when keyboard opens: before=%+v after=%+v", stageBefore, stageAfter)
+	}
+	if _, ok := tt.Find("cast.trackpad"); ok {
+		t.Fatal("expected trackpad to disappear while cast keyboard is open")
+	}
+	if _, ok := tt.Find("cast.keyboardSpacer"); !ok {
+		t.Fatal("expected empty spacer holding the trackpad's height while keyboard is open")
+	}
+	if _, ok := tt.Find("cast.keyboardDismiss"); !ok {
+		t.Fatal("expected floating keyboard-dismiss button when cast keyboard is open")
+	}
+	if err := tt.Click("cast.keyboardDismiss"); err != nil {
+		t.Fatalf("click cast.keyboardDismiss: %v", err)
+	}
+	tt.Frame()
+	if a.castClient.keyboardOpen {
+		t.Fatal("expected floating dismiss button to close the cast keyboard")
+	}
+	if _, ok := tt.Find("cast.textInput"); ok {
+		t.Fatal("expected proxy text input to unmount after dismiss")
+	}
+	if _, ok := tt.Find("cast.trackpad"); !ok {
+		t.Fatal("expected trackpad to return after keyboard dismiss")
+	}
+	if err := tt.Click("cast.keyboardToggle"); err != nil {
+		t.Fatalf("reopen cast keyboard: %v", err)
+	}
+	tt.Frame()
 
 	stageRect, ok := tt.Find("cast.stageOverlay")
 	if !ok {
@@ -698,8 +744,8 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	if a.castClient.camera.zoom <= 1 {
 		t.Fatalf("expected pinch to zoom the cast stage, zoom=%v", a.castClient.camera.zoom)
 	}
-	if _, ok := tt.Find("cast.resetZoom"); !ok {
-		t.Fatal("expected 1x reset-zoom chip after pinch")
+	if _, ok := tt.Find("cast.resetZoom"); ok {
+		t.Fatal("did not expect a reset-zoom chip; pinching back out resets zoom")
 	}
 
 	a.mobileUI.castOpen = false
@@ -796,14 +842,9 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 
 	ttPad := ui.NewTester(a.MobileView, 1024, 768)
 	ttPad.Frame()
-	for _, want := range []string{"pad.mod.chat", "pad.mod.bot", "pad.mod.git", "pad.mod.terminal", "pad.mod.more"} {
-		if _, ok := ttPad.Find(want); !ok {
-			t.Fatalf("expected iPad module bar control %q", want)
-		}
-	}
-	for _, removed := range []string{"pad.mod.files", "pad.mod.cron", "pad.mod.screencast", "pad.mod.sketch", "pad.mod.settings"} {
+	for _, removed := range []string{"pad.mod.chat", "pad.mod.bot", "pad.mod.git", "pad.mod.terminal", "pad.mod.more", "pad.mod.files", "pad.mod.cron", "pad.mod.screencast", "pad.mod.sketch", "pad.mod.settings"} {
 		if _, ok := ttPad.Find(removed); ok {
-			t.Fatalf("secondary module %q should live inside pad.mod.more menu, not directly in bar", removed)
+			t.Fatalf("iPad module switch %q must be deleted; Bot is a sidebar row like on Mac", removed)
 		}
 	}
 	if a.botSurface.goalsOpen {
@@ -811,6 +852,82 @@ func TestMobileRefactoredScreensLayoutAndReachability(t *testing.T) {
 	}
 	if _, ok := ttPad.Find("goal title g-ipad Inline mobile goal"); !ok {
 		t.Fatalf("expected inline goal to render inside Bot Goals tab, texts=%q", ttPad.Texts())
+	}
+
+	// iPad sidebar like Mac: a Bots tray section and collapsible project groups.
+	a.projects = append(a.projects, Project{ID: "bothome", Name: "BotHome", BotHome: true,
+		Bots: []Bot{{ID: "hb1", ProjectID: "bothome", Name: "TrayBot", Created: 1}}})
+	a.publishUI()
+	ttPad.Frame()
+	for _, want := range []string{"pad.botsTray", "pad.bots.new", "pad.bots.toggle", "pad.trayBot.TrayBot"} {
+		if _, ok := ttPad.Find(want); !ok {
+			t.Fatalf("expected iPad Bots tray control %q, texts=%q", want, ttPad.Texts())
+		}
+	}
+	if err := ttPad.Click("pad.bots.toggle"); err != nil {
+		t.Fatalf("click Bots tray toggle: %v", err)
+	}
+	ttPad.Frame()
+	if _, ok := ttPad.Find("pad.trayBot.TrayBot"); ok {
+		t.Fatal("collapsed Bots tray must hide bot rows")
+	}
+	if !a.sidebarView().collapsedBots["_standalone"] {
+		t.Fatal("expected shared collapsedBots[_standalone] after tray toggle")
+	}
+	chatRow := "pad.chat." + c1.meta.ID
+	if _, ok := ttPad.Find(chatRow); !ok {
+		t.Fatalf("expected project chat row %q before collapse", chatRow)
+	}
+	if err := ttPad.Click("pad.projectToggle.p1"); err != nil {
+		t.Fatalf("click project toggle: %v", err)
+	}
+	ttPad.Frame()
+	if _, ok := ttPad.Find(chatRow); ok {
+		t.Fatal("collapsed project group must hide its chats")
+	}
+	if !a.sidebarView().collapsed["p1"] {
+		t.Fatal("expected shared collapsed[p1] after project toggle")
+	}
+	if err := ttPad.Click("pad.projectToggle.p1"); err != nil {
+		t.Fatalf("re-click project toggle: %v", err)
+	}
+	ttPad.Frame()
+	if _, ok := ttPad.Find(chatRow); !ok {
+		t.Fatal("expanded project group must show its chats again")
+	}
+
+	// iPad terminal page must have a close button in its tab bar.
+	a.mobileUI.activeMod = mobileModTerminal
+	a.publishUI()
+	ttPad.Frame()
+	if err := ttPad.Click("term.closePage"); err != nil {
+		t.Fatalf("expected a close button on the iPad terminal page: %v", err)
+	}
+	ttPad.Frame()
+	if a.mobileUI.activeMod != mobileModChat {
+		t.Fatalf("closing terminal page: activeMod = %v, want chat", a.mobileUI.activeMod)
+	}
+
+	// Paper split: the chat pane must report its split width (not the full
+	// 1024pt window) so messages/composer fit inside it instead of clipping.
+	a.mobileUI.activeMod = mobileModBot
+	a.mobileUI.sketchOpen = true
+	a.publishUI()
+	ttPad.Frame()
+	split, ok := ttPad.Find("ipad.paper.chatSplit")
+	if !ok {
+		t.Fatal("expected iPad paper chat split pane")
+	}
+	if want := a.mobilePaperChatWidth(1024); split.W < want-1 || split.W > want+1 {
+		t.Fatalf("paper chat split width = %v, want %v", split.W, want)
+	}
+	if messages, ok := ttPad.Find("chat messages"); !ok {
+		t.Fatal("expected chat messages inside paper split")
+	} else if messages.W > split.W+1 {
+		t.Fatalf("chat messages width %v overflows paper split width %v (rect %+v)", messages.W, split.W, messages)
+	}
+	if stage, ok := ttPad.Find("ipad.paper.stage"); !ok || stage.X < split.X+split.W-1 || stage.W <= 0 {
+		t.Fatalf("expected paper stage right of chat split, got ok=%v rect=%+v split=%+v", ok, stage, split)
 	}
 }
 
@@ -1322,7 +1439,7 @@ func TestMobileScrubberEdgeReleaseDoesNotStick(t *testing.T) {
 		a.draft = ""
 
 		tt.Frame()
-		r, ok := tt.Find("starter Explore codebase")
+		r, ok := tt.Find("starter Explore")
 		if !ok {
 			t.Fatalf("%s: starter chip not found", step)
 		}
@@ -1573,10 +1690,10 @@ func TestMobileEmptyChatGuideFitsPhoneWidth(t *testing.T) {
 	tt.Frame()
 
 	for _, label := range []string{
-		"starter Explore codebase",
-		"starter Review changes",
+		"starter Explore",
+		"starter Recent diff",
 		"starter / Commands",
-		"starter Command palette",
+		"starter Commands",
 	} {
 		r, ok := tt.Find(label)
 		if !ok {
@@ -1589,7 +1706,7 @@ func TestMobileEmptyChatGuideFitsPhoneWidth(t *testing.T) {
 			t.Fatalf("starter chip %q below touch height: %+v", label, r)
 		}
 	}
-	if _, ok := tt.Find("starter Command palette (⌘⇧P)"); ok {
+	if _, ok := tt.Find("starter Commands (⌘⇧P)"); ok {
 		t.Fatal("phone shows desktop shortcut on the command palette chip")
 	}
 }
@@ -1668,6 +1785,19 @@ func TestIPadSettingsColumnCenteredAndVoiceButtonOutside(t *testing.T) {
 	if col.X < 380 || col.X > 460 {
 		t.Fatalf("expected settings column centered in the stage (X ~420), got %+v", col)
 	}
+	if err := tt.Click("pad.closeModule"); err != nil {
+		t.Fatalf("expected a close button on the iPad settings page: %v", err)
+	}
+	tt.Frame()
+	if a.mobileUI.activeMod != mobileModChat {
+		t.Fatalf("closing settings: activeMod = %v, want chat", a.mobileUI.activeMod)
+	}
+	if _, ok := tt.Find("mobile.settings.column"); ok {
+		t.Fatal("settings column must be gone after close")
+	}
+	a.mobileUI.activeMod = mobileModSettings
+	a.publishUI()
+	tt.Frame()
 
 	sonnet := newChatState("Sonnet", "")
 	sonnet.modelsLoaded = true
@@ -1704,7 +1834,7 @@ func TestIPadSettingsColumnCenteredAndVoiceButtonOutside(t *testing.T) {
 	}
 }
 
-func TestIPadChatStatusLineAboveComposer(t *testing.T) {
+func TestIPadChatStatusControlsInHeader(t *testing.T) {
 	a := NewMobile()
 	sonnet := newChatState("Sonnet", "")
 	sonnet.modelsLoaded = true
@@ -1717,15 +1847,25 @@ func TestIPadChatStatusLineAboveComposer(t *testing.T) {
 
 	tt := ui.NewTester(a.MobileView, 1180, 820)
 	tt.Frame()
-	for _, want := range []string{"ipad composer status line", "chat workspace trigger", "agent changes toggle", "chat git toggle", "chat terminal toggle", "mobile composer capsule"} {
+	for _, want := range []string{"chat workspace trigger", "agent changes toggle", "chat git toggle", "chat terminal toggle", "mobile composer capsule"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Fatalf("expected iPad chat status-line control %q, texts=%q", want, tt.Texts())
 		}
 	}
+	if _, ok := tt.Find("ipad composer status line"); ok {
+		t.Fatal("main iPad chat must not render the composer status line; its controls live in the stage header")
+	}
+	if _, ok := tt.Find("pad.toggleTools"); ok {
+		t.Fatal("the stage-header panel-right toggle must be removed; the Git toggle now lives in the header")
+	}
 	ws, _ := tt.Find("chat workspace trigger")
 	term, _ := tt.Find("chat terminal toggle")
+	composer, _ := tt.Find("mobile composer capsule")
 	if !(ws.X < term.X) {
 		t.Fatalf("expected workspace chip left of terminal toggle, got ws=%+v term=%+v", ws, term)
+	}
+	if !(ws.Y < 60 && term.Y < 60 && composer.Y > 60) {
+		t.Fatalf("expected workspace/terminal controls in the top header above the composer, got ws=%+v term=%+v composer=%+v", ws, term, composer)
 	}
 
 	if err := tt.Click("chat git toggle"); err != nil {

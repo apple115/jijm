@@ -386,7 +386,7 @@ func (a *App) loadGit() {
 		a.git.loading = false
 		if ok {
 
-			a.git.data = gitData{Err: i18n.T("hc not connected", "hc 未连接")}
+			a.git.data = gitData{Err: i18n.T("hc offline", "hc 离线")}
 		}
 		return
 	}
@@ -1024,7 +1024,7 @@ func gitPushHint(a *App) string {
 	if up := a.gitUpstreamName(); up != "" {
 		return i18n.T("Push to ", "推送到 ") + up
 	}
-	return i18n.T("git refuses without an upstream", "未配置 upstream 时 git 会拒绝")
+	return i18n.T("No upstream", "无 upstream")
 }
 
 func (a *App) refreshGitPanel() {
@@ -1139,13 +1139,13 @@ type gitSyncAction struct {
 }
 
 func gitSyncActions(a *App) []gitSyncAction {
-	pushHint := i18n.T("git refuses without an upstream", "未配置 upstream 时 git 会拒绝")
+	pushHint := i18n.T("No upstream", "无 upstream")
 	if up := a.gitUpstreamName(); up != "" {
 		pushHint = i18n.T("Push to ", "推送到 ") + up
 	}
 	return []gitSyncAction{
-		{kind: gitSyncFetch, title: i18n.T("Fetch", "获取"), hint: i18n.T("Update remote refs without touching the working tree", "更新远程分支引用，不改动工作区")},
-		{kind: gitSyncPull, title: i18n.T("Pull", "拉取"), hint: i18n.T("Fast-forward only; diverged branches need manual handling", "仅快进；分叉时需手动处理")},
+		{kind: gitSyncFetch, title: i18n.T("Fetch", "获取"), hint: i18n.T("Update refs", "更新引用")},
+		{kind: gitSyncPull, title: i18n.T("Pull", "拉取"), hint: i18n.T("FF only", "仅快进")},
 		{kind: gitSyncPush, title: i18n.T("Push", "推送"), hint: pushHint},
 	}
 }
@@ -1168,24 +1168,22 @@ func (a *App) startGitFetch() {
 	})
 }
 
-func (a *App) openGitPullConfirm() {
+func (a *App) openGitRemoteConfirm(flag *bool) {
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
 	if _, ok := a.gitTarget(); !ok {
 		return
 	}
-	a.git.pullConfirm = true
+	*flag = true
+}
+
+func (a *App) openGitPullConfirm() {
+	a.openGitRemoteConfirm(&a.git.pullConfirm)
 }
 
 func (a *App) openGitPushConfirm() {
-	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
-		return
-	}
-	if _, ok := a.gitTarget(); !ok {
-		return
-	}
-	a.git.pushConfirm = true
+	a.openGitRemoteConfirm(&a.git.pushConfirm)
 }
 
 func (a *App) runGitSync(action string, op host.WriteOp, run func(context.Context, *git.Repo) error) {
@@ -1273,20 +1271,28 @@ func (a *App) gitBranchAction(name string, create bool) {
 		}
 	}
 	if !a.gitCanWrite() {
-		a.gitBranchError(i18n.T("The remote host does not support switching branches; upgrade the host first", "当前远端 host 不支持切换分支，请先升级 host"))
+		a.gitBranchError(i18n.T("Upgrade host", "请升级主机"))
 		return
 	}
 	target, ok := a.gitWriteTarget()
 	if !ok {
-		a.gitBranchError(i18n.T("Cannot connect to the Git repository right now", "当前无法连接到 Git 仓库"))
+		a.gitBranchError(i18n.T("Repo unreachable", "仓库不可达"))
 		return
 	}
 	remote := a.chatIsRemote(a.active())
 	var client execCaller
-	if !remote {
+	var panel remotePanelTarget
+	var panelOK bool
+	var rhost host.Host
+	if remote {
+		panel, panelOK = a.remoteGitPanelTarget()
+		if panelOK && panel.link != nil {
+			rhost = a.remoteHost(panel)
+		}
+	} else {
 		client = a.gitExec()
 		if client == nil {
-			a.gitBranchError(i18n.T("hc not connected", "hc 未连接"))
+			a.gitBranchError(i18n.T("hc offline", "hc 离线"))
 			return
 		}
 	}
@@ -1306,7 +1312,7 @@ func (a *App) gitBranchAction(name string, create bool) {
 			kind = host.WriteCreateBranch
 		}
 		if remote {
-			msg = a.runRemoteGitWrite(ctx, target, host.WriteOp{Kind: kind, Name: name})
+			msg = runRemoteGitWrite(ctx, panel, panelOK, rhost, target, host.WriteOp{Kind: kind, Name: name})
 		} else {
 			repo := git.New(hcGitRunner{exec: client, timeout: gitExecTimeout}, target.on, target.cwd)
 			var err error
@@ -1450,7 +1456,15 @@ func (a *App) runGitWrite(op host.WriteOp, run func(context.Context, *git.Repo) 
 	}
 	remote := a.chatIsRemote(a.active())
 	var client execCaller
-	if !remote {
+	var panel remotePanelTarget
+	var panelOK bool
+	var rhost host.Host
+	if remote {
+		panel, panelOK = a.remoteGitPanelTarget()
+		if panelOK && panel.link != nil {
+			rhost = a.remoteHost(panel)
+		}
+	} else {
 		client = a.gitExec()
 		if client == nil {
 			return
@@ -1465,7 +1479,7 @@ func (a *App) runGitWrite(op host.WriteOp, run func(context.Context, *git.Repo) 
 		defer cancel()
 		msg := ""
 		if remote {
-			msg = a.runRemoteGitWrite(ctx, target, op)
+			msg = runRemoteGitWrite(ctx, panel, panelOK, rhost, target, op)
 		} else {
 			repo := git.New(hcGitRunner{exec: client, timeout: gitExecTimeout}, target.on, target.cwd)
 			if err := run(ctx, repo); err != nil {
@@ -1745,12 +1759,4 @@ func relativeTime(unix int64, now time.Time) string {
 	default:
 		return strconv.Itoa(int(d/(365*24*time.Hour))) + "y"
 	}
-}
-
-func commitTimeTip(commit git.Commit) string {
-	at := time.Unix(commit.Time, 0).Format("2006-01-02 15:04")
-	if commit.Author == "" {
-		return at
-	}
-	return gitAuthor(commit) + "\n" + at
 }

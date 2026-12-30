@@ -14,19 +14,9 @@ const (
 	workbenchBotBoardWidth float32 = 330
 )
 
-const (
-	workbenchDesk   = jui.HairlineSand
-	workbenchCanvas = jui.SandSubtle
-)
-
 func workbenchHeadless() bool {
 	c := ui.Current()
 	return c.TitleBar().Peek() == (ui.TitleBar{})
-}
-
-func workbenchPageAppearance(base *ui.Theme) *ui.Theme {
-	t := *base
-	return &t
 }
 
 const (

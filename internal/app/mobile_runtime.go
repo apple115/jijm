@@ -313,12 +313,25 @@ func (a *App) HandleIncomingPairingURL(raw string) {
 	a.mobileHousekeepingPass()
 }
 
+// enterChatAtLatest makes entering a chat land on its latest message.
+// A chat left scrolled up in its history keeps FollowEnd false, and
+// re-selecting the already-active chat (back to the list keeps it
+// active) skips the switch path that resets it, so the remounted
+// transcript would otherwise open at its top.
+func (a *App) enterChatAtLatest(chatID string) {
+	if c := a.chatByID(chatID); c != nil && c.meta.ID == a.activeChatID {
+		c.list.FollowEnd = true
+		a.chatFollowEnd = true
+	}
+}
+
 func (a *App) OpenChatFromDeepLink(chatID string) {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
 		return
 	}
 	a.selectChat(chatID)
+	a.enterChatAtLatest(chatID)
 	a.mobileUI.activeMod = mobileModChat
 	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: chatID})
 	a.mobileHousekeepingPass()
@@ -357,8 +370,11 @@ func (a *App) mobileOpenChat(chatID string) {
 	a.mobileUI.phoneChatActionID = ""
 	a.mobileUI.phoneChatActionRect = ui.Rect{}
 	a.mobileUI.phoneChatConfirmDelete = false
+	a.mobileUI.phoneAssetActionID = ""
+	a.clearActiveWebAsset()
 	a.mobileResetScrubber()
 	a.selectChat(chatID)
+	a.enterChatAtLatest(chatID)
 	a.mobileUI.activeMod = mobileModChat
 	a.phonePush(phoneRoute{kind: phoneRouteChat, chatID: chatID})
 	a.mobileHousekeepingPass()
@@ -370,8 +386,6 @@ func (a *App) mobileNewChat(projectID string) {
 
 func (a *App) mobileNewChatOnHost(projectID, hostID string) {
 	a.mobileUI.composerOptsOpen = false
-	a.mobileUI.phoneAssetActionID = ""
-	a.clearActiveWebAsset()
 	a.mobileUI.phoneProjectSheet = false
 	a.mobileUI.phoneChatActionID = ""
 	a.mobileUI.phoneChatActionRect = ui.Rect{}
@@ -457,6 +471,9 @@ func (a *App) mobileOpenModule(mod mobileModule) {
 		return
 	}
 	a.mobileUI.activeMod = mod
+	if mod != mobileModAsset {
+		a.clearActiveWebAsset()
+	}
 	switch mod {
 	case mobileModGit:
 		a.inspector.tab = inspectorGit
@@ -470,9 +487,6 @@ func (a *App) mobileOpenModule(mod mobileModule) {
 		a.mobileTerminalEnsureOpen()
 	case mobileModCron:
 		a.ensureSchedulesPage()
-	}
-	if mod != mobileModAsset {
-		a.clearActiveWebAsset()
 	}
 	a.publishUI()
 }
@@ -497,10 +511,23 @@ func (a *App) mobilePhoneRouter() *ui.Router {
 		a.mobileUI.phoneChatActionID = ""
 		a.mobileUI.phoneChatActionRect = ui.Rect{}
 		a.mobileUI.phoneChatConfirmDelete = false
+		a.mobileUI.phoneAssetActionID = ""
 		a.mobileResetScrubber()
 		to := parsePhoneRoute(ev.To)
+		if to.kind == phoneRouteAsset && to.assetID != "" {
+			a.openWebAsset(to.assetID)
+		} else if to.kind != phoneRouteAsset && a.assets.activeID != "" {
+			a.clearActiveWebAsset()
+		}
 		if to.kind == phoneRouteChat && to.chatID != "" && to.chatID != a.activeChatID {
 			a.selectChat(to.chatID)
+		}
+		if to.kind == phoneRouteChat {
+			target := to.chatID
+			if target == "" {
+				target = a.activeChatID
+			}
+			a.enterChatAtLatest(target)
 		}
 		return true
 	}
@@ -511,16 +538,15 @@ func (a *App) mobilePhoneRouter() *ui.Router {
 func phoneRoutePath(route phoneRoute) string {
 	switch route.kind {
 	case phoneRouteChat:
-		a.mobileUI.phoneAssetActionID = ""
 		if route.chatID != "" {
 			return "/chat/" + url.PathEscape(route.chatID)
-		if to.kind == phoneRouteAsset && to.assetID != "" {
-			a.openWebAsset(to.assetID)
-		} else if to.kind != phoneRouteAsset && a.assets.activeID != "" {
-			a.clearActiveWebAsset()
-		}
 		}
 		return "/chat"
+	case phoneRouteAsset:
+		if route.assetID != "" {
+			return "/asset/" + url.PathEscape(route.assetID)
+		}
+		return "/asset"
 	case phoneRouteTerminal:
 		if route.chatID != "" {
 			return "/terminal/" + url.PathEscape(route.chatID)
@@ -542,11 +568,6 @@ func phoneRoutePath(route phoneRoute) string {
 		return "/settings"
 	default:
 		return "/"
-	case phoneRouteAsset:
-		if route.assetID != "" {
-			return "/asset/" + url.PathEscape(route.assetID)
-		}
-		return "/asset"
 	}
 }
 
@@ -571,6 +592,8 @@ func parsePhoneRoute(loc string) phoneRoute {
 	switch parts[0] {
 	case "chat":
 		return phoneRoute{kind: phoneRouteChat, chatID: arg}
+	case "asset":
+		return phoneRoute{kind: phoneRouteAsset, assetID: arg}
 	case "terminal":
 		return phoneRoute{kind: phoneRouteTerminal, chatID: arg}
 	case "workbench":
@@ -592,8 +615,6 @@ func (a *App) phonePush(route phoneRoute) {
 		r.Reset("/")
 		return
 	}
-	case "asset":
-		return phoneRoute{kind: phoneRouteAsset, assetID: arg}
 	r.Push(phoneRoutePath(route))
 }
 
@@ -679,15 +700,12 @@ func (a *App) phonePop() {
 	a.mobileUI.phoneChatActionID = ""
 	a.mobileUI.phoneChatActionRect = ui.Rect{}
 	a.mobileUI.phoneChatConfirmDelete = false
+	a.mobileUI.phoneAssetActionID = ""
 	a.mobileResetScrubber()
 	a.mobilePhoneRouter().Back()
 	a.publishUI()
 }
 
-func (a *App) phoneTopRoute() phoneRoute {
-	return parsePhoneRoute(a.mobilePhoneRouter().Location())
-}
-	a.mobileUI.phoneAssetActionID = ""
 func (a *App) mobileOpenWebAsset(assetID string) {
 	asset, _, ok := a.webAssetByID(assetID)
 	if !ok || asset.EffectiveKind() != core.AssetKindWeb {
@@ -841,3 +859,6 @@ func (a *App) submitMobileAssetEditSheet() {
 	a.publishUI()
 }
 
+func (a *App) phoneTopRoute() phoneRoute {
+	return parsePhoneRoute(a.mobilePhoneRouter().Location())
+}

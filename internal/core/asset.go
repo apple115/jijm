@@ -3,7 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -81,13 +81,35 @@ func (a Asset) EffectivePort() int {
 	return DefaultPortForKind(a.EffectiveKind())
 }
 
+func joinHostPort(host, port string) string {
+	if strings.Contains(host, ":") {
+		return "[" + host + "]:" + port
+	}
+	return host + ":" + port
+}
+
+func splitHostPort(hostport string) (string, string, error) {
+	if strings.HasPrefix(hostport, "[") {
+		end := strings.IndexByte(hostport, ']')
+		if end < 0 || end+1 >= len(hostport) || hostport[end+1] != ':' {
+			return "", "", errors.New("invalid host:port")
+		}
+		return hostport[1:end], hostport[end+2:], nil
+	}
+	colon := strings.IndexByte(hostport, ':')
+	if colon < 0 || strings.IndexByte(hostport[colon+1:], ':') >= 0 {
+		return "", "", errors.New("invalid host:port")
+	}
+	return hostport[:colon], hostport[colon+1:], nil
+}
+
 // Endpoint returns the canonical host:port string for RDP/VNC assets.
 func (a Asset) Endpoint() string {
 	host := strings.TrimSpace(a.Host)
 	if host == "" {
 		return ""
 	}
-	return net.JoinHostPort(host, strconv.Itoa(a.EffectivePort()))
+	return joinHostPort(host, strconv.Itoa(a.EffectivePort()))
 }
 
 // NormalizeAssetURL parses user input into a canonical http/https URL.
@@ -107,11 +129,11 @@ func NormalizeAssetURL(raw string) (string, error) {
 				hostPart = hostPart[:i]
 			}
 			hostOnly := hostPart
-			if h, _, err := net.SplitHostPort(hostPart); err == nil {
+			if h, _, err := splitHostPort(hostPart); err == nil {
 				hostOnly = h
 			}
 			hostOnly = strings.Trim(strings.ToLower(hostOnly), "[]")
-			if hostOnly == "localhost" || net.ParseIP(hostOnly) != nil {
+			if _, err := netip.ParseAddr(hostOnly); hostOnly == "localhost" || err == nil {
 				candidate = "http://" + candidate
 			} else {
 				candidate = "https://" + candidate
@@ -153,7 +175,7 @@ func ParseRemoteEndpoint(kind AssetKind, rawHost string, explicitPort int) (stri
 
 	host := s
 	port := explicitPort
-	if h, pStr, err := net.SplitHostPort(s); err == nil {
+	if h, pStr, err := splitHostPort(s); err == nil {
 		host = h
 		p, perr := strconv.Atoi(strings.TrimSpace(pStr))
 		if perr != nil || p < 1 || p > 65535 {

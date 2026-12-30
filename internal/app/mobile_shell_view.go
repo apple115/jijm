@@ -13,6 +13,7 @@ const mobileWideBreakpoint float32 = 720
 func (a *App) MobileView() {
 	c := ui.Current()
 	a.uiCtx = c
+	a.initRootSelectors(c)
 	a.applyTheme()
 	c.SetMenuPresentation(ui.PopoverMenus)
 	a.installMotionToasts(c)
@@ -102,7 +103,7 @@ func (a *App) mobileOfflineBanner() {
 			s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(s.Palette.Border),
 		).Children(func() {
 			ui.Icon(jui.IconPlugOff).Style(s.FontSize(13), s.TextColor(s.Palette.Danger), s.NoShrink(true))
-			ui.Text(i18n.T("No paired Mac is currently connected", "当前未连接到已配对的 Mac")).Style(
+			ui.Text(i18n.T("No Mac connected", "未连接主机")).Style(
 				s.Grow(1), s.MinWidth(0), mobileFontSize(12.5), s.TextColor(s.Palette.Text), s.SingleLine(true),
 			)
 			b := ui.ButtonBase().Label("mobile reconnect").Style(
@@ -111,7 +112,7 @@ func (a *App) mobileOfflineBanner() {
 				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			)
 			b.Children(func() {
-				ui.Text(i18n.T("Retry", "重连")).Style(mobileFontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text))
+				ui.Text(i18n.T("Reconnect", "重连")).Style(mobileFontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text))
 			})
 			b.OnClick(a.mobileReconnectAll)
 		})
@@ -227,6 +228,12 @@ func (a *App) mobileTerminalTabBar(showBack bool) {
 					}
 				})
 			})
+			if !showBack {
+				a.mobileIconButton(jui.IconClose, "term.closePage", i18n.T("Close", "关闭"), nil, func() {
+					a.mobileUI.activeMod = mobileModChat
+					a.publishUI()
+				})
+			}
 		})
 		mobileHairline(0)
 	})
@@ -277,7 +284,7 @@ func (a *App) mobileTerminalAccessoryBar() {
 					})
 				}
 			})
-			kbBtn := ui.ButtonBase().KeepFocus().Label("term key focus").Tooltip(i18n.T("Show or hide keyboard", "显示或隐藏键盘")).Style(
+			kbBtn := ui.ButtonBase().KeepFocus().Label("term key focus").Style(
 				s.Height(30), s.Padding(0, jui.Space12), s.Radius(jui.RadiusLG), s.NoShrink(true),
 				s.Background(s.Palette.Text),
 				s.Align(s.Center), s.Justify(s.Center),
@@ -556,7 +563,7 @@ func mobileChatTitle(c *chatState) string {
 	if c.meta.Title != "" {
 		return c.meta.Title
 	}
-	return i18n.T("New chat", "新对话")
+	return i18n.T("New chat", "新建对话")
 }
 
 func (a *App) mobileUIRev() *ui.Memo[uint64] {

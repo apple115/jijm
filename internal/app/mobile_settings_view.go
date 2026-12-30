@@ -26,12 +26,12 @@ func (a *App) mobileSettingsBody() {
 					return a.mobileUI.expandedHostID + "\x00" + a.mobileUI.confirmRemoveHostID + "\x00" +
 						string(i18n.Current()) + "\x00" + remoteHostsSignature(a.remoteHostStates(), time.Now())
 				})
-				mobileSectionGroup(i18n.T("Paired Macs", "已配对主机"), func() {
+				mobileSectionGroup(i18n.T("Hosts", "主机"), func() {
 					ui.Dynamic(func() {
 						_ = hostsSig.Get()
 						hosts := a.remoteHostStates()
 						if len(hosts) == 0 {
-							ui.Text(i18n.T("No Mac paired yet.", "尚未配对任何 Mac 主机。")).Style(mobileFontSize(13), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.T("No hosts", "暂无主机")).Style(mobileFontSize(13), s.TextColor(s.Palette.TextMuted))
 						}
 						for i, h := range hosts {
 							if i > 0 {
@@ -49,7 +49,7 @@ func (a *App) mobileSettingsBody() {
 							case remoteHostConnected:
 								dotColor, statusText = s.Palette.Success, i18n.T("Online", "在线")
 							case remoteHostFailed:
-								dotColor, statusText = s.Palette.Danger, i18n.T("Connection error", "连接出错")
+								dotColor, statusText = s.Palette.Danger, i18n.T("Error", "出错")
 							}
 							syncLine := remoteHostSyncLineT(host.LastSync, time.Now(), func(en, zh string) string { return i18n.T(en, zh) })
 							expanded := a.mobileUI.expandedHostID == host.HostID
@@ -68,7 +68,7 @@ func (a *App) mobileSettingsBody() {
 											mobileStatusDot(dotColor)
 											ui.Text(statusText).Style(mobileFontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 										})
-										more := ui.ButtonBase().Label("settings.host.more."+host.HostID).Tooltip(i18n.T("Host actions", "主机操作")).Style(
+										more := ui.ButtonBase().Label("settings.host.more."+host.HostID).Tooltip(i18n.T("Actions", "操作")).Style(
 											s.Width(30), s.Height(30), s.Radius(jui.RadiusSM), s.NoShrink(true),
 											s.Align(s.Center), s.Justify(s.Center),
 											s.Hover(s.Background(s.Palette.SurfacePressed)),
@@ -76,7 +76,7 @@ func (a *App) mobileSettingsBody() {
 											m.Style(jui.MenuStyleForPlacement(ui.Placement{Align: s.End}))
 											detailLabel := i18n.T("Details", "详情")
 											if expanded {
-												detailLabel = i18n.T("Hide details", "收起详情")
+												detailLabel = i18n.T("Collapse", "收起")
 											}
 											m.Item(detailLabel).Icon(jui.MenuIcon(jui.IconInfo)).OnClick(func() {
 												if a.mobileUI.expandedHostID == host.HostID {
@@ -122,7 +122,7 @@ func (a *App) mobileSettingsBody() {
 										}
 										if host.LastError != "" {
 											ui.Column().Style(s.Width(s.Fill), s.Gap(jui.SpaceTight)).Children(func() {
-												ui.Text(i18n.T("Error", "错误")).Style(mobileFontSize(11.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+												ui.Text(i18n.T("Error", "出错")).Style(mobileFontSize(11.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 												ui.Text(host.LastError).Style(mobileFontSize(12.5), s.TextColor(s.Palette.Text))
 											})
 										}
@@ -131,7 +131,7 @@ func (a *App) mobileSettingsBody() {
 								}
 								if a.mobileUI.confirmRemoveHostID == host.HostID {
 									ui.Column().Style(s.Width(s.Fill), s.Padding(jui.Space8, 0, 0, 0), s.Gap(jui.Space8)).Children(func() {
-										ui.Text(i18n.Tf("Remove %s from this device?", "从此设备移除「%s」？", name)).Style(mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text))
+										ui.Text(i18n.Tf("Remove %s?", "移除 %s？", name)).Style(mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.Text))
 										ui.Row().Style(s.Gap(jui.Space8), s.Justify(s.End)).Children(func() {
 											a.mobilePillButton(i18n.T("Cancel", "取消"), "settings.host.removeCancel", false, func() {
 												a.mobileUI.confirmRemoveHostID = ""
@@ -159,7 +159,7 @@ func (a *App) mobileSettingsBody() {
 					})
 					mobileHairline(0)
 					ui.Row().Style(s.Gap(jui.Space8)).Children(func() {
-						a.mobilePillButton(i18n.T("Scan QR Code", "扫码配对"), "settings.scanQR", false, func() {
+						a.mobilePillButton(i18n.T("Scan QR", "扫码"), "settings.scanQR", false, func() {
 							a.mobileUI.qrOpen = true
 							a.publishUI()
 						}).Style(s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }))
@@ -179,7 +179,7 @@ func (a *App) mobileSettingsBody() {
 					})
 				})
 
-				mobileSectionGroup(i18n.T("Preferences", "偏好设置"), func() {
+				mobileSectionGroup(i18n.T("Preferences", "偏好"), func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space8)).Children(func() {
 						ui.Text(i18n.T("Appearance", "外观")).Style(mobileFontSize(12.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
 						mobileSegmentedTrack("settings.theme", []mobileChoice{
@@ -203,7 +203,7 @@ func (a *App) mobileSettingsBody() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 						ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 							ui.Icon(jui.IconBell).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted))
-							ui.Text(i18n.T("Local notifications", "本地通知")).Style(mobileFontSize(14), s.TextColor(s.Palette.Text))
+							ui.Text(i18n.T("Notifications", "通知")).Style(mobileFontSize(14), s.TextColor(s.Palette.Text))
 						})
 						ui.Switch(notifSig, "").Label("settings.notifications").OnChange(func() {
 							a.mobileSetNotifications(notifSig.Peek())
@@ -215,8 +215,7 @@ func (a *App) mobileSettingsBody() {
 					dev := ui.NewSignal(a.cfg.DeveloperMode)
 					ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
-							ui.Text(i18n.T("Motion tuning panel", "动效调参面板")).Style(mobileFontSize(14), s.TextColor(s.Palette.Text))
-							ui.Text(i18n.T("Tune entrances live, replay the current element, and copy the motion tokens back into code.", "实时调整入场动效、重播当前元素，并把令牌复制回代码。")).Style(mobileFontSize(12), s.TextColor(s.Palette.TextMuted))
+							ui.Text(i18n.T("Motion tuner", "动效调参")).Style(mobileFontSize(14), s.TextColor(s.Palette.Text))
 						})
 						ui.Switch(dev, "").Label("settings.developerMode").OnChange(func() {
 							on := dev.Peek()
@@ -230,7 +229,6 @@ func (a *App) mobileSettingsBody() {
 
 				ui.Column().Style(s.Width(s.Fill), s.Padding(0, jui.Space12), s.Gap(jui.Space4)).Children(func() {
 					ui.Text("jijm mobile · Unified MyGo Client").Style(mobileFontSize(12.5), s.TextColor(s.Palette.TextMuted))
-					ui.Text(i18n.T("Shared Go core & UI across macOS, iPadOS, and iOS.", "macOS、iPadOS 与 iOS 共享 Go 核心与界面。")).Style(mobileFontSize(12), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 		})

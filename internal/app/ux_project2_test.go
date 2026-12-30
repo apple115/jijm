@@ -32,17 +32,17 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1000), float32(760))
 	tt.Frame()
 
-	if !tt.HasText("Name cannot be empty") {
+	if !tt.HasText("Name required") {
 		t.Fatalf("name error missing: %q", tt.Texts())
 	}
-	if !tt.HasText("Path cannot be empty") {
+	if !tt.HasText("Path required") {
 		t.Fatalf("path error missing: %q", tt.Texts())
 	}
 	info, ok := tt.AccessNamed("create project")
 	if !ok || !info.Disabled {
 		t.Fatalf("create action = %+v, ok=%v; want disabled", info, ok)
 	}
-	if !tt.HasText("Name cannot be empty") {
+	if !tt.HasText("Name required") {
 		t.Fatal("the disabled action has no reason beside it")
 	}
 
@@ -50,7 +50,7 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	a.projectForm.Name = "jijm"
 	a.projectPathEdit.createNameTouched = true
 	tt.Frame()
-	if !tt.HasText("A project with this name already exists") {
+	if !tt.HasText("Name exists") {
 		t.Fatalf("duplicate error missing: %q", tt.Texts())
 	}
 	if info, _ := tt.AccessNamed("create project"); !info.Disabled {
@@ -65,7 +65,7 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 
 	a.projectForm.Path = "relative/dir"
 	tt.Frame()
-	if !tt.HasText("Path must be absolute") {
+	if !tt.HasText("Abs path") {
 		t.Fatalf("relative path error missing: %q", tt.Texts())
 	}
 	if info, _ := tt.AccessNamed("create project"); !info.Disabled {
@@ -99,7 +99,7 @@ func TestUxProject2RenameValidationIsInline(t *testing.T) {
 	tt.Frame()
 	a.projectPathEdit.renameName = "docs"
 	tt.Frame()
-	if !tt.HasText("A project with this name already exists") {
+	if !tt.HasText("Name exists") {
 		t.Fatalf("duplicate rename error missing: %q", tt.Texts())
 	}
 	if info, ok := tt.AccessNamed("save project rename"); !ok || !info.Disabled {
@@ -108,7 +108,7 @@ func TestUxProject2RenameValidationIsInline(t *testing.T) {
 
 	a.projectPathEdit.renameName = "  "
 	tt.Frame()
-	if !tt.HasText("Name cannot be empty") {
+	if !tt.HasText("Name required") {
 		t.Fatalf("empty rename error missing: %q", tt.Texts())
 	}
 
@@ -158,7 +158,7 @@ func TestUxProject2PathPickerRecentsAndMachineStatus(t *testing.T) {
 	if got := a.machineSummary("box"); got != "box · Connected" {
 		t.Fatalf("machineSummary(box) = %q", got)
 	}
-	if got := a.machineSummary(""); got != "local · This Mac" {
+	if got := a.machineSummary(""); got != "local · Local" {
 		t.Fatalf("machineSummary(local) = %q", got)
 	}
 
@@ -194,12 +194,12 @@ func TestUxProject2PathPickerInvalidPathIsInline(t *testing.T) {
 	a := New("")
 	a.newWorker.Cwd = "relative/path"
 	a.openPathPicker(pathPickerNewWorkerCwd, "")
-	if !strings.Contains(a.pathPicker.err, "not absolute") {
+	if !strings.Contains(a.pathPicker.err, "Not absolute") {
 		t.Fatalf("open error = %q", a.pathPicker.err)
 	}
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
-	if !tt.HasText(`Path "relative/path" is not absolute`) {
+	if !tt.HasText(`Not absolute: "relative/path"`) {
 		t.Fatalf("inline path error missing: %q", tt.Texts())
 	}
 	if info, ok := tt.AccessNamed("choose path"); !ok || !info.Disabled {

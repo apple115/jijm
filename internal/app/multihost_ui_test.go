@@ -278,7 +278,7 @@ func TestNewChatHostOptionsOrderAndState(t *testing.T) {
 		online bool
 	}{
 		{studioID, "Studio", false, true},
-		{localID, "This Mac", true, true},
+		{localID, "Local", true, true},
 		{vpsID, "VPS", false, false},
 	}
 

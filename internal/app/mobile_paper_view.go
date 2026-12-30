@@ -22,6 +22,18 @@ func (a *App) mobilePaperView(isIPad bool) {
 	a.mobilePhonePaperReader()
 }
 
+// mobilePaperChatWidth is the chat pane width inside the iPad paper split:
+// ~36% of the paper host (full window for the sketch cover, window minus
+// sidebar for the stage-body host), clamped to a readable 320...440pt so the
+// chat column never squeezes into overflow or stretches across the window.
+func (a *App) mobilePaperChatWidth(windowWidth float32) float32 {
+	host := windowWidth
+	if !a.mobileUI.sketchOpen && a.mobileUI.ipadSidebarOpen {
+		host -= mobileIPadSidebarWidth
+	}
+	return min(440, max(320, host*0.36))
+}
+
 func (a *App) mobileIPadPaperWorkspace() {
 	c := ui.Current()
 	wide := sel(a, func() bool { return c.Size().Get().Width >= 980 })
@@ -29,12 +41,12 @@ func (a *App) mobileIPadPaperWorkspace() {
 	drawer := sel(a, func() bool { return a.paper.ipadChatDrawer })
 
 	ui.Box().Label("ipad.paper.workspace").Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(paperBgColor)).Children(func() {
-		// Landscape >=980pt: 36% chat + 64% Paper (or 100% Paper in Focus mode).
+		// Landscape >=980pt: fixed-width chat pane + Paper (or 100% Paper in Focus mode).
 		// Portrait <980pt: 100% Paper with slide-over 400pt chat drawer.
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Show(func() bool { return wide.Get() && !focus.Get() }, func() {
 				ui.Column().Label("ipad.paper.chatSplit").Style(
-					s.Grow(36), s.MinWidth(280), s.Height(s.Fill), s.Overflow(s.Clip),
+					s.Width(func() float32 { return a.mobilePaperChatWidth(c.Size().Get().Width) }), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip),
 					s.Background(s.Palette.Background),
 					s.BorderWidth(0, 0.5, 0, 0), s.BorderColor(s.Palette.Border),
 				).Children(func() {
@@ -42,7 +54,7 @@ func (a *App) mobileIPadPaperWorkspace() {
 				})
 			})
 			ui.Column().Label("ipad.paper.stage").Style(
-				s.Grow(64), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(paperBgColor),
+				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(paperBgColor),
 			).Children(func() {
 				a.mobilePaperTopBar(true)
 				a.mobilePaperBody(true)
@@ -60,7 +72,7 @@ func (a *App) mobileIPadPaperWorkspace() {
 			})
 			ui.Column().Label("ipad.paper.chatDrawer").Style(
 				jui.DrawerMotion(),
-				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Width(400),
+				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Width(func() float32 { return min(float32(400), max(260, c.Size().Get().Width-24)) }),
 				s.Background(s.Palette.Background),
 				s.BorderWidth(0, 0, 0, 0.5), s.BorderColor(s.Palette.Border),
 			).Children(func() {
@@ -130,22 +142,22 @@ func (a *App) mobilePaperTopBar(isIPad bool) {
 			}
 
 			if isIPad {
-				wide := ui.Current().Size().Get().Width >= 980
-				if wide {
+				size := ui.Current().Size()
+				ui.Show(func() bool { return size.Get().Width >= 980 }, func() {
 					label := i18n.T("Focus", "专注")
 					if a.paper.ipadFocus {
-						label = i18n.T("Split", "分屏")
+						label = i18n.T("Split", "分栏")
 					}
 					paperMiniBtn(label, "ipad.paper.focus", func() {
 						a.paper.ipadFocus = !a.paper.ipadFocus
 						a.publishUI()
 					})
-				} else {
+				}, func() {
 					paperMiniBtn(i18n.T("Chat", "对话"), "ipad.paper.drawer", func() {
 						a.paper.ipadChatDrawer = !a.paper.ipadChatDrawer
 						a.publishUI()
 					})
-				}
+				})
 			}
 
 			a.mobileIconButton(jui.IconRefresh, "mobile.paper.refresh", i18n.T("Sync", "同步"), nil, a.refreshPaper)
@@ -362,7 +374,7 @@ func (a *App) mobilePhoneRedPenCapsule() {
 				if active.Get() {
 					return i18n.T("Done", "完成")
 				}
-				return i18n.T("Red pen", "红笔批注")
+				return i18n.T("Pen", "画笔")
 			}).Style(mobileFontSize(13.5), s.FontWeight(600), s.TextColor(paperCardColor), s.SingleLine(true))
 		})
 		btn.OnClick(func() {

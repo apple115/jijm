@@ -196,7 +196,7 @@ func TestUserMessageRewriteClosesBtwAndRestoresStashedAfterSend(t *testing.T) {
 	if a.draft != "please refactor parser" {
 		t.Fatalf("draft = %q, want please refactor parser", a.draft)
 	}
-	wantNotice := i18n.T("Loaded message text (images and attachments were not included)", "已填入文字（未带入图片或附件）")
+	wantNotice := i18n.T("Text loaded (no attachments)", "已填入文字（不含附件）")
 	if len(a.notices) == 0 || a.notices[len(a.notices)-1].text != wantNotice {
 		t.Fatalf("expected notice %q, got %+v", wantNotice, a.notices)
 	}

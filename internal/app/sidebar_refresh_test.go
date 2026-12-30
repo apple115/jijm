@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -56,8 +57,30 @@ func switchSidebarProjectAnyWidth(t *testing.T, tt *ui.Tester, id string) {
 	tt.Frame()
 }
 
+// expandBotsForTest opens the compact-bots popover when the sidebar is in
+// its compact rail form, where bot rows are not rendered until asked for.
+func expandBotsForTest(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	// Rows already rendered (popover still open from an earlier step, or a
+	// non-compact sidebar): clicking "compact bots" would toggle it shut.
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "bot row ") && !strings.HasPrefix(s, "bot row avatar ") {
+			return
+		}
+	}
+	if _, ok := tt.Find("compact bots"); ok {
+		if err := tt.Click("compact bots"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+}
+
 func openBotFromCard(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
+	if _, ok := tt.Find("bot row " + name); !ok {
+		expandBotsForTest(t, tt)
+	}
 	if err := tt.Click("bot row " + name); err != nil {
 		t.Fatal(err)
 	}

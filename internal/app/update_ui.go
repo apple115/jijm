@@ -62,14 +62,14 @@ func (a *App) updateAvailable() bool {
 }
 
 func updateHintTip(st *updateCheckState) string {
-	tip := i18n.Tf("New version %s available · Click to update", "发现新版本 %s · 点击更新", st.available)
+	tip := i18n.Tf("v%s available", "新版本 %s", st.available)
 	switch {
 	case st.installed:
-		tip = i18n.T("Update ready · Click to relaunch", "新版本已就绪 · 点击重启")
+		tip = i18n.T("Ready · relaunch", "已就绪 · 重启")
 	case st.installing:
-		tip = i18n.Tf("Downloading update %d%%", "正在下载更新 %d%%", st.progress)
+		tip = i18n.Tf("Downloading %d%%", "下载中 %d%%", st.progress)
 	case st.installFailed != "":
-		tip = i18n.Tf("Update failed: %s · Click to retry", "更新失败：%s · 点击重试", st.installFailed)
+		tip = i18n.Tf("Failed: %s", "失败：%s", st.installFailed)
 	}
 	return tip
 }
@@ -89,7 +89,7 @@ func updateHintIcon(st *updateCheckState) *ui.SVG {
 func updateHintLabel(st *updateCheckState) string {
 	switch {
 	case st.installed:
-		return i18n.T("Relaunch", "重启")
+		return i18n.T("Restart", "重启")
 	case st.installing:
 		return fmt.Sprintf("%d%%", st.progress)
 	case st.installFailed != "":

@@ -11,20 +11,16 @@ import (
 	"jijm/internal/i18n"
 )
 
-func pageTextPrimary(t *ui.Theme) style.Color {
-	return jui.SettingsTextPrimary(t)
+func pageTextPrimary() func() style.Color {
+	return func() style.Color { return jui.SettingsTextPrimary(ui.Current().Theme()) }
 }
 
-func pageTextSecondary(t *ui.Theme) style.Color {
-	return jui.SettingsTextSecondary(t)
+func pageTextSecondary() func() style.Color {
+	return func() style.Color { return jui.SettingsTextSecondary(ui.Current().Theme()) }
 }
 
-func pageSurface(t *ui.Theme) style.Color {
-	return jui.SettingsSurface(t)
-}
-
-func pageSurfaceHover(t *ui.Theme) style.Color {
-	return jui.SettingsSurfaceHover(t)
+func pageSurface() func() style.Color {
+	return func() style.Color { return jui.SettingsSurface(ui.Current().Theme()) }
 }
 
 func pageIconBox[C style.ColorValue](ic *ui.SVG, color C) ui.Element {
@@ -96,17 +92,17 @@ func (s Section) Icon() *ui.SVG {
 func (s Section) Description() string {
 	switch s {
 	case SectionAppearance:
-		return i18n.T("Default model, window theme, fonts and text size.", "管理默认模型、窗口主题、字体与文字大小。")
+		return i18n.T("Model, theme, fonts.", "模型、主题、字体")
 	case SectionNotifications:
-		return i18n.T("Notify when turns finish and worker status changes while jijm is in the background.", "jijm 在后台时通知 turn 完成和 worker 状态变化。")
+		return i18n.T("Background alerts.", "后台提醒")
 	case SectionProjects:
-		return i18n.T("Projects, their machines and directories; create and edit them here.", "管理项目、所在机器与目录；新建和编辑都在这里完成。")
+		return i18n.T("Projects & directories.", "项目与目录")
 	case SectionPaths:
-		return i18n.T("Paths for binaries, GitHub and repositories; empty means auto-detect.", "程序、GitHub 与仓库路径；留空会自动检测。")
+		return i18n.T("Empty = auto-detect.", "留空自动检测")
 	case SectionConnections:
-		return i18n.T("Mobile access and remote host connections.", "移动端访问与远端 host 连接。")
+		return i18n.T("Mobile & hosts.", "移动与主机")
 	default:
-		return i18n.T("Version and runtime information for jijm.", "jijm 的版本与运行信息。")
+		return i18n.T("Version & runtime.", "版本与运行")
 	}
 }
 
@@ -137,13 +133,12 @@ func Render(m Model, dispatch func(Command)) {
 }
 
 func frameHeader(m Model, dispatch func(Command)) {
-	t := ui.Current().Theme()
 	ui.Row().Label("settings header").Style(style.Height(48), style.NoShrink(true), style.Width(style.Fill), style.Gap(jui.Space12), style.Padding(0, jui.Space16), style.Align(style.Center), style.Background(style.Palette.Background)).Children(func() {
 		jui.IconButton(jui.IconArrowLeft, "close settings", i18n.T("Back", "返回"), false, func() {
 			dispatch(Close{})
 		})
-		pageIconBox(jui.IconGear, pageTextSecondary(t))
-		ui.Text(i18n.T("Settings", "设置")).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(pageTextPrimary(t)))
+		pageIconBox(jui.IconGear, pageTextSecondary())
+		ui.Text(i18n.T("Settings", "设置")).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(pageTextPrimary()))
 		ui.Spacer()
 	})
 }
@@ -165,7 +160,6 @@ func navRow(m Model, dispatch func(Command)) {
 }
 
 func navButton(m Model, section Section, compact bool, dispatch func(Command)) {
-	t := ui.Current().Theme()
 	active := m.Section == section
 	attrs := []style.Attr{style.Justify(style.Start), style.Gap(jui.Space8), style.Radius(jui.RadiusSM)}
 	if compact {
@@ -173,14 +167,14 @@ func navButton(m Model, section Section, compact bool, dispatch func(Command)) {
 	} else {
 		attrs = append(attrs, style.Width(style.Fill), style.Height(36), style.Padding(0, jui.Space12))
 	}
-	color := pageTextSecondary(t)
+	color := pageTextSecondary()
 	weight := style.Weight(400)
 	if active {
-		color = pageTextPrimary(t)
+		color = pageTextPrimary()
 		weight = 600
-		attrs = append(attrs, style.Background(pageSurface(t)))
+		attrs = append(attrs, style.Background(pageSurface()))
 	} else {
-		attrs = append(attrs, style.Hover(style.Background(pageSurfaceHover(t))))
+		attrs = append(attrs, style.Hover(style.Background(style.Palette.SurfaceHover)))
 	}
 	b := ui.ButtonBase().Label("settings nav " + section.NavLabel()).Style(attrs...)
 	b.Children(func() {
@@ -230,13 +224,11 @@ func sectionView(m Model, dispatch func(Command)) {
 }
 
 func sectionHeader(_ Model, title, _ string) {
-	t := ui.Current().Theme()
-	ui.Text(title).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(pageTextPrimary(t)))
+	ui.Text(title).Style(style.FontSize(18), style.FontWeight(700), style.TextColor(pageTextPrimary()))
 }
 
 func groupHeading(_ Model, text string) {
-	t := ui.Current().Theme()
-	ui.Text(text).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(pageTextPrimary(t)))
+	ui.Text(text).Style(style.FontSize(16), style.FontWeight(600), style.TextColor(pageTextPrimary()))
 }
 
 func formLabelWidth(m Model) func() float32 {
@@ -250,17 +242,15 @@ func formLabelWidth(m Model) func() float32 {
 }
 
 func formRow(m Model, id, label string, control func()) {
-	t := ui.Current().Theme()
 	row := ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space24), style.Align(style.Center), style.MinHeight(52), style.Padding(jui.Space12, 0)).Group().Children(func() {
-		ui.Text(label).Label(id+" label").Style(style.FontSize(14), style.FontWeight(500), style.TextColor(pageTextPrimary(t)), style.Width(formLabelWidth(m)), style.NoShrink(true), style.SingleLine(true))
+		ui.Text(label).Label(id+" label").Style(style.FontSize(14), style.FontWeight(500), style.TextColor(pageTextPrimary()), style.Width(formLabelWidth(m)), style.NoShrink(true), style.SingleLine(true))
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(jui.Space8)).Children(control)
 	})
 	row.Label(id)
 }
 
 func formHelp(_ Model, text string) {
-	t := ui.Current().Theme()
-	ui.Text(text).Style(style.FontSize(14), style.TextColor(pageTextSecondary(t)), style.Width(style.Fill))
+	ui.Text(text).Style(style.FontSize(14), style.TextColor(pageTextSecondary()), style.Width(style.Fill))
 }
 
 func destructiveFooter(m Model, cancelLabel, actionText, actionLabel, actionTip, reason string, disabled bool, cancel, confirm func()) {

@@ -147,11 +147,11 @@ func (a *App) workbenchActivityPreview(chat *chatState, group chatActivityGroup)
 	}
 	switch group {
 	case activityNeedYou:
-		return i18n.T("Needs your attention", "需要你处理")
+		return i18n.T("Needs you", "待你处理")
 	case activityUpdates:
-		return i18n.T("New reply", "有新回复")
+		return i18n.T("New reply", "新回复")
 	case activityRunning:
-		return i18n.T("Working…", "正在处理…")
+		return i18n.T("Working…", "处理中…")
 	default:
 		return ""
 	}
@@ -178,7 +178,7 @@ func activityRowsIn(rows []workbenchActivityRow, group chatActivityGroup) []work
 func (a *App) workbenchActivityView() {
 	t := ui.Current().Theme()
 	rows := selFunc(a, func() []workbenchActivityRow { return a.workbenchActivityFeed(t) }, sameWorkbenchActivityRows)
-	highlight := newSlidingListHighlight("activity", t, a.activeChatHighlightKey)
+	highlight := newSlidingListHighlight("activity", a.activeChatHighlightKey)
 	ui.ScrollView().Label("activity scroll").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(jui.SpaceTight, historyScrollGutter, 0, 0)).Children(func() {
 		ui.Dynamic(func() {
 			highlight.begin()
@@ -187,7 +187,7 @@ func (a *App) workbenchActivityView() {
 			highlight.setContainer(list)
 			list.Children(func() {
 				a.workbenchActivityGroup("needs", i18n.T("Needs you", "待你处理"), activityRowsIn(all, activityNeedYou), activityNeedYou, t, highlight)
-				a.workbenchActivityGroup("updates", i18n.T("Updates", "新回复"), activityRowsIn(all, activityUpdates), activityUpdates, t, highlight)
+				a.workbenchActivityGroup("updates", i18n.T("New reply", "新回复"), activityRowsIn(all, activityUpdates), activityUpdates, t, highlight)
 				a.workbenchActivityGroup("running", i18n.T("Running", "运行中"), activityRowsIn(all, activityRunning), activityRunning, t, highlight)
 				highlight.box()
 			})
@@ -210,9 +210,9 @@ func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivity
 			}
 		})
 		if len(rows) == 0 && group != activityRunning {
-			text := i18n.T("No new replies.", "没有新回复。")
+			text := i18n.T("No replies", "无新回复")
 			if group == activityNeedYou {
-				text = i18n.T("Nothing needs you.", "没有待你处理的事。")
+				text = i18n.T("All clear", "无待处理")
 			}
 			ui.Text(text).Style(s.FontSize(textSize(textInterface, -2)), s.TextColor(jui.InkTertiaryColor(t)), s.Padding(jui.Space4, jui.Space8, jui.Space8, jui.Space8), s.SingleLine(true))
 			return
@@ -225,10 +225,9 @@ func (a *App) workbenchActivityGroup(key, title string, rows []workbenchActivity
 
 func (a *App) workbenchActivitySeenButton() {
 	b := ui.ButtonBase().Label("activity mark all seen").
-		Tooltip(i18n.T("Mark all new replies as seen", "把所有新回复标为已看")).
-		Style(s.Height(21), s.Padding(0, jui.Space4), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
+				Style(s.Height(21), s.Padding(0, jui.Space4), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Hover(s.Background(s.Palette.SurfaceHover)))
 	b.Children(func() {
-		ui.Text(i18n.T("Mark all seen", "全部已看")).Style(s.FontSize(textSize(textInterface, -2.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		ui.Text(i18n.T("All seen", "全部已看")).Style(s.FontSize(textSize(textInterface, -2.5)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 	})
 	b.OnClick(func() {
 		a.markWorkbenchActivitySeen()

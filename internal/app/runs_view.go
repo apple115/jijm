@@ -78,11 +78,11 @@ func (a *App) runActionRow(r Run) {
 		reason := ""
 		switch {
 		case !ops:
-			reason = i18n.T("hc not connected", "hc 未连接")
+			reason = i18n.T("hc offline", "hc 离线")
 		case busy:
-			reason = i18n.T("Previous action still in progress", "上一个操作还在进行")
+			reason = i18n.T("Busy", "忙")
 		case !live:
-			reason = i18n.T("Worker not running", "worker 不在运行")
+			reason = i18n.T("Not running", "未运行")
 		}
 
 		refreshScreen := func() {
@@ -95,9 +95,9 @@ func (a *App) runActionRow(r Run) {
 			runActionButton(jui.IconRefresh, "refresh worker screen", i18n.T("Read screen", "读取屏幕"), reason, !ops, refreshScreen)
 
 			sendOpen := v.send
-			sendTip := i18n.T("Send message", "发送消息")
+			sendTip := i18n.T("Send", "发送")
 			if sendOpen {
-				sendTip = i18n.T("Collapse composer", "收起输入框")
+				sendTip = i18n.T("Collapse", "收起")
 			}
 			runActionButton(jui.IconSend, "send worker message", sendTip, reason, !live || busy,
 				func() {
@@ -108,14 +108,14 @@ func (a *App) runActionRow(r Run) {
 					}
 					a.publishUI()
 				})
-			runActionButton(jui.IconStop, "interrupt worker", i18n.T("Interrupt current worker task", "中断 worker 当前任务"), reason, !live || busy,
+			runActionButton(jui.IconStop, "interrupt worker", i18n.T("Interrupt", "中断"), reason, !live || busy,
 				func() {
 					a.interruptRun(r)
 					a.publishUI()
 				})
 
 			more := ui.ButtonBase().Style(s.Padding(jui.Space4), s.Radius(jui.RadiusSM), s.Hover(s.Background(s.Palette.SurfaceHover))).
-				Label("more worker actions").Tooltip(i18n.T("More actions", "更多操作"))
+				Label("more worker actions").Tooltip(i18n.T("More", "更多"))
 			more.Children(func() {
 				ui.Text("…").Style(s.FontSize(textSize(textInterface, 2)), s.TextColor(s.Palette.TextMuted))
 			})
@@ -148,9 +148,9 @@ func (a *App) runActionRow(r Run) {
 				rmLabel := i18n.T("Remove worker…", "移除 worker…")
 				switch {
 				case live:
-					rmLabel = i18n.T("Remove worker (stop it first)", "移除 worker（先结束）")
+					rmLabel = i18n.T("Remove (stop first)", "移除（先结束）")
 				case !ops:
-					rmLabel = i18n.T("Remove worker (hc not connected)", "移除 worker（hc 未连接）")
+					rmLabel = i18n.T("Remove (offline)", "移除（未连接）")
 				}
 				m.Item(rmLabel).Disabled(live || !ops || busy).OnClick(func() {
 					a.requestRunRm(r)
@@ -160,7 +160,7 @@ func (a *App) runActionRow(r Run) {
 
 			if !live {
 				ui.Spacer()
-				runActionButton(jui.IconTrash, "close worker record", i18n.T("Close and remove terminal record", "关闭并移除终端记录"), reason, !ops || busy,
+				runActionButton(jui.IconTrash, "close worker record", i18n.T("Remove", "移除"), reason, !ops || busy,
 					func() {
 						a.requestRunRm(r)
 						a.publishUI()

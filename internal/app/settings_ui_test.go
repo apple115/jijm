@@ -247,7 +247,7 @@ func TestHCPathFieldIsReadOnlyAndRenders(t *testing.T) {
 			t.Errorf("%q missing from the settings frame: %q", want, tt.Texts())
 		}
 	}
-	if !tt.HasText("Follow system") {
+	if !tt.HasText("System") {
 		t.Errorf("choices missing: %q", tt.Texts())
 	}
 
@@ -312,7 +312,7 @@ func TestClaudePathSavesAndRendersReadOnly(t *testing.T) {
 	if a.cfg.ClaudePath != claudeBin {
 		t.Fatalf("cfg claude=%q", a.cfg.ClaudePath)
 	}
-	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "restart jijm to take effect") {
+	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "Saved · restart") {
 		t.Fatalf("notices %+v", a.notices)
 	}
 
@@ -412,7 +412,7 @@ func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
 	if a.applySettingsModel() {
 		t.Fatal("an id with a space was accepted")
 	}
-	if a.settingsForm.modelErr != "Model ID cannot contain spaces" {
+	if a.settingsForm.modelErr != "No spaces in ID" {
 		t.Fatalf("inline error = %q", a.settingsForm.modelErr)
 	}
 }

@@ -21,7 +21,6 @@ type slidingHighlightRow struct {
 
 type slidingListHighlight struct {
 	id        string
-	theme     *ui.Theme
 	activeKey func() string
 
 	rows       map[string]slidingHighlightRow
@@ -35,10 +34,9 @@ type slidingListHighlight struct {
 	target     ui.Rect
 }
 
-func newSlidingListHighlight(id string, t *ui.Theme, activeKey func() string) *slidingListHighlight {
+func newSlidingListHighlight(id string, activeKey func() string) *slidingListHighlight {
 	h := &slidingListHighlight{
 		id:        id,
-		theme:     t,
 		activeKey: activeKey,
 		rows:      make(map[string]slidingHighlightRow),
 		x:         ui.NewAnimated(0, slidingHighlightAnimation),
@@ -82,7 +80,7 @@ func (h *slidingListHighlight) box() ui.Element {
 			s.Width(func() float32 { return h.w.Get() }),
 			s.Height(func() float32 { return h.h.Get() }),
 			s.Radius(jui.RadiusSM),
-			sidebarActiveRow(h.theme),
+			s.Background(func() s.Color { return sidebarActiveFill(ui.Current().Theme()) }), s.BorderWidth(0.5), s.BorderColor(s.Palette.Border),
 			s.ZIndex(-1),
 			ui.LiveOpacity(h.opacity),
 		).

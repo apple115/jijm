@@ -41,14 +41,14 @@ func TestBotProjectDialogShowsLocalOwnersAndTransfers(t *testing.T) {
 			t.Fatalf("project manager listed ineligible project %q", id)
 		}
 	}
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), i18n.T("Current owner: Lead", "当前负责人：Lead")) {
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), i18n.T("Owner: Lead", "负责：Lead")) {
 		t.Fatalf("current owner is missing: %v", tt.Texts())
 	}
 	if err := tt.Click("change bot owner client"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), i18n.T("Remove owner", "解除负责")) {
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), i18n.T("Remove", "移除")) {
 		t.Fatalf("already-owned project did not offer the clear: %v", tt.Texts())
 	}
 	if a.projects[2].OwnerBotID != "lead" {
@@ -62,8 +62,8 @@ func TestBotProjectDialogShowsLocalOwnersAndTransfers(t *testing.T) {
 	}
 	tt.Frame()
 	words := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(words, i18n.T("Transfer ownership", "转移所有权")) ||
-		!strings.Contains(words, i18n.T("from Lead to Helper", "从 Lead 转给 Helper")) {
+	if !strings.Contains(words, i18n.T("Reassign", "改派")) ||
+		!strings.Contains(words, i18n.T("Lead → Helper", "Lead → Helper")) {
 		t.Fatalf("transfer did not identify both Bots: %v", tt.Texts())
 	}
 }
@@ -85,8 +85,8 @@ func TestBotProjectDialogAssignsAnUnassignedProject(t *testing.T) {
 	}
 	tt.Frame()
 	words := strings.Join(tt.Texts(), "\n")
-	if !strings.Contains(words, i18n.T("Assign owner", "指派负责人")) ||
-		!strings.Contains(words, i18n.T("Lead will own this project", "Lead 将负责这个项目")) {
+	if !strings.Contains(words, i18n.T("Assign", "指派")) ||
+		!strings.Contains(words, i18n.T("Assign to Lead", "交给 Lead")) {
 		t.Fatalf("assignment wording is missing: %v", tt.Texts())
 	}
 }
@@ -288,7 +288,7 @@ func TestBotProjectDialogButtonsTakeSlowClicks(t *testing.T) {
 		tt.Frame()
 	}
 	slowClick("change bot owner client")
-	if !strings.Contains(strings.Join(tt.Texts(), "\n"), i18n.T("Transfer ownership", "转移所有权")) {
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), i18n.T("Reassign", "改派")) {
 		t.Fatalf("slow click on Change owner did not open the confirmation: %v", tt.Texts())
 	}
 	slowClick("cancel bot owner")

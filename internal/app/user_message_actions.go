@@ -12,7 +12,6 @@ import (
 )
 
 func (a *App) userMessageMetaRow(item ChatItem, foldID string, open *ui.Signal[bool], cut ui.Reader[bool], timeText, timeLabel string) {
-	t := ui.Current().Theme()
 	hasText := strings.TrimSpace(item.Text) != ""
 	ui.Dynamic(func() {
 		isOpen := open != nil && open.Get()
@@ -42,7 +41,7 @@ func (a *App) userMessageMetaRow(item ChatItem, foldID string, open *ui.Signal[b
 						label = "收起"
 					}
 					ui.Text(label).Style(s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-					ui.Icon(jui.IconDown).Style(s.FontSize(9), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true),
+					ui.Icon(jui.IconDown).Style(s.FontSize(9), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true),
 						s.Rotate(func() float32 { return chatDisclosureAngle(isOpen) }))
 				})
 				toggle.OnClick(func() {
@@ -62,7 +61,7 @@ func (a *App) userMessageMetaRow(item ChatItem, foldID string, open *ui.Signal[b
 				}
 				el := ui.Text(timeText).Style(
 					s.FontSize(size), s.FontFeatures("tnum"),
-					s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true),
+					s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.SingleLine(true), s.NoShrink(true),
 				).Tooltip(chatAgeTip(item.Time))
 				if timeLabel != "" {
 					el.Label(timeLabel)
@@ -84,17 +83,17 @@ func (a *App) userMessageActions(item ChatItem, keyID string) {
 		a.userMessageActionButton(
 			"user-copy:"+keyID,
 			"copy user message "+keyID,
-			i18n.T("Copy message", "复制消息"),
+			i18n.T("Copy", "复制"),
 			jui.IconCopy,
 			func() {
 				c.WriteClipboard(item.Text)
-				c.Toast(i18n.T("Message copied", "已复制消息"))
+				c.Toast(i18n.T("Copied", "已复制"))
 			},
 		)
 		a.userMessageActionButton(
 			"user-rewrite:"+keyID,
 			"rewrite user message "+keyID,
-			i18n.T("Edit and resend (keeps original)", "填入输入框重新发送（原消息保留）"),
+			i18n.T("Edit & resend", "编辑重发"),
 			jui.IconPencil,
 			func() {
 				a.rewriteUserMessage(item)
@@ -104,7 +103,6 @@ func (a *App) userMessageActions(item ChatItem, keyID string) {
 }
 
 func (a *App) userMessageActionButton(key, label, tip string, glyph *ui.SVG, onClick func()) {
-	t := ui.Current().Theme()
 	size, iconSize := float32(22), float32(12)
 	if a.mobileMode {
 		size, iconSize = 28, 13
@@ -118,7 +116,7 @@ func (a *App) userMessageActionButton(key, label, tip string, glyph *ui.SVG, onC
 	b.Children(func() {
 		ui.Icon(glyph).Style(
 			s.FontSize(iconSize),
-			s.TextColor(jui.InkTertiaryColor(t)),
+			s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }),
 			s.Hover(s.TextColor(s.Palette.Text)),
 			s.NoShrink(true),
 		)
@@ -162,7 +160,7 @@ func (a *App) rewriteUserMessage(item ChatItem) {
 	c.composer.restoreFocus = true
 	c.composer.caretEnd = true
 	if len(item.Images) > 0 || len(item.Attachments) > 0 {
-		a.notify(i18n.T("Loaded message text (images and attachments were not included)", "已填入文字（未带入图片或附件）"), false)
+		a.notify(i18n.T("Text loaded (no attachments)", "已填入文字（不含附件）"), false)
 	}
 	a.publishUI()
 }
@@ -236,16 +234,15 @@ func (a *App) stashedDraftBanner() {
 		return c != nil && !c.btw.open && c.composer.hasStashedDraft
 	})
 	ui.Show(show, func() {
-		t := ui.Current().Theme()
 		ui.Row().Label("stashed draft banner").Style(
 			jui.BannerMotion(),
 			s.Width(s.Fill), s.Align(s.Center), s.Gap(jui.Space8),
 			s.Padding(jui.Space4, jui.Space8), s.Margin(0, 0, jui.Space4, 0),
 			s.Radius(jui.RadiusSM), s.Background(s.Palette.Surface),
-			s.BorderWidth(0.5), s.BorderColor(t.Border.Mix(t.Background, 0.4)),
+			s.BorderWidth(0.5), s.BorderColor(func() s.Color { t := ui.Current().Theme(); return t.Border.Mix(t.Background, 0.4) }),
 		).Children(func() {
 			ui.Icon(jui.IconPencil).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			ui.Text(i18n.T("Editing message to resend", "正在编辑历史消息重发")).Style(
+			ui.Text(i18n.T("Edit & resend", "编辑重发")).Style(
 				s.FontSize(textSize(textInterface, -1)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 			)
 			restore := ui.ButtonBase().Key("restore-stashed-draft").Label("restore stashed draft").Style(
@@ -254,21 +251,21 @@ func (a *App) stashedDraftBanner() {
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 			)
 			restore.Children(func() {
-				ui.Text(i18n.T("Restore draft", "恢复原草稿")).Style(
+				ui.Text(i18n.T("Restore draft", "恢复草稿")).Style(
 					s.FontSize(textSize(textInterface, -1)), s.FontWeight(500), s.TextColor(s.Palette.Accent), s.SingleLine(true),
 				)
 			})
 			restore.OnClick(func() {
 				a.restoreStashedDraft(a.active())
 			})
-			dismiss := ui.ButtonBase().Key("dismiss-stashed-draft").Label("dismiss stashed draft").Tooltip(i18n.T("Discard saved draft", "放弃原草稿")).Style(
+			dismiss := ui.ButtonBase().Key("dismiss-stashed-draft").Label("dismiss stashed draft").Tooltip(i18n.T("Discard", "丢弃")).Style(
 				s.Width(20), s.Height(20), s.Radius(jui.RadiusXS),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Cursor(s.CursorPointer), s.NoShrink(true),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 			)
 			dismiss.Children(func() {
-				ui.Icon(jui.IconEsc).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+				ui.Icon(jui.IconEsc).Style(s.FontSize(10), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 			})
 			dismiss.OnClick(func() {
 				a.dismissStashedDraft(a.active())

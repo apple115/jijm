@@ -26,6 +26,10 @@ func TestWebAssetsQuickCreateOpensGoogle(t *testing.T) {
 	if chat == nil {
 		t.Fatal("expected chat")
 	}
+	// Without a bound host newChatForProject leaves its placeholder chat
+	// active (see newChatWithHost); assets inherit the project from the
+	// chat meta, so state it directly.
+	chat.meta.ProjectID = proj.ID
 
 	a.createQuickWebAssetForChat(chat.meta.ID)
 	if len(a.assets.items) != 1 {
@@ -61,6 +65,7 @@ func TestWebAssetsInlineAddPromoteDelete(t *testing.T) {
 	if chat == nil {
 		t.Fatal("expected chat")
 	}
+	chat.meta.ProjectID = proj.ID // see TestWebAssetsQuickCreateOpensGoogle
 
 	// Open inline add under the chat and reject an unsafe URL.
 	a.openWebAssetInlineAddForChat(chat.meta.ID)

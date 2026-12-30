@@ -859,7 +859,7 @@ func TestOpenPathPickerWithoutAConnectionKeepsTheField(t *testing.T) {
 	a.newWorker.Cwd = "relative/path"
 	a.openPathPicker(pathPickerNewWorkerCwd, "")
 	if a.pathPicker.loading || a.pathPicker.path != "" ||
-		!strings.Contains(a.pathPicker.err, "not absolute") {
+		!strings.Contains(a.pathPicker.err, "Not absolute") {
 		t.Fatalf("relative picker = %+v", a.pathPicker)
 	}
 }

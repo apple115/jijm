@@ -220,6 +220,10 @@ func TestPaperOfflineOutboxPersistence(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "settings.json"))
 	t.Setenv("JIJM_DOCS", filepath.Join(dir, "docs"))
 	t.Setenv("JIJM_LOCAL_SOCKET", filepath.Join(dir, "offline.sock"))
+	// paperSocketPath prefers JIJM_BOARD_SOCKET over JIJM_LOCAL_SOCKET, and
+	// developer shells export it pointing at the real host — without this the
+	// "offline" flush below would sync to the live host and clear the outbox.
+	t.Setenv("JIJM_BOARD_SOCKET", filepath.Join(dir, "offline.sock"))
 
 	a, _, _, _, posted := agentChangesFixture(t)
 	chat := a.active()

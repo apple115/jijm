@@ -149,18 +149,17 @@ const (
 )
 
 func Button(kind ButtonKind, text, label, tip string, disabled bool, fn func()) ui.Element {
-	t := ui.Current().Theme()
 	attrs := []s.Attr{
 		s.Height(ControlHeightLarge),
 		s.Padding(0, Space16),
 		s.Radius(RadiusSM),
 		s.Align(s.Center),
 	}
-	textColor := t.Text
+	textColor := s.Palette.Text
 	switch kind {
 	case ButtonPrimary:
-		textColor = t.AccentText
-		attrs = append(attrs, s.Background(t.Accent))
+		textColor = s.Palette.AccentText
+		attrs = append(attrs, s.Background(s.Palette.Accent))
 		if disabled {
 			attrs = append(attrs, ui.LiveOpacity(0.4))
 		}
@@ -170,14 +169,14 @@ func Button(kind ButtonKind, text, label, tip string, disabled bool, fn func()) 
 		if disabled {
 			attrs = append(attrs, ui.LiveOpacity(0.4))
 		} else {
-			attrs = append(attrs, s.Hover(s.Background(t.Danger.Mix(t.Text, 0.15))))
+			attrs = append(attrs, s.Hover(s.Background(s.Palette.Danger), s.Opacity(0.88)))
 		}
 	case ButtonGhost:
 		attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
 	default:
 		attrs = append(attrs,
-			s.Background(GroupSurface(t)),
-			s.Hover(s.Background(ControlSurface(t))),
+			s.Background(func() s.Color { return GroupSurface(ui.Current().Theme()) }),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
 		)
 	}
 	b := ui.ButtonBase().Style(attrs...).Label(label).Disabled(disabled)
@@ -195,13 +194,12 @@ func Button(kind ButtonKind, text, label, tip string, disabled bool, fn func()) 
 	return b
 }
 
-func FormFieldStyle(textColor s.Color) []s.Attr {
-	t := ui.Current().Theme()
+func FormFieldStyle[C s.ColorValue](textColor C) []s.Attr {
 	return []s.Attr{
 		s.FontSize(14),
 		s.TextColor(textColor),
 		s.BorderWidth(0),
-		s.Background(GroupSurface(t)),
+		s.Background(func() s.Color { return GroupSurface(ui.Current().Theme()) }),
 		s.Radius(RadiusSM),
 		s.Padding(0, Space12),
 		s.MinWidth(0),
@@ -212,7 +210,7 @@ func FormFieldStyle(textColor s.Color) []s.Attr {
 
 func TextField(value *ui.Signal[string], placeholder string, mono bool) *ui.TextInputElement {
 	field := ui.TextInputBase(value).Placeholder(placeholder)
-	attrs := FormFieldStyle(ui.Current().Theme().Text)
+	attrs := FormFieldStyle(s.Palette.Text)
 	if mono {
 		attrs = append(attrs, s.Font("monospace"))
 	}

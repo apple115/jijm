@@ -132,7 +132,7 @@ func TestEmptyChatShowsGuidanceAndComposerPlaceholder(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
-	if !tt.HasText("Type a message to start, or / for commands") {
+	if !tt.HasText("Type a message or /") {
 		t.Fatalf("empty conversation has no guidance: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("empty chat"); !ok {

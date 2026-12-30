@@ -56,9 +56,9 @@ func TestGitHubRelativeTime(t *testing.T) {
 		want string
 	}{
 		{now.Add(-30 * time.Second), "just now"},
-		{now.Add(-2 * time.Minute), "2 min ago"},
-		{now.Add(-3 * time.Hour), "3 h ago"},
-		{now.Add(-50 * time.Hour), "2 d ago"},
+		{now.Add(-2 * time.Minute), "2m"},
+		{now.Add(-3 * time.Hour), "3h"},
+		{now.Add(-50 * time.Hour), "2d"},
 		{time.Date(2026, 10, 1, 9, 0, 0, 0, time.Local), "2026-10-01"},
 		{time.Time{}, ""},
 	}

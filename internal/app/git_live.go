@@ -251,7 +251,7 @@ func readLiveGit(ctx context.Context, cwd string) liveGitResult {
 	result.updated = time.Now()
 	result.elapsed = result.updated.Sub(start)
 	if result.err != nil {
-		result.warning = i18n.T("Git read failed · stale", "Git 读取失败 · 已过期")
+		result.warning = i18n.T("Read failed · stale", "读取失败 · 过期")
 	}
 	return result
 }
@@ -287,7 +287,7 @@ func runGitStream(ctx context.Context, cwd string, publish func(liveGitResult)) 
 			result.refs = change.Refs
 			result.changedPath = change.Path
 			if change.Rescan && result.err == nil {
-				result.warning = i18n.T("Missed events · rescanned", "事件丢失 · 已重读")
+				result.warning = i18n.T("Rescanned", "已重读")
 				result.detail = "Watch overflow · rescanned"
 			}
 			publish(result)

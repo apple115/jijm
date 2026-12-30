@@ -1,12 +1,16 @@
 package app
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"jijm/internal/core"
+	"jijm/internal/remote"
 )
 
 type countingLoadDocService struct {
@@ -169,13 +173,31 @@ func TestSelectChatEvictsOldestInactiveItemsAndReloads(t *testing.T) {
 		link.noteChatRows(meta.ID, true)
 	}
 
+	// Register the link before any selection: evictions during the loop must
+	// unmark its loaded rows, which they cannot do for a link added later.
+	// The host record keeps syncRemoteChatLink from dropping the link (it
+	// prunes links whose host is absent from the registry).
+	a.remoteHosts = settingsHostManagerForTest(t, remoteHostRecord{
+		HostID:          "0123456789abcdef",
+		Name:            "Host 1",
+		Kind:            "macos",
+		Addrs:           []string{"127.0.0.1:47800"},
+		CertFingerprint: strings.Repeat("ab", 32),
+		PSK:             base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, remote.PSKSize)),
+		WorkspaceID:     "ws-evict",
+		DeviceID:        "dev-evict",
+	})
+	a.remoteChats = map[string]*remoteChatLink{"0123456789abcdef": link}
 	for i := 0; i < 7; i++ {
 		a.selectChat(a.chats[i].meta.ID)
-		drainMemoryPosts(t, posted, 1)
+		// Settle fully after each switch so this chat's load completes while
+		// it is active; draining only one callback lets the mirror stash
+		// clear a never-loaded chat's items without going through eviction
+		// (and its remote-link unmarking) at all.
+		drainAllMemoryPosts(posted, 100*time.Millisecond)
 	}
-	a.remoteChats = map[string]*remoteChatLink{"host-1": link}
 	a.selectChat(a.chats[7].meta.ID)
-	drainMemoryPosts(t, posted, 1)
+	drainAllMemoryPosts(posted, 100*time.Millisecond)
 
 	resident := 0
 	for i := 0; i < 8; i++ {
@@ -204,7 +226,7 @@ func TestSelectChatEvictsOldestInactiveItemsAndReloads(t *testing.T) {
 
 	before := counting.callCount(chats[0].ID)
 	a.selectChat(a.chats[0].meta.ID)
-	drainMemoryPosts(t, posted, 1)
+	drainAllMemoryPosts(posted, 100*time.Millisecond)
 	if got := counting.callCount(chats[0].ID); got != before+1 {
 		t.Fatalf("reselecting evicted chat %s calls = %d, want %d", chats[0].ID, got, before+1)
 	}

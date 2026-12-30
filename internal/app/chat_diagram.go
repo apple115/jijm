@@ -380,6 +380,23 @@ func (a *App) dropChatDiagrams(chatID string) {
 	}
 }
 
+// releaseDiagramPanes destroys every live diagram WebView but keeps the
+// factory, so a visible diagram lazily re-renders when the window shows
+// again (chatDiagramAt re-submits missing entries). Used by idle cleanup;
+// stopDiagrams is the final-shutdown variant that also drops the factory.
+func (a *App) releaseDiagramPanes() {
+	st := &a.diagrams
+	st.init()
+	for key, e := range st.entries {
+		st.destroy(e)
+		delete(st.entries, key)
+	}
+	for key := range st.pending {
+		delete(st.pending, key)
+	}
+	a.bumpDiagrams()
+}
+
 func (a *App) stopDiagrams() {
 	a.closeDiagramView()
 	st := &a.diagrams

@@ -102,7 +102,7 @@ func (a *App) settingsNotifications() {
 						return a.notifications.access != notificationUnavailable
 					})
 				})
-				ui.Switch(notifSig, "").Label("notifications").Tooltip(i18n.T("Send system notifications", "发送系统通知")).OnChange(func() {
+				ui.Switch(notifSig, "").Label("notifications").OnChange(func() {
 					f.notifications = notifSig.Peek()
 					a.applySettingsNotifications()
 					a.publishUI()
@@ -112,8 +112,8 @@ func (a *App) settingsNotifications() {
 		if runtime.GOOS == "darwin" {
 			a.settingsFormRow("completion sound", i18n.T("Completion sound", "完成音效"), func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
-					ui.Text(i18n.T("Play when a reply finishes", "对话完成时播放")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.MinWidth(0), s.Grow(1))
-					settingsIconButton(iconPlay, "preview completion sound", i18n.T("Preview sound", "试听完成音效"), false, func() { a.playCompletionSound() })
+					ui.Spacer()
+					settingsIconButton(iconPlay, "preview completion sound", i18n.T("Play", "试听"), false, func() { a.playCompletionSound() })
 					ui.Switch(sound, "").Label("completion sound switch").OnChange(func() {
 						f.completionSound = sound.Peek()
 						muted := !f.completionSound
@@ -126,7 +126,7 @@ func (a *App) settingsNotifications() {
 		}
 		a.settingsFormRow("bark", i18n.T("Phone push", "手机推送"), func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
-				in := ui.TextInput(barkSig).Placeholder(i18n.T("Paste a Bark URL or key", "粘贴 Bark 链接或密钥"))
+				in := ui.TextInput(barkSig).Placeholder(i18n.T("Bark URL or key", "Bark 链接或密钥"))
 				in.OnChange(func() {
 					f.barkInput = barkSig.Peek()
 					f.barkErr = ""
@@ -174,7 +174,7 @@ func (a *App) settingsNotifications() {
 					tick.Get()
 					return a.cfg.Bark != nil && a.cfg.Bark.Configured()
 				}
-				ui.Text(i18n.T("Push when Chat finishes", "对话结束时推送")).Style(s.FontSize(textSize(textInterface, -0.5)), s.TextColor(settingsTextSecondary(t)), s.MinWidth(0), s.Grow(1))
+				ui.Spacer()
 				ui.Switch(completionSig, "").Label("bark completion").
 					Disabled(func() bool {
 						return !configured() && strings.TrimSpace(f.barkInput) == ""

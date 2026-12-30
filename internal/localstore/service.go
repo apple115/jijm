@@ -1998,12 +1998,28 @@ func (s *Service) SetActiveChatDoc(chatID string) {
 	s.evictChatDocsLocked("")
 }
 
+// EvictIdleDocs releases every loaded chat doc that has no pending writes.
+// Docs reload from disk on demand, so the GUI calls this once the window
+// has been hidden long enough that keeping them resident only costs RSS.
+func (s *Service) EvictIdleDocs() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.evictChatDocsToLocked(0, "", true)
+}
+
 func (s *Service) evictChatDocsLocked(keep string) {
-	for len(s.chats) > maxLoadedChatDocs {
+	s.evictChatDocsToLocked(maxLoadedChatDocs, keep, false)
+}
+
+func (s *Service) evictChatDocsToLocked(limit int, keep string, includeActive bool) {
+	for len(s.chats) > limit {
 		victim := ""
 		var oldest uint64
 		for id := range s.chats {
-			if id == s.activeChat || id == keep {
+			if (id == s.activeChat && !includeActive) || id == keep {
 				continue
 			}
 			if s.writer != nil && s.writer.HasPendingChat(id) {

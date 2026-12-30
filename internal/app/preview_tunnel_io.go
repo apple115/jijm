@@ -66,8 +66,9 @@ func (a *App) resolveRemotePreviewWithProxy(caller previewProxyCaller, opener pr
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	direct := a.remoteHosts != nil && a.remoteHosts.hostTunnelDirect(hostID)
 	go func() {
-		if previewMirrorReady(caller, opener, a.remoteHosts != nil && a.remoteHosts.hostTunnelDirect(hostID)) {
+		if previewMirrorReady(caller, opener, direct) {
 			if tun, err := a.acquirePreviewTunnel(ctx, opener, hostID, hostName, target); err == nil {
 				if local := previewURLWithOrigin(rawURL, tun.origin); local != "" {
 					done(local, "")

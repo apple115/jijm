@@ -716,15 +716,6 @@ func TestRelativeTime(t *testing.T) {
 	}
 }
 
-func TestCommitTimeTipNamesAuthorAndAbsoluteTime(t *testing.T) {
-	commit := git.Commit{Author: "Ada Lovelace", Time: 1_700_000_000}
-	tip := commitTimeTip(commit)
-	if !strings.Contains(tip, "Ada Lovelace") ||
-		!strings.Contains(tip, time.Unix(1_700_000_000, 0).Format("2006-01-02 15:04")) {
-		t.Errorf("tip = %q", tip)
-	}
-}
-
 type gitSwitchExec struct {
 	mu      sync.Mutex
 	last    hc.ExecSpec

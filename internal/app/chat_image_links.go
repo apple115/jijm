@@ -154,8 +154,8 @@ func (a *App) chatMarkdownForReplyLive(itemID string, itemFn func() ChatItem, or
 			o.Reveal = &markdown.Reveal{Unit: markdown.ByWord, Fade: -1}
 			v := markdown.Stream(src.Get, done, o)
 			views = append(views, v)
-			ui.Effect(func() {
-				streamRevealed.Set(v.Revealed().Get())
+			ui.Watch(func() bool { return v.Revealed().Get() }, func(revealed, _ bool) {
+				streamRevealed.Set(revealed)
 			})
 		})
 	})

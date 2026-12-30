@@ -13,7 +13,7 @@ import (
 
 func TestCastPortraitLayoutMetricsSubtractsSafeArea(t *testing.T) {
 	// iPhone portrait 393x852 with 50pt top + 34pt bottom safe area.
-	stageW, stageH, reserve := castPortraitLayoutMetrics(393, 852, 50, 0, 34, 0, false)
+	stageW, stageH, reserve := castPortraitLayoutMetrics(393, 852, 50, 0, 34, 0)
 	availW := 393.0
 	availH := 852.0 - 50.0 - 34.0
 
@@ -23,12 +23,14 @@ func TestCastPortraitLayoutMetricsSubtractsSafeArea(t *testing.T) {
 	if math.Abs((stageH+reserve+castPortraitToolbarHeight+castPortraitStagePadTop)-availH) > 0.01 {
 		t.Fatalf("stageH=%v + reserve=%v + chrome != availH=%v", stageH, reserve, availH)
 	}
-	// Stage height must be strictly smaller than the old un-inset value (~498) so videoBox cannot clip.
+	// The stage keeps its original size: the trackpad absorbs the removed
+	// second toolbar row, so stageH is unchanged from the two-row layout.
 	if stageH >= 460 {
 		t.Fatalf("expected stageH < 460 with safe area subtracted, got %v", stageH)
 	}
-	if math.Abs(reserve-(availH*0.35-castPortraitTrackpadStep)) > 0.05 {
-		t.Fatalf("reserve=%v, want trackpad shrunk one row below 35%% (=%v)", reserve, availH*0.35-castPortraitTrackpadStep)
+	wantReserve := availH*0.35 - castPortraitTrackpadStep + (castPortraitChromeHeight - castPortraitToolbarHeight)
+	if math.Abs(reserve-wantReserve) > 0.05 {
+		t.Fatalf("reserve=%v, want trackpad shrunk one row below 35%% plus absorbed row (=%v)", reserve, wantReserve)
 	}
 	if math.Abs(stageH-447.2) > 0.1 {
 		t.Fatalf("expected stageH preserved at 447.2, got %v", stageH)

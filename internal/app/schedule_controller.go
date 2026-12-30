@@ -48,7 +48,7 @@ func (a *App) scheduleAction(d *scheduleDialog, method string, task schedule.Tas
 			d.task = nil
 			d.remove = false
 		case "schedule.run":
-			a.notify(i18n.T("Scheduled session started", "已发起定时会话"), false)
+			a.notify(i18n.T("Schedule started", "已启动"), false)
 		}
 	})
 }
@@ -91,11 +91,11 @@ func (a *App) scheduleParse(d *scheduleDialog) {
 		d.task.Expression, d.task.Message = draft.Expression, draft.Message
 		d.times = nil
 		if draft.Expression == "" {
-			d.err = i18n.T("Add a trigger day/time, or pick a schedule preset", "请补充触发日和时间，或选择周期预设")
+			d.err = i18n.T("Set schedule time", "请设置触发时间")
 			return
 		}
 		if strings.TrimSpace(draft.Message) == "" {
-			d.err = i18n.T("Add the Chat first message", "请补充 Chat 首条消息")
+			d.err = i18n.T("Prompt required", "请填写首条消息")
 			return
 		}
 		a.schedulePreview(d)

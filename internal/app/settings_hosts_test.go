@@ -238,7 +238,7 @@ func TestSettingsHostSectionRendersEmptyState(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1200), float32(2000))
 	tt.Frame()
 	settingsGoTo(t, tt, "connections")
-	for _, want := range []string{"Remote hosts", "No remote hosts yet", "Add host…"} {
+	for _, want := range []string{"Remote hosts", "No hosts", "Add…"} {
 		if !tt.HasText(want) {
 			t.Errorf("%q missing from the host section: %q", want, tt.Texts())
 		}
@@ -275,7 +275,7 @@ func TestHostRoleWarningText(t *testing.T) {
 	prev := i18n.Current()
 	t.Cleanup(func() { i18n.Set(prev) })
 	i18n.Set(i18n.LangEN)
-	const want = "Sessions bound to this Mac will show the host as offline; they stay readable and writable and messages queue until it is back on. Migration is not available in v1."
+	const want = "Chats queue offline."
 	if got := hostRoleOffWarning(); got != want {
 		t.Fatalf("warning = %q, want %q", got, want)
 	}

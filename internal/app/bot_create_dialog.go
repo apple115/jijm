@@ -109,7 +109,10 @@ func (a *App) newBotDialogView() {
 
 			ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
 				actionButton(actionNeutral, "取消", "cancel new bot", "", false, a.cancelNewBotDialog)
-				actionButton(actionPrimary, "创建", "confirm new bot", "", d.submitting || errText.Get() != "", a.confirmNewBotDialog)
+				ui.Dynamic(func() {
+					disabled := d.submitting || errText.Get() != ""
+					actionButton(actionPrimary, "创建", "confirm new bot", "", disabled, a.confirmNewBotDialog)
+				})
 			})
 		})
 	})

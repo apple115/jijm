@@ -9,69 +9,67 @@ import (
 	"jijm/internal/i18n"
 )
 
-func modelLabels() []string {
-	return []string{i18n.T("Default (CLI default)", "默认（CLI 默认模型）"), "Haiku", "Sonnet", "Opus", i18n.T("Custom", "自定义")}
+type choiceOption struct {
+	value string
+	en    string
+	zh    string
 }
 
-func themeLabels() []string {
-	return []string{i18n.T("Follow system", "跟随系统"), i18n.T("Light", "浅色"), i18n.T("Dark", "深色")}
+func (o choiceOption) label() string {
+	if o.zh == "" {
+		return o.en
+	}
+	return i18n.T(o.en, o.zh)
 }
 
-func modelLabel(value string) string {
-	switch value {
-	case "default":
-		return modelLabels()[0]
-	case "custom":
-		return modelLabels()[4]
-	case "haiku":
-		return modelLabels()[1]
-	case "sonnet":
-		return modelLabels()[2]
-	case "opus":
-		return modelLabels()[3]
+var modelOptions = []choiceOption{
+	{value: "default", en: "Default", zh: "默认"},
+	{value: "haiku", en: "Haiku"},
+	{value: "sonnet", en: "Sonnet"},
+	{value: "opus", en: "Opus"},
+	{value: "custom", en: "Custom", zh: "自定义"},
+}
+
+var themeOptions = []choiceOption{
+	{value: "system", en: "System", zh: "跟随系统"},
+	{value: "light", en: "Light", zh: "浅色"},
+	{value: "dark", en: "Dark", zh: "深色"},
+}
+
+func choiceLabels(opts []choiceOption) []string {
+	labels := make([]string, len(opts))
+	for i, o := range opts {
+		labels[i] = o.label()
+	}
+	return labels
+}
+
+func choiceLabel(opts []choiceOption, value string) string {
+	for _, o := range opts {
+		if o.value == value {
+			return o.label()
+		}
 	}
 	return value
 }
 
-func modelValue(label string) string {
-	switch label {
-	case modelLabels()[0], "Default (CLI default)", "默认（CLI 默认模型）":
-		return "default"
-	case modelLabels()[4], "Custom", "自定义":
-		return "custom"
-	case modelLabels()[1]:
-		return "haiku"
-	case modelLabels()[2]:
-		return "sonnet"
-	case modelLabels()[3]:
-		return "opus"
+func choiceValue(opts []choiceOption, label string) string {
+	for _, o := range opts {
+		if label == o.label() || label == o.en || (o.zh != "" && label == o.zh) {
+			return o.value
+		}
 	}
 	return label
 }
 
-func themeLabel(value string) string {
-	switch value {
-	case "system":
-		return themeLabels()[0]
-	case "light":
-		return themeLabels()[1]
-	case "dark":
-		return themeLabels()[2]
-	}
-	return value
-}
+func modelLabels() []string { return choiceLabels(modelOptions) }
+func themeLabels() []string { return choiceLabels(themeOptions) }
 
-func themeValue(label string) string {
-	switch label {
-	case themeLabels()[0], "Follow system", "跟随系统":
-		return "system"
-	case themeLabels()[1], "Light", "浅色":
-		return "light"
-	case themeLabels()[2], "Dark", "深色":
-		return "dark"
-	}
-	return label
-}
+func modelLabel(value string) string { return choiceLabel(modelOptions, value) }
+func modelValue(label string) string { return choiceValue(modelOptions, label) }
+
+func themeLabel(value string) string { return choiceLabel(themeOptions, value) }
+func themeValue(label string) string { return choiceValue(themeOptions, label) }
 
 func appearanceSection(m Model, dispatch func(Command)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space24)).Children(func() {
@@ -85,15 +83,14 @@ func appearanceSection(m Model, dispatch func(Command)) {
 }
 
 func choices(m Model, dispatch func(Command)) {
-	t := ui.Current().Theme()
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Children(func() {
 		formRow(m, "model", i18n.T("Model", "模型"), func() {
 			label := ui.NewSignal(modelLabel(m.ModelChoice))
-			color := pageTextPrimary(t)
+			color := pageTextPrimary()
 			if m.ModelChoice == "default" {
-				color = pageTextSecondary(t)
+				color = pageTextSecondary()
 			}
-			ui.Select(label, modelLabels()).Label("model").Tooltip(i18n.T("Model", "模型")).
+			ui.Select(label, modelLabels()).Label("model").
 				Style(jui.FormFieldStyle(color)...).
 				OnChange(func() { dispatch(SetModelChoice{Value: modelValue(label.Peek())}) })
 		})
@@ -114,7 +111,7 @@ func choices(m Model, dispatch func(Command)) {
 							}
 						})
 					revealActions(func() {
-						jui.IconButton(jui.IconCheck, "apply model", i18n.T("Apply model", "应用模型"), m.ModelApplied, func() {
+						jui.IconButton(jui.IconCheck, "apply model", i18n.T("Apply", "应用"), m.ModelApplied, func() {
 							dispatch(ApplyModel{})
 						})
 					})
@@ -126,8 +123,8 @@ func choices(m Model, dispatch func(Command)) {
 		}
 		formRow(m, "theme", i18n.T("Appearance", "外观"), func() {
 			label := ui.NewSignal(themeLabel(m.Theme))
-			ui.Select(label, themeLabels()).Label("theme").Tooltip(i18n.T("Appearance", "外观")).
-				Style(jui.FormFieldStyle(pageTextPrimary(t))...).
+			ui.Select(label, themeLabels()).Label("theme").
+				Style(jui.FormFieldStyle(pageTextPrimary())...).
 				OnChange(func() { dispatch(SetTheme{Value: themeValue(label.Peek())}) })
 		})
 	})
@@ -140,14 +137,13 @@ func RenderFonts(m Model, dispatch func(Command)) {
 func fontsSection(m Model, dispatch func(Command)) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space16)).Label("font settings").Children(func() {
 		groupHeading(m, i18n.T("Fonts", "字体"))
-		fontRow(m, FontInterface, i18n.T("Interface font", "界面字体"), "interface font", dispatch)
-		fontRow(m, FontBody, i18n.T("Body font", "正文字体"), "body font", dispatch)
-		fontRow(m, FontTerminal, i18n.T("Terminal font", "终端字体"), "terminal font", dispatch)
+		fontRow(m, FontInterface, i18n.T("Interface", "界面"), "interface font", dispatch)
+		fontRow(m, FontBody, i18n.T("Body", "正文"), "body font", dispatch)
+		fontRow(m, FontTerminal, i18n.T("Terminal", "终端"), "terminal font", dispatch)
 	})
 }
 
 func fontRow(m Model, target FontTarget, title, label string, dispatch func(Command)) {
-	t := ui.Current().Theme()
 	choice := m.Fonts.choice(target)
 	initial := choice.Choice
 	if initial == "" && len(m.Fonts.options(target)) > 0 {
@@ -155,16 +151,16 @@ func fontRow(m Model, target FontTarget, title, label string, dispatch func(Comm
 	}
 	formRow(m, label+" row", title, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
-			color := pageTextPrimary(t)
+			color := pageTextPrimary()
 			if choice.Default || initial == firstOption(m.Fonts.options(target)) {
-				color = pageTextSecondary(t)
+				color = pageTextSecondary()
 			}
 			value := ui.NewSignal(initial)
 			ui.Combobox(value, m.Fonts.options(target)).Label(label).Tooltip(title).
 				OnChange(func() { dispatch(SetFont{Target: target, Choice: value.Peek()}) }).
 				Style(jui.FormFieldStyle(color)...)
 			revealActions(func() {
-				jui.IconButton(jui.IconRefresh, "reset "+label, i18n.T("Restore system default", "恢复系统默认"), choice.Default, func() {
+				jui.IconButton(jui.IconRefresh, "reset "+label, i18n.T("Reset", "重置"), choice.Default, func() {
 					dispatch(ResetFont{Target: target})
 				})
 			})
@@ -175,7 +171,7 @@ func fontRow(m Model, target FontTarget, title, label string, dispatch func(Comm
 		} else if target == FontTerminal {
 			category = TextTerminal
 		}
-		ui.Text(fontSample(target)).Style(s.FontSize(m.textSize(category, 0)), s.Font(m.textFamily(category)), s.TextColor(pageTextSecondary(t)), s.SingleLine(true), s.Padding(jui.Space4, 0, 0, 0))
+		ui.Text(fontSample(target)).Style(s.FontSize(m.textSize(category, 0)), s.Font(m.textFamily(category)), s.TextColor(pageTextSecondary()), s.SingleLine(true), s.Padding(jui.Space4, 0, 0, 0))
 	})
 }
 
@@ -189,16 +185,16 @@ func firstOption(options []string) string {
 func fontSample(target FontTarget) string {
 	switch target {
 	case FontInterface:
-		return i18n.T("Aa 0123 · Interface", "Aa 0123 · 界面")
+		return i18n.T("Aa 0123", "Aa 0123")
 	case FontBody:
-		return i18n.T("Body preview: let the chat take the stage", "正文预览：让聊天成为主角")
+		return i18n.T("Body preview", "正文预览")
 	default:
 		return "$ hc server start · ok"
 	}
 }
 
 func textSizeLabels() []string {
-	return []string{i18n.T("Small", "小"), i18n.T("Standard", "标准"), i18n.T("Large", "大"), i18n.T("Extra large", "特大")}
+	return []string{i18n.T("S", "小"), i18n.T("M", "标准"), i18n.T("L", "大"), i18n.T("XL", "特大")}
 }
 
 func textSizesSection(m Model, dispatch func(Command)) {
@@ -212,20 +208,19 @@ func textSizesSection(m Model, dispatch func(Command)) {
 }
 
 func textSizeRow(m Model, category TextCategory, title, label string, dispatch func(Command)) {
-	t := ui.Current().Theme()
 	selected := m.textSelected(category)
 	formRow(m, label+" text size", title, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
 			for preset, name := range textSizeLabels() {
 				attrs := []s.Attr{s.Height(32), s.Padding(0, jui.Space12), s.Radius(jui.RadiusSM)}
-				color := pageTextSecondary(t)
+				color := pageTextSecondary()
 				weight := s.Weight(400)
 				if uint8(preset) == selected {
-					color = pageTextPrimary(t)
+					color = pageTextPrimary()
 					weight = 500
-					attrs = append(attrs, s.Background(pageSurface(t)))
+					attrs = append(attrs, s.Background(pageSurface()))
 				} else {
-					attrs = append(attrs, s.Hover(s.Background(pageSurfaceHover(t))))
+					attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
 				}
 				b := ui.ButtonBase().Label(label + " text size " + name).Style(attrs...)
 				b.Children(func() {
@@ -236,7 +231,7 @@ func textSizeRow(m Model, category TextCategory, title, label string, dispatch f
 				})
 			}
 		})
-		ui.Text(textSizeSample(category)).Style(s.Font(m.textFamily(category)), s.FontSize(m.textSize(category, 0)), s.TextColor(pageTextSecondary(t)), s.SingleLine(true), s.Padding(jui.Space4, 0, 0, 0)).
+		ui.Text(textSizeSample(category)).Style(s.Font(m.textFamily(category)), s.FontSize(m.textSize(category, 0)), s.TextColor(pageTextSecondary()), s.SingleLine(true), s.Padding(jui.Space4, 0, 0, 0)).
 			Label(label + " text size sample")
 	})
 }
@@ -244,9 +239,9 @@ func textSizeRow(m Model, category TextCategory, title, label string, dispatch f
 func textSizeSample(category TextCategory) string {
 	switch category {
 	case TextInterface:
-		return i18n.T("Interface Aa 0123", "界面 Aa 0123")
+		return i18n.T("Aa 0123", "Aa 0123")
 	case TextBody:
-		return i18n.T("Body preview: let the chat take the stage", "正文预览：让聊天成为主角")
+		return i18n.T("Body preview", "正文预览")
 	case TextCode:
 		return "func main() { return 42 }"
 	default:

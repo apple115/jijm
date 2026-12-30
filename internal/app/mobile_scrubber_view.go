@@ -339,7 +339,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 					if b == nil || len(b.items) < maxChatTerminals {
 						subs = append(subs, mobileScrubItem{
 							id:    "newTerm",
-							label: i18n.T("+ New", "+ 新建终端"),
+							label: i18n.T("New terminal", "新建终端"),
 							icon:  jui.IconPlus,
 							run: func() {
 								a.newChatTerminal()
@@ -350,7 +350,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 					}
 					subs = append(subs, mobileScrubItem{
 						id:    "stay",
-						label: i18n.T("Stay", "留在对话"),
+						label: i18n.T("Stay", "停留"),
 						icon:  jui.IconChat,
 					})
 					return subs
@@ -363,7 +363,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 			},
 			{
 				id:    "cast",
-				label: i18n.T("Remote", "远程控制"),
+				label: i18n.T("Screen Cast", "投屏"),
 				icon:  jui.IconMonitor,
 				run: func() {
 					a.openScreenCast(a.mobilePrimaryHostID())
@@ -371,7 +371,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 			},
 			{
 				id:    "back",
-				label: i18n.T("Back", "返回列表"),
+				label: i18n.T("Back", "返回"),
 				icon:  jui.IconChevronLeft,
 				run:   a.phonePop,
 			},
@@ -381,9 +381,9 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 			return nil
 		}
 		var projSub func() []mobileScrubItem
-		if len(a.historyGroups()) > 0 {
+		if len(a.historyGroupsForFrame()) > 0 {
 			projSub = func() []mobileScrubItem {
-				groups := a.historyGroups()
+				groups := a.historyGroupsForFrame()
 				if len(groups) == 0 {
 					return nil
 				}
@@ -432,7 +432,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 				if hasMore {
 					subs = append(subs, mobileScrubItem{
 						id:    "p:more",
-						label: i18n.T("More projects…", "更多项目…"),
+						label: i18n.T("More…", "更多…"),
 						icon:  jui.IconMore,
 						run: func() {
 							a.mobileUI.phoneProjectSheet = true
@@ -446,7 +446,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 		return []mobileScrubItem{
 			{
 				id:       "proj",
-				label:    i18n.T("Projects", "切换项目"),
+				label:    i18n.T("Projects", "项目"),
 				icon:     jui.IconFolder,
 				dot:      a.mobileUI.phoneProjectFilter != "",
 				subItems: projSub,
@@ -457,7 +457,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 			},
 			{
 				id:    "cast",
-				label: i18n.T("Remote", "远程控制"),
+				label: i18n.T("Screen Cast", "投屏"),
 				icon:  jui.IconMonitor,
 				run: func() {
 					a.openScreenCast(a.mobilePrimaryHostID())
@@ -475,7 +475,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 			},
 			{
 				id:    "cron",
-				label: i18n.T("Cron", "定时任务"),
+				label: i18n.T("Cron", "定时"),
 				icon:  jui.IconClock,
 				run: func() {
 					a.ensureSchedulesPage()
@@ -495,7 +495,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 			if len(b.items) < maxChatTerminals {
 				out = append(out, mobileScrubItem{
 					id:    "newTerm",
-					label: i18n.T("+ New", "+ 新建终端"),
+					label: i18n.T("New terminal", "新建终端"),
 					icon:  jui.IconPlus,
 					run:   a.newChatTerminal,
 				})
@@ -504,7 +504,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 				activeAddr := b.active
 				out = append(out, mobileScrubItem{
 					id:    "closeTerm",
-					label: i18n.T("Close", "关闭当前"),
+					label: i18n.T("Close", "关闭"),
 					icon:  jui.IconClose,
 					run: func() {
 						a.closeChatTerminal(activeAddr)
@@ -514,7 +514,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 		}
 		out = append(out, mobileScrubItem{
 			id:    "back",
-			label: i18n.T("Back", "返回对话"),
+			label: i18n.T("Back", "返回"),
 			icon:  jui.IconChevronLeft,
 			run:   a.phonePop,
 		})
@@ -524,7 +524,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 		return []mobileScrubItem{
 			{
 				id:    "back",
-				label: i18n.T("Back", "返回对话"),
+				label: i18n.T("Back", "返回"),
 				icon:  jui.IconChevronLeft,
 				run:   a.phonePop,
 			},
@@ -541,7 +541,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 			},
 			{
 				id:    "list",
-				label: i18n.T("Chats", "首页列表"),
+				label: i18n.T("Chats", "对话列表"),
 				icon:  jui.IconChat,
 				run: func() {
 					a.phonePush(phoneRoute{kind: phoneRouteList})

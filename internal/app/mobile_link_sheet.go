@@ -212,7 +212,7 @@ func (a *App) mobileLinkSheetView() {
 					ExitEase:     jui.EaseInLeave(),
 				}),
 			).Children(func() {
-				a.linkFloatBtn(jui.IconClose, "mobile.link.close", i18n.T("Back to chat", "返回对话"), func() {
+				a.linkFloatBtn(jui.IconClose, "mobile.link.close", i18n.T("Back", "返回"), func() {
 					a.closeMobileLink()
 				})
 				pill := ui.Row().Label("mobile.link.domain").Style(
@@ -229,10 +229,10 @@ func (a *App) mobileLinkSheetView() {
 				pill.OnClick(func() {
 					if a.mobileUI.linkURL != "" {
 						c.WriteClipboard(a.mobileUI.linkURL)
-						a.notify(i18n.T("Link copied", "链接已复制"), false)
+						a.notify(i18n.T("Copied", "已复制"), false)
 					}
 				})
-				a.linkFloatBtn(jui.IconRefresh, "mobile.link.reload", i18n.T("Reload", "刷新"), func() {
+				a.linkFloatBtn(jui.IconRefresh, "mobile.link.reload", i18n.T("Refresh", "刷新"), func() {
 					if a.linkWeb != nil && a.mobileUI.linkURL != "" {
 						a.mobileUI.linkLoading = true
 						a.mobileUI.linkErr = ""
@@ -240,7 +240,7 @@ func (a *App) mobileLinkSheetView() {
 						a.publishUI()
 					}
 				})
-				a.linkFloatBtn(jui.IconExternal, "mobile.link.external", i18n.T("Open in Safari", "在 Safari 打开"), func() {
+				a.linkFloatBtn(jui.IconExternal, "mobile.link.external", i18n.T("Safari", "Safari 打开"), func() {
 					if a.mobileUI.linkURL != "" && ui.SafeToOpen(a.mobileUI.linkURL) {
 						c.OpenURL(a.mobileUI.linkURL)
 					}

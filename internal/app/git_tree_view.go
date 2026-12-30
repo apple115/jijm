@@ -44,18 +44,16 @@ func (a *App) clearChatGitTreeSearch() {
 }
 
 func (a *App) chatGitTreeSearch() {
-	c := ui.Current()
-	t := c.Theme()
 	query := a.bindString(&a.git.treeSearch)
 	row := ui.Row().Label("git tree search").Style(
 		s.Grow(1), s.MinWidth(72), s.Height(22), s.Margin(0, 2),
 		s.Padding(0, jui.Space4, 0, jui.Space8), s.Gap(jui.Space4), s.Align(s.Center),
 		s.Radius(jui.RadiusXS), s.BorderWidth(0.5), s.BorderColor(s.Transparent),
 		s.Background(s.Palette.SurfaceHover),
-		s.FocusWithin(s.Background(t.Background), s.BorderColor(t.Border)),
+		s.FocusWithin(s.Background(s.Palette.Background), s.BorderColor(s.Palette.Border)),
 	)
 	row.Children(func() {
-		ui.Icon(jui.IconSearch).Style(s.FontSize(10), s.TextColor(jui.InkTertiaryColor(t)), s.NoShrink(true))
+		ui.Icon(jui.IconSearch).Style(s.FontSize(10), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.NoShrink(true))
 		in := ui.TextInputBase(query)
 		in.Label("git tree search input")
 		in.Placeholder("搜索分支 / 标签")
@@ -82,7 +80,7 @@ func (a *App) chatGitTreeSearch() {
 					a.git.treeLocate = target.Hash
 					a.git.treeLocateSeq++
 				} else {
-					c.Toast("没有匹配「" + q + "」的分支、标签或提交")
+					c().Toast("没有匹配「" + q + "」的分支、标签或提交")
 				}
 				a.publishUI()
 				return true
@@ -99,9 +97,9 @@ func (a *App) chatGitTreeSearch() {
 		ui.Show(func() bool { return query.Get() != "" }, func() {
 			clear := ui.ButtonBase().Label("clear git tree search").Tooltip("清空").
 				Style(s.Width(14), s.Height(14), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center),
-					s.TextColor(jui.InkTertiaryColor(t)), s.Hover(s.Background(s.Palette.SurfacePressed))).
+					s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }), s.Hover(s.Background(s.Palette.SurfacePressed))).
 				Children(func() {
-					ui.Icon(jui.IconEsc).Style(s.FontSize(8), s.TextColor(jui.InkTertiaryColor(t)))
+					ui.Icon(jui.IconEsc).Style(s.FontSize(8), s.TextColor(func() s.Color { return jui.InkTertiaryColor(ui.Current().Theme()) }))
 				})
 			clear.OnClick(func() {
 				a.git.treeSearch = ""
@@ -228,7 +226,6 @@ func (a *App) chatGitTreePane() {
 }
 
 func (a *App) gitTreeCommitRow(commit model.Commit, row gitGraphRow, refs []gitTreeRef, graphWidth float32, located bool, byHash map[string]model.Commit, now time.Time) ui.Element {
-	t := ui.Current().Theme()
 	subjectWeight := 400
 	if located {
 		subjectWeight = 500
@@ -245,9 +242,9 @@ func (a *App) gitTreeCommitRow(commit model.Commit, row gitGraphRow, refs []gitT
 		s.Gap(jui.Space8), s.Align(s.Center),
 		s.When(located, s.Background(s.Palette.SurfacePressed)),
 		s.When(!located, s.Hover(s.Background(s.Palette.SurfaceHover))),
-	).Tooltip(gitTreeCommitTooltip(commit, row, refs, byHash, now))
+	)
 	rowEl.Draw(func(p *ui.Painter, r ui.Rect) {
-		paintGitTreeGraph(p, r, row, commit, hasHead, located, t)
+		paintGitTreeGraph(p, r, row, commit, hasHead, located, ui.Current().Theme())
 	})
 	rowEl.Children(func() {
 		ui.Box().Style(s.Width(graphWidth), s.Height(gitTreeRowHeight), s.NoShrink(true))
@@ -258,9 +255,10 @@ func (a *App) gitTreeCommitRow(commit model.Commit, row gitGraphRow, refs []gitT
 			s.SingleLine(true), s.MinWidth(0), s.Grow(1),
 		)
 		if len(refs) > 0 {
-			gitTreeRefsRow(refs, t)
+			gitTreeRefsRow(refs, ui.Untrack(func() *ui.Theme { return ui.Current().Theme() }))
 		}
 	})
+	a.gitCommitHoverCard(rowEl, gitTreeHoverCard(commit, row, refs, byHash, now))
 	return rowEl
 }
 
@@ -282,7 +280,7 @@ func gitTreeRefsRow(refs []gitTreeRef, t *ui.Theme) {
 			ui.Text("+"+strconv.Itoa(len(rest))).Style(
 				s.Font("monospace"), s.FontSize(textSize(textCode, -2.5)),
 				s.TextColor(jui.InkTertiaryColor(t)), s.SingleLine(true), s.NoShrink(true),
-			).Tooltip(strings.Join(rest, "、"))
+			)
 		}
 	})
 }
@@ -302,7 +300,7 @@ func gitTreeRefChip(ref gitTreeRef, t *ui.Theme) {
 	default:
 		icon = jui.IconBranch
 	}
-	chip := ui.Row().Label("git tree ref "+ref.Label).Tooltip(ref.Label).Style(
+	chip := ui.Row().Label("git tree ref "+ref.Label).Style(
 		s.Height(15), s.MaxWidth(90), s.MinWidth(0), s.Shrink(1), s.Padding(0, jui.Space4),
 		s.Radius(jui.RadiusXS), s.Gap(jui.SpaceTight), s.Align(s.Center), s.Overflow(s.Clip),
 		s.BorderWidth(0.5), s.BorderColor(border), s.Background(bg),
