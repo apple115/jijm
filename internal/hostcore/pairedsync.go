@@ -22,11 +22,30 @@ type SyncSession struct {
 	reassembler localsync.Reassembler
 	knownHostVV map[string]doc.VV
 
+	// ownOpsOnly is set for end devices (the phone): the receiving host
+	// author-binds untrusted links, so a push carrying another device's
+	// ops is refused whole. End devices push only ops they authored;
+	// relaying other devices' ops is the trusted host-to-host path.
+	ownOpsOnly bool
+
 	epoch string
 }
 
 func NewSyncSession(client core.PairedClient, engine *localsync.Engine, store core.SyncStore) *SyncSession {
-	return &SyncSession{client: client, engine: engine, store: store}
+	return &SyncSession{
+		client:     client,
+		engine:     engine,
+		store:      store,
+		ownOpsOnly: !isWorkspaceHostKind(core.LocalDocsHostKind()),
+	}
+}
+
+func isWorkspaceHostKind(kind string) bool {
+	switch kind {
+	case "macos", "linux", "vps", "windows":
+		return true
+	}
+	return false
 }
 
 func (s *SyncSession) BindPeerDevice(deviceID string) {
@@ -813,6 +832,15 @@ func (s *SyncSession) pushLocalOps(ctx context.Context, docID string, hostVV doc
 	ops, complete, err := s.store.OpsSince(docID, hostVV)
 	if err != nil {
 		return hostVV, err
+	}
+	if s.ownOpsOnly && complete {
+		own := make([]doc.Op, 0, len(ops))
+		for _, op := range ops {
+			if op.Device == s.engine.DeviceID() {
+				own = append(own, op)
+			}
+		}
+		ops = own
 	}
 	if !complete {
 		data, snapVV, err := s.store.Snapshot(docID)
