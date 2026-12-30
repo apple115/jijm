@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -60,14 +61,22 @@ func doctorCommand(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if path, err := hc.Find(settings.HCPath); err != nil {
-		fmt.Fprintf(stdout, "hc: missing (%v)\n", err)
-		failed = true
+		if runtime.GOOS == "windows" {
+			fmt.Fprintf(stdout, "hc (windows): optional (%v; WSL hc is checked below)\n", err)
+		} else {
+			fmt.Fprintf(stdout, "hc: missing (%v)\n", err)
+			failed = true
+		}
 	} else {
 		printTool(stdout, "hc", path)
 	}
 	if path, err := claude.FindClaude(settings.ClaudePath); err != nil {
-		fmt.Fprintf(stdout, "claude: missing (%v)\n", err)
-		failed = true
+		if runtime.GOOS == "windows" {
+			fmt.Fprintf(stdout, "claude (windows): optional (%v; WSL engines are checked below)\n", err)
+		} else {
+			fmt.Fprintf(stdout, "claude: missing (%v)\n", err)
+			failed = true
+		}
 	} else {
 		printTool(stdout, "claude", path)
 	}
@@ -80,6 +89,9 @@ func doctorCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	reportRelay(stdout)
 	reportEngineEnv(stdout)
+	if reportPlatformDoctor(stdout, settings) {
+		failed = true
+	}
 	if failed {
 		return 1
 	}

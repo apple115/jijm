@@ -26,7 +26,8 @@ import (
 const usageText = `jijm-host runs the jijm host without its window.
 
 Usage:
-  jijm-host [run] [--settings PATH] [--mobile PATH]
+  jijm-host [run] [--tray|--no-tray] [--settings PATH] [--mobile PATH]
+  jijm-host service <install|uninstall|start|stop|status> [flags]
   jijm-host pair [--name NAME] [--relay-only] [--settings PATH] [--mobile PATH]
   jijm-host relay [--url URL] [--enable|--disable] [--only] [--settings PATH] [--mobile PATH]
   jijm-host env [list|set KEY|unset KEY] [--settings PATH] [--engine-env PATH]
@@ -136,6 +137,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return barkCommand(ctx, rest, stdout, stderr)
 	case "update":
 		return updateCommand(rest, stdout, stderr)
+	case "service":
+		return serviceCommand(rest, stdout, stderr)
 	case "virtual-display-helper":
 		return screencast.VirtualDisplayHelper(rest, os.Stdin, os.Stdout, os.Stderr)
 	case "version":
@@ -201,6 +204,8 @@ func parseCommon(fs *flag.FlagSet, args []string, common *commonFlags, stderr io
 func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var common commonFlags
 	fs := newFlagSet("run", stderr, &common)
+	tray := fs.Bool("tray", defaultTrayEnabled(), "show the Windows system tray icon")
+	noTray := fs.Bool("no-tray", false, "disable the Windows system tray icon")
 	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
 		return code
 	}
@@ -209,12 +214,20 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		debug.SetMemoryLimit(256 << 20)
 	}
 
-	runtime, state, err := startHostRuntime(ctx, stderr)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	runtime, state, err := startHostRuntime(runCtx, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "jijm-host: %v\n", err)
 		return 1
 	}
 	defer runtime.stop()
+
+	if *tray && !*noTray {
+		stopTray := startHostTray(runCtx, runtime, state, cancelRun)
+		defer stopTray()
+	}
 	switch {
 	case state.Listening && state.RelayOnly:
 		runtime.logInfo(fmt.Sprintf("serving through the relay only (no direct UDP listener), %d paired device(s)", len(state.Devices)), map[string]any{
@@ -243,7 +256,7 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	select {
-	case <-ctx.Done():
+	case <-runCtx.Done():
 		return 0
 	case <-runtime.restartCh:
 		return hostRestartForPermission

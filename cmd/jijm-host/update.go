@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"jijm/internal/core"
 )
 
 var version = "dev"
@@ -27,10 +29,11 @@ const (
 )
 
 type hostAsset struct {
-	Name   string `json:"name"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-	URL    string `json:"url"`
+	Name         string `json:"name"`
+	SHA256       string `json:"sha256"`
+	BinarySHA256 string `json:"binary_sha256,omitempty"`
+	Size         int64  `json:"size"`
+	URL          string `json:"url"`
 }
 
 type hostManifest struct {
@@ -49,8 +52,9 @@ type updateEnv struct {
 	err        io.Writer
 	base       string
 	bin        string
-	service    string
-	arch       string
+	service string
+	osName  string
+	arch    string
 }
 
 func newUpdateEnv(stdout, stderr io.Writer) *updateEnv {
@@ -65,6 +69,7 @@ func newUpdateEnv(stdout, stderr io.Writer) *updateEnv {
 		base:       strings.TrimRight(envOrDefault("JIJM_HOST_RELEASE_BASE", defaultHostReleaseBase), "/"),
 		bin:        os.Getenv("JIJM_HOST_BIN"),
 		service:    envOrDefault("JIJM_HOST_SERVICE", defaultHostService),
+		osName:     runtime.GOOS,
 		arch:       runtime.GOARCH,
 	}
 }
@@ -90,7 +95,7 @@ func updateCommand(args []string, stdout, stderr io.Writer) int {
 }
 
 func runUpdate(env *updateEnv, checkOnly bool) int {
-	if !checkOnly && env.getuid() != 0 {
+	if !checkOnly && !env.isWindows() && env.getuid() != 0 {
 		fmt.Fprintf(env.err, "jijm-host update: root is required to replace the installed binary and control the %s service; run: sudo jijm-host update\n", env.service)
 		return 1
 	}
@@ -105,26 +110,48 @@ func runUpdate(env *updateEnv, checkOnly bool) int {
 	return 0
 }
 
+func (e *updateEnv) isWindows() bool {
+	return strings.EqualFold(strings.TrimSpace(e.osName), "windows")
+}
+
+func (e *updateEnv) manifestAsset(m hostManifest) (hostAsset, bool) {
+	if e.isWindows() {
+		if a, ok := m.Architectures["windows-"+e.arch]; ok {
+			return a, true
+		}
+	}
+	a, ok := m.Architectures[e.arch]
+	return a, ok
+}
+
 func updateHost(env *updateEnv, checkOnly bool) (bool, error) {
 	manifest, err := fetchHostManifest(env)
 	if err != nil {
 		return false, err
 	}
-	asset, ok := manifest.Architectures[env.arch]
+	asset, ok := env.manifestAsset(manifest)
 	if !ok {
-		return false, fmt.Errorf("the manifest has no %s build", env.arch)
+		key := env.arch
+		if env.isWindows() {
+			key = "windows-" + env.arch
+		}
+		return false, fmt.Errorf("the manifest has no %s build", key)
 	}
 	bin := resolveBin(env)
 	installed, err := fileDigest(bin)
 	if err != nil {
 		return false, fmt.Errorf("reading the installed binary: %w", err)
 	}
-	if strings.EqualFold(installed, asset.SHA256) {
+	compareSum := asset.SHA256
+	if asset.BinarySHA256 != "" {
+		compareSum = asset.BinarySHA256
+	}
+	if strings.EqualFold(installed, compareSum) {
 		fmt.Fprintf(env.out, "jijm-host is up to date (version %s, sha256 %s)\n", manifest.Version, installed)
 		return false, nil
 	}
 	if checkOnly {
-		fmt.Fprintf(env.out, "update available: installed sha256 %s, published %s (version %s)\n", installed, asset.SHA256, manifest.Version)
+		fmt.Fprintf(env.out, "update available: installed sha256 %s, published %s (version %s)\n", installed, compareSum, manifest.Version)
 		return true, nil
 	}
 
@@ -143,6 +170,12 @@ func updateHost(env *updateEnv, checkOnly bool) (bool, error) {
 	}
 	if err := verifyAsset(download, asset); err != nil {
 		return false, err
+	}
+	if env.isWindows() && strings.HasSuffix(strings.ToLower(asset.Name), ".zip") {
+		if err := installWindowsZipAsset(env, bin, download, manifest.Version, asset.SHA256); err != nil {
+			return false, err
+		}
+		return false, nil
 	}
 	if err := installAsset(env, bin, download, manifest.Version, asset.SHA256); err != nil {
 		return false, err
@@ -327,6 +360,15 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 func resolveBin(env *updateEnv) string {
 	if env.bin != "" {
 		return env.bin
+	}
+	if env.isWindows() {
+		if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+			return exe
+		}
+		if dir := core.HostInstallDir(); dir != "" {
+			return filepath.Join(dir, "jijm-host.exe")
+		}
+		return "jijm-host.exe"
 	}
 	if out, err := env.run("systemctl", "show", "-p", "ExecStart", "--value", env.service); err == nil {
 		if path := execStartPath(out); path != "" {
