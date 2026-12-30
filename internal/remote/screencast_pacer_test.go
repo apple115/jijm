@@ -180,29 +180,30 @@ func TestScreenCastKeyframeInputRequestsKeyFrame(t *testing.T) {
 func TestScreenCastRateControllerCutsOnBadAndRecoversOnGood(t *testing.T) {
 	controller := newScreenCastRateController(12_000_000)
 
+	// Slow start: initial rate is half the cap.
 	bps, changed := controller.apply(screenCastStatsReport{Frames: 120, WindowMS: 2000})
-	if changed || bps != 12_000_000 {
-		t.Fatalf("good window at cap = %d changed=%v, want cap/unchanged", bps, changed)
+	if !changed || bps != 6_600_000 {
+		t.Fatalf("good window from slow start = %d changed=%v, want 6600000/true", bps, changed)
 	}
 
 	bps, changed = controller.apply(screenCastStatsReport{Frames: 118, Freezes: 1, WindowMS: 2000})
-	if !changed || bps != 9_000_000 {
-		t.Fatalf("freeze window = %d changed=%v, want 9000000/true", bps, changed)
+	if !changed || bps != 4_950_000 {
+		t.Fatalf("freeze window = %d changed=%v, want 4950000/true", bps, changed)
 	}
 
 	bps, _ = controller.apply(screenCastStatsReport{Frames: 0, WindowMS: 2000})
-	if bps != 6_750_000 {
-		t.Fatalf("silent window = %d, want 6750000", bps)
+	if bps != 3_712_500 {
+		t.Fatalf("silent window = %d, want 3712500", bps)
 	}
 
 	bps, changed = controller.apply(screenCastStatsReport{Frames: 120, SeqGaps: 2, WindowMS: 2000})
-	if !changed || bps != 7_425_000 {
-		t.Fatalf("recovery window = %d changed=%v, want 7425000/true", bps, changed)
+	if !changed || bps != 4_083_750 {
+		t.Fatalf("recovery window = %d changed=%v, want 4083750/true", bps, changed)
 	}
 
 	bps, _ = controller.apply(screenCastStatsReport{Frames: 120, SeqGaps: 3, WindowMS: 2000})
-	if bps != 5_568_750 {
-		t.Fatalf("gap window = %d, want 5568750", bps)
+	if bps != 3_062_812 {
+		t.Fatalf("gap window = %d, want 3062812", bps)
 	}
 }
 
@@ -290,11 +291,13 @@ func TestScreenCastStatsInputAdjustsBitrate(t *testing.T) {
 		}
 	}
 
+	// Slow start: controller opens at half the 12M cap (6M); a freeze
+	// window cuts to 4.5M, a good window grows AIMD back to 4.95M.
 	sendStats(`{"action":"cast_stats","received_frames":110,"freezes":2,"window_ms":2000}`)
-	waitBitrate(9_000_000)
+	waitBitrate(4_500_000)
 
 	sendStats(`{"action":"cast_stats","received_frames":118,"seq_gaps":1,"window_ms":2000}`)
-	waitBitrate(9_900_000)
+	waitBitrate(4_950_000)
 
 	select {
 	case input := <-backend.actions:
@@ -307,5 +310,76 @@ func TestScreenCastStatsInputAdjustsBitrate(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("cast kept running after the client closed its stream")
+	}
+}
+
+func TestScreenCastRateControllerUsesQueueDelay(t *testing.T) {
+	controller := newScreenCastRateController(12_000_000)
+
+	// Standing queue (p95-min = 50ms): hold, do not grow. Slow start
+	// opens this controller at half the 12M cap.
+	bps, changed := controller.apply(screenCastStatsReport{
+		Frames: 120, WindowMS: 1000, AgeMinMS: 5, AgeP95MS: 55, HasAge: true,
+	})
+	if changed || bps != 6_000_000 {
+		t.Fatalf("queue hold window = %d changed=%v, want 6000000/unchanged", bps, changed)
+	}
+
+	// Queue building (95ms) without any freeze yet: cut early.
+	bps, changed = controller.apply(screenCastStatsReport{
+		Frames: 120, WindowMS: 1000, AgeMinMS: 5, AgeP95MS: 100, HasAge: true,
+	})
+	if !changed || bps != 4_500_000 {
+		t.Fatalf("queue cut window = %d changed=%v, want 4500000/true", bps, changed)
+	}
+
+	// Clean link (3ms queue): grow fast (+25%).
+	bps, changed = controller.apply(screenCastStatsReport{
+		Frames: 120, WindowMS: 1000, AgeMinMS: 2, AgeP95MS: 5, HasAge: true,
+	})
+	if !changed || bps != 5_625_000 {
+		t.Fatalf("clean window = %d changed=%v, want 5625000/true", bps, changed)
+	}
+}
+
+func TestFramePacerWouldRejectMatchesReserve(t *testing.T) {
+	clock := &pacerTestClock{}
+	pacer := newTestPacer(clock)
+
+	// Burst available: not rejected, and peek must not consume tokens.
+	if pacer.wouldReject(42_000) {
+		t.Fatal("peek rejected a frame within burst")
+	}
+	if _, accepted := pacer.reserve(42_000, false); !accepted {
+		t.Fatal("reserve after peek should still have its burst")
+	}
+	// Tokens exhausted: a huge frame would wait >100ms -> reject.
+	if !pacer.wouldReject(1_400_000) {
+		t.Fatal("peek accepted a frame that would wait past the cap")
+	}
+	// After enough simulated time passes, tokens refill.
+	clock.now = clock.now.Add(200 * time.Millisecond)
+	if pacer.wouldReject(42_000) {
+		t.Fatal("peek rejected after refill")
+	}
+}
+
+func TestFramePacerBurstAdaptation(t *testing.T) {
+	clock := &pacerTestClock{}
+	pacer := newTestPacer(clock) // 8Mbps -> pacing 1.4MB/s, burst 30ms = 42KB
+
+	// Congested burst (10ms) caps the bucket at a third of clean.
+	pacer.setBurstDuration(screenCastBurstCongested)
+	if pacer.burstBytes != 14_000 {
+		t.Fatalf("congested burst = %v, want 14000", pacer.burstBytes)
+	}
+	wait, accepted := pacer.reserve(42_000, false)
+	if !accepted || wait < 15*time.Millisecond || wait > 25*time.Millisecond {
+		t.Fatalf("reserve 42KB congested = wait %v accepted %v, want ~20ms/true", wait, accepted)
+	}
+	// Restoring the clean burst restores the 30ms bucket.
+	pacer.setBurstDuration(screenCastBurstDuration)
+	if pacer.burstBytes != 42_000 {
+		t.Fatalf("clean burst = %v, want 42000", pacer.burstBytes)
 	}
 }

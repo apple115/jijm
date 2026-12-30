@@ -73,3 +73,36 @@ func TestScreenCastClientReceivesFramesAndSendsInput(t *testing.T) {
 		t.Fatal("timed out waiting for ScreenCastClient close")
 	}
 }
+
+func TestCastStatsTrackerWindowsAndAges(t *testing.T) {
+	var tr castStatsTracker
+	at := time.Now().Add(-20 * time.Millisecond).UnixMilli()
+	if gap := tr.record(1, at); gap {
+		t.Fatal("first frame reported a gap")
+	}
+	tr.record(2, at)
+	if gap := tr.record(5, at); !gap {
+		t.Fatal("seq jump 2->5 did not report a gap")
+	}
+	tr.noteKeyFrameRequest()
+	tr.noteKeyFrameRequest()
+
+	input := tr.flush()
+	if input.Action != "cast_stats" || input.ReceivedFrames != 3 {
+		t.Fatalf("flush frames = %+v, want cast_stats/3", input)
+	}
+	if input.SeqGaps != 2 {
+		t.Fatalf("flush gaps = %d, want 2 (seq 3,4 missing)", input.SeqGaps)
+	}
+	if input.KeyframeRequests != 2 {
+		t.Fatalf("flush keyframe requests = %d, want 2", input.KeyframeRequests)
+	}
+	if input.AgeMinMS <= 0 || input.AgeP95MS < input.AgeMinMS {
+		t.Fatalf("flush ages min=%d p95=%d, want min>0 and p95>=min", input.AgeMinMS, input.AgeP95MS)
+	}
+	// Window resets after flush.
+	again := tr.flush()
+	if again.ReceivedFrames != 0 || again.SeqGaps != 0 || again.KeyframeRequests != 0 {
+		t.Fatalf("second flush not reset: %+v", again)
+	}
+}

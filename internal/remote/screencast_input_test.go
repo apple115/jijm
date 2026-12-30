@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"net"
+	"reflect"
 	"testing"
 	"time"
 
@@ -68,7 +69,7 @@ func TestCastInputQueueFoldsScrollAndCoalescesDrag(t *testing.T) {
 		if !ok {
 			t.Fatalf("step %d: queue unexpectedly closed", i)
 		}
-		if got != w {
+		if !reflect.DeepEqual(got, w) {
 			t.Fatalf("step %d: got %+v, want %+v", i, got, w)
 		}
 	}

@@ -1272,7 +1272,18 @@ type conn struct {
 
 	castOnly        atomic.Bool
 	castSourceQuery atomic.Bool
-	relayed         bool
+	// Recent datagram-cast frames retained for chunk retransmission
+	// (RTX) requests; see screencast_datagram.go. castDatagramOffUntil
+	// (unix nano) disables datagram sending while loss is high.
+	castRTXMu            sync.Mutex
+	castRTXFrames        []*castPendingFrame
+	castDatagramOffUntil atomic.Int64
+	// Datagram sending starts disabled and is enabled only after
+	// consecutive clean receiver-stats windows; a lossy window
+	// disables it again (see screencast.go cast_stats handling).
+	castDatagramOn          atomic.Bool
+	castDatagramCleanStreak int // input-loop goroutine only
+	relayed                 bool
 
 	local bool
 
@@ -2192,7 +2203,8 @@ func (c *conn) handleRequest(req request) {
 		"chat.doc_create_row", "chat.doc_update_chat", "chat.doc_upsert_project",
 		"chat.doc_delete_project", "chat.doc_rebind_chat",
 		"chat.doc_rebind_project", "chat.doc_host_binding", "project.doc_host_binding",
-		"project.doc_deleted", "host.doc_name", "chat.doc_title":
+		"project.doc_deleted", "host.doc_name", "chat.doc_title",
+		"asset.doc_upsert", "asset.doc_delete":
 		go func() {
 			c.docWriteMu.Lock()
 			defer c.docWriteMu.Unlock()

@@ -244,6 +244,12 @@ private final class VideoRenderer: @unchecked Sendable {
     private var waitingForKeyframe = true
     private var stopped = false
     private var lastSeq: UInt64?
+    // Blocks dispatched to decodeQueue but not yet processed. Bounded
+    // so a slow decoder/display cannot accumulate unbounded stale
+    // frames: past the limit, P-frames are dropped (and a keyframe
+    // requested) instead of decoding ever-older pictures.
+    private var pendingDecode = 0
+    private static let maxPendingDecode = 4
     private let onNeedsKeyFrame: @MainActor () -> Void
 
     init(layer: AVSampleBufferDisplayLayer, onNeedsKeyFrame: @escaping @MainActor () -> Void) {
@@ -256,8 +262,31 @@ private final class VideoRenderer: @unchecked Sendable {
     }
 
     func enqueue(seq: UInt64, atMS: Int64, mediaType: String, keyframe: Bool, data: Data) {
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
+        if pendingDecode > Self.maxPendingDecode && !keyframe {
+            let wasWaiting = waitingForKeyframe
+            waitingForKeyframe = true
+            lock.unlock()
+            if !wasWaiting {
+                let cb = onNeedsKeyFrame
+                Task { @MainActor in cb() }
+            }
+            return
+        }
+        pendingDecode += 1
+        lock.unlock()
         decodeQueue.async { [weak self] in
-            self?.enqueueOnDecodeQueue(seq: seq, atMS: atMS, mediaType: mediaType, keyframe: keyframe, data: data)
+            guard let self else { return }
+            defer {
+                self.lock.lock()
+                if self.pendingDecode > 0 { self.pendingDecode -= 1 }
+                self.lock.unlock()
+            }
+            self.enqueueOnDecodeQueue(seq: seq, atMS: atMS, mediaType: mediaType, keyframe: keyframe, data: data)
         }
     }
 
@@ -306,6 +335,7 @@ private final class VideoRenderer: @unchecked Sendable {
         format = nil
         layer = nil
         waitingForKeyframe = true
+        pendingDecode = 0
         lock.unlock()
         if let oldSession {
             VTDecompressionSessionInvalidate(oldSession)

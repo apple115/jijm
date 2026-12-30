@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"jijm/internal/model"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +38,8 @@ type ScreenCastClient struct {
 	acks    chan uint64
 	errs    chan string
 	done    chan struct{}
+
+	stats castStatsTracker
 
 	mu        sync.Mutex
 	closed    bool
@@ -249,7 +253,160 @@ func (c *ScreenCastClient) SendInput(input model.Input) error {
 }
 
 func (c *ScreenCastClient) RequestKeyFrame() error {
+	c.stats.noteKeyFrameRequest()
 	return c.SendInput(model.Input{Action: "keyframe"})
+}
+
+// castStatsTracker windows receiver-side delivery statistics (frames,
+// sequence gaps, freezes, keyframe requests and frame ages) for the
+// sender's rate controller. Frame age is sender pack time to receiver
+// arrival; a rolling minimum baseline cancels cross-machine clock skew,
+// so queueing delay is estimable as window p95 minus baseline.
+type castStatsTracker struct {
+	chunkSamples int // chunk-age samples in current window
+	mu           sync.Mutex
+	windowStart  time.Time
+	frames       int
+	gaps         int
+	freezes      int
+	kfRequests   int
+	lastSeq      uint64
+	hasSeq       bool
+	lastArrival  time.Time
+	ages         []int
+	minAgeMS     int
+	minAgeSince  time.Time
+}
+
+const (
+	castStatsWindow     = time.Second
+	castFreezeGap       = 200 * time.Millisecond
+	castMinAgeReset     = 10 * time.Second
+	castStatsMaxAgeKeep = 4096
+)
+
+func (t *castStatsTracker) record(seq uint64, atMS int64) (gapDetected bool) {
+	now := time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.windowStart.IsZero() {
+		t.windowStart = now
+	}
+	if t.hasSeq && seq > t.lastSeq+1 {
+		t.gaps += int(seq - t.lastSeq - 1)
+		gapDetected = true
+	}
+	if !t.hasSeq || seq > t.lastSeq {
+		t.lastSeq = seq
+		t.hasSeq = true
+	}
+	if !t.lastArrival.IsZero() && now.Sub(t.lastArrival) > castFreezeGap {
+		t.freezes++
+	}
+	t.lastArrival = now
+	t.frames++
+	// Frame-age samples only when no chunk samples arrived this
+	// window (stream path, or datagram not yet enabled by sender
+	// gating); mixing both distributions would inflate qdelay.
+	if atMS > 0 && t.chunkSamples == 0 {
+		if age := int(now.UnixMilli() - atMS); age >= 0 {
+			t.appendAgeLocked(age, now)
+		}
+	}
+	return gapDetected
+}
+
+func (t *castStatsTracker) appendAgeLocked(ageMS int, now time.Time) {
+	if len(t.ages) < castStatsMaxAgeKeep {
+		t.ages = append(t.ages, ageMS)
+	}
+	if t.minAgeMS == 0 || ageMS < t.minAgeMS || now.Sub(t.minAgeSince) > castMinAgeReset {
+		t.minAgeMS = ageMS
+		t.minAgeSince = now
+	}
+}
+
+// recordChunkAge adds one per-datagram one-way-delay sample (sender
+// timestamp from the datagram plaintext to local arrival), in ms.
+func (t *castStatsTracker) recordChunkAge(sentNS int64) {
+	if sentNS <= 0 {
+		return
+	}
+	now := time.Now()
+	ageMS := int((now.UnixNano() - sentNS) / 1e6)
+	if ageMS < 0 {
+		return // sender clock ahead: skew makes this sample unusable
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.windowStart.IsZero() {
+		t.windowStart = now
+	}
+	t.chunkSamples++
+	t.appendAgeLocked(ageMS, now)
+}
+
+// noteDropped counts a frame lost in transit (datagram reassembly
+// discarded it incomplete) and advances the sequence baseline.
+func (t *castStatsTracker) noteDropped(seq uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.gaps++
+	if !t.hasSeq || seq > t.lastSeq {
+		t.lastSeq = seq
+		t.hasSeq = true
+	}
+}
+
+func (t *castStatsTracker) noteKeyFrameRequest() {
+	t.mu.Lock()
+	t.kfRequests++
+	t.mu.Unlock()
+}
+
+func (t *castStatsTracker) flush() model.Input {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	windowMS := 0
+	if !t.windowStart.IsZero() {
+		windowMS = int(now.Sub(t.windowStart).Milliseconds())
+	}
+	ageP95 := 0
+	if len(t.ages) > 0 {
+		sorted := append([]int(nil), t.ages...)
+		sort.Ints(sorted)
+		ageP95 = sorted[len(sorted)*95/100]
+		if ageP95 == 0 {
+			ageP95 = sorted[len(sorted)-1]
+		}
+	}
+	input := model.Input{
+		Action: "cast_stats", ReceivedFrames: t.frames, SeqGaps: t.gaps,
+		Freezes: t.freezes, KeyframeRequests: t.kfRequests, WindowMS: windowMS,
+		AgeMinMS: t.minAgeMS, AgeP95MS: ageP95,
+	}
+	t.frames, t.gaps, t.freezes, t.kfRequests = 0, 0, 0, 0
+	t.chunkSamples = 0
+	t.ages = t.ages[:0]
+	t.windowStart = now
+	return input
+}
+
+// statsLoop reports windowed statistics once per second until the
+// client closes. Silent windows (no frames) are reported too so the
+// sender can detect a frozen stream.
+func (c *ScreenCastClient) statsLoop() {
+	ticker := time.NewTicker(castStatsWindow)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+			_ = c.SendInput(c.stats.flush())
+		}
+	}
 }
 
 func (c *ScreenCastClient) SetViewport(vp model.Viewport) error {
@@ -267,7 +424,100 @@ func (c *ScreenCastClient) Close() error {
 	return err
 }
 
+// datagramLoop receives cast frames sent as QUIC datagrams and feeds
+// completed frames into the same dispatch path as the stream. A frame
+// that arrives incomplete is dropped whole (never delivered partial);
+// the sender is asked for a keyframe to restore the P-chain.
+func (c *ScreenCastClient) datagramLoop() {
+	if c.qconn == nil {
+		return
+	}
+	dc, ok := c.codec.(datagramCoder)
+	if !ok {
+		return
+	}
+	dg := c.qconn.ConnectionState().SupportsDatagrams
+	if !dg.Local || !dg.Remote {
+		return
+	}
+	var reasm castReassembler
+	var lastProgress time.Time
+	var lastRTXAt time.Time
+	var lastRTXKey string
+	sendRTX := func(seq uint32, missing []int) {
+		key := rtxKey(seq, missing)
+		now := time.Now()
+		if key == lastRTXKey && now.Sub(lastRTXAt) < castRTXSuppress {
+			return
+		}
+		lastRTXKey, lastRTXAt = key, now
+		_ = c.SendInput(model.Input{Action: "cast_rtx", RtxSeq: uint64(seq), RtxMissing: missing})
+	}
+	maybeRTX := func() {
+		seq, missing, ok := reasm.incomplete()
+		if !ok || lastProgress.IsZero() || time.Since(lastProgress) < castRTXGrace {
+			return
+		}
+		sendRTX(seq, missing)
+	}
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), castRTXPoll)
+		raw, err := c.qconn.ReceiveDatagram(ctx)
+		cancel()
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				maybeRTX()
+				continue
+			}
+			return
+		}
+		_, plain, err := dc.OpenDatagramS2C(raw)
+		if err != nil {
+			continue
+		}
+		if sentNS, ok := castDatagramSendNS(plain); ok {
+			c.stats.recordChunkAge(sentNS)
+		}
+		completed, droppedSeq, dropped := reasm.feed(plain)
+		lastProgress = time.Now()
+		// Immediate NACK: a chunk arriving past a gap proves the
+		// missing chunk is lost (or heavily delayed); do not wait
+		// for the grace timer — at 60fps a frame is superseded in
+		// ~16ms, so repair must start within one chunk arrival.
+		if len(plain) >= 9 && plain[0] == 'C' {
+			idx := int(binary.BigEndian.Uint16(plain[5:7]))
+			if seq32, missing, ok := reasm.incomplete(); ok && len(missing) > 0 && idx > missing[0] {
+				sendRTX(seq32, missing)
+			}
+		}
+		if dropped {
+			c.stats.noteDropped(uint64(droppedSeq))
+			go func() { _ = c.RequestKeyFrame() }()
+		}
+		if completed != nil {
+			c.dispatchBinary(completed)
+		}
+	}
+}
+
+const (
+	castRTXPoll     = 15 * time.Millisecond
+	castRTXGrace    = 12 * time.Millisecond
+	castRTXSuppress = 120 * time.Millisecond
+)
+
+func rtxKey(seq uint32, missing []int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d:", seq)
+	for _, m := range missing {
+		fmt.Fprintf(&b, "%d,", m)
+	}
+	return b.String()
+}
+
 func (c *ScreenCastClient) readLoop() {
+	go c.statsLoop()
+	go c.datagramLoop()
 	var loopErr error
 	for {
 		frame, err := readWireFrame(c.stream)
@@ -323,6 +573,11 @@ func (c *ScreenCastClient) dispatchBinary(plaintext []byte) {
 	}
 	if env.Event != "computer.frame" {
 		return
+	}
+	if c.stats.record(env.Data.Seq, env.Data.AtMS) {
+		// Sender dropped a frame: the P-chain is broken, ask for a
+		// keyframe instead of waiting for a decode failure.
+		go func() { _ = c.RequestKeyFrame() }()
 	}
 	raw := make([]byte, len(plaintext)-(5+headerLen))
 	copy(raw, plaintext[5+headerLen:])

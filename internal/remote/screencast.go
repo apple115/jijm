@@ -317,8 +317,14 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 	if c.relayed {
 		castBitrate = 2_000_000
 	}
-	pacer := newFramePacer(castBitrate)
 	rateController := newScreenCastRateController(castBitrate)
+	pacer := newFramePacer(rateController.currentBps())
+	// Pre-encode gate: capture skips encoding frames the pacer would
+	// certainly drop (see FrameControl.EncodeGate).
+	frameControl.EncodeGate = func(estimatedBytes int) bool {
+		return !pacer.wouldReject(estimatedBytes)
+	}
+	frameControl.SetBitrateBps(rateController.currentBps())
 
 	var windowID uint32
 	var displayID uint32
@@ -449,19 +455,67 @@ func (c *conn) serveScreenCast(params screenCastHello) {
 				frameControl.RequestKeyFrame()
 				continue
 			}
+			if input.Action == "cast_rtx" {
+				if dc, ok := c.castDatagramCoder(); ok && len(input.RtxMissing) > 0 && len(input.RtxMissing) <= 4096 {
+					c.resendCastDatagramChunks(dc, input.RtxSeq, input.RtxMissing)
+				}
+				continue
+			}
 			if input.Action == "cast_stats" {
 				report := screenCastStatsReport{
 					Frames: input.ReceivedFrames, SeqGaps: input.SeqGaps,
 					Freezes: input.Freezes, KeyframeRequests: input.KeyframeRequests,
 					WindowMS: input.WindowMS,
+					AgeMinMS: input.AgeMinMS, AgeP95MS: input.AgeP95MS,
+					HasAge: input.AgeMinMS > 0 || input.AgeP95MS > 0,
 				}
 				report.clamp()
+				if report.SeqGaps >= 3 {
+					// Lossy window: disable datagrams and cool down
+					// before they can be re-earned (see castDatagramCoder).
+					c.castDatagramOn.Store(false)
+					c.castDatagramCleanStreak = 0
+					c.castDatagramOffUntil.Store(time.Now().Add(30 * time.Second).UnixNano())
+				} else if !c.castDatagramOn.Load() {
+					if report.SeqGaps == 0 && report.Frames > 0 {
+						c.castDatagramCleanStreak++
+						if c.castDatagramCleanStreak >= 3 && time.Now().UnixNano() >= c.castDatagramOffUntil.Load() {
+							c.castDatagramOn.Store(true)
+						}
+					} else {
+						c.castDatagramCleanStreak = 0
+					}
+				}
 				before := rateController.currentBps()
 				if bps, changed := rateController.apply(report); changed {
 					pacer.setBitrate(bps)
 					frameControl.SetBitrateBps(bps)
 					c.srv.logf("screen cast bitrate %d -> %d (frames=%d gaps=%d freezes=%d keyframes=%d)",
 						before, bps, report.Frames, report.SeqGaps, report.Freezes, report.KeyframeRequests)
+				}
+				// Frame-rate adaptation (the frame half of dual
+				// congestion control): under a standing queue, shed
+				// frames pre-encode instead of only cutting bitrate.
+				// Skipped frames never enter the encoder, so no
+				// keyframe is needed for recovery.
+				if report.HasAge {
+					switch q := report.queueDelayMS(); {
+					case q > 200:
+						frameControl.SetFrameSkipMod(4)
+					case q > 100:
+						frameControl.SetFrameSkipMod(2)
+					case q < 25:
+						frameControl.SetFrameSkipMod(1)
+					}
+				}
+				// Shrink the pacer burst while a queue stands, restore
+				// it on a clean link.
+				if report.HasAge {
+					if report.queueDelayMS() > screenCastQueueHoldMS {
+						pacer.setBurstDuration(screenCastBurstCongested)
+					} else if report.queueDelayMS() < screenCastQueueGrowMS {
+						pacer.setBurstDuration(screenCastBurstDuration)
+					}
 				}
 				continue
 			}
@@ -561,35 +615,47 @@ func (c *conn) captureScreenCast(ctx context.Context, backend ScreenCastBackend,
 			canType = keys.KeyboardAvailable()
 		}
 
-		wait, accepted := pacer.reserve(len(frame.Data)+256, frame.Keyframe)
-		if !accepted {
-
-			stats.dropped.Add(1)
-			frameControl.RequestKeyFrame()
-			return model.ErrFrameDropped
-		}
-		if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			}
-		}
 		mediaType := frame.MediaType
 		if mediaType == "" {
 			mediaType = "video/h264"
 		}
-		payload, err := packScreenCastFrame(screenCastFrameHeader{
+		header := screenCastFrameHeader{
 			Seq: *seq, Width: frame.Width, Height: frame.Height, AtMS: time.Now().UnixMilli(),
 			MediaType: mediaType, Keyframe: frame.Keyframe, Region: frame.Region, Aspect: frame.SourceAspect,
 			CanControl: &canControl, CanType: &canType,
-		}, frame.Data)
-		if err != nil {
-			return err
 		}
-		err = c.writeScreenCastContext(ctx, payload)
+		var err error
+		if dc, useDatagram := c.castDatagramCoder(); useDatagram {
+			// Datagram path paces per chunk inside (see
+			// writeScreenCastDatagram); no whole-frame reserve here.
+			err = c.writeScreenCastDatagram(ctx, dc, header, frame.Data, pacer)
+			if errors.Is(err, model.ErrFrameDropped) {
+				stats.dropped.Add(1)
+				frameControl.RequestKeyFrame()
+				return err
+			}
+		} else {
+			wait, accepted := pacer.reserve(len(frame.Data)+256, frame.Keyframe)
+			if !accepted {
+				stats.dropped.Add(1)
+				frameControl.RequestKeyFrame()
+				return model.ErrFrameDropped
+			}
+			if wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				}
+			}
+			var payload []byte
+			payload, err = packScreenCastFrame(header, frame.Data)
+			if err == nil {
+				err = c.writeScreenCastContext(ctx, payload)
+			}
+		}
 		if err == nil {
 			stats.written.Add(1)
 		}
@@ -711,6 +777,152 @@ func (c *conn) writeScreenCastContext(ctx context.Context, payload []byte) error
 		return io.ErrShortWrite
 	}
 	return err
+}
+
+// castDatagramCoder reports whether cast frames can go over QUIC
+// datagrams on this connection: direct (non-relay) QUIC with datagram
+// support negotiated on both sides and a datagram-capable codec.
+func (c *conn) castDatagramCoder() (datagramCoder, bool) {
+	if c.relayed || c.qconn == nil {
+		return nil, false
+	}
+	// Adaptive gating: datagrams are enabled only after consecutive
+	// clean receiver-stats windows. Under loss a lost chunk kills a
+	// frame whose repair arrives after newer frames supersede it, so
+	// the reliable stream is the safer default there.
+	if !c.castDatagramOn.Load() {
+		return nil, false
+	}
+	if until := c.castDatagramOffUntil.Load(); until > 0 && time.Now().UnixNano() < until {
+		return nil, false
+	}
+	dg := c.qconn.ConnectionState().SupportsDatagrams
+	if !dg.Local || !dg.Remote {
+		return nil, false
+	}
+	dc, ok := c.codec.(datagramCoder)
+	return dc, ok
+}
+
+// writeScreenCastDatagram sends one frame as header + chunk datagrams.
+// Frames too large for the chunking limits fall back to the stream.
+// paceDatagramChunk reserves pacer tokens for one datagram and sleeps
+// until the pacing time arrives. Per-chunk pacing drips chunks at the
+// pacer rate instead of dumping a whole frame into the QUIC datagram
+// send queue (which would create a second queueing stage).
+func paceDatagramChunk(ctx context.Context, pacer *framePacer, n int, keyframeBypass bool) error {
+	wait, accepted := pacer.reserve(n+64, keyframeBypass)
+	if !accepted {
+		return model.ErrFrameDropped
+	}
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (c *conn) writeScreenCastDatagram(ctx context.Context, dc datagramCoder, header screenCastFrameHeader, data []byte, pacer *framePacer) error {
+	headerPayload, err := packScreenCastFrame(header, nil)
+	if err != nil {
+		return err
+	}
+	headerPlain, chunkPlains, err := packCastDatagramFrame(header.Seq, headerPayload, data)
+	if err != nil {
+		if errors.Is(err, errCastDatagramTooLarge) {
+			// Fall back to the stream with whole-frame pacing.
+			if perr := paceDatagramChunk(ctx, pacer, len(data)+256, header.Keyframe); perr != nil {
+				return perr
+			}
+			payload, perr := packScreenCastFrame(header, data)
+			if perr != nil {
+				return perr
+			}
+			return c.writeScreenCastContext(ctx, payload)
+		}
+		return err
+	}
+	// Retain the last few frames for possible chunk retransmission (RTX).
+	c.castRTXMu.Lock()
+	c.castRTXFrames = append(c.castRTXFrames, &castPendingFrame{seq: header.Seq, headerPlain: headerPlain, chunks: chunkPlains})
+	if len(c.castRTXFrames) > 4 {
+		c.castRTXFrames = c.castRTXFrames[len(c.castRTXFrames)-4:]
+	}
+	c.castRTXMu.Unlock()
+	stampCastDatagram(headerPlain, time.Now().UnixNano())
+	sealed := dc.SealDatagramS2C(castDatagramNonce(header.Seq, castHeaderDatagramIdx), headerPlain)
+	if sealed == nil {
+		return errors.New("could not seal screen cast header datagram")
+	}
+	if err := paceDatagramChunk(ctx, pacer, len(sealed), header.Keyframe); err != nil {
+		return err
+	}
+	// Header twice: if both copies are lost (2% loss => 0.04%) the
+	// chunks are orphans and the frame will be requested as keyframe.
+	for range 2 {
+		if err := c.qconn.SendDatagram(sealed); err != nil {
+			return err
+		}
+	}
+	for i, plain := range chunkPlains {
+		if err := paceDatagramChunk(ctx, pacer, len(plain), false); err != nil {
+			return err
+		}
+		stampCastDatagram(plain, time.Now().UnixNano())
+		sealed := dc.SealDatagramS2C(castDatagramNonce(header.Seq, uint16(i)), plain)
+		if sealed == nil {
+			return errors.New("could not seal screen cast chunk datagram")
+		}
+		if err := c.qconn.SendDatagram(sealed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resendCastDatagramChunks retransmits the requested missing chunks
+// of the latest pending frame. Stale requests (superseded frame) are
+// ignored. Returns the number of datagrams resent.
+func (c *conn) resendCastDatagramChunks(dc datagramCoder, seq uint64, missing []int) int {
+	c.castRTXMu.Lock()
+	var pending *castPendingFrame
+	for i := len(c.castRTXFrames) - 1; i >= 0; i-- {
+		if uint32(c.castRTXFrames[i].seq) == uint32(seq) {
+			pending = c.castRTXFrames[i]
+			break
+		}
+	}
+	c.castRTXMu.Unlock()
+	if pending == nil || c.qconn == nil {
+		return 0
+	}
+	sent := 0
+	for _, idx := range missing {
+		var plain []byte
+		var nonceIdx uint16
+		switch {
+		case idx == castHeaderDatagramIdx:
+			plain, nonceIdx = pending.headerPlain, castHeaderDatagramIdx
+		case idx >= 0 && idx < len(pending.chunks):
+			plain, nonceIdx = pending.chunks[idx], uint16(idx)
+		default:
+			continue
+		}
+		stampCastDatagram(plain, time.Now().UnixNano())
+		sealed := dc.SealDatagramS2C(castDatagramNonce(seq, nonceIdx), plain)
+		if sealed == nil {
+			continue
+		}
+		if err := c.qconn.SendDatagram(sealed); err == nil {
+			sent++
+		}
+	}
+	return sent
 }
 
 func (c *conn) respondScreenCastApps(id int64) {

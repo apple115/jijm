@@ -16,9 +16,51 @@ const keyFrameRequestInterval = 500 * time.Millisecond
 type FrameControl struct {
 	force          atomic.Bool
 	desiredBitrate atomic.Int64
+	frameSkipMod   atomic.Int64
+	frameCounter   atomic.Uint64
 	mu             sync.Mutex
 	last           time.Time
 	now            func() time.Time
+
+	// EncodeGate, when set, reports whether a frame of the given
+	// estimated size should be encoded at all right now. Set by the
+	// delivery layer (pacer) so capture can skip encoding frames that
+	// pacing would certainly drop, instead of wasting encoder work.
+	EncodeGate func(estimatedBytes int) bool
+}
+
+// SetFrameSkipMod sets frame-rate adaptation: keep 1 of every mod
+// frames (1 = keep all). Driven by receiver queue-delay reports.
+func (c *FrameControl) SetFrameSkipMod(mod int) {
+	if c == nil {
+		return
+	}
+	if mod < 1 {
+		mod = 1
+	}
+	c.frameSkipMod.Store(int64(mod))
+}
+
+// ShouldSkipFrame reports whether the next non-keyframe should be
+// skipped pre-encode under frame-rate adaptation. Skipped frames
+// never enter the encoder, so the P-chain stays intact.
+func (c *FrameControl) ShouldSkipFrame() bool {
+	if c == nil {
+		return false
+	}
+	mod := c.frameSkipMod.Load()
+	if mod <= 1 {
+		return false
+	}
+	return c.frameCounter.Add(1)%uint64(mod) != 0
+}
+
+// ShouldEncode consults EncodeGate; a nil gate or nil control allows.
+func (c *FrameControl) ShouldEncode(estimatedBytes int) bool {
+	if c == nil || c.EncodeGate == nil {
+		return true
+	}
+	return c.EncodeGate(estimatedBytes)
 }
 
 func (c *FrameControl) RequestKeyFrame() {
@@ -196,6 +238,15 @@ type Input struct {
 	Freezes          int `json:"freezes,omitempty"`
 	KeyframeRequests int `json:"keyframe_requests,omitempty"`
 	WindowMS         int `json:"window_ms,omitempty"`
+	// Frame-age statistics for the window (sender pack timestamp to
+	// receiver arrival, ms). AgeMinMS is a rolling minimum baseline;
+	// senders/controllers subtract it to cancel clock skew.
+	AgeMinMS int `json:"age_min_ms,omitempty"`
+	AgeP95MS int `json:"age_p95_ms,omitempty"`
+	// Datagram RTX request: frame seq and missing chunk indices
+	// (castHeaderDatagramIdx 0xffff means the header datagram).
+	RtxSeq     uint64 `json:"rtx_seq,omitempty"`
+	RtxMissing []int  `json:"rtx_missing,omitempty"`
 }
 
 func (input Input) Validate() error {

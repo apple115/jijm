@@ -28,6 +28,23 @@ const (
 	h264EncodeTimeout = 5 * time.Second
 
 	minH264Side = 2
+
+	// Encoder rate/GOP policy. The GOP ceiling is effectively unbounded:
+	// keyframes are produced only on demand (session start, size change,
+	// pacer drop, or receiver request), never periodically. A periodic
+	// IDR every ~2s is a large bitrate spike receiver-side (measured
+	// 38-62x a P-frame for HEVC) that stalls constrained links.
+	encoderGOPMaxFrames  = 7200
+	encoderGOPMaxSeconds = 240
+
+	// The encoder aims below the delivery target so pacer bursts and
+	// keyframe spikes have headroom; DataRateLimits hard-caps the
+	// short-window rate the soft AverageBitRate otherwise overshoots
+	// (incompressible content measured at 4-9x target without it).
+	encoderBitrateHeadroom     = 0.80
+	encoderMinBitrateBps       = 300_000
+	encoderDataRateWindowSec   = 0.5
+	encoderDataRateBurstFactor = 1.5
 )
 
 type h264Config struct {
@@ -39,7 +56,6 @@ type h264Config struct {
 }
 
 type h264Encoder struct {
-	id      uintptr
 	width   int
 	height  int
 	fps     int
@@ -47,10 +63,12 @@ type h264Encoder struct {
 
 	session         unsafe.Pointer
 	nextPTS         int64
-	pending         chan h264Output
+	pending         chan h264Output // encoded outputs, drained by the delivery goroutine
 	forceProperties unsafe.Pointer
-	forceNext       bool
+	forceNext       atomic.Bool
 	hevc            bool
+	stop            chan struct{} // closed by Close: delivery goroutine exits
+	stopOnce        sync.Once
 }
 
 func (e *h264Encoder) mediaType() string {
@@ -66,9 +84,12 @@ type h264Output struct {
 	err      error
 }
 
+// h264Sessions maps the encoder pointer passed as the VideoToolbox output
+// callback refcon back to its encoder. The refcon must be a real heap
+// pointer: passing a small integer id made GC treat it as an invalid
+// pointer on the callback stack ("invalid pointer found on stack").
 var (
-	h264Sessions   sync.Map
-	h264SessionSeq atomic.Uintptr
+	h264Sessions   sync.Map // *h264Encoder -> *h264Encoder
 	h264Callback   uintptr
 	h264CallbackMu sync.Once
 )
@@ -88,17 +109,30 @@ func h264CallbackAddress() uintptr {
 	return h264Callback
 }
 
-func h264OutputCallback(refcon unsafe.Pointer, _ unsafe.Pointer, status int32, _ uint32, sampleBuffer unsafe.Pointer) {
-	value, ok := h264Sessions.Load(uintptrFromPointer(refcon))
-	if !ok {
+// kVTEncodeInfo_FrameDropped (VTCompressionSession.h): the encoder
+// dropped this frame instead of exceeding its rate limits. A dropped
+// P-frame breaks the reference chain, so the caller must force the
+// next frame to be a keyframe and continue, not fail the session.
+const vtEncodeInfoFrameDropped = 1 << 1
+
+func h264OutputCallback(refcon unsafe.Pointer, _ unsafe.Pointer, status int32, infoFlags uint32, sampleBuffer unsafe.Pointer) {
+	encoder := (*h264Encoder)(refcon)
+	if _, ok := h264Sessions.Load(encoder); !ok {
 		return
 	}
-	encoder := value.(*h264Encoder)
-	out := encoder.readOutput(status, sampleBuffer)
+	var out h264Output
+	if infoFlags&vtEncodeInfoFrameDropped != 0 {
+		out = h264Output{err: ErrFrameDropped}
+	} else {
+		out = encoder.readOutput(status, sampleBuffer)
+	}
+	// Never block the VideoToolbox callback: if the delivery side is
+	// too far behind, drop this output and force the next submitted
+	// frame to be a keyframe (the chain loses this frame either way).
 	select {
 	case encoder.pending <- out:
 	default:
-
+		encoder.forceNext.Store(true)
 	}
 }
 
@@ -123,15 +157,15 @@ func newH264Encoder(cfg h264Config) (*h264Encoder, error) {
 		return nil, err
 	}
 	encoder := &h264Encoder{
-		id:      h264SessionSeq.Add(1),
 		width:   cfg.Width,
 		height:  cfg.Height,
 		fps:     cfg.FPS,
 		bitrate: cfg.Bitrate,
-		pending: make(chan h264Output, 1),
+		pending: make(chan h264Output, 8),
+		stop:    make(chan struct{}),
 		hevc:    cfg.Hevc,
 	}
-	h264Sessions.Store(encoder.id, encoder)
+	h264Sessions.Store(encoder, encoder)
 
 	codecType := uint32(codecTypeH264)
 	if cfg.Hevc {
@@ -139,9 +173,9 @@ func newH264Encoder(cfg h264Config) (*h264Encoder, error) {
 	}
 	var session unsafe.Pointer
 	status := api.compressionSessionCreate(nil, int32(cfg.Width), int32(cfg.Height),
-		codecType, nil, nil, nil, h264CallbackAddress(), pointerFromUintptr(encoder.id), &session)
+		codecType, nil, nil, nil, h264CallbackAddress(), unsafe.Pointer(encoder), &session)
 	if status != 0 || session == nil {
-		h264Sessions.Delete(encoder.id)
+		h264Sessions.Delete(encoder)
 		return nil, fmt.Errorf("h264: VTCompressionSessionCreate failed (%d)", status)
 	}
 	encoder.session = session
@@ -168,10 +202,17 @@ func (e *h264Encoder) configure(api *vtAPI) error {
 		describe string
 	}
 	fps := api.numberInt32(int32(e.fps))
-	gop := api.numberInt32(int32(e.fps * 2))
-	delay := api.numberInt32(1)
-	duration := api.numberFloat64(2)
-	rate := api.numberInt64(int64(e.bitrate))
+	gop := api.numberInt32(encoderGOPMaxFrames)
+	// Frame delay count adds encoder-side buffering latency. Zero for
+	// H.264 and HEVC up to 1440p; only large HEVC frames need one
+	// frame of delay to sustain throughput.
+	delayFrames := int32(0)
+	if e.hevc && e.width*e.height > 2560*1440 {
+		delayFrames = 1
+	}
+	delay := api.numberInt32(delayFrames)
+	duration := api.numberFloat64(encoderGOPMaxSeconds)
+	rate := api.numberInt64(int64(effectiveEncoderBitrateBps(e.bitrate)))
 	properties := []property{
 		{key: api.keyRealTime, value: api.booleanTrue, critical: true, describe: "RealTime"},
 		{key: api.keyAllowFrameReordering, value: api.booleanFalse, critical: true, describe: "AllowFrameReordering"},
@@ -202,12 +243,55 @@ func (e *h264Encoder) configure(api *vtAPI) error {
 			return fmt.Errorf("h264: setting %s failed (%d)", p.describe, status)
 		}
 	}
+	// Hard short-window cap; failure is non-fatal (some profiles reject it).
+	_ = e.applyDataRateLimits(api, e.bitrate)
 	keys := []unsafe.Pointer{api.keyForceKeyFrame}
 	values := []unsafe.Pointer{api.booleanTrue}
 	e.forceProperties = api.cf.dictionaryCreate(nil, &keys[0], &values[0], 1,
 		api.dictKeyCallbacks, api.dictValueCallbacks)
 	if e.forceProperties == nil {
 		return errors.New("h264: cannot build ForceKeyFrame properties")
+	}
+	return nil
+}
+
+// effectiveEncoderBitrateBps maps a delivery target bitrate to the rate
+// the encoder should aim at: 80% of target, floored.
+func effectiveEncoderBitrateBps(bps int) int {
+	eff := int(float64(bps) * encoderBitrateHeadroom)
+	if eff < encoderMinBitrateBps {
+		return encoderMinBitrateBps
+	}
+	return eff
+}
+
+// applyDataRateLimits sets the DataRateLimits property:
+// [maxBytes per window, window seconds]. The byte budget allows a
+// burst factor over the effective bitrate within the window.
+func (e *h264Encoder) applyDataRateLimits(api *vtAPI, bps int) error {
+	if e.session == nil || api.keyDataRateLimits == nil || api.cf.arrayCreate == nil {
+		return nil
+	}
+	eff := effectiveEncoderBitrateBps(bps)
+	bytesLimit := int64(float64(eff) / 8 * encoderDataRateBurstFactor * encoderDataRateWindowSec)
+	if bytesLimit < 30_000 {
+		bytesLimit = 30_000
+	}
+	limitNum := api.numberInt64(bytesLimit)
+	windowNum := api.numberFloat64(encoderDataRateWindowSec)
+	if limitNum == nil || windowNum == nil {
+		return errors.New("h264: cannot build DataRateLimits values")
+	}
+	defer api.cf.release(limitNum)
+	defer api.cf.release(windowNum)
+	values := []unsafe.Pointer{limitNum, windowNum}
+	arr := api.cf.arrayCreate(nil, &values[0], 2, api.arrayCallbacks)
+	if arr == nil {
+		return errors.New("h264: cannot build DataRateLimits array")
+	}
+	defer api.cf.release(arr)
+	if status := api.setProperty(e.session, api.keyDataRateLimits, arr); status != 0 {
+		return fmt.Errorf("h264: setting DataRateLimits failed (%d)", status)
 	}
 	return nil
 }
@@ -224,7 +308,7 @@ func (e *h264Encoder) setBitrateBps(bps int) error {
 	if err != nil {
 		return err
 	}
-	rate := api.numberInt64(int64(bps))
+	rate := api.numberInt64(int64(effectiveEncoderBitrateBps(bps)))
 	if rate == nil {
 		return errors.New("h264: cannot build AverageBitRate value")
 	}
@@ -232,29 +316,43 @@ func (e *h264Encoder) setBitrateBps(bps int) error {
 	if status := api.setProperty(e.session, api.keyAverageBitRate, rate); status != 0 {
 		return fmt.Errorf("h264: setting AverageBitRate failed (%d)", status)
 	}
+	_ = e.applyDataRateLimits(api, bps)
 	return nil
 }
 
-func (e *h264Encoder) encode(pixelBuffer unsafe.Pointer) ([]byte, bool, error) {
+// submit hands one pixel buffer to VideoToolbox without waiting for
+// the encoded output; delivery happens asynchronously via the output
+// callback into e.pending (drained by the capture pipeline's delivery
+// goroutine). The encoder retains the pixel buffer until it is done
+// with it, so the caller may release its reference right after submit.
+func (e *h264Encoder) submit(pixelBuffer unsafe.Pointer) error {
 	api, err := videoToolboxAPI()
 	if err != nil {
-		return nil, false, err
+		return err
 	}
 	if e.session == nil {
-		return nil, false, errors.New("h264: session is closed")
+		return errors.New("h264: session is closed")
 	}
 	pts := e.nextPTS
 	e.nextPTS++
 	var properties unsafe.Pointer
-	if pts == 0 || e.forceNext {
+	if pts == 0 || e.forceNext.Swap(false) {
 		properties = e.forceProperties
 	}
-	e.forceNext = false
 	ptsTime := cmTime{Value: pts, Timescale: int32(e.fps), Flags: cmTimeFlagsValid}
 	var infoFlags uint32
 	status := api.encodeFrame(e.session, pixelBuffer, ptsTime, cmTime{}, properties, nil, &infoFlags)
 	if status != 0 {
-		return nil, false, fmt.Errorf("h264: VTCompressionSessionEncodeFrame failed (%d)", status)
+		return fmt.Errorf("h264: VTCompressionSessionEncodeFrame failed (%d)", status)
+	}
+	return nil
+}
+
+// encode is the synchronous wrapper used by tests and the encoder
+// benchmark: submit one frame and wait for its output.
+func (e *h264Encoder) encode(pixelBuffer unsafe.Pointer) ([]byte, bool, error) {
+	if err := e.submit(pixelBuffer); err != nil {
+		return nil, false, err
 	}
 	select {
 	case out := <-e.pending:
@@ -263,14 +361,16 @@ func (e *h264Encoder) encode(pixelBuffer unsafe.Pointer) ([]byte, bool, error) {
 		}
 		return out.data, out.keyframe, nil
 	case <-time.After(h264EncodeTimeout):
+		e.forceNext.Store(true)
 		return nil, false, errors.New("h264: VideoToolbox did not return a frame")
 	}
 }
 
 func (e *h264Encoder) Close() {
+	e.stopOnce.Do(func() { close(e.stop) })
 	session := e.session
 	e.session = nil
-	h264Sessions.Delete(e.id)
+	h264Sessions.Delete(e)
 	if api, err := videoToolboxAPI(); err == nil {
 		if session != nil {
 			api.completeFrames(session, cmTime{})
@@ -501,6 +601,8 @@ type cfBindings struct {
 	numberCreate     func(allocator unsafe.Pointer, typ int32, value unsafe.Pointer) unsafe.Pointer
 	dictionaryCreate func(allocator unsafe.Pointer, keys *unsafe.Pointer, values *unsafe.Pointer,
 		count int, keyCallbacks, valueCallbacks unsafe.Pointer) unsafe.Pointer
+	arrayCreate func(allocator unsafe.Pointer, values *unsafe.Pointer,
+		numValues int, callbacks unsafe.Pointer) unsafe.Pointer
 	booleanGetValue    func(ref unsafe.Pointer) uint8
 	arrayGetCount      func(ref unsafe.Pointer) int
 	arrayGetValue      func(ref unsafe.Pointer, index int) unsafe.Pointer
@@ -536,6 +638,7 @@ type vtAPI struct {
 	booleanFalse       unsafe.Pointer
 	dictKeyCallbacks   unsafe.Pointer
 	dictValueCallbacks unsafe.Pointer
+	arrayCallbacks     unsafe.Pointer
 
 	keyRealTime                    unsafe.Pointer
 	keyAllowFrameReordering        unsafe.Pointer
@@ -546,6 +649,7 @@ type vtAPI struct {
 	keyMaxFrameDelayCount          unsafe.Pointer
 	keyPrioritizeSpeed             unsafe.Pointer
 	keyAverageBitRate              unsafe.Pointer
+	keyDataRateLimits              unsafe.Pointer
 	keyForceKeyFrame               unsafe.Pointer
 	keyNotSync                     unsafe.Pointer
 
@@ -605,6 +709,7 @@ func loadVideoToolboxOnce(api *vtAPI) error {
 		{cfHandle, "CFStringCreateWithCString", &api.cf.stringCreate},
 		{cfHandle, "CFNumberCreate", &api.cf.numberCreate},
 		{cfHandle, "CFDictionaryCreate", &api.cf.dictionaryCreate},
+		{cfHandle, "CFArrayCreate", &api.cf.arrayCreate},
 		{cfHandle, "CFBooleanGetValue", &api.cf.booleanGetValue},
 		{cfHandle, "CFArrayGetCount", &api.cf.arrayGetCount},
 		{cfHandle, "CFArrayGetValueAtIndex", &api.cf.arrayGetValue},
@@ -645,6 +750,9 @@ func loadVideoToolboxOnce(api *vtAPI) error {
 	if api.dictValueCallbacks, err = cfSymbol(cfHandle, "kCFTypeDictionaryValueCallBacks"); err != nil {
 		return err
 	}
+	if api.arrayCallbacks, err = cfSymbol(cfHandle, "kCFTypeArrayCallBacks"); err != nil {
+		return err
+	}
 
 	keys := []struct {
 		target *unsafe.Pointer
@@ -659,6 +767,7 @@ func loadVideoToolboxOnce(api *vtAPI) error {
 		{&api.keyMaxFrameDelayCount, "MaxFrameDelayCount"},
 		{&api.keyPrioritizeSpeed, "PrioritizeEncodingSpeedOverQuality"},
 		{&api.keyAverageBitRate, "AverageBitRate"},
+		{&api.keyDataRateLimits, "DataRateLimits"},
 		{&api.keyNotSync, "NotSync"},
 	}
 	for _, key := range keys {

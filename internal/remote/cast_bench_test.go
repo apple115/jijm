@@ -17,14 +17,30 @@ import (
 	"jijm/internal/screencast"
 )
 
-const castBenchDuration = 6 * time.Second
+// castBenchDuration is the per-scenario capture length. The default 12s
+// spans ~6 viewer-stats windows so the rate controller can adapt and
+// settle; override with JIJM_CAST_BENCH_SECS for quick smoke runs.
+var castBenchDuration = func() time.Duration {
+	if s := os.Getenv("JIJM_CAST_BENCH_SECS"); s != "" {
+		if n, err := time.ParseDuration(s); err == nil && n >= 2*time.Second {
+			return n
+		}
+	}
+	return 12 * time.Second
+}()
 
 type castBenchBackend struct {
 	Backend
 	control chan *screencast.FrameControl
 	hevc    bool
-	bitrate atomic.Int64
-	frames  atomic.Int64
+	// noPeriodicKF disables the synthetic 2s periodic keyframe (for the
+	// transport bench, which wants on-demand keyframes only).
+	noPeriodicKF bool
+	// rateFactor scales modeled frame sizes (transport bench uses 0.8
+	// to mirror the encoder's AverageBitRate headroom).
+	rateFactor float64
+	bitrate    atomic.Int64
+	frames     atomic.Int64
 }
 
 func (b *castBenchBackend) ScreenCastAvailable() bool { return true }
@@ -64,6 +80,9 @@ func (b *castBenchBackend) CaptureScreen(ctx context.Context, config screencast.
 	if b.hevc {
 		factor = 0.7
 	}
+	if b.rateFactor > 0 {
+		factor *= b.rateFactor
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -83,7 +102,7 @@ func (b *castBenchBackend) CaptureScreen(ctx context.Context, config screencast.
 				b.bitrate.Store(int64(bitrate))
 			}
 		}
-		keyframe := forceKey || time.Since(lastKey) >= 2*time.Second
+		keyframe := forceKey || (!b.noPeriodicKF && time.Since(lastKey) >= 2*time.Second)
 		forceKey = false
 		if keyframe {
 			lastKey = time.Now()
@@ -96,6 +115,17 @@ func (b *castBenchBackend) CaptureScreen(ctx context.Context, config screencast.
 		data := make([]byte, int(size))
 		for i := range data {
 			data[i] = byte(index + i)
+		}
+		// Mirror the production pre-encode gate: skip frames the pacer
+		// would certainly drop, force a keyframe next.
+		if !keyframe && config.Control != nil && !config.Control.ShouldEncode(len(data)) {
+			forceKey = true
+			continue
+		}
+		// Mirror production frame-rate adaptation: skipped frames
+		// never enter the (synthetic) encoder, no keyframe needed.
+		if !keyframe && config.Control != nil && config.Control.ShouldSkipFrame() {
+			continue
 		}
 		err := send(ctx, screencast.Frame{
 			Data: data, Width: 1280, Height: 720, Keyframe: keyframe, MediaType: b.mediaType(),
@@ -126,11 +156,15 @@ type castBenchResult struct {
 	linkBps        int
 	hevc           bool
 	delivered      int
+	produced       int
 	fps            float64
 	freezes        int
 	maxGapMS       float64
 	p99GapMS       float64
 	avgAgeMS       float64
+	ageP50MS       float64
+	ageP95MS       float64
+	ageP99MS       float64
 	seqDropped     int
 	keyframes      int
 	finalBitrate   int
@@ -145,12 +179,16 @@ func (r castBenchResult) line() string {
 		" link_bps=" + itoa(r.linkBps) +
 		" hevc=" + boolStr(r.hevc) +
 		" fps=" + f2(r.fps) +
+		" produced=" + itoa(r.produced) +
 		" last2s_fps=" + f2(float64(r.last2sFrames)/2) +
 		" freezes=" + itoa(r.freezes) +
 		" last2s_freezes=" + itoa(r.last2sFreezes) +
 		" max_gap_ms=" + f2(r.maxGapMS) +
 		" p99_gap_ms=" + f2(r.p99GapMS) +
 		" avg_age_ms=" + f2(r.avgAgeMS) +
+		" age_p50_ms=" + f2(r.ageP50MS) +
+		" age_p95_ms=" + f2(r.ageP95MS) +
+		" age_p99_ms=" + f2(r.ageP99MS) +
 		" seq_dropped=" + itoa(r.seqDropped) +
 		" keyframes=" + itoa(r.keyframes) +
 		" final_bitrate=" + itoa(r.finalBitrate)
@@ -209,9 +247,28 @@ func f2(v float64) string {
 
 type benchViewer struct {
 	linkBps    int
+	step       bool // link capacity steps 20 -> 4 -> 15 Mbps across thirds
 	arrivals   []benchArrival
 	seqDropped int
 	reports    int
+}
+
+// effectiveLinkBps returns the bottleneck capacity at elapsed time.
+// The serialization delay is applied by the read loop after recording
+// the write-side timestamp, modelling a paced bottleneck link.
+func (v *benchViewer) effectiveLinkBps(now time.Time, start time.Time) int {
+	if !v.step {
+		return v.linkBps
+	}
+	frac := now.Sub(start).Seconds() / castBenchDuration.Seconds()
+	switch {
+	case frac < 1.0/3:
+		return 20_000_000
+	case frac < 2.0/3:
+		return 4_000_000
+	default:
+		return 15_000_000
+	}
 }
 
 func runCastBenchScenario(t *testing.T, mode, scenario string, linkBps int, relayed, hevc bool) castBenchResult {
@@ -233,14 +290,14 @@ func runCastBenchScenario(t *testing.T, mode, scenario string, linkBps int, rela
 	peer := NewFrameCodec(keys, keys)
 
 	start := time.Now()
-	viewer := &benchViewer{linkBps: linkBps}
+	viewer := &benchViewer{linkBps: linkBps, step: scenario == "step_20_4_15"}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
 		benchReadLoop(phone, peer, viewer, start)
 	}()
 
-	if mode == "optimized" {
+	if mode == "paced" {
 		serverDone := make(chan struct{})
 		go func() {
 			defer close(serverDone)
@@ -311,8 +368,28 @@ func runCastBenchScenario(t *testing.T, mode, scenario string, linkBps int, rela
 	}
 
 	result := summarizeBench(viewer, mode, scenario, linkBps, hevc, start)
+	result.produced = int(backend.frames.Load())
 	result.finalBitrate = int(backend.bitrate.Load())
 	return result
+}
+
+// benchAgeStats returns (min, p95) frame age in ms for arrivals in
+// (from, to], mirroring the production tracker's rolling baseline
+// with the window minimum (same-clock pipe, skew is zero here).
+func benchAgeStats(arrivals []benchArrival, from, to time.Time) (int, int) {
+	var ages []int
+	for _, a := range arrivals {
+		if a.arrived.After(from) && !a.arrived.After(to) {
+			if age := int(a.arrived.UnixMilli() - a.atMS); age >= 0 {
+				ages = append(ages, age)
+			}
+		}
+	}
+	if len(ages) == 0 {
+		return 0, 0
+	}
+	sort.Ints(ages)
+	return ages[0], ages[len(ages)*95/100]
 }
 
 func benchReadLoop(phone net.Conn, peer *FrameCodec, viewer *benchViewer, start time.Time) {
@@ -368,17 +445,19 @@ func benchReadLoop(phone net.Conn, peer *FrameCodec, viewer *benchViewer, start 
 		lastSeq = header.Seq
 		lastArrival = now
 
-		if viewer.linkBps > 0 {
-			delay := time.Duration(float64(len(payload)) * 8 / float64(viewer.linkBps) * float64(time.Second))
+		if bps := viewer.effectiveLinkBps(now, start); bps > 0 {
+			delay := time.Duration(float64(len(payload)) * 8 / float64(bps) * float64(time.Second))
 			if delay > 0 {
 				time.Sleep(delay)
 			}
 		}
-		if now.Sub(winStart) >= 2*time.Second {
+		if now.Sub(winStart) >= time.Second {
+			ageMin, ageP95 := benchAgeStats(viewer.arrivals, winStart, now)
 			report := map[string]any{
 				"action": "cast_stats", "received_frames": winFrames, "seq_gaps": winGaps,
 				"freezes": winFreezes, "keyframe_requests": winKeyframes,
-				"window_ms": int(now.Sub(winStart) / time.Millisecond),
+				"window_ms":  int(now.Sub(winStart) / time.Millisecond),
+				"age_min_ms": ageMin, "age_p95_ms": ageP95,
 			}
 			raw, _ := json.Marshal(report)
 			_, _ = phone.Write(peer.Seal(DirectionC2S, raw))
@@ -392,6 +471,23 @@ func benchReadLoop(phone net.Conn, peer *FrameCodec, viewer *benchViewer, start 
 func summarizeBench(viewer *benchViewer, mode, scenario string, linkBps int, hevc bool, start time.Time) castBenchResult {
 	r := castBenchResult{mode: mode, scenario: scenario, linkBps: linkBps, hevc: hevc,
 		delivered: len(viewer.arrivals), seqDropped: viewer.seqDropped}
+	// Steady-state frame ages: skip the first second (startup/pacer fill).
+	steadyStart := start.Add(time.Second)
+	var ages []float64
+	for _, a := range viewer.arrivals {
+		if a.arrived.After(steadyStart) {
+			ages = append(ages, float64(a.arrived.UnixMilli()-a.atMS))
+		}
+	}
+	if len(ages) > 0 {
+		sort.Float64s(ages)
+		pct := func(p float64) float64 {
+			return ages[int(math.Ceil(p*float64(len(ages))))-1]
+		}
+		r.ageP50MS = pct(0.50)
+		r.ageP95MS = pct(0.95)
+		r.ageP99MS = pct(0.99)
+	}
 	r.fps = float64(r.delivered) / castBenchDuration.Seconds()
 	var gaps []float64
 	var ageSum float64
@@ -441,15 +537,16 @@ func TestCastDeliveryBenchmark(t *testing.T) {
 		{"lan_50mbps", 50_000_000, false},
 		{"constrained_4mbps", 4_000_000, false},
 		{"severe_relay_1.2mbps", 1_200_000, true},
+		{"step_20_4_15", 0, false},
 	}
 	for _, sc := range scenarios {
-		for _, mode := range []string{"baseline", "optimized"} {
+		for _, mode := range []string{"direct", "paced"} {
 			r := runCastBenchScenario(t, mode, sc.name, sc.linkBps, sc.relayed, false)
 			t.Log(r.line())
 		}
 	}
 
-	r := runCastBenchScenario(t, "optimized", "constrained_4mbps", 4_000_000, false, true)
+	r := runCastBenchScenario(t, "paced", "constrained_4mbps", 4_000_000, false, true)
 	t.Log(r.line())
 	if r.delivered == 0 {
 		t.Fatal("benchmark delivered no frames")

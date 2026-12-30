@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -19,6 +20,10 @@ const (
 	pixelFormatBGRA      uint32 = 0x42475241
 	captureTimeout              = 10 * time.Second
 	windowPreviewTimeout        = 3 * time.Second
+	// A captured frame older than this is stale: encoding and sending
+	// it would only add latency behind newer content. Skip it and
+	// force the next encoded frame to be a keyframe.
+	staleCaptureFrameAge = 250 * time.Millisecond
 )
 
 type captureAPI struct {
@@ -121,6 +126,7 @@ var loadCapture = sync.OnceValues(func() (*captureAPI, error) {
 type pixelFrame struct {
 	buffer        unsafe.Pointer
 	width, height int
+	at            time.Time // set by offer(): when capture delivered it
 }
 
 type captureOutput struct {
@@ -194,7 +200,7 @@ func receiveSample(self objc.ID, _ objc.SEL, _ objc.ID, sample unsafe.Pointer, k
 	if width < 16 || height < 16 {
 		return
 	}
-	output.offer(pixelFrame{buffer, width, height})
+	output.offer(pixelFrame{buffer: buffer, width: width, height: height})
 }
 
 func (o *captureOutput) offer(frame pixelFrame) {
@@ -204,6 +210,9 @@ func (o *captureOutput) offer(frame pixelFrame) {
 		return
 	}
 	frame.buffer = o.api.retain(frame.buffer)
+	if frame.at.IsZero() {
+		frame.at = time.Now()
+	}
 	if o.pending.buffer != nil {
 		o.api.release(o.pending.buffer)
 	}
@@ -266,9 +275,64 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 
 	var encoder *h264Encoder
 	var cropper *windowCropper
+	var lastEncodedBytes atomic.Int64
+	// subCtx bounds delivery work: cancelling it unblocks pacer sleeps
+	// in the delivery goroutine so capture can wait for it to exit.
+	// Exactly one delivery goroutine calls deliver at a time (the
+	// previous one is stopped and awaited before a new encoder starts).
+	subCtx, cancelSub := context.WithCancel(ctx)
+	var deliverDone chan struct{}
+	// fatalCh carries fatal delivery/encode errors from per-encoder
+	// delivery goroutines back to the submit loop below.
+	fatalCh := make(chan error, 1)
+	startDeliver := func(enc *h264Encoder, region *Region, aspect float64) chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-enc.stop:
+					return
+				case out := <-enc.pending:
+					if out.err != nil {
+						if errors.Is(out.err, ErrFrameDropped) {
+							enc.forceNext.Store(true)
+							continue
+						}
+						select {
+						case fatalCh <- out.err:
+						default:
+						}
+						return
+					}
+					lastEncodedBytes.Store(int64(len(out.data)))
+					if err := deliver(subCtx, Frame{Data: out.data, Width: enc.width, Height: enc.height,
+						Keyframe: out.keyframe, Region: region, SourceAspect: aspect, MediaType: enc.mediaType()}); err != nil {
+						if errors.Is(err, ErrFrameDropped) {
+							enc.forceNext.Store(true)
+							continue
+						}
+						if subCtx.Err() != nil {
+							return
+						}
+						select {
+						case fatalCh <- err:
+						default:
+						}
+						return
+					}
+				}
+			}
+		}()
+		return done
+	}
 	defer func() {
+		cancelSub()
 		if encoder != nil {
 			encoder.Close()
+		}
+		if deliverDone != nil {
+			<-deliverDone
 		}
 		if cropper != nil {
 			cropper.close()
@@ -279,6 +343,8 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-output.failed:
+			return err
+		case err := <-fatalCh:
 			return err
 		case <-output.wake:
 		}
@@ -306,6 +372,9 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 		if encoder == nil || encoder.width != frame.width || encoder.height != frame.height {
 			if encoder != nil {
 				encoder.Close()
+				if deliverDone != nil {
+					<-deliverDone // old delivery goroutine must exit before a new one starts
+				}
 			}
 			encoder, err = newH264Encoder(h264Config{
 				Width: frame.width, Height: frame.height, FPS: config.FPS, Bitrate: output.bitrate,
@@ -321,30 +390,44 @@ func capture(ctx context.Context, config Config, deliver func(context.Context, F
 				api.release(captureBuffer)
 				return err
 			}
+			deliverDone = startDeliver(encoder, region, output.aspect)
 		}
 		if config.Control.ConsumeKeyFrameRequest() {
-			encoder.forceNext = true
+			encoder.forceNext.Store(true)
 		}
 		if bps, changed := config.Control.TakeBitrateBps(encoder.bitrate); changed {
 			_ = encoder.setBitrateBps(bps)
 		}
-		data, keyframe, err := encoder.encode(frame.buffer)
-		api.release(captureBuffer)
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := deliver(ctx, Frame{Data: data, Width: frame.width, Height: frame.height,
-			Keyframe: keyframe, Region: region, SourceAspect: output.aspect, MediaType: encoder.mediaType()}); err != nil {
-			if errors.Is(err, ErrFrameDropped) {
-
-				encoder.forceNext = true
+		if !encoder.forceNext.Load() {
+			// Pre-encode skips: the frame never enters the encoder, so
+			// the next encoded P-frame still references the last sent
+			// frame — no keyframe needed (unlike post-encode drops).
+			// 1) Frame-rate adaptation: skip by mod under queue delay.
+			if config.Control.ShouldSkipFrame() {
+				api.release(captureBuffer)
 				continue
 			}
+			// 2) Stale frames and frames the pacer would certainly drop:
+			// encoding them wastes encoder time.
+			estimate := int(lastEncodedBytes.Load())
+			if estimate <= 0 && encoder.fps > 0 {
+				estimate = encoder.bitrate / 8 / encoder.fps
+			}
+			stale := !frame.at.IsZero() && time.Since(frame.at) > staleCaptureFrameAge
+			if stale || (estimate > 0 && !config.Control.ShouldEncode(estimate)) {
+				api.release(captureBuffer)
+				continue
+			}
+		}
+		// Async submit: VideoToolbox encodes in the background and the
+		// per-encoder delivery goroutine paces/writes outputs, so this
+		// loop keeps capturing at source rate instead of stalling
+		// behind encode+pacer+write. VT retains the pixel buffer.
+		if err := encoder.submit(frame.buffer); err != nil {
+			api.release(captureBuffer)
 			return err
 		}
+		api.release(captureBuffer)
 	}
 }
 

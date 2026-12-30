@@ -60,3 +60,44 @@ func TestFrameControlBitrateRequest(t *testing.T) {
 		t.Fatal("request equal to current bitrate reported a change")
 	}
 }
+
+func TestFrameControlShouldEncodeGate(t *testing.T) {
+	var nilControl *FrameControl
+	if !nilControl.ShouldEncode(1000) {
+		t.Fatal("nil control must allow encoding")
+	}
+	control := &FrameControl{}
+	if !control.ShouldEncode(1000) {
+		t.Fatal("unset gate must allow encoding")
+	}
+	control.EncodeGate = func(estimatedBytes int) bool { return estimatedBytes < 500 }
+	if control.ShouldEncode(499) != true || control.ShouldEncode(500) != false {
+		t.Fatal("gate result not consulted")
+	}
+}
+
+func TestFrameControlFrameSkipMod(t *testing.T) {
+	var nilControl *FrameControl
+	if nilControl.ShouldSkipFrame() {
+		t.Fatal("nil control must not skip")
+	}
+	control := &FrameControl{}
+	if control.ShouldSkipFrame() {
+		t.Fatal("default mod must keep all frames")
+	}
+	control.SetFrameSkipMod(2)
+	// Keep 1 of every 2 calls.
+	skips := 0
+	for range 10 {
+		if control.ShouldSkipFrame() {
+			skips++
+		}
+	}
+	if skips != 5 {
+		t.Fatalf("mod=2 skips over 10 calls = %d, want 5", skips)
+	}
+	control.SetFrameSkipMod(0) // clamped to 1
+	if control.ShouldSkipFrame() {
+		t.Fatal("mod clamped to 1 must keep all frames")
+	}
+}

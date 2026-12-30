@@ -226,12 +226,18 @@ func (c *FrameCodec) Open(direction int, frame []byte) ([]byte, error) {
 
 const (
 	directionDatagramC2S = 0x10
+	directionDatagramS2C = 0x11
 	datagramHeaderSize   = 8
+	// datagramMaxPlaintext bounds one sealed datagram payload; cast
+	// frame chunking sizes chunks to fit under it.
+	datagramMaxPlaintext = 1024
 )
 
 type datagramCoder interface {
 	SealDatagramC2S(seq uint64, plaintext []byte) []byte
 	OpenDatagramC2S(datagram []byte) (uint64, []byte, error)
+	SealDatagramS2C(seq uint64, plaintext []byte) []byte
+	OpenDatagramS2C(datagram []byte) (uint64, []byte, error)
 }
 
 func (c *FrameCodec) SealDatagramC2S(seq uint64, plaintext []byte) []byte {
@@ -249,6 +255,41 @@ func (c *FrameCodec) SealDatagramC2S(seq uint64, plaintext []byte) []byte {
 	binary.BigEndian.PutUint64(out[:datagramHeaderSize], seq)
 	copy(out[datagramHeaderSize:], sealed)
 	return out
+}
+
+func (c *FrameCodec) SealDatagramS2C(seq uint64, plaintext []byte) []byte {
+	if c == nil || len(c.keys[DirectionS2C]) != keySize || len(plaintext) > datagramMaxPlaintext {
+		return nil
+	}
+	var nonce [12]byte
+	nonce[0] = directionDatagramS2C
+	binary.BigEndian.PutUint64(nonce[4:], seq)
+	sealed := sealAEAD(c.keys[DirectionS2C], nonce[:], []byte{directionDatagramS2C}, plaintext)
+	if sealed == nil {
+		return nil
+	}
+	out := make([]byte, datagramHeaderSize+len(sealed))
+	binary.BigEndian.PutUint64(out[:datagramHeaderSize], seq)
+	copy(out[datagramHeaderSize:], sealed)
+	return out
+}
+
+func (c *FrameCodec) OpenDatagramS2C(datagram []byte) (uint64, []byte, error) {
+	if c == nil || len(c.keys[DirectionS2C]) != keySize {
+		return 0, nil, ErrFrameMalformed
+	}
+	if len(datagram) < datagramHeaderSize+aeadTagSize {
+		return 0, nil, ErrFrameMalformed
+	}
+	seq := binary.BigEndian.Uint64(datagram[:datagramHeaderSize])
+	var nonce [12]byte
+	nonce[0] = directionDatagramS2C
+	binary.BigEndian.PutUint64(nonce[4:], seq)
+	plaintext, err := openAEAD(c.keys[DirectionS2C], nonce[:], []byte{directionDatagramS2C}, datagram[datagramHeaderSize:])
+	if err != nil {
+		return 0, nil, ErrFrameAuth
+	}
+	return seq, plaintext, nil
 }
 
 func (c *FrameCodec) OpenDatagramC2S(datagram []byte) (uint64, []byte, error) {

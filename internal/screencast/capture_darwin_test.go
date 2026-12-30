@@ -287,3 +287,55 @@ func TestHEVCEncoderSessionAndBitrateRetune(t *testing.T) {
 		t.Fatalf("encoder bitrate = %d, want 500000", enc.bitrate)
 	}
 }
+
+func TestEncoderSubmitAsyncDeliversOutput(t *testing.T) {
+	if os.Getenv("JIJM_TEST_VIDEOTOOLBOX") != "1" {
+		t.Skip("set JIJM_TEST_VIDEOTOOLBOX=1 in an environment with access to the macOS encoder")
+	}
+	api, err := loadCapture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cropper, err := newWindowCropper(api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cropper.close()
+	var buffer unsafe.Pointer
+	if status := cropper.api.create(nil, 128, 80, pixelFormatNV12, nil, &buffer); status != 0 || buffer == nil {
+		t.Fatalf("CVPixelBufferCreate returned %d", status)
+	}
+	defer api.release(buffer)
+
+	encoder, err := newH264Encoder(h264Config{Width: 128, Height: 80, FPS: 30, Bitrate: 400_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+
+	// Two async submits must produce two outputs in order; the first
+	// is a keyframe, and forceNext set by the submitter is honored.
+	if err := encoder.submit(buffer); err != nil {
+		t.Fatal(err)
+	}
+	encoder.forceNext.Store(true)
+	if err := encoder.submit(buffer); err != nil {
+		t.Fatal(err)
+	}
+	for i, wantKF := range []bool{true, true} {
+		select {
+		case out := <-encoder.pending:
+			if out.err != nil {
+				t.Fatalf("output %d: %v", i, out.err)
+			}
+			if out.keyframe != wantKF {
+				t.Fatalf("output %d keyframe=%v, want %v", i, out.keyframe, wantKF)
+			}
+			if len(out.data) == 0 {
+				t.Fatalf("output %d empty", i)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("output %d never arrived", i)
+		}
+	}
+}

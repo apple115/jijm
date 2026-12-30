@@ -105,5 +105,6 @@ func (c *windowCropper) crop(frame pixelFrame, region Region) (pixelFrame, *Regi
 		X: float64(x) / float64(frame.width), Y: float64(y) / float64(frame.height),
 		Width: float64(width) / float64(frame.width), Height: float64(height) / float64(frame.height),
 	}
+	c.buffer.at = frame.at // preserve capture time for stale-frame skipping
 	return c.buffer, &actual, nil
 }
