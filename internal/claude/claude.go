@@ -43,10 +43,41 @@ type Options = core.ClaudeOptions
 
 type Session = ClaudeModel
 
+// ExternalProcess describes a Claude CLI process hosted outside local
+// os/exec (for example, inside WSL via the embedded Linux executor).
+type ExternalProcess struct {
+	Bin    string
+	PID    int
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Wait   func() error
+	Kill   func() error
+}
+
+// ExternalLauncher optionally handles starting Claude CLI processes (e.g.
+// routing WSL projects on Windows through the embedded WSL executor) or
+// configuring native commands (e.g. de-elevating tokens on Windows).
+type ExternalLauncher func(ctx context.Context, opts Options, args []string, env []string) (*ExternalProcess, bool, error)
+
+var (
+	externalLauncherMu sync.RWMutex
+	externalLauncher   ExternalLauncher
+	nativeCmdHook      func(*exec.Cmd) func()
+)
+
+func SetExternalLauncher(fn ExternalLauncher, cmdHook func(*exec.Cmd) func()) {
+	externalLauncherMu.Lock()
+	externalLauncher = fn
+	nativeCmdHook = cmdHook
+	externalLauncherMu.Unlock()
+}
+
 type ClaudeModel struct {
 	opts      Options
 	claudeBin string
 	cmd       *exec.Cmd
+	waitFn    func() error
+	killFn    func() error
 	stdin     io.WriteCloser
 	events    chan Message
 	doneCh    chan struct{}
@@ -126,11 +157,6 @@ func claudeCandidates() []string {
 var NormalizePermissionMode = core.NormalizePermissionMode
 
 func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
-	bin, err := FindClaude(opts.ClaudePath)
-	if err != nil {
-		return nil, err
-	}
-
 	workDir := opts.Cwd
 	args := buildChatArgs(opts)
 
@@ -146,6 +172,37 @@ func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 		env = withEnvVar(env, "JIJM_BOARD_SOCKET", v)
 	}
 
+	externalLauncherMu.RLock()
+	launcher := externalLauncher
+	cmdHook := nativeCmdHook
+	externalLauncherMu.RUnlock()
+	if launcher != nil {
+		ext, handled, err := launcher(ctx, opts, args, env)
+		if err != nil {
+			return nil, err
+		}
+		if handled && ext != nil {
+			s := &ClaudeModel{
+				opts:      opts,
+				claudeBin: ext.Bin,
+				waitFn:    ext.Wait,
+				killFn:    ext.Kill,
+				stdin:     ext.Stdin,
+				events:    make(chan Message, 256),
+				doneCh:    make(chan struct{}),
+			}
+			s.emit(Message{Type: "ready", PID: ext.PID})
+			s.emit(Message{Type: "models", Models: LocalModels()})
+			go s.readChatStdout(ext.Stdout)
+			return s, nil
+		}
+	}
+
+	bin, err := FindClaude(opts.ClaudePath)
+	if err != nil {
+		return nil, err
+	}
+
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if workDir != "" {
 		cmd.Dir = workDir
@@ -156,22 +213,38 @@ func Start(ctx context.Context, opts Options) (*ClaudeModel, error) {
 	} else {
 		cmd.Stderr = os.Stderr
 	}
+	var cleanupHook func()
+	if cmdHook != nil {
+		cleanupHook = cmdHook(cmd)
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		if cleanupHook != nil {
+			cleanupHook()
+		}
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		if cleanupHook != nil {
+			cleanupHook()
+		}
 		_ = stdin.Close()
 		return nil, err
 	}
 
 	if err := cmd.Start(); err != nil {
+		if cleanupHook != nil {
+			cleanupHook()
+		}
 		_ = stdin.Close()
 		_ = stdout.Close()
 		return nil, fmt.Errorf("%w: 启动 claude 失败（claude=%s）：%v；请在设置里指定 claude 路径",
 			ErrUnavailable, bin, err)
+	}
+	if cleanupHook != nil {
+		cleanupHook()
 	}
 
 	s := &ClaudeModel{
@@ -549,7 +622,11 @@ func (s *ClaudeModel) readChatStdout(r io.Reader) {
 	if err := scanner.Err(); err != nil {
 		s.emit(Message{Type: "error", Error: err.Error()})
 	}
-	_ = s.cmd.Wait()
+	if s.waitFn != nil {
+		_ = s.waitFn()
+	} else if s.cmd != nil {
+		_ = s.cmd.Wait()
+	}
 }
 
 var unsupportedStreamSlashCommands = map[string]bool{
@@ -819,7 +896,9 @@ func (s *ClaudeModel) Close() error {
 			select {
 			case <-s.doneCh:
 			case <-time.After(3 * time.Second):
-				if s.cmd != nil && s.cmd.Process != nil {
+				if s.killFn != nil {
+					_ = s.killFn()
+				} else if s.cmd != nil && s.cmd.Process != nil {
 					_ = s.cmd.Process.Kill()
 				}
 			}

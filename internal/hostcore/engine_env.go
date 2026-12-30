@@ -21,6 +21,34 @@ var (
 	appliedEnvKeys = map[string]bool{}
 )
 
+// EngineEnvForEngine returns the enabled engine-env variables applicable to
+// engineName without mutating the current process environment. Used when
+// launching engines inside WSL or per-environment subprocesses.
+func EngineEnvForEngine(engineName string) map[string]string {
+	path := core.EngineEnvPath()
+	if path == "" {
+		return nil
+	}
+	engineEnvMu.Lock()
+	defer engineEnvMu.Unlock()
+	entries, err := core.LoadEngineEnvStore(path)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	engineName = strings.ToLower(strings.TrimSpace(engineName))
+	return core.EngineEnvMap(entries, func(engines []string) bool {
+		if len(engines) == 0 {
+			return true
+		}
+		for _, name := range engines {
+			if strings.EqualFold(strings.TrimSpace(name), engineName) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 // HostEngineApplicable is engineApplicable exported for the headless CLI
 // and doctor, which report the same judgment the host applies.
 func HostEngineApplicable(engines []string) bool { return engineApplicable(engines) }

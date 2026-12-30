@@ -44,6 +44,8 @@ func init() {
 
 type runtimeSettings struct {
 	HCPath          string       `json:"hc_path"`
+	WSLHcPath       string       `json:"wsl_hc_path,omitempty"`
+	DefaultEnv      string       `json:"default_env,omitempty"`
 	ClaudePath      string       `json:"claude_path"`
 	Model           string       `json:"model"`
 	SelectedProject string       `json:"selected_project"`
@@ -78,6 +80,7 @@ type hostRuntime struct {
 	schedules             *schedule.Store
 	peers                 *hostcore.PairedHostManager
 	localHost             *host.LocalHost
+	wsl                   *wslRuntimeState
 	chatTerms             *host.HCChatTerminals
 	botTools              *hostcore.BotTools
 	parkWake              *parkWakeTracker
@@ -138,11 +141,16 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		}
 	}
 
+	r.initWindowsWSL()
 	hcPath := strings.TrimSpace(r.settings.HCPath)
 	if hcPath == "" || strings.TrimSpace(os.Getenv("JIJM_HC")) != "" {
 		hcPath = hc.FindPath()
 	}
-	r.client = hc.New(hc.Options{Path: hcPath})
+	hcOpts := hc.Options{Path: hcPath}
+	if tr := r.primaryHCTransport(); tr != nil {
+		hcOpts.Transport = tr
+	}
+	r.client = hc.New(hcOpts)
 	r.chatTerms = r.chatTerminals()
 	r.ChatRuntime = hostcore.NewChatRuntime(hostcore.SessionConfig{
 		Docs: docs, Context: ctx, Post: r.post, Notice: r.notice, BlobWanted: r.blobWanted,
@@ -228,6 +236,9 @@ func startHostRuntime(parent context.Context, stderr io.Writer) (*hostRuntime, h
 		},
 		Terminal: r.Terminals, ChatTerminals: r.chatTerms,
 	})
+	if r.wsl != nil {
+		r.localHost.WithEnvironments(r.listHostEnvironments, r.dirListEnv)
+	}
 	if r.schedules != nil {
 		r.localHost.WithSchedules(r.scheduleRequest)
 	}
@@ -791,6 +802,7 @@ func (r *hostRuntime) stop() {
 	r.bot.Stop()
 	r.workflows.Close()
 	r.client.Close()
+	r.stopWindowsWSL()
 	r.peers.Stop()
 	r.writeMetrics()
 	if err := r.docs.Close(); err != nil {
@@ -859,7 +871,7 @@ func (r *hostRuntime) hostProject(id string) (host.ProjectTarget, bool) {
 	if on == "local" {
 		on = ""
 	}
-	return host.ProjectTarget{On: on, Cwd: p.Path}, true
+	return host.ProjectTarget{On: on, Env: p.Env, Cwd: p.Path}, true
 }
 
 func (r *hostRuntime) activeTarget() (on, cwd string) {

@@ -25,8 +25,36 @@ func Find(id ID) (string, error) {
 	}})
 }
 
+// ExternalProcess describes an engine subprocess hosted outside local os/exec
+// (for example, inside WSL via the embedded Linux executor).
+type ExternalProcess struct {
+	Stdin  io.WriteCloser
+	Stdout io.ReadCloser
+	Wait   func() error
+	Close  func() error
+}
+
+// ExternalLauncher optionally spawns chatengine processes in an external
+// environment (such as WSL on Windows).
+type ExternalLauncher func(ctx context.Context, id ID, path string, args []string, opts OpenOptions) (*ExternalProcess, bool, error)
+
+var (
+	externalLauncherMu sync.RWMutex
+	externalLauncher   ExternalLauncher
+	nativeCmdHook      func(*exec.Cmd) func()
+)
+
+func SetExternalLauncher(fn ExternalLauncher, cmdHook func(*exec.Cmd) func()) {
+	externalLauncherMu.Lock()
+	externalLauncher = fn
+	nativeCmdHook = cmdHook
+	externalLauncherMu.Unlock()
+}
+
 type process struct {
 	cmd     *exec.Cmd
+	waitFn  func() error
+	closeFn func() error
 	stdin   io.WriteCloser
 	stdout  io.ReadCloser
 	events  chan Event
@@ -39,14 +67,38 @@ type process struct {
 }
 
 func startProcess(ctx context.Context, id ID, path string, args []string, opts OpenOptions) (*process, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	externalLauncherMu.RLock()
+	launcher := externalLauncher
+	cmdHook := nativeCmdHook
+	externalLauncherMu.RUnlock()
+	if launcher != nil {
+		ext, handled, err := launcher(ctx, id, path, args, opts)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		if handled && ext != nil {
+			return &process{
+				waitFn:  ext.Wait,
+				closeFn: ext.Close,
+				stdin:   ext.Stdin,
+				stdout:  ext.Stdout,
+				events:  make(chan Event, 128),
+				ctx:     ctx,
+				cancel:  cancel,
+				done:    make(chan struct{}),
+			}, nil
+		}
+	}
 	if path == "" {
 		var err error
 		path, err = Find(id)
 		if err != nil {
+			cancel()
 			return nil, err
 		}
 	}
-	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = opts.Cwd
 	cmd.Stderr = opts.Stderr
@@ -62,22 +114,38 @@ func startProcess(ctx context.Context, id ID, path string, args []string, opts O
 		env = withEnvVar(env, "JIJM_BOARD_SOCKET", v)
 	}
 	cmd.Env = env
+	var cleanupHook func()
+	if cmdHook != nil {
+		cleanupHook = cmdHook(cmd)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		if cleanupHook != nil {
+			cleanupHook()
+		}
 		cancel()
 		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		if cleanupHook != nil {
+			cleanupHook()
+		}
 		cancel()
 		_ = stdin.Close()
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		if cleanupHook != nil {
+			cleanupHook()
+		}
 		cancel()
 		_ = stdin.Close()
 		_ = stdout.Close()
 		return nil, err
+	}
+	if cleanupHook != nil {
+		cleanupHook()
 	}
 	return &process{cmd: cmd, stdin: stdin, stdout: stdout, events: make(chan Event, 128), ctx: ctx, cancel: cancel, done: make(chan struct{})}, nil
 }
@@ -99,7 +167,13 @@ func (p *process) run(read func([]byte), finished func(error)) {
 	if err != nil {
 		p.cancel()
 	}
-	if waitErr := p.cmd.Wait(); err == nil {
+	var waitErr error
+	if p.waitFn != nil {
+		waitErr = p.waitFn()
+	} else if p.cmd != nil {
+		waitErr = p.cmd.Wait()
+	}
+	if err == nil {
 		err = waitErr
 	}
 	finished(err)
@@ -139,6 +213,9 @@ func (p *process) Close() error {
 			select {
 			case <-p.done:
 			case <-timer.C:
+				if p.closeFn != nil {
+					_ = p.closeFn()
+				}
 				p.cancel()
 			}
 		}()
