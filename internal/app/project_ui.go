@@ -427,19 +427,31 @@ func (a *App) projectSettingsRow(p Project, tr s.Attr) {
 	rowEl.Children(func() {
 		b := ui.ButtonBase().Style(s.MinWidth(0), s.Grow(1), s.Padding(jui.Space8, jui.Space4), s.Radius(jui.RadiusXS), s.Gap(jui.Space12), s.Hover(s.Background(s.Palette.SurfaceHover))).
 			Label("project row " + p.Name).Tooltip(rowTip).Children(func() {
-			glyph := jui.IconFolder
-			if selected {
-				glyph = jui.IconCheck
-			}
-			ui.Icon(glyph).Style(s.FontSize(14), s.TextColor(color), s.NoShrink(true))
 			ui.Column().Style(s.Gap(jui.Space4), s.MinWidth(0), s.Grow(1)).Children(func() {
 				ui.Row().Style(s.Gap(jui.Space12), s.Align(s.Center)).Children(func() {
-					ui.Text(p.Name).Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+					ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.MinWidth(0), s.Grow(1)).Children(func() {
+						ui.Text(p.Name).Style(s.FontSize(textSize(textInterface, 1)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0))
+						glyph := jui.IconFolder
+						if selected {
+							glyph = jui.IconCheck
+						}
+						ui.Icon(glyph).Style(s.FontSize(14), s.TextColor(color), s.NoShrink(true))
+					})
 					host := ui.Text(hostText).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(hostWidth)).Tooltip(hostTip)
 
 					if hostText == "local" {
 						host.Label("project host " + p.Name)
 					}
+					plus := ui.ButtonBase().Label("project new chat "+p.Name).
+						Tooltip(i18n.T("New chat", "新建对话")).
+						Style(s.Width(22), s.Height(22), s.Radius(jui.RadiusXS), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(s.Palette.SurfaceHover)))
+					plus.Children(func() {
+						ui.Icon(jui.IconPlus).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					})
+					plus.OnClick(func() {
+						a.newChatForProject(p.ID)
+						a.publishUI()
+					})
 				})
 				ui.Text(p.Path).Style(s.FontSize(textSize(textCode, 0)), s.TextColor(s.Palette.TextMuted), s.Font("monospace"), s.SingleLine(true), s.MinWidth(0)).Tooltip(p.Path)
 			})
