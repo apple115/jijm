@@ -51,7 +51,10 @@ func HasVirtualDisplay() bool {
 
 func newVirtualDisplay(spec VirtualDisplaySpec) (VirtualDisplay, error) {
 	release := defaultSidecar.hold()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The fast path (mode already enumerated) is instant, but an MttVDD
+	// custom resolution reloads the driver (disable/enable cycle + mode
+	// re-enumeration), which can take several seconds. Allow for that.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	ev, err := defaultSidecar.call(ctx, wincastCommand{T: "set_virtual_display", Virtual: &spec})
 	cancel()
 	if err != nil {

@@ -13,7 +13,7 @@
 # Options:
 #   --dry-run                  Print the resolved version and plan without releasing
 #   --version <YY.MMDD.R>      Explicit release version (default: auto-next for today)
-#   --targets <target>         all (default), macos, ios, or host
+#   --targets <target>         all (default), macos, ios, host, or windows
 #   --ios-distribution <mode>  auto (default), unsigned, ad-hoc, development, app-store
 #   --testflight               Upload signed iOS/iPadOS IPA to TestFlight
 #   --tag                      Create and push git tag v<version> instead of workflow_dispatch
@@ -83,9 +83,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$targets" in
-  all|macos|ios|host) ;;
+  all|macos|ios|host|windows) ;;
   *)
-    echo "release: invalid --targets '$targets' (want all, macos, ios, or host)" >&2
+    echo "release: invalid --targets '$targets' (want all, macos, ios, host, or windows)" >&2
     exit 2
     ;;
 esac

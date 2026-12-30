@@ -385,4 +385,4 @@ sh scripts/build-windows-host.sh amd64 dist/jijm-host.exe
 
 GPU 投屏提示：
 - Windows 侧无需安装虚拟显示器即可直接使用（自动回退到主物理显示器，iOS/iPad 自动优先协商 HEVC 硬件编码）。
-- 若希望像 macOS 一样在手机端使用独立自适应分辨率虚拟屏，可额外安装开源 IddCx 虚拟显示器驱动（如 MikeTheTech Virtual Display Driver），`jijm-wincast.exe` 会自动识别并启用。
+- 若希望像 macOS 一样在手机端使用独立自适应分辨率虚拟屏，可先自行安装开源 IddCx 虚拟显示器驱动 VirtualDrivers/MttVDD（`Root\MttVDD`，官方签名版；jijm 不代为下载/安装驱动）。装好后 `jijm-host doctor` 应显示 `vdd=true`；手机请求任意分辨率而驱动模式列表里没有时，`jijm-wincast.exe` 会把该分辨率写进 `C:\VirtualDisplayDriver\vdd_settings.xml` 并重启设备节点使之生效（需当前用户能写该目录/可重启设备，`service install` 的最高权限任务天然满足）。

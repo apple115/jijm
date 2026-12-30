@@ -21,6 +21,7 @@ on:
           - macos
           - ios
           - host
+          - windows
       ios_distribution:
         description: "iOS/iPadOS IPA signing mode (auto = signed if secrets exist, else unsigned)"
         required: false
@@ -71,6 +72,7 @@ jobs:
       build_macos: ${{ steps.targets.outputs.macos }}
       build_ios: ${{ steps.targets.outputs.ios }}
       build_host: ${{ steps.targets.outputs.host }}
+      build_windows: ${{ steps.targets.outputs.windows }}
       ios_distribution: ${{ steps.targets.outputs.ios_distribution }}
       upload_testflight: ${{ steps.targets.outputs.upload_testflight }}
 
@@ -110,15 +112,18 @@ jobs:
           build_macos=false
           build_ios=false
           build_host=false
+          build_windows=false
           case "$INPUT_TARGETS" in
             all)
               build_macos=true
               build_ios=true
               build_host=true
+              build_windows=true
               ;;
             macos) build_macos=true ;;
             ios)   build_ios=true ;;
             host)  build_host=true ;;
+            windows) build_windows=true ;;
             *)
               echo "::error::unsupported targets value: $INPUT_TARGETS"
               exit 1
@@ -128,6 +133,7 @@ jobs:
             echo "macos=$build_macos"
             echo "ios=$build_ios"
             echo "host=$build_host"
+            echo "windows=$build_windows"
             echo "ios_distribution=$INPUT_IOS_DISTRIBUTION"
             echo "upload_testflight=$INPUT_UPLOAD_TESTFLIGHT"
           } >> "$GITHUB_OUTPUT"
@@ -673,7 +679,7 @@ jobs:
   host-windows:
     name: Windows host & wincast
     needs: prepare
-    if: needs.prepare.outputs.build_host == 'true'
+    if: needs.prepare.outputs.build_host == 'true' || needs.prepare.outputs.build_windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     outputs:

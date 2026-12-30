@@ -175,7 +175,7 @@ Windows 只需运行**单一进程 `jijm-host.exe`**（放在交互式桌面 Ses
 
 - **内嵌 WSL 执行器**：`jijm-host.exe` 内部通过 `//go:embed` 携带压缩后的 Linux `jijm-wsl-exec`，首次访问 WSL 发行版时自动按内容哈希释放到 `~/.cache/jijm/wsl-exec-<hash>`，经单条多路复用 `wsl.exe` 管道直接走原生 ext4 文件读写、`inotify` Git 监控、WSL 内 `hc` 与引擎进程组，避免 `/mnt` 或 `\\wsl$` 9P 性能瓶颈。
 - **双环境项目路由**：每个项目通过可选 `Project.Env` 指定 `wsl:<发行版>` 或 `windows`；未指定时默认走 `settings.json` 的 `default_env`（未配置则自动选中默认 WSL 发行版，无 WSL 时回退 `windows`）。
-- **GPU 投屏与远控**：`jijm-host.exe` 同目录附带 Rust 硬件编码 sidecar `jijm-wincast.exe`（`PerMonitorV2` DPI 感知、DXGI Desktop Duplication / WGC、D3D11 VideoProcessor GPU 零拷贝 Viewport 1:1 裁剪 + NV12、Media Foundation 硬件 HEVC/H.264 编码、30Hz 光标同步与 `SendInput` `cmd→Ctrl` 映射）。未安装开源 IddCx 虚拟显示器驱动时自动回退到主物理显示器，无需额外配置。
+- **GPU 投屏与远控**：`jijm-host.exe` 同目录附带 Rust 硬件编码 sidecar `jijm-wincast.exe`（`PerMonitorV2` DPI 感知、DXGI Desktop Duplication / WGC、D3D11 VideoProcessor GPU 零拷贝 Viewport 1:1 裁剪 + NV12、Media Foundation 硬件 HEVC/H.264 编码、30Hz 光标同步与 `SendInput` `cmd→Ctrl` 映射）。未安装开源 IddCx 虚拟显示器驱动时自动回退到主物理显示器，无需额外配置。安装了 VirtualDrivers 的 MttVDD（`Root\MttVDD`，官方签名版）后，手机请求的任意虚拟分辨率不在驱动模式列表里时，`jijm-wincast` 会把该分辨率插入 `C:\VirtualDisplayDriver\vdd_settings.xml`（保留其余设置不变）并重启 MttVDD 设备节点（未提权时改走驱动的 `RELOAD_DRIVER` 管道）再切换，效果与 macOS 的自适应虚拟屏一致；jijm 本身不下载、不安装该第三方驱动，需用户先自行安装。
 - **常驻与提权**：使用 `jijm-host service install` 注册当前用户的 Task Scheduler 登录任务（`RunLevel=HighestAvailable`），确保远控可以操作管理员窗口；原生 Windows 子进程与 `open_app` 会自动从 `explorer.exe` 降权回标准用户令牌。安装、升级和排查见 [deploy/README.md](../deploy/README.md)。
 
 ## 作为 VPS host

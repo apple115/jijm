@@ -83,7 +83,7 @@
 
 2. **GitHub Actions 手动触发**：Actions → **Release** → Run workflow。
    - `version` 留空时自动查询 `RELEASE_REPO` 当日已发布的非 draft release，取 `max(R) + 1`（当日首次为 `.1`）。
-   - `targets` 可选 `all`（默认，三端并行构建）、`macos`、`ios`、`host`。
+   - `targets` 可选 `all`（默认，三端并行构建）、`macos`、`ios`、`host`、`windows`（仅 Windows host + `jijm-wincast.exe`，不构建 Linux/macOS/iOS 产物，也不会刷新 `host-latest` 滚动 feed）。
    - `ios_distribution` 可选 `auto`（有 iOS 签名 secret 时自动签名，否则生成 `unsigned` 通用 IPA）、`unsigned`、`ad-hoc`、`development`、`app-store`。
    - `upload_testflight` 为 `true` 时，在 `app-store` 签名模式下自动通过 `xcrun altool` 上传 TestFlight。
 
