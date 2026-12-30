@@ -56,8 +56,9 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/hostcore":   LayerInfra,
 	"jijm/internal/screencast": LayerInfra,
 	"jijm/internal/schedule":   LayerInfra,
-	"jijm/internal/bark":   LayerInfra,
-	"jijm/internal/engine": LayerInfra,
+	"jijm/internal/bark":      LayerInfra,
+	"jijm/internal/engine":    LayerInfra,
+	"jijm/internal/wslbridge": LayerInfra,
 
 	"jijm":                            LayerDelivery,
 	"jijm/internal/app":               LayerDelivery,
@@ -71,14 +72,16 @@ var PackageLayers = map[string]Layer{
 	"jijm/internal/iosnative/iosterm":   LayerDelivery,
 	"jijm/internal/iosnative/iosspeech": LayerDelivery,
 	"jijm/internal/iosnative/iossketch": LayerDelivery,
-	"jijm/cmd/jijm-host":                LayerDelivery,
-	"jijm/cmd/jijm-remote-fixture":      LayerDelivery,
+	"jijm/cmd/jijm-host":           LayerDelivery,
+	"jijm/cmd/jijm-wsl-exec":       LayerDelivery,
+	"jijm/cmd/jijm-remote-fixture": LayerDelivery,
 	"jijm/scripts/sim-perf/pair":        LayerDelivery,
 }
 
 var ListenAllowedPackages = map[string]bool{
 	"jijm/internal/remote":         true,
 	"jijm/internal/sshlogs":        true,
+	"jijm/cmd/jijm-wsl-exec":       true,
 	"jijm/cmd/jijm-remote-fixture": true,
 }
 
