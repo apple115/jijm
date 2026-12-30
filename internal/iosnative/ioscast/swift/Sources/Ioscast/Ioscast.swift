@@ -498,26 +498,50 @@ private final class VideoRenderer: @unchecked Sendable {
 }
 
 private enum ParamSets {
-    private static func readU16(_ data: Data, _ idx: inout Int) -> Data? {
-        guard data.endIndex - idx >= 2 else { return nil }
-        let len = Int(data[idx]) << 8 | Int(data[idx + 1])
-        idx += 2
+    private static func readParam(_ data: Data, _ idx: inout Int, prefixBytes: Int) -> Data? {
+        guard data.endIndex - idx >= prefixBytes else { return nil }
+        var len = 0
+        for i in 0..<prefixBytes {
+            len = (len << 8) | Int(data[idx + i])
+        }
+        idx += prefixBytes
         guard len > 0, data.endIndex - idx >= len else { return nil }
         let slice = Data(data[idx..<idx + len])
         idx += len
         return slice
     }
 
-    static func parseH264(_ data: Data) -> (sps: Data, pps: Data, accessUnit: Data)? {
+    private static func isH264Type(_ nalu: Data, _ type: Int) -> Bool {
+        guard let first = nalu.first else { return false }
+        return Int(first & 0x1F) == type
+    }
+
+    private static func isHEVCType(_ nalu: Data, _ type: Int) -> Bool {
+        guard let first = nalu.first else { return false }
+        return Int((first >> 1) & 0x3F) == type
+    }
+
+    private static func parseH264(_ data: Data, prefixBytes: Int) -> (sps: Data, pps: Data, accessUnit: Data)? {
         var idx = data.startIndex
-        guard let sps = readU16(data, &idx), let pps = readU16(data, &idx) else { return nil }
+        guard let sps = readParam(data, &idx, prefixBytes: prefixBytes), isH264Type(sps, 7),
+              let pps = readParam(data, &idx, prefixBytes: prefixBytes), isH264Type(pps, 8) else { return nil }
         return (sps, pps, Data(data[idx...]))
     }
 
-    static func parseHEVC(_ data: Data) -> (vps: Data, sps: Data, pps: Data, accessUnit: Data)? {
+    static func parseH264(_ data: Data) -> (sps: Data, pps: Data, accessUnit: Data)? {
+        parseH264(data, prefixBytes: 2) ?? parseH264(data, prefixBytes: 4)
+    }
+
+    private static func parseHEVC(_ data: Data, prefixBytes: Int) -> (vps: Data, sps: Data, pps: Data, accessUnit: Data)? {
         var idx = data.startIndex
-        guard let vps = readU16(data, &idx), let sps = readU16(data, &idx), let pps = readU16(data, &idx) else { return nil }
+        guard let vps = readParam(data, &idx, prefixBytes: prefixBytes), isHEVCType(vps, 32),
+              let sps = readParam(data, &idx, prefixBytes: prefixBytes), isHEVCType(sps, 33),
+              let pps = readParam(data, &idx, prefixBytes: prefixBytes), isHEVCType(pps, 34) else { return nil }
         return (vps, sps, pps, Data(data[idx...]))
+    }
+
+    static func parseHEVC(_ data: Data) -> (vps: Data, sps: Data, pps: Data, accessUnit: Data)? {
+        parseHEVC(data, prefixBytes: 2) ?? parseHEVC(data, prefixBytes: 4)
     }
 
     static func makeH264Format(sps: Data, pps: Data) -> CMVideoFormatDescription? {

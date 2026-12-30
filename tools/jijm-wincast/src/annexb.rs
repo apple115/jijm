@@ -1,6 +1,7 @@
 /// Converts Annex-B H.264 / HEVC byte streams (as emitted by Media Foundation MFTs)
-/// into 4-byte big-endian AVCC length-prefixed access units matching Apple VideoToolbox
-/// (`internal/screencast/h264_darwin.go`) and iOS `ioscast`.
+/// into the jijm wire format: 2-byte big-endian parameter sets (VPS/SPS/PPS)
+/// followed by 4-byte big-endian AVCC length-prefixed access unit NALUs,
+/// matching `internal/screencast/h264_darwin.go` and iOS `ioscast`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoCodec {
@@ -59,12 +60,10 @@ impl AvccConverter {
                         7 => {
                             self.sps = Some(nalu.to_vec());
                             has_sps = true;
-                            slices.push(nalu);
                         }
                         8 => {
                             self.pps = Some(nalu.to_vec());
                             has_pps = true;
-                            slices.push(nalu);
                         }
                         9 | 12 => {
                             // Skip AUD (9) and Filler Data (12).
@@ -82,17 +81,14 @@ impl AvccConverter {
                         32 => {
                             self.vps = Some(nalu.to_vec());
                             has_vps = true;
-                            slices.push(nalu);
                         }
                         33 => {
                             self.sps = Some(nalu.to_vec());
                             has_sps = true;
-                            slices.push(nalu);
                         }
                         34 => {
                             self.pps = Some(nalu.to_vec());
                             has_pps = true;
-                            slices.push(nalu);
                         }
                         35 | 38 => {
                             // Skip HEVC AUD (35) and Filler Data (38).
@@ -110,34 +106,25 @@ impl AvccConverter {
 
         let mut out = Vec::with_capacity(annexb.len() + 64);
         if is_keyframe {
+            let _ = (has_vps, has_sps, has_pps);
             match self.codec {
                 VideoCodec::H264 => {
-                    if !has_sps {
-                        if let Some(sps) = &self.sps {
-                            push_avcc_nalu(&mut out, sps);
-                        }
+                    if let Some(sps) = &self.sps {
+                        push_parameter_set(&mut out, sps);
                     }
-                    if !has_pps {
-                        if let Some(pps) = &self.pps {
-                            push_avcc_nalu(&mut out, pps);
-                        }
+                    if let Some(pps) = &self.pps {
+                        push_parameter_set(&mut out, pps);
                     }
                 }
                 VideoCodec::Hevc => {
-                    if !has_vps {
-                        if let Some(vps) = &self.vps {
-                            push_avcc_nalu(&mut out, vps);
-                        }
+                    if let Some(vps) = &self.vps {
+                        push_parameter_set(&mut out, vps);
                     }
-                    if !has_sps {
-                        if let Some(sps) = &self.sps {
-                            push_avcc_nalu(&mut out, sps);
-                        }
+                    if let Some(sps) = &self.sps {
+                        push_parameter_set(&mut out, sps);
                     }
-                    if !has_pps {
-                        if let Some(pps) = &self.pps {
-                            push_avcc_nalu(&mut out, pps);
-                        }
+                    if let Some(pps) = &self.pps {
+                        push_parameter_set(&mut out, pps);
                     }
                 }
             }
@@ -156,6 +143,11 @@ impl AvccConverter {
 
 fn push_avcc_nalu(out: &mut Vec<u8>, nalu: &[u8]) {
     out.extend_from_slice(&(nalu.len() as u32).to_be_bytes());
+    out.extend_from_slice(nalu);
+}
+
+fn push_parameter_set(out: &mut Vec<u8>, nalu: &[u8]) {
+    out.extend_from_slice(&(nalu.len() as u16).to_be_bytes());
     out.extend_from_slice(nalu);
 }
 
@@ -213,9 +205,9 @@ mod tests {
         assert_eq!(
             au1.data,
             vec![
-                0, 0, 0, 4, 0x67, 0x64, 0x00, 0x28, // SPS
-                0, 0, 0, 4, 0x68, 0xEE, 0x3C, 0x80, // PPS
-                0, 0, 0, 3, 0x65, 0x88, 0x84, // IDR
+                0, 4, 0x67, 0x64, 0x00, 0x28, // SPS (2-byte prefix)
+                0, 4, 0x68, 0xEE, 0x3C, 0x80, // PPS (2-byte prefix)
+                0, 0, 0, 3, 0x65, 0x88, 0x84, // IDR (4-byte AVCC)
             ]
         );
 
@@ -226,8 +218,8 @@ mod tests {
         assert_eq!(
             au2.data,
             vec![
-                0, 0, 0, 4, 0x67, 0x64, 0x00, 0x28, // cached SPS
-                0, 0, 0, 4, 0x68, 0xEE, 0x3C, 0x80, // cached PPS
+                0, 4, 0x67, 0x64, 0x00, 0x28, // cached SPS
+                0, 4, 0x68, 0xEE, 0x3C, 0x80, // cached PPS
                 0, 0, 0, 3, 0x65, 0xAA, 0xBB, // IDR
             ]
         );
@@ -254,9 +246,9 @@ mod tests {
         assert_eq!(
             au1.data,
             vec![
-                0, 0, 0, 3, 0x40, 0x01, 0x0C,
-                0, 0, 0, 4, 0x42, 0x01, 0x01, 0x60,
-                0, 0, 0, 3, 0x44, 0x01, 0xC1,
+                0, 3, 0x40, 0x01, 0x0C,
+                0, 4, 0x42, 0x01, 0x01, 0x60,
+                0, 3, 0x44, 0x01, 0xC1,
                 0, 0, 0, 4, 0x26, 0x01, 0xAF, 0x00,
             ]
         );
@@ -264,9 +256,9 @@ mod tests {
         // Subsequent IDR without parameter sets gets cached VPS/SPS/PPS prepended.
         let au2 = conv.convert(&[0, 0, 0, 1, 0x26, 0x01, 0x11], false);
         assert!(au2.keyframe);
-        assert_eq!(&au2.data[0..7], &[0, 0, 0, 3, 0x40, 0x01, 0x0C]);
-        assert_eq!(&au2.data[7..15], &[0, 0, 0, 4, 0x42, 0x01, 0x01, 0x60]);
-        assert_eq!(&au2.data[15..22], &[0, 0, 0, 3, 0x44, 0x01, 0xC1]);
-        assert_eq!(&au2.data[22..], &[0, 0, 0, 3, 0x26, 0x01, 0x11]);
+        assert_eq!(&au2.data[0..5], &[0, 3, 0x40, 0x01, 0x0C]);
+        assert_eq!(&au2.data[5..11], &[0, 4, 0x42, 0x01, 0x01, 0x60]);
+        assert_eq!(&au2.data[11..16], &[0, 3, 0x44, 0x01, 0xC1]);
+        assert_eq!(&au2.data[16..], &[0, 0, 0, 3, 0x26, 0x01, 0x11]);
     }
 }
