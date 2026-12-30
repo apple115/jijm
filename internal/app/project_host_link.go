@@ -226,9 +226,13 @@ func (a *App) projectHostBecameOnline(hostID string) {
 	}
 }
 
-func validateProjectPathOnHost(ctx context.Context, caller projectHostCaller, path string) error {
+func validateProjectPathOnHost(ctx context.Context, caller projectHostCaller, env, path string) error {
 	var res remote.DirListResult
-	if err := caller.Call(ctx, "dir.list", map[string]any{"path": path}, &res); err != nil {
+	params := map[string]any{"path": path}
+	if env = strings.TrimSpace(env); env != "" {
+		params["env"] = env
+	}
+	if err := caller.Call(ctx, "dir.list", params, &res); err != nil {
 		return err
 	}
 	return nil

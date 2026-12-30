@@ -76,4 +76,17 @@ func TestServerHostEnvironmentsAndDirListEnv(t *testing.T) {
 	if winDir.Path != `C:\Users\dev` || len(winDir.Entries) != 1 || winDir.Entries[0].Name != "Projects" {
 		t.Fatalf("winDir = %+v", winDir)
 	}
+
+	// Clients that omit env still dispatch through DirListEnv so default_env / POSIX paths work.
+	legacyResp := client.request(t, "dir.list", map[string]any{"path": "/home/dev"})
+	if !legacyResp.OK {
+		t.Fatalf("dir.list without env failed: %+v", legacyResp.Error)
+	}
+	var legacyDir DirListResult
+	if err := json.Unmarshal(legacyResp.Result, &legacyDir); err != nil {
+		t.Fatal(err)
+	}
+	if legacyDir.Path != "/home/dev" || len(legacyDir.Entries) != 1 || legacyDir.Entries[0].Name != "code" {
+		t.Fatalf("legacyDir = %+v", legacyDir)
+	}
 }

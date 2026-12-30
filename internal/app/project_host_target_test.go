@@ -25,15 +25,18 @@ type fakeProjectHostCaller struct {
 type fakeProjectHostCall struct {
 	method string
 	path   string
+	env    string
 }
 
 func (f *fakeProjectHostCaller) Call(_ context.Context, method string, params, result any) error {
 	path := ""
+	env := ""
 	if p, ok := params.(map[string]any); ok {
 		path, _ = p["path"].(string)
+		env, _ = p["env"].(string)
 	}
 	f.mu.Lock()
-	f.calls = append(f.calls, fakeProjectHostCall{method: method, path: path})
+	f.calls = append(f.calls, fakeProjectHostCall{method: method, path: path, env: env})
 	fn := f.fn
 	f.mu.Unlock()
 	if method != "dir.list" {
@@ -425,5 +428,41 @@ func TestAppDirListCapsEntries(t *testing.T) {
 	}
 	if len(res.Entries) != remote.MaxFilesListEntries {
 		t.Fatalf("entries = %d, want the cap %d", len(res.Entries), remote.MaxFilesListEntries)
+	}
+}
+
+func TestValidateProjectPathOnHostPassesEnv(t *testing.T) {
+	caller := hostDirFixture(t, map[string]remote.DirListResult{
+		"/home/dev/repo": {Entries: []remote.DirEntry{{Name: "cmd", Dir: true}}},
+	})
+	if err := validateProjectPathOnHost(context.Background(), caller, "wsl:Ubuntu", "/home/dev/repo"); err != nil {
+		t.Fatalf("validateProjectPathOnHost: %v", err)
+	}
+	if len(caller.calls) != 1 || caller.calls[0].env != "wsl:Ubuntu" || caller.calls[0].path != "/home/dev/repo" {
+		t.Fatalf("calls = %+v, want env=wsl:Ubuntu path=/home/dev/repo", caller.calls)
+	}
+}
+
+func TestPickerWindowsDriveRootNavigation(t *testing.T) {
+	if got := pickerParentPath(`C:\Users\dev`); got != `C:\Users` {
+		t.Fatalf("parent(C:\\Users\\dev) = %q", got)
+	}
+	if got := pickerParentPath(`C:\Users`); got != `C:\` {
+		t.Fatalf("parent(C:\\Users) = %q", got)
+	}
+	if !pickerCanGoUp(`C:\`) {
+		t.Fatal("pickerCanGoUp(C:\\) = false, want true so user can switch drives")
+	}
+	if got := pickerParentPath(`C:\`); got != `\` {
+		t.Fatalf("parent(C:\\) = %q, want \\", got)
+	}
+	if pickerCanGoUp(`\`) {
+		t.Fatal("pickerCanGoUp(\\) = true, want false at drive list root")
+	}
+	if got := pickerChildPath(`\`, `D:\`); got != `D:\` {
+		t.Fatalf("child(\\, D:\\) = %q, want D:\\", got)
+	}
+	if got := pickerChildPath(`\`, `E:`); got != `E:\` {
+		t.Fatalf("child(\\, E:) = %q, want E:\\", got)
 	}
 }

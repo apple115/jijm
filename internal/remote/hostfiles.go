@@ -111,7 +111,7 @@ func hostDirList(c *conn, h core.HostPort, req request) {
 			result model.DirListResult
 			err    error
 		)
-		if eh, ok := h.(core.EnvironmentHost); ok && (params.Env != "" || params.Path == "") {
+		if eh, ok := h.(core.EnvironmentHost); ok {
 			result, err = eh.DirListEnv(ctx, params.Env, params.Path)
 		} else {
 			result, err = h.Files().DirList(ctx, params.Path)

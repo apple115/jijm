@@ -216,6 +216,17 @@ func pickerOpenPath(ctx context.Context, exec execCaller, on, value string) (str
 }
 
 func pickerChildPath(dir, name string) string {
+	if model.IsWindowsAbs(name) {
+		return model.CleanEnvPath("windows", name)
+	}
+	if dir == `\` {
+		if model.IsWindowsAbs(name) {
+			return model.CleanEnvPath("windows", name)
+		}
+		if len(name) == 2 && name[1] == ':' {
+			return strings.ToUpper(name[:1]) + `:\`
+		}
+	}
 	if model.IsWindowsAbs(dir) {
 		return model.CleanEnvPath("windows", strings.TrimRight(dir, `\/`)+`\`+name)
 	}
@@ -226,11 +237,14 @@ func pickerChildPath(dir, name string) string {
 }
 
 func pickerParentPath(path string) string {
+	if path == `\` {
+		return `\`
+	}
 	if model.IsWindowsAbs(path) {
 		clean := model.CleanEnvPath("windows", path)
 		trimmed := strings.TrimRight(clean, `\`)
 		if len(trimmed) == 2 && trimmed[1] == ':' {
-			return trimmed + `\`
+			return `\`
 		}
 		if idx := strings.LastIndexByte(trimmed, '\\'); idx >= 0 {
 			parent := trimmed[:idx]
@@ -239,7 +253,7 @@ func pickerParentPath(path string) string {
 			}
 			return parent
 		}
-		return clean
+		return `\`
 	}
 	if model.IsPOSIXAbs(path) {
 		clean := model.CleanEnvPath("wsl:default", path)

@@ -86,14 +86,15 @@ func (a *App) settingsProjects() {
 	c := ui.Current()
 	t := c.Theme()
 	pageKey := sel(a, func() string {
-		out := fmt.Sprintf("%t|%t|%t|%t|%t|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v",
+		out := fmt.Sprintf("%t|%t|%t|%t|%t|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v",
 			a.projectCreating, a.projectPathEdit.open, a.projectPathEdit.renameOpen,
-			a.projectSaving, a.projectsLoading, len(a.projects), a.sidebarFilter,
+			a.projectSaving, a.projectsLoading, len(a.projects), len(a.hostEnvs[a.projectForm.HostID]),
+			a.sidebarFilter,
 			a.projectForm.Machine, a.projectForm.HostID, a.projectForm.Env, a.projectForm.Path,
 			a.projectPathEdit.id, a.projectPathEdit.machine, a.projectPathEdit.hostID,
 			a.selectedProjectID, a.remoteHostStates())
 		for _, p := range a.projects {
-			out += fmt.Sprintf("|%s:%s:%s:%s:%s", p.ID, p.Name, p.Path, p.Machine, p.HostID)
+			out += fmt.Sprintf("|%s:%s:%s:%s:%s:%s", p.ID, p.Name, p.Path, p.Machine, p.HostID, p.Env)
 		}
 		return out
 	})

@@ -731,7 +731,7 @@ func (a *App) saveProjectPath() {
 		defer cancel()
 		var err error
 		if caller != nil {
-			err = validateProjectPathOnHost(ctx, caller, path)
+			err = validateProjectPathOnHost(ctx, caller, p.Env, path)
 		} else {
 			err = ValidateProject(ctx, client, Project{ID: id, Machine: on, Path: path})
 		}
@@ -912,7 +912,7 @@ func (a *App) createProject() {
 		defer cancel()
 		var err error
 		if caller != nil {
-			err = validateProjectPathOnHost(ctx, caller, path)
+			err = validateProjectPathOnHost(ctx, caller, p.Env, path)
 		} else {
 			err = ValidateProject(ctx, client, p)
 		}
