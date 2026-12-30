@@ -169,12 +169,12 @@ func handshakeLocalStream(stream StreamConn, cfg ClientConfig) (*Client, error) 
 	if !ok {
 		return nil, fmt.Errorf("%w: expected a Unix socket", ErrHandshake)
 	}
-	uid, err := peerUID(socket)
-	if err != nil {
-		return nil, fmt.Errorf("%w: peer credentials: %v", ErrHandshake, err)
+	socketPath := ""
+	if len(cfg.Addrs) > 0 {
+		socketPath = cfg.Addrs[0]
 	}
-	if uid != uint32(os.Geteuid()) {
-		return nil, fmt.Errorf("%w: host runs as a different user", ErrHandshake)
+	if err := verifyLocalHostPeer(socket, socketPath); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrHandshake, err)
 	}
 	hello, err := json.Marshal(helloMessage{
 		T:          "hello",
