@@ -1,0 +1,280 @@
+{
+  "version": 1,
+  "threads": [
+    {
+      "id": "HGL-zgMPnP",
+      "anchor": {
+        "blockId": "q2-body",
+        "quote": "",
+        "ask": "win-vs-wsl-usage",
+        "choice": null,
+        "answer": "wsl 主力编程  然后原生windows 一些操作比如查看 浏览器 和 DBX 查看数据库 这种"
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:11:27.710Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "aFli1qB1X0",
+          "author": "human",
+          "name": "apple115",
+          "avatar": "/api/avatar/gravatar/7a6f6e66d21bf81fcd458ca99de8cc786a3681916bb140df977074869022418b",
+          "text": "wsl 主力编程  然后原生windows 一些操作比如查看 浏览器 和 DBX 查看数据库 这种",
+          "at": "2026-12-30T02:11:27.710Z"
+        }
+      ]
+    },
+    {
+      "id": "tuZtghr25e",
+      "anchor": {
+        "blockId": "q6-body",
+        "quote": "",
+        "ask": "failure-criteria",
+        "choice": null,
+        "answer": "投屏糊 和性能不好"
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:13:52.932Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "TxENJCtiOL",
+          "author": "human",
+          "name": "apple115",
+          "avatar": "/api/avatar/gravatar/7a6f6e66d21bf81fcd458ca99de8cc786a3681916bb140df977074869022418b",
+          "text": "投屏糊 和性能不好",
+          "at": "2026-12-30T02:13:52.932Z"
+        }
+      ]
+    },
+    {
+      "id": "f0wDeLlZof",
+      "anchor": {
+        "blockId": "*",
+        "quote": "",
+        "submit": true,
+        "asks": [
+          "arch-topology",
+          "win-vs-wsl-usage",
+          "screencast-scope",
+          "virtual-display",
+          "wsl-env-ux",
+          "failure-criteria"
+        ]
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:13:54.116Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "EyADf7gfbS",
+          "author": "human",
+          "name": "apple115",
+          "avatar": "/api/avatar/gravatar/7a6f6e66d21bf81fcd458ca99de8cc786a3681916bb140df977074869022418b",
+          "text": "Submitted the answers",
+          "at": "2026-12-30T02:13:54.116Z"
+        }
+      ]
+    },
+    {
+      "id": "scfwCldf-t",
+      "anchor": {
+        "blockId": "*",
+        "quote": "",
+        "submit": true,
+        "asks": [
+          "wsl-bridge-model",
+          "native-win-depth",
+          "cast-engine-impl",
+          "win-lifecycle",
+          "win-uipi"
+        ]
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:40:07.076Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "xBW4vn5Zn7",
+          "author": "human",
+          "name": "apple115",
+          "avatar": "/api/avatar/gravatar/7a6f6e66d21bf81fcd458ca99de8cc786a3681916bb140df977074869022418b",
+          "text": "Submitted the answers",
+          "at": "2026-12-30T02:40:07.076Z"
+        }
+      ]
+    },
+    {
+      "id": "80BTYrvj81",
+      "anchor": {
+        "blockId": "r2-q1-body",
+        "quote": "",
+        "ask": "wsl-bridge-model",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:42:32.430Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "s5Y7sKrkIJ",
+          "author": "agent",
+          "name": "Antigravity",
+          "text": "已采纳：经 wsl.exe -d <distro> -- hc connect 直接复用 WSL 内 Linux hc，并通过 wsl.exe 直启引擎子进程。",
+          "at": "2026-12-30T02:42:32.430Z"
+        }
+      ]
+    },
+    {
+      "id": "b9y2I9o1KJ",
+      "anchor": {
+        "blockId": "r2-q2-body",
+        "quote": "",
+        "ask": "native-win-depth",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:42:35.294Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "7ASnAvlpvH",
+          "author": "agent",
+          "name": "Antigravity",
+          "text": "已采纳：WSL 为完整一等公民；原生 Windows 侧做满投屏/远控 + 文件浏览/Git + 按需原生引擎/PowerShell，不强依赖原生 Windows hc。",
+          "at": "2026-12-30T02:42:35.294Z"
+        }
+      ]
+    },
+    {
+      "id": "JPgu6_GfzR",
+      "anchor": {
+        "blockId": "r2-q3-body",
+        "quote": "",
+        "ask": "cast-engine-impl",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:42:37.229Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "V_73lfhTio",
+          "author": "agent",
+          "name": "Antigravity",
+          "text": "已采纳：采用独立轻量 Rust sidecar jijm-wincast.exe（官方 windows crate：DXGI/WGC + D3D11 GPU 裁切/NV12 + Media Foundation 硬件 H.264/HEVC 零拷贝编码 + SendInput），进程隔离对齐 jijm-rdp。",
+          "at": "2026-12-30T02:42:37.229Z"
+        }
+      ]
+    },
+    {
+      "id": "VE-Y9hG8eD",
+      "anchor": {
+        "blockId": "r2-q4-body",
+        "quote": "",
+        "ask": "win-lifecycle",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:42:41.200Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "IDHKnX_AVM",
+          "author": "agent",
+          "name": "Antigravity",
+          "text": "已采纳：任务计划程序随登录自动拉起交互桌面会话 + 轻量系统托盘图标 + 完整 CLI。",
+          "at": "2026-12-30T02:42:41.200Z"
+        }
+      ]
+    },
+    {
+      "id": "2z5NlOqo6A",
+      "anchor": {
+        "blockId": "r2-q5-body",
+        "quote": "",
+        "ask": "win-uipi",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T02:42:42.655Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "rTlu0K8oLW",
+          "author": "agent",
+          "name": "Antigravity",
+          "text": "已采纳：安装/任务计划默认配置最高权限随登录静默启动，规避 UIPI 导致的管理员窗口无法远控问题。",
+          "at": "2026-12-30T02:42:42.655Z"
+        }
+      ]
+    },
+    {
+      "id": "2I6p4kuTpS",
+      "anchor": {
+        "blockId": "*",
+        "quote": "",
+        "submit": true,
+        "asks": [
+          "approve"
+        ]
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T03:29:21.486Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "t0THUZ2o3a",
+          "author": "human",
+          "name": "apple115",
+          "avatar": "/api/avatar/gravatar/7a6f6e66d21bf81fcd458ca99de8cc786a3681916bb140df977074869022418b",
+          "text": "Submitted the answers",
+          "at": "2026-12-30T03:29:21.486Z"
+        }
+      ]
+    },
+    {
+      "id": "AXIVrQIcgt",
+      "anchor": {
+        "blockId": "approval-p",
+        "quote": "",
+        "ask": "approve",
+        "choice": "approve",
+        "answer": null
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T03:31:10.828Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "R3bbbLCX8i",
+          "author": "agent",
+          "name": "Antigravity",
+          "text": "Answered approve",
+          "at": "2026-12-30T03:31:10.828Z"
+        }
+      ]
+    },
+    {
+      "id": "jQVIbL7L73",
+      "anchor": {
+        "blockId": "approval-p",
+        "quote": "",
+        "ask": "approve",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-12-30T03:31:11.386Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "g3AYdHsGWG",
+          "author": "agent",
+          "name": "Antigravity",
+          "text": "用户已批准设计方案并启动实施。",
+          "at": "2026-12-30T03:31:11.386Z"
+        }
+      ]
+    }
+  ]
+}

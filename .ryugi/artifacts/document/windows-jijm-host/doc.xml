@@ -1,0 +1,420 @@
+<doc>
+  <h1 id="title">Windows 版 jijm-host（Windows + WSL 双环境与高清 GPU 投屏）设计方案</h1>
+  <p id="summary">本文档定义 Windows 平台 <code>jijm-host</code> 的完整架构与交付规格：对用户而言只存在唯一的 <code>jijm-host.exe</code>（运行在 Windows 交互桌面会话中）。它通过 <code>//go:embed</code> 内嵌同源编译的轻量 Linux 执行器，按需静默托管到各 WSL 发行版并经单条 <code>wsl.exe</code> 长连接复用通道原生运行 <code>hc</code>、编程引擎、ext4 文件读写与 Linux <code>inotify</code>（彻底消除 <code>\\wsl.localhost</code> 9P 与轮询）；宿主机侧通过独立 Rust 投屏 sidecar <code>jijm-wincast.exe</code> 实现 <code>PerMonitorV2</code> 物理像素采集、D3D11 GPU 零拷贝裁切缩放与 Media Foundation 硬件 H.264/HEVC 编码，直接接入现有 <code>internal/remote</code> 协议，满足 iPhone / iPad 高清流畅投屏与全端（Mac / iOS）对话同步和项目管理。</p>
+  <h2 id="sec-intent">1. 意图、目标、非目标与反目标</h2>
+  <p id="intent-p"><b>意图：</b>Windows 用户的真实开发形态具有天然的双环境特征——主力编码、CLI 编程代理（Claude Code / Codex / Pi / Agy）、Git 与终端都在 WSL（Linux）中完成，而浏览器、DBX 等数据库与桌面工具运行在原生 Windows 桌面。设计必须把这两套环境收拢到同一台配对主机下、用户侧保持「一个 <code>jijm-host</code>」的零心智体验，同时以「绝不发糊、低延迟、高性能」为底线补齐 Windows 投屏与远控。</p>
+  <h3 id="sec-goals">目标</h3>
+  <ul id="goals-list">
+    <li><b>单 Host 双环境架构：</b>一台 Windows 电脑在客户端里只呈现为一台 <code>kind=windows</code> 主机，单次配对、单份 <code>docs/</code>、直连宿主机网卡（规避 WSL2 NAT/UDP 转发问题），通过新增可选 CRDT 字段 <code>Project.Env</code>（<code>wsl:&lt;distro&gt;</code> 或 <code>windows</code>）显式绑定运行环境，并支持 Host 默认环境。</li>
+    <li><b>零感知内嵌 WSL 执行器（100% 原生 Linux 性能）：</b><code>jijm-host.exe</code> 通过 <code>//go:embed</code> 内嵌同版本压缩的 Linux 执行器，首次连接 WSL 发行版时按内容 hash 自动释放并经单条 <code>wsl.exe</code> 长连接 stdio 复用通道托管（用户零安装、零版本漂移、主进程退出即销毁）。WSL 侧 100% 复用仓库现有 Linux 实现：原生 ext4 文件读写与搜索、原生 Linux <code>inotify</code>（<code>git_watcher_linux.go</code>）、原生 <code>hc</code>、原生引擎进程组清理（<code>Setpgid</code>）与同通道 MCP 代理，彻底消除 9P（<code>\\wsl.localhost</code>）性能与监听缺陷。</li>
+    <li><b>原生 Windows 侧实用能力：</b>原生侧做满高清投屏与远控，并提供原生文件浏览、Git 查看/操作及按需原生引擎调用，不强依赖原生 Windows 版 <code>hc</code>。</li>
+    <li><b>高清高性能 Windows 投屏（iPhone / iPad 优先）：</b>独立 Rust sidecar <code>jijm-wincast.exe</code>（对齐 <code>tools/jijm-rdp</code> 进程隔离模式），支持整屏（DXGI Desktop Duplication）+ <code>Viewport</code> 局部 1:1 裁切 + GPU 零拷贝硬件 H.264/HEVC（Media Foundation MFT）+ <code>SendInput</code> 鼠键远控 + 光标同步 + <code>show_window</code> 置前窗口（同时在 sidecar 内预留 WGC 单窗口采集能力）；无虚拟屏时协议层自动平滑回落主物理屏，若本机已安装开源虚拟屏驱动（VDD / IddCx）则自动识别复用。</li>
+    <li><b>无感开机常驻与安全提权远控：</b>通过 Windows 任务计划程序在用户登录交互会话中静默以最高权限自启（解决 UIPI 导致的管理员窗口无法远控问题），并在拉起原生 Windows 子进程与 <code>open_app</code> 时自动降权回普通用户令牌；配轻量系统托盘图标与完整 CLI。</li>
+  </ul>
+  <h3 id="sec-nongoals">非目标（v1 不做）</h3>
+  <ul id="nongoals-list">
+    <li>在 Mac 桌面端新建 <code>internal/remote</code> 投屏视频播放器（v1 投屏面向现有 iPhone / iPad <code>ioscast</code> 播放器；Mac 桌面端连 Windows 桌面可继续使用现有原生 RDP Asset，Mac 端投屏视图按需后续单开）。</li>
+    <li>在 iOS / iPad 客户端新增「独占单窗口采集」开关或多物理显示器切换 UI（v1 客户端沿用现有 <code>show_window</code> 将目标窗口置前到当前屏幕；<code>jijm-wincast.exe</code> 后端实现 WGC 单窗口通道供后续一键开启）。</li>
+    <li>把 <code>herdr-core</code>（<code>hc</code>）完整移植到原生 Windows ConPTY，或为原生 Windows 项目维护持久化多终端池 / Worker Run。</li>
+    <li>捆绑或自研 Windows 内核/UMDF 虚拟显示器驱动（IddCx）——v1 仅自动检测并兼容用户自行安装的开源 VDD。</li>
+    <li>投屏音频回传与多物理显示器同时拼接流。</li>
+    <li>兼容受限非管理员 Windows 标准账户、或引入微软付费 Authenticode 商业代码签名证书。</li>
+    <li>修改 <code>apple115/mygo</code> 底层框架，或构建 Windows 版 <code>jijm</code> 完整桌面 GUI 应用。</li>
+  </ul>
+  <h3 id="sec-antigoals">反目标（出现即须修正）</h3>
+  <ul id="antigoals-list">
+    <li><b>投屏发糊或性能劣化：</b>任何路径退回到非 DPI-Aware 的 DWM 位图缩放采集、CPU 侧整帧像素缩放/色域转换，或静默使用 CPU 软编码充当默认管线。</li>
+    <li>通过 <code>\\wsl.localhost</code>（9P 跨 VM 网络文件系统）做 WSL 目录扫描、文件监控或高频读写，导致慢一个量级和丢事件。</li>
+    <li>把 WSL 内部执行器暴露成需要用户单独下载、配置、升级或启停的第二套工具/常驻服务（用户视角必须始终只有一个 <code>jijm-host</code>）。</li>
+    <li>把 <code>jijm-host.exe</code> 注册为 Session 0 Windows Service，导致 DXGI/WGC 采集黑屏或 <code>SendInput</code> 被会话隔离拦截。</li>
+    <li>直接以管理员权限令牌启动原生 Windows 编程引擎（<code>claude</code> / <code>codex</code> / <code>git</code>）或 <code>open_app</code> 唤起的浏览器/桌面软件。</li>
+    <li>重载与 <code>HostID</code> 互斥的 <code>Project.Machine</code> 导致旧客户端或本地 SSH 机器路由错乱。</li>
+    <li>把 Windows 路径与 WSL POSIX 路径混用（如用宿主机 <code>filepath.IsAbs</code> 拒绝 <code>/home/...</code>，或把 <code>C:\...</code> 直接喂给 WSL 内工具）。</li>
+    <li><code>jijm-wincast.exe</code> 遇到显卡驱动重置、锁屏切换或 <code>DXGI_ERROR_DEVICE_REMOVED</code> 时导致 <code>jijm-host.exe</code> 主进程崩溃或残留僵尸子进程。</li>
+  </ul>
+  <h2 id="sec-decisions">2. 已定决策汇总</h2>
+  <table id="decisions-table">
+    <tr>
+      <th>
+        <p>维度</p>
+      </th>
+      <th>
+        <p>决定</p>
+      </th>
+      <th>
+        <p>来源</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>主机拓扑</p>
+      </td>
+      <td>
+        <p>单一 Windows Host（<code>jijm-host.exe</code> 运行在宿主机交互桌面会话），内建 WSL 环境支持，不拆双 Host</p>
+      </td>
+      <td>
+        <p>已采纳推荐（Round 1）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>双环境分工</p>
+      </td>
+      <td>
+        <p>WSL 承担主力编程；原生 Windows 承担浏览器、DBX 等桌面应用操作与投屏</p>
+      </td>
+      <td>
+        <p>用户提出（Round 1）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>WSL 访问架构（零 9P · 一体化）</p>
+      </td>
+      <td>
+        <p><code>jijm-host.exe</code> 通过 <code>//go:embed</code> 内嵌同源编译的轻量 Linux 执行器，按内容 hash 自动释放在 WSL 缓存目录并经单条 <code>wsl.exe</code> 长连接复用通道托管；用户视角始终只有一个 <code>jijm-host</code>，WSL 侧原生复用 ext4、<code>inotify</code>、Linux <code>hc</code> 与引擎进程组管理</p>
+      </td>
+      <td>
+        <p>用户确认（方案 C 升级）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>投屏客户端与窗口交互</p>
+      </td>
+      <td>
+        <p>v1 面向 iPhone / iPad 投屏（补 HEVC 协商与无 VDD 自动回落主物理屏，选窗口沿用 <code>show_window</code> 置前，sidecar 保留 WGC 单窗口能力）；Mac 桌面端 v1 不新建投屏播放器</p>
+      </td>
+      <td>
+        <p>用户确认（评审复核）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>虚拟显示器</p>
+      </td>
+      <td>
+        <p>v1 优先物理屏；若本机已安装开源虚拟屏驱动（VDD / IddCx）则自动识别复用，不捆绑驱动安装</p>
+      </td>
+      <td>
+        <p>已采纳推荐（Round 1）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>环境选择 UX</p>
+      </td>
+      <td>
+        <p>项目级显式绑定环境（<code>wsl:&lt;distro&gt;</code> / <code>windows</code>），Host 设默认环境（默认指向主 WSL 发行版）</p>
+      </td>
+      <td>
+        <p>已采纳推荐（Round 1）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>首要质量底线</p>
+      </td>
+      <td>
+        <p>投屏绝不发糊、不卡顿掉帧，保持低延迟低 CPU 占用</p>
+      </td>
+      <td>
+        <p>用户提出（Round 1）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>原生 Windows 侧深度</p>
+      </td>
+      <td>
+        <p>WSL 为完整一等公民；原生侧做满投屏/远控 + 文件浏览/Git + 按需原生引擎/PowerShell，不强依赖原生 Windows <code>hc</code></p>
+      </td>
+      <td>
+        <p>已采纳推荐（Round 2）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>投屏引擎实现</p>
+      </td>
+      <td>
+        <p>独立轻量 Rust sidecar <code>jijm-wincast.exe</code>（官方 <code>windows</code> crate：DXGI/WGC + D3D11 GPU 裁切/NV12 + Media Foundation 硬件 H.264/HEVC + <code>SendInput</code>）</p>
+      </td>
+      <td>
+        <p>已采纳推荐（Round 2）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>常驻与管理形态</p>
+      </td>
+      <td>
+        <p>任务计划程序随登录自启 + 轻量 Win32 系统托盘图标 + 完整 CLI</p>
+      </td>
+      <td>
+        <p>已采纳推荐（Round 2）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>最高权限与安全边界</p>
+      </td>
+      <td>
+        <p><code>jijm-host.exe</code> 与 <code>jijm-wincast.exe</code> 通过任务计划以最高权限静默自启以穿透 UIPI；拉起原生子进程及 <code>open_app</code> 自动降权回普通用户令牌；默认安装于 <code>%LOCALAPPDATA%\jijm\bin</code>，v1 假设管理员账号且不做商业代码签名</p>
+      </td>
+      <td>
+        <p>用户确认（Round 2 + 评审复核）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>项目环境字段（不重载 Machine）</p>
+      </td>
+      <td>
+        <p>在 <code>doc.Project</code> / <code>core.Project</code> 新增可选 CRDT 字段 <code>env</code>，保持 <code>Machine == &quot;&quot;</code> 不与 <code>HostID</code> 冲突</p>
+      </td>
+      <td>
+        <p>我的架构决策（供核对）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>宿主机全局路由与 <code>engine-env.json</code></p>
+      </td>
+      <td>
+        <p>全局 LLM（标题/定时解析/BotHome）与独立终端/Runs 默认走 <code>default_env</code>（WSL）；<code>engine-env.json</code> 保持单 Host 统一存储按次注入子进程</p>
+      </td>
+      <td>
+        <p>我的架构决策（供核对）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>编码封装与快捷键映射</p>
+      </td>
+      <td>
+        <p>Sidecar 将 Media Foundation Annex-B 转为 4 字节 AVCC 帧（关键帧带 SPS/PPS/VPS）；远控把 <code>Cmd+A/C/V/Z</code> 自动映射为 Windows <code>Ctrl</code></p>
+      </td>
+      <td>
+        <p>我的架构决策（供核对）</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="sec-arch">3. 整体架构与 Go Host Windows 适配</h2>
+  <mermaid id="arch-full">graph TB
+  Client[iPhone / iPad / Mac 客户端] --&gt;|QUIC + Datagram / Cloudflare Relay| Host[jijm-host.exe · 交互桌面会话 · 最高权限]
+  Host --&gt; Tray[轻量 Win32 托盘 · 状态/配对码/日志]
+  Host --&gt; Docs[(%APPDATA%/jijm/docs · CRDT + Blobs)]
+  Host --&gt;|NDJSON 控制 + Named Pipe AVCC 帧| Cast[jijm-wincast.exe · Rust Sidecar · 最高权限]
+  Cast --&gt;|DXGI / WGC + D3D11 GPU + MF HW MFT| WinDesktop[Windows 桌面 / 窗口 / VDD]
+  Cast --&gt;|SendInput + GetCursorInfo| WinDesktop
+  Cast --&gt;|降权令牌启动 open_app| WinApps[浏览器 / DBX 等普通权限应用]
+  Host --&gt;|单条 wsl.exe stdio 复用通道 · 自动释放内嵌 ELF| WslExec[内嵌 Linux 执行器 · 按发行版懒启]
+  WslExec --&gt;|原生 ext4 / inotify / Setpgid| WSLNative[WSL 原生 hc · 编程引擎 · Files · GitWatch · MCP]
+  Host --&gt;|env=windows · 降权令牌| WinOps[原生 OS Files / git.exe / 原生引擎]</mermaid>
+  <h3 id="sec-hostkind">3.1 HostKind 与数据目录规范</h3>
+  <ul id="hostkind-list">
+    <li><code>internal/core/paths.go</code>：<code>LocalDocsHostKind()</code> 在 <code>runtime.GOOS == &quot;windows&quot;</code> 时返回 <code>&quot;windows&quot;</code>。配置与数据根目录沿用 <code>os.UserConfigDir()</code>，在 Windows 上解析为 <code>%APPDATA%\jijm\</code>（包含 <code>settings.json</code>、<code>mobile.json</code>、<code>engine-env.json</code>、<code>docs/</code>、<code>docs/blobs/</code>）。</li>
+    <li><b>安装与日志目录：</b>可执行文件默认安装到 <code>%LOCALAPPDATA%\jijm\bin\</code>（<code>jijm-host.exe</code> 内嵌 Linux 执行器，仅与其同目录放置 <code>jijm-wincast.exe</code>）；诊断日志写入 <code>%LOCALAPPDATA%\jijm\logs\host.log</code>，替代当前硬编码的 <code>~/Library/Logs/jijm/</code>。</li>
+    <li><b>白名单与 UI 标签：</b>在 <code>internal/model/remotewire.go</code>（<code>pairingHostKinds</code>）、<code>internal/hostcore/pairedhosts.go</code>、<code>internal/localstore/service.go</code> 与 <code>internal/app/settings_hosts.go</code> 中统一补齐 <code>&quot;windows&quot;</code>（展示名 <code>&quot;Windows&quot;</code>）。</li>
+  </ul>
+  <h3 id="sec-syscalls">3.2 消除 Unix 专属系统调用（使 <code>jijm-host</code> 原生编译通过）</h3>
+  <p id="syscalls-intro">经 <code>GOOS=windows GOARCH=amd64 CGO_ENABLED=0</code> 实测，当前 <code>cmd/jijm-host</code> 依赖树仅 5 处 Unix 调用阻断编译，全部通过平台构建标签收敛：</p>
+  <ul id="syscalls-list">
+    <li><b>文件排他锁：</b>新增 <code>internal/fileutil/flock_unix.go</code>（<code>syscall.Flock</code>）与 <code>flock_windows.go</code>（<code>golang.org/x/sys/windows.LockFileEx</code> 非阻塞独占锁 <code>LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY</code>），统一替换 <code>internal/localstore/service.go</code>、<code>internal/workflow/engine.go</code>、<code>internal/workflow/git.go</code> 与 <code>cmd/jijm-host/doctor.go</code>。</li>
+    <li><b>子进程组强杀：</b><code>internal/workflow/git.go</code> 抽离 <code>proc_unix.go</code> / <code>proc_windows.go</code>；Windows 使用 Job Object（<code>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</code>）包裹子进程树，取消或超时时一次性回收全部孙进程，并设置 <code>CREATE_NO_WINDOW</code> 避免控制台闪窗。</li>
+    <li><b>文件并发编辑修订号：</b>新增 <code>internal/host/files_stat_windows.go</code>，通过 <code>windows.GetFileInformationByHandle</code> 填充 <code>dev</code>（VolumeSerialNumber）、<code>ino</code>（FileIndex）、<code>mtimeNS</code>、<code>size</code> 与 <code>nlink</code>；<code>files.go</code> 中 UID 比较在 Windows 侧以可写检查代替 <code>os.Geteuid()</code>。</li>
+    <li><b>本机控制通道：</b>拆分 <code>internal/remote/localserver_unix.go</code> 与 <code>localserver_windows.go</code>。Windows 10 1803+ 原生支持 AF_UNIX（<code>net.ListenUnix</code>），权限校验改用文件锁 + 当前用户目录 SID/ACL 校验（显式放行同一用户的普通权限与管理员权限进程互通）；若 AF_UNIX 不可用则回退 <code>127.0.0.1:&lt;ephemeral&gt;</code> + <code>host.local.json</code> 随机 bearer token 认证。</li>
+    <li><b><code>doctor</code> 诊断增强：</b>将 <code>syscall.Statfs</code> 拆为 <code>disk_unix.go</code> / <code>disk_windows.go</code>（<code>windows.GetDiskFreeSpaceEx</code>）；Windows 版 <code>jijm-host doctor</code> 统一以 <code>jijm-host</code> 视角输出：已安装 WSL 发行版列表与默认发行版、WSL 内部连接与 <code>inotify</code> / <code>hc</code> / <code>claude</code> / <code>codex</code> / <code>pi</code> / <code>git</code> 可用性、<code>jijm-wincast.exe</code> 探测与 GPU 硬件编码器能力（H.264/HEVC MFT）、当前进程是否具备管理员权限（UIPI 状态）及防火墙 UDP 47800 状态。</li>
+  </ul>
+  <h2 id="sec-dual-env">4. Windows + WSL 双环境模型与一体化内嵌执行器</h2>
+  <h3 id="sec-env-model">4.1 项目环境字段（<code>Project.Env</code>）与发现协议</h3>
+  <ul id="env-model-list">
+    <li>
+      <b>新增可选 CRDT 字段 <code>Project.Env</code>（我的架构决策，不重载 <code>Project.Machine</code>）：</b>
+      由于代码库中 
+      <code>Project.Machine</code>
+       与 
+      <code>Project.HostID</code>
+       互斥（
+      <code>Machine != &quot;&quot;</code>
+       会被客户端 20 余处逻辑路由为本地 
+      <code>hc</code>
+       SSH 远端机器），因此在 
+      <code>doc.Project</code>
+       与 
+      <code>core.Project</code>
+       增加可选 LWW 字段 
+      <code>Env string `json:&quot;env,omitempty&quot;`</code>
+      ，Windows/WSL 项目保持 
+      <code>Machine == &quot;&quot;</code>
+       与正常 
+      <code>HostID</code>
+      ，对未升级的旧客户端 100% 向前兼容。取值语义：
+      
+      <ul>
+        <li><code>&quot;wsl:&lt;distro&gt;&quot;</code>（如 <code>&quot;wsl:Ubuntu&quot;</code>）：显式绑定到该 WSL 发行版。</li>
+        <li><code>&quot;windows&quot;</code>：显式绑定到宿主机原生 Windows 环境。</li>
+        <li><code>&quot;&quot;</code>：按 Host 默认环境解析（<code>settings.json</code> 的 <code>default_env</code>；未配置时自动检测 WSL 默认发行版，通过注册表 <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss</code> / <code>wsl.exe --list --quiet</code> 读取，若本机未装 WSL 则回退 <code>&quot;windows&quot;</code>）。</li>
+      </ul>
+    </li>
+    <li><b>环境枚举 RPC（<code>host.environments</code>）：</b>返回本机可用环境列表 <code>[{id, label, kind, default, home, hc_ready}]</code>（如 <code>wsl:Ubuntu</code> 与 <code>windows</code>）。非 Windows Host 无需实现或返回单条本机环境。Mac / iOS 客户端在「向该主机新建项目」时若收到多于 1 个环境，在路径选择器顶部展示环境切换（默认选中 <code>default=true</code> 的主 WSL 发行版），创建项目时写入 <code>Project.Env</code>。</li>
+    <li><b><code>dir.list</code> 扩展可选参数 <code>env</code>：</b>客户端浏览远程 Windows Host 目录时携带 <code>env</code>（缺省走 Host 默认环境）；<code>env=wsl:&lt;distro&gt;</code> 由内嵌 WSL 执行器直接列出原生 ext4 目录（<code>path=&quot;&quot;</code> 时取 WSL <code>$HOME</code>），<code>env=windows</code> 直接列出 Windows 目录（<code>path=&quot;&quot;</code> 时取 <code>%USERPROFILE%</code>，根目录列出已挂载盘符 <code>C:\</code>、<code>D:\</code> 等）。</li>
+    <li><b>环境感知路径校验与拼接：</b>WSL 环境严格使用 POSIX <code>path</code> 语义（允许 <code>/...</code> 绝对路径），Windows 环境使用 <code>filepath</code> 驱动器路径语义（允许 <code>C:\...</code> / UNC 路径）；更新 <code>model.ValidDirListPath</code> 与 <code>core.ChatWorkspaceCwd</code> 同时接受 POSIX 与 Windows 驱动器绝对路径，并按项目 <code>Env</code> 选定分隔符，杜绝跨平台误杀或混拼。</li>
+  </ul>
+  <h3 id="sec-wsl-embedded">4.2 内嵌一体化的 WSL 执行器（零感知、零 9P、零轮询）</h3>
+  <p id="wsl-embedded-intro">从用户安装、更新、排障的视角看，始终只有一个 <code>jijm-host.exe</code>。内嵌 Linux 执行器是 <code>jijm-host.exe</code> 的内部实现细节，完全由同一仓库 Go 代码交叉编译并随主程序原子分发：</p>
+  <ul id="wsl-embedded-list">
+    <li><b>编译期 <code>//go:embed</code> 打包：</b>构建 <code>jijm-host.exe</code> 前，同一仓库以 <code>GOOS=linux GOARCH=amd64 CGO_ENABLED=0</code>（ARM64 同理）编译精简 Linux 执行器（仅引用 <code>internal/host</code>、<code>internal/gitwatch</code>、<code>internal/hc</code> 与引擎进程封装，不含 SQLite/CRDT/QUIC/UI），经 zstd/gzip 压缩后（约 2–3MB）通过 <code>//go:embed</code> 嵌入 <code>jijm-host.exe</code>。本地开发可用环境变量 <code>JIJM_WSL_AGENT_BIN</code> 覆盖以加速迭代。</li>
+    <li><b>按内容 hash 静默释放与自动清理：</b><code>jijm-host.exe</code> 首次连接某 WSL 发行版时，检查 WSL 内 <code>~/.cache/jijm/wsl-exec-&lt;sha256前12位&gt;</code> 是否存在且可执行；缺失时通过单条 <code>wsl.exe -d &lt;distro&gt;</code> stdin 流解压原子写入（临时文件 + <code>chmod 0700</code> + <code>mv</code>）并自动清理旧 hash 缓存文件。升级 <code>jijm-host.exe</code> 时内部执行器自动随版本同步，永远不会出现版本漂移。</li>
+    <li>
+      <b>单条复用长连接（非独立常驻服务）：</b>
+      每个被引用的 WSL 发行版懒建唯一一条 
+      <code>wsl.exe -d &lt;distro&gt; -- ~/.cache/jijm/wsl-exec-&lt;hash&gt;</code>
+       子进程连接（带 
+      <code>CREATE_NO_WINDOW</code>
+       与 Windows Job Object 绑定）：
+      
+      <ul>
+        <li><b>生死绑定：</b>它不是 systemd 常驻服务；<code>jijm-host.exe</code> 退出或断管时，Linux 执行器立即感知 EOF 并优雅回收自身托管的引擎子进程后退出。WSL 休眠/重启时由宿主机自动重连重建。</li>
+        <li>
+          <b>轻量多路复用帧协议：</b>
+          在同一条 
+          <code>stdin/stdout</code>
+           管道上复用 
+          <code>[4B len][4B stream_id][1B type][payload]</code>
+          ，承载四类流量：
+          
+          <ol>
+            <li><b>Control RPC（stream 0）：</b>原生 Linux <code>Files</code>（list/read/save/search/dir.list）、<code>LoadChatFile</code>、<code>claude.LocalModels</code>、<code>env/tool probe</code>、blob 暂存（将手机发来的图片字节经管道直写 WSL <code>~/.cache/jijm/blobs/&lt;sha256&gt;</code>，完全不走 <code>/mnt/c</code> 跨 FS 慢读）。</li>
+            <li><b><code>hc</code> 透明隧道流：</b>Linux 侧直接执行 <code>hc connect</code>（加载登录 shell PATH，优先 <code>wsl_hc_path</code>），把字节流直接桥接给宿主机 <code>hc.Client</code>（实现 <code>hc.Transport</code> 接口）。宿主机主 <code>r.client</code>、独立 <code>Terminals</code> 与 <code>Runs</code> 快照（单一 <code>r.state.Seq</code>）默认绑定到 <code>default_env</code> 发行版；其余发行版懒建独立 <code>*hc.Client</code> 服务各自项目级终端/Git/GitHub/Workers。</li>
+            <li><b>原生 <code>inotify</code> 监听流：</b>Linux 侧直接复用现成的 <code>internal/gitwatch/git_watcher_linux.go</code>（<code>WatchPaths</code>）监听项目目录与 <code>.git</code>，实时推送变更路径事件回宿主机 <code>workspaceMonitor</code> 与 <code>GitWatch</code>——毫秒级响应，零 9P、零轮询。</li>
+            <li><b>引擎进程与反向 MCP 流：</b>Linux 侧直接以登录 shell 环境启动 <code>claude</code> / <code>codex</code> / <code>pi</code> / <code>agy</code>（传入 <code>cwd</code>、<code>argv</code> 与仅针对该次启动的 <code>engine-env</code> 映射，彻底告别跨 Windows <code>wsl.exe</code> 的引号/转义地狱），使用 Linux 原生 <code>Setpgid</code> + <code>SIGINT</code>/<code>SIGKILL</code> 精确回收进程树；同时在 Linux 侧起一个仅本机可访问的临时 Unix Socket（或自举 <code>--mcp-proxy</code> 模式），把引擎发起的 <code>board-mcp</code> 与 <code>ssh-logs-mcp</code> 请求沿同一条复用管道反向转发回宿主机 <code>jijm-host.exe</code> 处理，零防火墙/端口/WSL interop 限制。</li>
+          </ol>
+        </li>
+      </ul>
+    </li>
+    <li>
+      <b>宿主机全局 LLM 与 <code>engine-env.json</code>（我的架构决策）：</b>
+      <ul>
+        <li>不绑定具体项目的宿主机全局 LLM 调用（<code>claude.SuggestChatTitle</code>、<code>schedule.parse</code>、全局 BotHome 回合）统一路由到 Host 的 <code>default_env</code>（默认主 WSL 发行版），保证仅在 WSL 内安装 <code>claude</code> 时全功能正常。</li>
+        <li><code>engine-env.json</code> 保持单 Host 统一存储；适用性探测同时覆盖 <code>default_env</code> 与原生 Windows，按次通过复用通道注入对应引擎子进程，绝不污染 <code>jijm-host.exe</code> 全局环境，日志严禁打印敏感值。</li>
+      </ul>
+    </li>
+    <li><b>未安装 <code>hc</code> 时的清晰降级：</b>若 WSL 发行版内未装 <code>hc</code>，内嵌执行器依然能独立提供原生文件读写、<code>inotify</code> 监控与全部聊天引擎，仅终端/Run 面板提示针对该发行版的 <code>hc</code> 安装指引。</li>
+  </ul>
+  <h3 id="sec-win-native">4.3 原生 Windows 侧项目能力（<code>env == &quot;windows&quot;</code>）</h3>
+  <ul id="win-native-list">
+    <li><b>普通权限令牌启动（去提权）：</b>所有原生 Windows 项目的 <code>git.exe</code>、原生引擎（<code>claude</code> / <code>codex</code> / <code>pi</code> / <code>agy</code>）均通过复制当前登录桌面 <code>explorer.exe</code> 的 medium-integrity 令牌（<code>CreateProcessWithTokenW</code>）以降权普通用户身份启动，绝不继承 <code>jijm-host.exe</code> 的管理员权限，并附加 <code>CREATE_NO_WINDOW</code>。</li>
+    <li><b>Files &amp; Git &amp; GitWatch：</b>不依赖 <code>hc</code>，直接走 Windows 原生文件系统（<code>files.go</code> + <code>files_stat_windows.go</code>）与原生 <code>git.exe</code>（带 <code>-c core.quotepath=false</code>）；GitWatch 采用 Windows <code>ReadDirectoryChangesW</code>（或轻量定时轮询）替代空实现。</li>
+    <li><b>终端边界：</b>v1 不强制要求原生 Windows 版 <code>hc</code>；未检测到原生 <code>hc</code> 时，原生项目的终端面板展示明确提示（引导切到 WSL 终端或在投屏中使用 Windows Terminal）。</li>
+  </ul>
+  <h2 id="sec-wincast">5. Windows 高清高性能投屏引擎（<code>tools/jijm-wincast</code>）</h2>
+  <p id="wincast-intro">投屏的清晰度与性能是本项目的第一底线。我们采用与 <code>tools/jijm-rdp</code> 相同的进程隔离 Rust sidecar 模式（<code>tools/jijm-wincast</code> → <code>jijm-wincast.exe</code>），基于微软官方 <code>windows</code> crate 直接调用 Direct3D 11、DXGI、Windows.Graphics.Capture 与 Media Foundation 硬件编码器。</p>
+  <mermaid id="wincast-pipeline">flowchart LR
+  subgraph Capture [1. 物理像素采集 · PerMonitorV2]
+    DXGI[整屏 · DXGI Desktop Duplication]
+    WGC[单窗口 · Windows.Graphics.Capture · 预留]
+  end
+  subgraph GPU [2. 全程 D3D11 显存零拷贝处理]
+    Tex[ID3D11Texture2D · BGRA 物理像素]
+    VP[ID3D11VideoProcessor · Viewport 1:1 裁切 / 高质量缩放 / BGRA-&gt;NV12]
+    MFT[Media Foundation Hardware MFT · NVENC / QSV / AMF · HEVC 优先]
+  end
+  subgraph Wire [3. 封装与传输]
+    AVCC[Annex-B -&gt; 4B AVCC + 关键帧参数集]
+    Pipe[Named Pipe 二进制帧流 -&gt; jijm-host.exe]
+    QUIC[internal/remote QUIC Datagram + 拥塞控制 + FrameControl]
+  end
+  DXGI --&gt; Tex
+  WGC --&gt; Tex
+  Tex --&gt; VP
+  VP --&gt;|IMFDXGIDeviceManager 零拷贝| MFT
+  MFT --&gt; AVCC --&gt; Pipe --&gt; QUIC</mermaid>
+  <h3 id="sec-wincast-quality">5.1 清晰度与性能硬指标（反发糊 / 反卡顿设计）</h3>
+  <ul id="wincast-quality-list">
+    <li><b>1:1 物理像素，绝不 DWM 缩放：</b><code>jijm-wincast.exe</code> 同时内嵌 <code>dpiAwareness=PerMonitorV2</code> manifest 并在入口显式调用 <code>SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)</code>。4K 150%/200% 缩放屏下采集尺寸均为物理像素。</li>
+    <li><b>GPU 零拷贝 <code>Viewport</code> 局部锐利放大：</b>手机/iPad 放大查看 DBX 数据表或浏览器小字时，客户端按现有协议发送 <code>viewport</code>（归一化 <code>Region</code> + 目标像素 <code>PixelsWide/PixelsHigh</code>）。<code>ID3D11VideoProcessor</code> 在显存内按源矩形精确裁切并做高质量硬件缩放 + BT.709 BGRA→NV12 转换，确保放大后 1:1 物理像素输出、文字锐利无色偏。</li>
+    <li>
+      <b>硬件编码优先与低延迟参数：</b>
+      通过 
+      <code>MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)</code>
+       枚举硬件编码器，绑定 
+      <code>IMFDXGIDeviceManager</code>
+       实现显存直喂编码器（禁止 
+      <code>StagingTexture</code>
+       回读 CPU）。
+      
+      <ul>
+        <li>优先 <b>HEVC（H.265）</b>（同步更新 <code>internal/app/screencast_client.go</code> 根据 <code>capability.Codecs</code> 优先请求 <code>&quot;hevc&quot;</code>），GPU 不支持或旧客户端请求 <code>&quot;h264&quot;</code> 时回落 <b>H.264 High Profile</b>。</li>
+        <li>开启低延迟（<code>CODECAPI_AVLowLatencyMode=true</code>）、关闭 B 帧（<code>DefaultBPictureCount=0</code>）、启用受控码率（CBR + 短 VBV 缓冲避免突发尖峰）、关闭周期性 2 秒 IDR（超长 GOP，仅首帧 / 分辨率变化 / <code>FrameControl.ConsumeKeyFrameRequest()</code> 时经 <code>CODECAPI_AVEncVideoForceKeyFrame</code> 触发关键帧）。</li>
+        <li>支持运行中动态调码率（<code>CODECAPI_AVEncCommonMeanBitRate</code>）与预编码丢帧门控（<code>FrameControl.ShouldSkipFrame()</code> / <code>ShouldEncode()</code>），完整接入 <code>internal/remote</code> 双闭环拥塞控制。</li>
+        <li><b>无硬件编码器兜底：</b>仅在无任何 Hardware MFT（如纯软件虚拟机）时回落微软软件 H.264 MFT（限 1080p/30fps）并在日志与状态明确告警，绝不静默假装硬件加速。</li>
+      </ul>
+    </li>
+    <li><b>Annex-B → AVCC 转换：</b>实时剥离 Media Foundation 输出的 Annex-B 起始码转为 4 字节大端长度前缀 AVCC 格式，并在每个关键帧前拼入 SPS/PPS（H.264）或 VPS/SPS/PPS（HEVC），直接复用 iOS / iPad <code>ioscast</code> 硬件解码器。</li>
+    <li><b>性能验收基线（实机目标）：</b>在 4K@150% DPI 物理屏的常见独显/核显（NVENC / QuickSync / AMF）Windows 11 机器上，局域网 60fps 持续投屏：<code>jijm-wincast.exe</code> 采集+编码端到端延迟 ≤ 20ms、CPU 占用 ≤ 8%、无周期性 IDR 卡顿、放大 2x 查看 DBX / 浏览器 12px 文本边缘清晰无模糊重影。</li>
+  </ul>
+  <h3 id="sec-wincast-sources">5.2 采集源、无 VDD 协议回落、窗口置前与虚拟屏</h3>
+  <ul id="wincast-sources-list">
+    <li><b>无 VDD 时协议层平滑回落物理屏（我的架构决策）：</b>更新 <code>internal/remote/screencast.go</code>：引入可选 <code>HasVirtualDisplay() bool</code> 能力探测（无 VDD 时向客户端上报 <code>VirtualDisplay=false</code>）；当客户端（含未升级旧版 iOS App）发来 <code>params.Virtual != nil</code> 但宿主机无 VDD 时，不再报错中断，而是自动降级为主物理显示器整屏采集，并在每帧 <code>Frame.SourceAspect</code> 回传物理屏真实纵横比，客户端按物理比例正常渲染与 <code>Viewport</code> 缩放。</li>
+    <li><b>整屏采集（<code>WindowID == 0</code>）：</b>通过 DXGI Desktop Duplication 采集目标显示器（默认主显示器），事件驱动（静止画面零无效编码、动画面满 60fps）；遇 <code>DXGI_ERROR_ACCESS_LOST</code>（锁屏 / UAC / 分辨率变更 / 驱动重启）在 500ms 内自动重建输出复制而不中断连接。</li>
+    <li>
+      <b>窗口置前与 WGC 单窗口能力：</b>
+      <ul>
+        <li>v1 客户端窗口选择器沿用现有 <code>Action: &quot;show_window&quot;</code>：<code>jijm-wincast.exe</code> 将指定 <code>HWND</code> 恢复最小化并置前到当前采集显示器（必要时自动把窗口移至当前采集屏）。</li>
+        <li>同时在 <code>jijm-wincast.exe</code> 内完整实现 WinRT <code>Windows.Graphics.Capture</code>（<code>CreateForWindow</code>）单窗口采集路径（当 <code>WindowID != 0</code> 时启用），为后续客户端开放独占单窗口模式做好零返工基础。</li>
+        <li><code>ScreenCastWindows</code> 枚举可见、非最小化、非 <code>DWMWA_CLOAKED</code>、宽高 ≥ 160×90 的顶级窗口（<code>ID = uint32(HWND)</code>）并抓缩略图 JPEG；<code>ScreenCastApps</code> 枚举运行中应用与开始菜单常用应用并提取图标 PNG（支持 <code>open_app</code> 以降权令牌启动/置前）。</li>
+      </ul>
+    </li>
+    <li><b>开源虚拟显示器（VDD / IddCx）自动兼容：</b>枚举显示适配器名称/设备 ID 识别本机是否已挂载常见开源 IddCx 虚拟屏（Virtual Display Driver / IddSampleDriver / Parsec VDD）；存在时 <code>HasVirtualDisplay()</code> 返回 <code>true</code>，按客户端 <code>VirtualDisplaySpec</code> 经 <code>ChangeDisplaySettingsExW</code> 调整该虚拟屏分辨率并采集，断开后恢复原分辨率。</li>
+  </ul>
+  <h3 id="sec-wincast-input">5.3 远控输入、快捷键映射与光标同步</h3>
+  <ul id="wincast-input-list">
+    <li><b>鼠标与触摸手势：</b>将归一化坐标 <code>(x, y)</code> 映射到目标显示器（或窗口客户区）虚拟桌面绝对坐标（<code>0..65535</code>，<code>MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK</code>），正确处理多屏负坐标原点与高 DPI；支持 <code>move / down / drag / up / click / click2 / double / right / scroll</code>。</li>
+    <li><b>键盘与跨平台快捷键（我的架构决策）：</b>在 Windows 侧按 <code>input.Key</code> 字符串直接映射到 Windows <code>VK_*</code> 虚拟键码与扫描码（不依赖 macOS <code>CGKeyCode</code>）；客户端发来的 <code>cmd+a/c/v/z</code> 与 <code>command</code> 修饰位自动映射为 <code>VK_CONTROL</code>（Ctrl）。</li>
+    <li><b>Unicode 文本输入：</b><code>action=&quot;text&quot;</code> 走 <code>SendInput</code> 的 <code>KEYEVENTF_UNICODE</code>（UTF-16 代理对拆发），无视当前 Windows 输入法中英文状态。</li>
+    <li><b>光标形态同步：</b>30Hz 轻量轮询 <code>GetCursorInfo</code>，仅在 <code>hCursor</code> 或可见性变化时通过 <code>GetIconInfo</code> 转换光标 RGBA 为 PNG + 热点坐标，经控制信道推送 <code>model.CursorShape</code>。</li>
+  </ul>
+  <h3 id="sec-wincast-ipc">5.4 <code>jijm-host.exe</code> ↔ <code>jijm-wincast.exe</code> 进程隔离协议</h3>
+  <ul id="wincast-ipc-list">
+    <li><b>按需拉起与自动回收：</b>平时无投屏会话时不常驻 <code>jijm-wincast.exe</code>（零 GPU/显存占用）；首次投屏或查询窗口/应用时拉起，全部会话结束空闲 60 秒后退出；经 Windows Job Object 绑定主进程生命周期，防止孤儿残留。</li>
+    <li>
+      <b>双信道设计：</b>
+      <ul>
+        <li><b>控制信道（stdin / stdout NDJSON）：</b><code>probe</code>、<code>list_windows</code>、<code>list_apps</code>、<code>start_capture</code>、<code>set_viewport</code>、<code>set_bitrate</code>、<code>force_keyframe</code>、<code>set_skip_mod</code>、<code>input</code>、<code>stop_capture</code> 及事件 <code>cursor</code>、<code>status</code>、<code>error</code>。</li>
+        <li><b>视频帧信道（唯一命名管道 <code>\\.\pipe\jijm-wincast-&lt;pid&gt;-&lt;nonce&gt;</code>，仅当前用户 DACL）：</b>33 字节定长头（<code>len u32</code>、<code>flags u8</code> [bit0=keyframe, bit1=hevc]、<code>width u32</code>、<code>height u32</code>、<code>aspect f32</code>、<code>region_x/y/w/h f32×4</code>）紧跟 AVCC payload，零 base64 膨胀。</li>
+      </ul>
+    </li>
+    <li><b><code>internal/screencast/*_windows.go</code> 适配：</b>实现现有 <code>Available</code>、<code>CanControl</code>、<code>Capture</code>、<code>Windows</code>、<code>Applications</code>、<code>NewController</code>、<code>NewDisplayController</code>、<code>WatchCursor</code>、<code>KeepDisplayAwake</code>（<code>SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)</code>）、<code>NewVirtualDisplay</code> 与 <code>HasVirtualDisplay</code>。</li>
+  </ul>
+  <h2 id="sec-lifecycle">6. 常驻运行、系统托盘、权限与发布分发</h2>
+  <ul id="lifecycle-list">
+    <li><b>交互桌面会话 + 最高权限自启：</b>提供 <code>jijm-host service install|uninstall|start|stop|status</code> 子命令与一键安装脚本 <code>deploy/install-host.ps1</code>。安装目录为 <code>%LOCALAPPDATA%\jijm\bin\</code>，向 Windows Task Scheduler 注册当前用户的 <code>LogonTrigger</code> 任务（<code>RunLevel=Highest</code>、允许电池供电、无运行时限、失败自动重启），确保进程运行在交互桌面 Session 1+ 且静默具备最高权限以穿透 UIPI；非 <code>relay-only</code> 模式下同步添加 Windows Defender Firewall 私有网络 UDP 47800 入站规则。</li>
+    <li><b>轻量系统托盘（<code>--tray</code> / <code>--no-tray</code>）：</b>Windows 版 <code>jijm-host.exe run</code> 默认启用纯 Go Win32 <code>Shell_NotifyIconW</code> 托盘图标（零 WebView、内存 &lt; 2MB；脚本或调试可用 <code>--no-tray</code> 关闭）。菜单包含：在线/已连设备/投屏/默认环境状态、配对新设备（二维码弹窗或一键复制 <code>jijm://pair?...</code>）、切换默认环境、打开日志目录、重启与退出。</li>
+    <li><b>自更新（<code>update_windows.go</code>）：</b>扩展 <code>jijm-host-manifest.json</code> 支持 <code>windows-amd64</code> 资产包（zip 内含 <code>jijm-host.exe</code> [已内嵌同版本 Linux 执行器] 与 <code>jijm-wincast.exe</code>，保留旧 Linux 键兼容）。更新时先检查是否提权（未提权时经 <code>ShellExecuteW(&quot;runas&quot;)</code> 或任务计划触发重启），将运行中的旧 <code>.exe</code> 重命名为 <code>.old</code>、校验 SHA-256 落盘新文件，并经任务计划程序重启；重启后首次连 WSL 自动同步新版内嵌执行器。</li>
+    <li><b>CI/CD 构建（<code>.github/workflows/release.yml</code>）：</b>新增 <code>windows-latest</code> job，先以 <code>GOOS=linux GOARCH=amd64 CGO_ENABLED=0</code> 编译并压缩内部 WSL 执行器，再编译内嵌该执行器的 <code>jijm-host.exe</code>（<code>GOOS=windows GOARCH=amd64 CGO_ENABLED=0</code>）与 <code>tools/jijm-wincast</code>（<code>cargo build --release --target x86_64-pc-windows-msvc</code>），打包为 <code>jijm-host-windows-amd64.zip</code> 自动发布并更新 manifest（v1 不要求 Authenticode 商业签名）。</li>
+  </ul>
+  <h2 id="sec-builder">7. 留给实现者决定的事项</h2>
+  <ul id="builder-list">
+    <li>内嵌 WSL 执行器单管道多路复用的具体帧实现（自写极简 9 字节定长头帧复用或引入成熟无外部依赖流复用器，保证小体积与低延迟）。</li>
+    <li><code>tools/jijm-wincast</code> 内部模块划分、<code>windows</code> crate 具体小版本与特性开关精简（推荐单二进制 &lt; 5MB）。</li>
+    <li><code>jijm-wincast.exe</code> 的二进制查找顺序细节（<code>JIJM_WINCAST_BIN</code> → 与 <code>jijm-host.exe</code> 同目录 → 开发构建目录，参考 <code>internal/remotedesktop.ResolveRDPBinary</code>）。</li>
+    <li>系统托盘配对二维码弹窗的 Win32 GDI 绘制实现与图标视觉细节。</li>
+    <li>原生 Windows 项目（<code>env == &quot;windows&quot;</code>）在未装原生 <code>hc</code> 时是否附带非持久单会话 ConPTY 临时终端（v1 允许仅展示切到 WSL 的引导提示）。</li>
+    <li>单元测试、Windows 侧模拟测试与实机投屏帧率/清晰度验证脚本的组织形式。</li>
+  </ul>
+  <h2 id="sec-phases">8. 实施分阶段路线与验收</h2>
+  <ol id="phases-list">
+    <li><b>Phase 1 · Windows Host 基础与一体化内嵌 WSL 执行器：</b>修通 5 处 Unix syscall 实现 Windows 编译与单测通过；接入 <code>windows</code> HostKind 与客户端展示；在 CRDT <code>Project</code> 新增可选 <code>Env</code> 字段并落地 <code>host.environments</code>、<code>dir.list(env)</code>；实现 <code>//go:embed</code> 内嵌 Linux 执行器、按 hash 静默释放与单条 <code>wsl.exe</code> 复用通道（原生 ext4 Files/<code>LoadChatFile</code>/<code>LocalModels</code>、原生 Linux <code>inotify</code>、<code>hc</code> 透明隧道、原生引擎进程组与反向 Board/SSHLogs MCP、全局 LLM 与 <code>engine-env</code> 路由）以及带降权令牌的原生 Windows Files / Git / GitWatch。</li>
+    <li><b>Phase 2 · 高清 GPU 投屏引擎（<code>tools/jijm-wincast</code>）：</b>实现 <code>PerMonitorV2</code> + DXGI 整屏 + WGC 单窗口 + D3D11 VideoProcessor（Viewport 1:1 裁切与 BGRA→NV12）+ Media Foundation 硬件 H.264/HEVC 零拷贝编码 + Annex-B→AVCC + <code>SendInput</code>/快捷键映射 + 光标同步 + VDD 检测，接入 <code>internal/screencast/*_windows.go</code>、<code>internal/remote/screencast.go</code>（无 VDD 自动回落主物理屏）与 iOS 端 HEVC 协商；在 4K 高 DPI Windows 实机上验证 60fps 帧率、放大清晰度与延迟基线。</li>
+    <li><b>Phase 3 · 交互常驻、托盘、权限与发布：</b>落地 <code>service install/uninstall</code> 任务计划最高权限自启、<code>deploy/install-host.ps1</code>、轻量 Win32 系统托盘、<code>update_windows.go</code>、Windows <code>doctor</code> 扩展与 GitHub Actions <code>windows-latest</code> 打包发布（含先编内嵌 Linux 执行器再编 <code>jijm-host.exe</code> 流水线）。</li>
+  </ol>
+  <h2 id="sec-artifacts">9. 相关产物</h2>
+  <ul id="artifacts-list">
+    <li>本设计文档：<code>document/windows-jijm-host</code>（<code>.ryugi/artifacts/document/windows-jijm-host/doc.xml</code>），汇总 Round 1、Round 2、Builder Check 评审复核及内嵌一体 WSL 执行器升级后的全部决策。</li>
+  </ul>
+  <h2 id="sec-approval">10. 审批</h2>
+  <p id="approval-p">请审阅这份更新后的完整设计方案（已升级为「<code>jijm-host.exe</code> 通过 <code>//go:embed</code> 内嵌 Linux 执行器、用户视角单一体、彻底去 9P 与轮询」）。确认无误后请选择并提交：<ask id="approve"><option value="approve">批准，按这份设计推进实施</option><option value="revise">需要修改（我会在文档里批注或直接回复）</option></ask></p>
+</doc>
+
