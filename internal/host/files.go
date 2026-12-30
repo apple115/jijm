@@ -341,14 +341,14 @@ func saveFilesOS(root, rel string, data []byte, revision string) (FilesSaveResul
 	if !info.Mode().IsRegular() {
 		return FilesSaveResult{}, errFilesSaveRegular
 	}
-	st, ok := filesStatOf(info)
+	st, ok := filesStatPath(real, info)
 	if !ok {
 		return FilesSaveResult{}, errFilesSaveOwned
 	}
 	if st.nlink != 1 {
 		return FilesSaveResult{}, errFilesSaveHardlink
 	}
-	if st.uid != uint32(os.Geteuid()) || !filesWritable(real) {
+	if !filesOwnedByCurrentUser(st) || !filesWritable(real) {
 		return FilesSaveResult{}, errFilesSaveOwned
 	}
 	old, err := os.ReadFile(real)
@@ -394,7 +394,7 @@ func saveFilesOS(root, rel string, data []byte, revision string) (FilesSaveResul
 	if err != nil {
 		return FilesSaveResult{}, err
 	}
-	nowSt, ok := filesStatOf(nowInfo)
+	nowSt, ok := filesStatPath(real, nowInfo)
 	if !ok || filesRevision(nowSt, now) != revision {
 		return FilesSaveResult{}, errFilesSaveConflict
 	}
@@ -413,7 +413,7 @@ func saveFilesOS(root, rel string, data []byte, revision string) (FilesSaveResul
 	if err != nil {
 		return FilesSaveResult{}, err
 	}
-	afterSt, ok := filesStatOf(afterInfo)
+	afterSt, ok := filesStatPath(real, afterInfo)
 	if !ok {
 		return FilesSaveResult{}, errFilesSaveOwned
 	}
@@ -491,8 +491,8 @@ func readFilesOS(root, rel string) (FilesReadResult, error) {
 	result.Text = string(data)
 
 	if !truncated && info.Size() <= FilesEditLimit {
-		if st, ok := filesStatOf(info); ok && st.nlink == 1 &&
-			st.uid == uint32(os.Geteuid()) && filesWritable(real) {
+		if st, ok := filesStatPath(real, info); ok && st.nlink == 1 &&
+			filesOwnedByCurrentUser(st) && filesWritable(real) {
 			result.Revision = filesRevision(st, data)
 		}
 	}

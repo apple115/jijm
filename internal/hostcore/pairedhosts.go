@@ -73,9 +73,9 @@ func (r HostRecord) validate() error {
 		return fmt.Errorf("app: remote host id %q is not 16 lowercase hex", r.HostID)
 	}
 	switch r.Kind {
-	case "macos", "linux", "vps":
+	case "macos", "linux", "vps", "windows":
 	default:
-		return fmt.Errorf("app: remote host kind %q is not macos, linux or vps", r.Kind)
+		return fmt.Errorf("app: remote host kind %q is not macos, linux, vps or windows", r.Kind)
 	}
 	if r.Local {
 		if strings.TrimSpace(r.Socket) == "" {

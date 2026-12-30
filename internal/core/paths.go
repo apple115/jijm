@@ -86,14 +86,54 @@ func workflowDirForDocs(dir string) (string, error) {
 }
 
 func LocalDocsHostKind() string {
-	switch runtime.GOOS {
+	return HostKindForOS(runtime.GOOS)
+}
+
+func HostKindForOS(goos string) string {
+	switch goos {
 	case "darwin":
 		return "macos"
 	case "ios":
 		return "ios"
+	case "windows":
+		return "windows"
 	default:
 		return "linux"
 	}
+}
+
+func HostLogDir() string {
+	if p := strings.TrimSpace(os.Getenv("JIJM_LOG_DIR")); p != "" {
+		return p
+	}
+	if runtime.GOOS == "windows" {
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			return filepath.Join(local, "jijm", "logs")
+		}
+		if settings := SettingsPath(); settings != "" {
+			return filepath.Join(filepath.Dir(settings), "logs")
+		}
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if runtime.GOOS == "darwin" {
+			return filepath.Join(home, "Library", "Logs", "jijm")
+		}
+		if state := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); state != "" {
+			return filepath.Join(state, "jijm", "logs")
+		}
+		return filepath.Join(home, ".local", "state", "jijm", "logs")
+	}
+	return ""
+}
+
+func HostInstallDir() string {
+	if runtime.GOOS == "windows" {
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			return filepath.Join(local, "jijm", "bin")
+		}
+	}
+	return "/usr/local/bin"
 }
 
 func LocalHostname() string {

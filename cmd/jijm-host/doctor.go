@@ -10,11 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"jijm/internal/claude"
 	"jijm/internal/core"
+	"jijm/internal/fileutil"
 	"jijm/internal/hc"
 	"jijm/internal/localstore"
 )
@@ -104,15 +104,6 @@ func printTool(out io.Writer, name, path string) {
 	fmt.Fprintf(out, "%s: ok %s\n", name, path)
 }
 
-func diskFree(dir string) string {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return ""
-	}
-	bytes := float64(st.Bavail) * float64(st.Bsize)
-	return fmt.Sprintf("%.1f GB", bytes/(1<<30))
-}
-
 func docsLockState(dir string) string {
 	path := filepath.Join(dir, "lock")
 	if _, err := os.Stat(path); err != nil {
@@ -126,13 +117,13 @@ func docsLockState(dir string) string {
 		return "unknown"
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+	if err := fileutil.TryLockExclusive(f); err != nil {
+		if errors.Is(err, fileutil.ErrFileLocked) {
 			return "locked (host running)"
 		}
 		return "unknown"
 	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = fileutil.UnlockFile(f)
 	return "free"
 }
 

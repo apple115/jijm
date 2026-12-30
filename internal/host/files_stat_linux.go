@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func filesStatOf(info os.FileInfo) (filesStat, bool) {
+func filesStatPath(_ string, info os.FileInfo) (filesStat, bool) {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return filesStat{}, false
@@ -22,4 +22,8 @@ func filesStatOf(info os.FileInfo) (filesStat, bool) {
 		nlink:   uint64(st.Nlink),
 		mode:    uint32(st.Mode),
 	}, true
+}
+
+func filesOwnedByCurrentUser(st filesStat) bool {
+	return st.uid == uint32(os.Geteuid())
 }

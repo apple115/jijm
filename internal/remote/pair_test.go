@@ -137,7 +137,7 @@ func TestPairingURIRejectsIncompleteIdentity(t *testing.T) {
 			}
 			q["host"] = kept
 		}),
-		"unknown kind": mutate(func(q url.Values) { q.Set("kind", "windows") }),
+		"unknown kind": mutate(func(q url.Values) { q.Set("kind", "solaris") }),
 		"missing kind": mutate(func(q url.Values) { q.Del("kind") }),
 	}
 	for name, uri := range cases {

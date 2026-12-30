@@ -50,6 +50,8 @@ func remoteHostKindLabel(kind string) string {
 		return "Linux"
 	case "vps":
 		return "VPS"
+	case "windows":
+		return "Windows"
 	}
 	return kind
 }

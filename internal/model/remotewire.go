@@ -906,7 +906,7 @@ func ValidatePairing(p Pairing) error {
 			return errors.New("remote: pairing identity has no host kind")
 		}
 		if !pairingHostKinds[p.HostKind] {
-			return fmt.Errorf("remote: pairing host kind %q is not macos, linux or vps", p.HostKind)
+			return fmt.Errorf("remote: pairing host kind %q is not macos, linux, vps or windows", p.HostKind)
 		}
 	}
 	return nil
@@ -1146,7 +1146,7 @@ const (
 	SyncZstdMaxCompressedBytes   = 512 << 10
 )
 
-var pairingHostKinds = map[string]bool{"macos": true, "linux": true, "vps": true}
+var pairingHostKinds = map[string]bool{"macos": true, "linux": true, "vps": true, "windows": true}
 
 var (
 	syncZstdOnce sync.Once

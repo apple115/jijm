@@ -9,8 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"jijm/internal/fileutil"
 )
 
 func checkoutEnv() []string {
@@ -127,7 +128,7 @@ func check(ctx context.Context, repo, root, attempt, sha string, argv []string) 
 		return nil, err
 	}
 	defer lease.Close()
-	if err = syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = fileutil.TryLockExclusive(lease); err != nil {
 		return nil, fmt.Errorf("cannot acquire validation checkout: %w", err)
 	}
 	dir := filepath.Join(root, "verify-"+attempt)
@@ -149,14 +150,11 @@ func check(ctx context.Context, repo, root, attempt, sha string, argv []string) 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = checkoutEnv()
-	cmd.ExtraFiles = []*os.File{lease}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
 	var log tail
 	cmd.Stdout = &log
 	cmd.Stderr = &log
-	err = cmd.Run()
+	err = runCheckCommand(cmd, lease)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

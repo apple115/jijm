@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
+	"jijm/internal/fileutil"
 	"jijm/internal/model"
 )
 
@@ -39,7 +39,7 @@ func reconcileWithCheck(ctx context.Context, root, id string, workers Workers, v
 		return err
 	}
 	defer lock.Close()
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
+	if err = fileutil.TryLockExclusive(lock); errors.Is(err, fileutil.ErrFileLocked) {
 		return nil
 	} else if err != nil {
 		return err

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"jijm/internal/blobstore"
@@ -442,9 +441,9 @@ func lockLocalDocs(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: open docs lock: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := fileutil.TryLockExclusive(f); err != nil {
 		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+		if errors.Is(err, fileutil.ErrFileLocked) {
 			return nil, ErrLocked
 		}
 		return nil, fmt.Errorf("app: lock local docs: %w", err)
@@ -1205,7 +1204,7 @@ func (s *Service) IsWorkspaceHost(hostID string) bool {
 		return false
 	}
 	switch row.Kind {
-	case "macos", "linux", "vps":
+	case "macos", "linux", "vps", "windows":
 		return true
 	}
 	return false
