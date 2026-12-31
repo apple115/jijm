@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"jijm/internal/blobstore"
 	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/localstore"
@@ -18,6 +19,7 @@ import (
 
 type localDocCaller interface {
 	Call(ctx context.Context, method string, params, result any) error
+	PutBlob(ctx context.Context, id string, data []byte) error
 }
 
 type localHostDocStore struct {
@@ -64,6 +66,17 @@ func (c lazyLocalHostDocCaller) Call(ctx context.Context, method string, params,
 		return errRemoteChatOffline
 	}
 	return link.Call(ctx, method, params, result)
+}
+
+func (c lazyLocalHostDocCaller) PutBlob(ctx context.Context, id string, data []byte) error {
+	if c.app == nil {
+		return errRemoteChatOffline
+	}
+	link := c.app.remoteChatLinkForHost(c.hostID)
+	if link == nil {
+		return errRemoteChatOffline
+	}
+	return link.PutBlob(ctx, id, data)
 }
 
 func (s *localHostDocStore) call(method string, params, result any) error {
@@ -440,12 +453,57 @@ func (s *localHostDocStore) AppendChatItem(chatID string, item core.ChatItem) (s
 	var result struct {
 		DocID string `json:"doc_id"`
 	}
-	params := map[string]any{"chat_id": chatID, "item": localHostDocAppendItem(item)}
+	item = localHostDocAppendItem(item)
+	if err := s.uploadInlineBlobs(item); err != nil {
+		return "", err
+	}
+	params := map[string]any{"chat_id": chatID, "item": item}
 	if err := s.call("chat.doc_append", params, &result); err != nil {
 		return "", err
 	}
 	s.notifyDocChanged("chat-" + chatID)
 	return result.DocID, nil
+}
+
+// uploadInlineBlobs pushes any inline image/attachment payloads to the host
+// blob store in chunks and clears the inline Data, so chat.doc_append only
+// carries blob references. Inline data larger than ~768 KiB would exceed the
+// 1 MiB RPC frame limit and make the append fail deterministically.
+func (s *localHostDocStore) uploadInlineBlobs(item core.ChatItem) error {
+	if s == nil || s.caller == nil {
+		return errRemoteChatOffline
+	}
+	for i := range item.Images {
+		image := &item.Images[i]
+		if len(image.Data) == 0 {
+			continue
+		}
+		id := core.ChatBlobID(*image, i)
+		if err := s.caller.PutBlob(context.Background(), id, image.Data); err != nil {
+			return fmt.Errorf("localhostdoc: upload image %s: %w", image.Name, err)
+		}
+		image.BlobID = id
+		image.Data = nil
+	}
+	for i := range item.Attachments {
+		attachment := &item.Attachments[i]
+		if len(attachment.Data) == 0 {
+			continue
+		}
+		id := attachment.BlobID
+		if id == "" {
+			id = blobstore.ID(attachment.Data)
+		}
+		if err := s.caller.PutBlob(context.Background(), id, attachment.Data); err != nil {
+			return fmt.Errorf("localhostdoc: upload attachment %s: %w", attachment.Name, err)
+		}
+		attachment.BlobID = id
+		if attachment.Size == 0 {
+			attachment.Size = int64(len(attachment.Data))
+		}
+		attachment.Data = nil
+	}
+	return nil
 }
 
 func (s *localHostDocStore) SetChatItemText(chatID, docID, text string) error {
@@ -490,6 +548,9 @@ func localHostDocAppendItem(item core.ChatItem) core.ChatItem {
 			image.Source = nil
 			out.Images[i] = image
 		}
+	}
+	if item.Attachments != nil {
+		out.Attachments = append([]core.ChatAttachment(nil), item.Attachments...)
 	}
 	return out
 }

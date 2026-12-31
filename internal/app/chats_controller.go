@@ -633,6 +633,9 @@ func (a *App) saveChats() {
 }
 
 func (a *App) selectChat(id string) {
+	if a.workbenchPage == pageScreenCast {
+		a.stopDesktopScreenCastSession()
+	}
 	c := a.chatByID(id)
 	if c == nil || a.chatDeleting(id) {
 		return
@@ -1144,6 +1147,32 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 	return docID
 }
 
+// chatTextInlineMaxBytes is the largest user text carried inline in a chat
+// item. Longer text is spilled to a text-file attachment (uploaded as a blob
+// and referenced by path in the prompt) instead of being rejected, so the
+// composer has no practical limit below the 32 MiB blob cap. The inline
+// budget stays well under the 1 MiB RPC frame limit that chat.doc_append
+// must fit through on the local-host path.
+const chatTextInlineMaxBytes = 512 << 10
+
+const chatLongTextAttachmentName = "长文本.txt"
+
+func spillLongChatText(text string, attachments []ChatAttachment) (string, []ChatAttachment) {
+	if len(text) <= chatTextInlineMaxBytes {
+		return text, attachments
+	}
+	data := []byte(text)
+	att := ChatAttachment{
+		Name:      chatLongTextAttachmentName,
+		MediaType: "text/plain",
+		Size:      int64(len(data)),
+		BlobID:    blobstore.ID(data),
+		Data:      data,
+	}
+	preview := core.TruncateRunes(text, 1000) + i18n.T("\n\n… (full text is in the attached file)", "\n\n…（全文过长，已转为附件，请读取附件文件）")
+	return preview, append([]ChatAttachment{att}, attachments...)
+}
+
 func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage, attachments []ChatAttachment) {
 	if c == nil || (strings.TrimSpace(text) == "" && len(images) == 0 && len(attachments) == 0) {
 		return
@@ -1157,6 +1186,7 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage, atta
 	}
 	c.noteUsed()
 	a.clearChatUnread(c.meta.ID)
+	text, attachments = spillLongChatText(text, attachments)
 
 	if strings.TrimSpace(text) != "" {
 		a.setDerivedChatTitle(c, text)

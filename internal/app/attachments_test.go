@@ -62,6 +62,63 @@ func TestAddAttachmentPathsCapsAtHostLimit(t *testing.T) {
 	}
 }
 
+func TestSpillLongChatText(t *testing.T) {
+	short := strings.Repeat("x", chatTextInlineMaxBytes)
+	if got, atts := spillLongChatText(short, nil); got != short || atts != nil {
+		t.Fatalf("text at the inline limit must stay inline")
+	}
+	long := strings.Repeat("编译日志行\n", chatTextInlineMaxBytes/10+1)
+	if len(long) <= chatTextInlineMaxBytes {
+		t.Fatalf("fixture = %d bytes, want over %d", len(long), chatTextInlineMaxBytes)
+	}
+	got, atts := spillLongChatText(long, nil)
+	if len(got) >= len(long) || !(strings.Contains(got, "全文") || strings.Contains(got, "full text")) {
+		t.Fatalf("spilled text preview = %q", got[:80])
+	}
+	if len(atts) != 1 {
+		t.Fatalf("spilled attachments = %d, want 1", len(atts))
+	}
+	att := atts[0]
+	if att.Name != chatLongTextAttachmentName || att.MediaType != "text/plain" || att.Size != int64(len(long)) || att.BlobID != blobstore.ID([]byte(long)) || !bytes.Equal(att.Data, []byte(long)) {
+		t.Fatalf("spilled attachment = %+v", att)
+	}
+}
+
+func TestSendRemoteTurnLongTextStoredAsAttachment(t *testing.T) {
+	a := New("")
+	c := activeChat(t, a)
+	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
+	c.meta.HostID = "aaaaaaaaaaaaaaaa"
+	long := strings.Repeat("log line 编译输出\n", 40000)
+	if len(long) <= chatTextInlineMaxBytes {
+		t.Fatalf("fixture = %d bytes, want over %d", len(long), chatTextInlineMaxBytes)
+	}
+	a.sendRemoteTurn(c, long, nil, nil)
+	items, err := a.localDocs.LoadChatItems(c.meta.ID)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("stored items = %+v, err = %v", items, err)
+	}
+	if len(items[0].Attachments) != 1 || len(items[0].Text) >= len(long) {
+		t.Fatalf("stored item = %+v", items[0])
+	}
+	stored := items[0].Attachments[0]
+	got, missing, err := readChatBlobBytes(a.localDocs, stored.BlobID)
+	if err != nil || missing || string(got) != long {
+		t.Fatalf("stored blob = %d bytes missing=%v err=%v", len(got), missing, err)
+	}
+}
+
+func TestComposerSendReadyRejectsTextOverBlobCap(t *testing.T) {
+	a := New("")
+	c := activeChat(t, a)
+	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
+	c.meta.HostID = "aaaaaaaaaaaaaaaa"
+	a.draft = strings.Repeat("x", remote.MaxBlobBytes+1)
+	if ready, note := a.composerSendReady(c); ready {
+		t.Fatalf("over-cap text is sendable (note %q)", note)
+	}
+}
+
 func TestPickedAttachmentsStayWithTheChatThatOpenedTheDialog(t *testing.T) {
 	a := New("")
 	first := newChatState("first", "")

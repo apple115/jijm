@@ -236,26 +236,32 @@ func applyLocalWriteEntry(store localDocsAPI, entry localWriteQueueEntry) error 
 	}
 }
 
-func (q *localWriteQueue) flush(store localDocsAPI) bool {
+func (q *localWriteQueue) flush(store localDocsAPI) error {
 	entries, tail, err := q.snapshot()
 	if err != nil {
-		return false
+		return err
 	}
 	if len(entries) == 0 {
-		return len(tail) == 0
+		if len(tail) > 0 {
+			return errors.New("local write queue: unparseable entry")
+		}
+		return nil
 	}
 	if store == nil {
-		return false
+		return errors.New("local write queue: document store unavailable")
 	}
 	for _, line := range entries {
 		if err := applyLocalWriteEntry(store, line.entry); err != nil {
-			return false
+			return err
 		}
 		q.dequeueRaw(line.raw)
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.isEmptyLocked()
+	if q.isEmptyLocked() {
+		return nil
+	}
+	return errors.New("local write queue: entries remain")
 }
 
 func (a *App) enqueueFailedChatWrites(c *chatState, item ChatItem, includeCreateRow bool) bool {
@@ -313,7 +319,7 @@ func (a *App) flushLocalWriteQueueOnce() bool {
 	if q == nil {
 		return true
 	}
-	return q.flush(a.localDocs)
+	return q.flush(a.localDocs) == nil
 }
 
 func (a *App) startLocalWriteQueueReplay() {
@@ -329,9 +335,10 @@ func (a *App) startLocalWriteQueueReplay() {
 func (a *App) runLocalWriteQueueReplay() {
 	q := a.localWriteQueue()
 	backoff := 500 * time.Millisecond
+	var lastErr string
 	for {
-		if q.flush(a.localDocs) {
-
+		if err := q.flush(a.localDocs); err == nil {
+			lastErr = ""
 			q.mu.Lock()
 			empty := q.isEmptyLocked()
 			if empty {
@@ -343,6 +350,13 @@ func (a *App) runLocalWriteQueueReplay() {
 			}
 			backoff = 500 * time.Millisecond
 			continue
+		} else if msg := err.Error(); msg != lastErr {
+			lastErr = msg
+			a.submit(func() {
+				if !a.stopping {
+					a.notify("本地文档写入失败，正在重试："+msg, true)
+				}
+			})
 		}
 		time.Sleep(backoff)
 		backoff *= 2

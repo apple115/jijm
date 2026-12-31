@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/blobstore"
 	"jijm/internal/core"
 	"jijm/internal/doc"
 	"jijm/internal/remote"
@@ -23,6 +24,7 @@ type fakeDocCaller struct {
 	mu            sync.Mutex
 	calls         []fakeDocCall
 	errByMethod   map[string]error
+	putBlobs      map[string][]byte
 	blobData      []byte
 	chatDocValue  json.RawMessage
 	bindingHostID string
@@ -59,6 +61,19 @@ func chatDocJSON(t *testing.T, chatID string, items map[string]*doc.Item) json.R
 
 func docField(value any) doc.Field {
 	return doc.Field{Value: value}
+}
+
+func (f *fakeDocCaller) PutBlob(_ context.Context, id string, data []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.errByMethod["blob.put"]; err != nil {
+		return err
+	}
+	if f.putBlobs == nil {
+		f.putBlobs = make(map[string][]byte)
+	}
+	f.putBlobs[id] = append([]byte(nil), data...)
+	return nil
 }
 
 func (f *fakeDocCaller) Call(_ context.Context, method string, params, result any) error {
@@ -250,8 +265,14 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 	if len(images) != 1 {
 		t.Fatalf("append images = %+v", item["Images"])
 	}
-	if img, _ := images[0].(map[string]any); img["Name"] != "a.png" || img["MediaType"] != "image/png" || img["Data"] != "AQID" {
+	wantImageBlobID := blobstore.ID([]byte{1, 2, 3})
+	if img, _ := images[0].(map[string]any); img["Name"] != "a.png" || img["MediaType"] != "image/png" {
 		t.Fatalf("append image = %+v", images[0])
+	} else if img["BlobID"] != wantImageBlobID || img["Data"] != nil {
+		t.Fatalf("append image must carry only the blob reference = %+v", images[0])
+	}
+	if got := fake.putBlobs[wantImageBlobID]; string(got) != "\x01\x02\x03" {
+		t.Fatalf("uploaded image blob = %v, want [1 2 3]", got)
 	}
 
 	if err := store.CreateChatRow(core.Chat{ID: "91dd6eaf", Title: "T", HostID: "0123456789abcdef"}); err != nil {
@@ -324,6 +345,42 @@ func TestLocalHostDocStoreWriteRPCs(t *testing.T) {
 	call = oneCall(t, fake, "chat.doc_delete_project")
 	if call.Params["project_id"] != "1a2b3c4d" {
 		t.Fatalf("delete_project params = %+v", call.Params)
+	}
+}
+
+func TestLocalHostDocStoreAppendLargeAttachmentUploadsBlob(t *testing.T) {
+	fake := &fakeDocCaller{}
+	store := newLocalHostDocStore(fake, testLocalEndpoint(), "/tmp/gui-cache")
+
+	data := make([]byte, 2<<20)
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
+	wantID := blobstore.ID(data)
+	if _, err := store.AppendChatItem("chat1", core.ChatItem{
+		ID: "msg:1", Kind: core.ChatUser, Text: "see log",
+		Time: time.UnixMilli(1234),
+		Attachments: []core.ChatAttachment{{
+			Name: "2.txt", MediaType: "text/plain", Size: int64(len(data)), BlobID: wantID, Data: data,
+		}},
+	}); err != nil {
+		t.Fatalf("AppendChatItem: %v", err)
+	}
+	if got := fake.putBlobs[wantID]; len(got) != len(data) {
+		t.Fatalf("uploaded attachment blob = %d bytes, want %d", len(got), len(data))
+	}
+	call := oneCall(t, fake, "chat.doc_append")
+	item := nestedMap(t, call.Params, "item")
+	attachments, _ := item["Attachments"].([]any)
+	if len(attachments) != 1 {
+		t.Fatalf("append attachments = %+v", item["Attachments"])
+	}
+	att, _ := attachments[0].(map[string]any)
+	if att["Name"] != "2.txt" || att["BlobID"] != wantID || att["Data"] != nil {
+		t.Fatalf("append attachment must carry only the blob reference = %+v", attachments[0])
+	}
+	if att["Size"] != float64(len(data)) {
+		t.Fatalf("append attachment size = %v, want %d", att["Size"], len(data))
 	}
 }
 

@@ -314,6 +314,9 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if strings.TrimSpace(text) == "" && len(images) == 0 && len(attachments) == 0 {
 		return false, i18n.T("Empty message", "消息为空")
 	}
+	if len(text) > remote.MaxBlobBytes {
+		return false, i18n.T("Message too large (max 32 MiB)", "消息过长（上限 32 MiB）")
+	}
 	if len(attachments) > remote.MaxChatAttachments {
 		return false, errAttachmentCount.Error()
 	}
