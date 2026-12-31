@@ -67,6 +67,44 @@ if [ -z "$DEVICE_ID" ]; then
   exit 1
 fi
 
+# Personal-team profiles list only registered devices and expire after
+# 7 days, and mygo only picks an installed profile — it never creates one.
+# If the target device is not listed yet, build tools/ios-profile-probe
+# for it once so Xcode registers the device and installs a fresh profile
+# listing every registered device. See tools/ios-profile-probe/README.md.
+DEVICE_UDID="$(xcrun devicectl device info details --device "$DEVICE_ID" 2>/dev/null | awk '/udid:/ { print $NF; exit }')"
+profile_lists_device() {
+  _udid="$1"
+  for _profile in \
+    "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/*.mobileprovision \
+    "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision; do
+    [ -f "$_profile" ] || continue
+    _devices="$(security cms -D -i "$_profile" 2>/dev/null | plutil -extract ProvisionedDevices json - -o - 2>/dev/null)" || continue
+    case "$_devices" in
+      *"$_udid"*) return 0 ;;
+    esac
+  done
+  return 1
+}
+if [ -n "$DEVICE_UDID" ] && ! profile_lists_device "$DEVICE_UDID"; then
+  echo "Provisioning profile does not list $DEVICE_UDID yet; asking Xcode to register it via tools/ios-profile-probe..."
+  PROBE_LOG="$(mktemp "${TMPDIR:-/tmp}/jijm-profile-probe.XXXXXX")"
+  if ! xcodebuild -project "$ROOT/tools/ios-profile-probe/JijmProfileProbe.xcodeproj" \
+      -scheme JijmProfileProbe -configuration Debug \
+      -destination "platform=iOS,id=$DEVICE_UDID" \
+      -allowProvisioningUpdates build CODE_SIGN_STYLE=Automatic >"$PROBE_LOG" 2>&1; then
+    echo "install-ios-device: Xcode provisioning probe failed" >&2
+    tail -n 50 "$PROBE_LOG" >&2
+    exit 1
+  fi
+  rm -f "$PROBE_LOG"
+  if ! profile_lists_device "$DEVICE_UDID"; then
+    echo "install-ios-device: provisioning profile still does not list $DEVICE_UDID after probe build." >&2
+    echo "Sign in to Xcode (Settings > Accounts) with the team Apple ID, unlock/trust the device, and retry." >&2
+    exit 1
+  fi
+fi
+
 APP_VERSION="${JIJM_IOS_VERSION:-${JIJM_APP_VERSION:-$(sh "${ROOT}/scripts/app-version.sh")}}"
 APP_VERSION="$(printf '%s' "$APP_VERSION" | sed 's/^v//')"
 sh "${ROOT}/scripts/app-version.sh" validate "$APP_VERSION"
