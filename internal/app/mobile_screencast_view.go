@@ -14,6 +14,20 @@ import (
 	jui "jijm/internal/ui"
 )
 
+// castTapSlop is how far a finger may settle between landing and lifting
+// and still count as a tap. A fingertip's contact centroid shifts several
+// points as the finger lays down, so a tight budget classifies real taps
+// as drags: the pointer moved but no click was ever sent.
+const castTapSlop = 14.0
+
+// Stage-as-trackpad timings: holding a still finger this long and then
+// moving starts a drag; lifting a still finger after this long is a
+// right-click at the cursor instead of a click.
+const (
+	castLongPressDrag  = 350 * time.Millisecond
+	castRightClickHold = 400 * time.Millisecond
+)
+
 type castTouchPoint struct {
 	id           uint64
 	x, y         float64
@@ -328,11 +342,20 @@ func (a *App) bindScreenCastStageGestures(v *castViewCtx, overlay ui.Element, sp
 			}
 			if len(stagePad.touches) == 2 {
 				stagePad.multiTouch = true
+				stagePad.multiMoved = false
+				stagePad.pinchSeen = false
 				stagePad.twoFingerDist, stagePad.twoFingerMidX, stagePad.twoFingerMidY = castTwoFingerMetrics(stagePad.touches)
+				if stagePad.longDrag {
+					stagePad.longDrag = false
+					a.castPointer("up", st.pointerX, st.pointerY)
+				}
 			} else if len(stagePad.touches) == 1 {
 				stagePad.multiTouch = false
 				stagePad.moved = false
+				stagePad.longDrag = false
+				stagePad.pinchSeen = false
 				stagePad.downAt = time.Now()
+				stagePad.lastMoveAt = stagePad.downAt
 				stagePad.downX = float64(ev.X)
 				stagePad.downY = float64(ev.Y)
 			}
@@ -346,22 +369,44 @@ func (a *App) bindScreenCastStageGestures(v *castViewCtx, overlay ui.Element, sp
 			tp.x, tp.y = float64(ev.X), float64(ev.Y)
 			if len(stagePad.touches) >= 2 {
 				dist, mx, my := castTwoFingerMetrics(stagePad.touches)
-				if !v.useOnPinch && stagePad.twoFingerDist > 8 && dist > 8 {
+				mdx, mdy := mx-stagePad.twoFingerMidX, my-stagePad.twoFingerMidY
+				if math.Hypot(mdx, mdy) > 3 || math.Abs(dist-stagePad.twoFingerDist) > 6 {
+					stagePad.multiMoved = true
+				}
+				if !v.useOnPinch && stagePad.twoFingerDist > 12 && dist > 12 && math.Abs(dist-stagePad.twoFingerDist) > 4 {
 					scale := dist / stagePad.twoFingerDist
 					st.camera.pinch(scale, stagePad.twoFingerMidX, stagePad.twoFingerMidY, mx, my, st.sourceAspect, sw, sh)
 					v.bumpCam()
+				} else if !v.useOnPinch && !split && v.canControl() && (math.Abs(mdx) > 0.5 || math.Abs(mdy) > 0.5) {
+					a.castScroll(st.pointerX, st.pointerY, mdx, mdy)
 				}
 				stagePad.twoFingerDist, stagePad.twoFingerMidX, stagePad.twoFingerMidY = dist, mx, my
 				return
 			}
-			if math.Hypot(tp.x-stagePad.downX, tp.y-stagePad.downY) > 6 {
+			justMoved := !stagePad.moved && math.Hypot(tp.x-stagePad.downX, tp.y-stagePad.downY) > castTapSlop
+			if justMoved {
 				stagePad.moved = true
 			}
 			if !split && v.canControl() {
-				nx, ny := directPoint(tp.x, tp.y)
-				st.pointerX, st.pointerY = nx, ny
-				a.castUpdateLocalCursor()
-				a.castMove(nx, ny)
+				// The stage is a trackpad: the finger drives the cursor by
+				// relative travel (with acceleration), never by landing
+				// point. Holding still past the long-press delay and then
+				// moving starts a drag.
+				now := time.Now()
+				if justMoved && now.Sub(stagePad.downAt) >= castLongPressDrag {
+					stagePad.longDrag = true
+					mygo.Haptics.Medium()
+					a.castPointer("down", st.pointerX, st.pointerY)
+				}
+				dt := max(1.0/240, min(0.06, now.Sub(stagePad.lastMoveAt).Seconds()))
+				stagePad.lastMoveAt = now
+				speed := math.Hypot(dx, dy) / dt
+				v.updateDetachedPointer(a, dx, dy, sw, sw, sh, speed)
+				if stagePad.longDrag {
+					a.castPointer("drag", st.pointerX, st.pointerY)
+				} else {
+					a.castMove(st.pointerX, st.pointerY)
+				}
 			} else if st.camera.zoom > 1 {
 				st.camera.pan(dx, dy, st.sourceAspect, sw, sh)
 				v.bumpCam()
@@ -372,27 +417,37 @@ func (a *App) bindScreenCastStageGestures(v *castViewCtx, overlay ui.Element, sp
 			delete(stagePad.touches, ev.ID)
 			if stagePad.multiTouch && len(stagePad.touches) == 0 {
 				stagePad.multiTouch = false
+				stagePad.pinchSeen = false
 				v.sendViewport(a, sw, sh)
 				return
 			}
 			if ev.Phase == ui.TouchCanceled || tp == nil || !wasSingle {
 				return
 			}
+			tp.x, tp.y = float64(ev.X), float64(ev.Y)
+			if stagePad.longDrag {
+				stagePad.longDrag = false
+				a.castPointer("up", st.pointerX, st.pointerY)
+				return
+			}
 			if !split && v.canControl() {
-				if !stagePad.moved {
-					nx, ny := directPoint(tp.x, tp.y)
+				if math.Hypot(tp.x-stagePad.downX, tp.y-stagePad.downY) <= castTapSlop {
 					now := time.Now()
-					if now.Sub(stagePad.lastTapAt) <= 450*time.Millisecond &&
-						math.Hypot(tp.x-stagePad.lastTapX, tp.y-stagePad.lastTapY) <= 24 {
-						nx, ny = stagePad.lastTapNX, stagePad.lastTapNY
+					if now.Sub(stagePad.downAt) >= castRightClickHold {
+						// A still long-press is the one-finger right-click:
+						// two-finger taps are awkward on a held iPad.
+						a.castRightClick(st.pointerX, st.pointerY)
 					} else {
-						stagePad.lastTapX, stagePad.lastTapY = tp.x, tp.y
-						stagePad.lastTapNX, stagePad.lastTapNY = nx, ny
+						if !stagePad.lastClickAt.IsZero() && now.Sub(stagePad.lastClickAt) <= 380*time.Millisecond {
+							stagePad.lastClickAt = time.Time{}
+							mygo.Haptics.Medium()
+						} else {
+							stagePad.lastClickAt = now
+							mygo.Haptics.Light()
+						}
+						a.castClick(st.pointerX, st.pointerY, false)
 					}
-					stagePad.lastTapAt = now
-					st.pointerX, st.pointerY = nx, ny
 					a.castUpdateLocalCursor()
-					a.castClick(nx, ny, false)
 				} else {
 					a.castFlushMove()
 				}
@@ -412,8 +467,21 @@ func (a *App) bindScreenCastStageGestures(v *castViewCtx, overlay ui.Element, sp
 		}
 		stagePad.multiTouch = true
 		stagePad.moved = true
-		st.camera.pinch(float64(pinch.Scale), float64(pinch.X), float64(pinch.Y), float64(pinch.X), float64(pinch.Y), st.sourceAspect, sw, sh)
-		v.bumpCam()
+		cx, cy := float64(pinch.X), float64(pinch.Y)
+		scale := float64(pinch.Scale)
+		centerMoved := stagePad.pinchSeen && math.Hypot(cx-stagePad.lastPinchCX, cy-stagePad.lastPinchCY) > 1
+		if centerMoved && math.Abs(math.Log(max(scale, 1e-6))) < 0.02 {
+			// Two fingers travelling together without spreading is a
+			// scroll at the cursor, not a zoom.
+			if !split && v.canControl() {
+				a.castScroll(st.pointerX, st.pointerY, cx-stagePad.lastPinchCX, cy-stagePad.lastPinchCY)
+			}
+		} else if scale > 0 {
+			st.camera.pinch(scale, cx, cy, cx, cy, st.sourceAspect, sw, sh)
+			v.bumpCam()
+		}
+		stagePad.pinchSeen = true
+		stagePad.lastPinchCX, stagePad.lastPinchCY = cx, cy
 		if now := time.Now(); now.Sub(stagePad.lastPinchViewportAt) >= 250*time.Millisecond {
 			stagePad.lastPinchViewportAt = now
 			v.sendViewport(a, sw, sh)
@@ -448,7 +516,7 @@ func (a *App) bindScreenCastStageGestures(v *castViewCtx, overlay ui.Element, sp
 			}
 			dx, dy := lx-stagePad.lastX, ly-stagePad.lastY
 			stagePad.lastX, stagePad.lastY = lx, ly
-			if math.Hypot(lx-stagePad.downX, ly-stagePad.downY) > 6 {
+			if math.Hypot(lx-stagePad.downX, ly-stagePad.downY) > castTapSlop {
 				stagePad.moved = true
 			}
 			if !split && v.canControl() {
@@ -471,7 +539,7 @@ func (a *App) bindScreenCastStageGestures(v *castViewCtx, overlay ui.Element, sp
 				return
 			}
 			if !split && v.canControl() {
-				if !stagePad.moved {
+				if math.Hypot(lx-stagePad.downX, ly-stagePad.downY) <= castTapSlop {
 					nx, ny := directPoint(lx, ly)
 					st.pointerX, st.pointerY = nx, ny
 					a.castUpdateLocalCursor()
