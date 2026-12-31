@@ -417,6 +417,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 	// sheet recreates it lazily via the factory bound below.
 	a.linkWeb = nil
 	w.OnResize(a.noteWindowSize)
+	w.OnFileDrop(func(e *mygo.FileDropEvent) { a.handleDroppedFiles(e.Paths) })
 	w.OnHide(func() { a.noteWindowHidden(true) })
 	w.OnBlur(func() { a.releaseAllRemoteDesktopInput() })
 	w.OnShow(func() { a.noteWindowHidden(false) })

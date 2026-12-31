@@ -1552,22 +1552,33 @@ func (a *App) composer() {
 		a.mobileComposer()
 		return
 	}
+	fileOver := ui.NewSignal(false)
 	box := ui.Column().Label("composer").Style(
 		s.Width(s.Fill), s.Margin(0, 0, jui.ComposerBottomInset, 0),
 		s.Padding(10, 12), s.Radius(jui.RadiusMD), s.NoShrink(true), s.Background(func() s.Color { return jui.RaisedSurface(ui.Current().Theme()) }),
 		s.BorderWidth(func() float32 {
+			if fileOver.Get() {
+				return 1.5
+			}
 			if c := a.active(); c != nil && c.btw.open {
 				return 1.5
 			}
 			return 1
 		}),
 		s.BorderColor(func() s.Color {
+			if fileOver.Get() {
+				return s.Palette.Accent
+			}
 			if c := a.active(); c != nil && c.btw.open {
 				return s.Palette.Accent
 			}
 			return s.Palette.Border
 		}),
 	)
+	// Files dragged from Finder land in this draft; the window handler
+	// takes drops anywhere else. Dragging over the box lights its border.
+	box.OnFileDrop(a.handleDroppedFiles)
+	box.OnFileDragOver(func(over bool) { fileOver.Set(over) })
 
 	box.Children(func() {
 		a.stashedDraftBanner()
