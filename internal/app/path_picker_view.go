@@ -2,12 +2,12 @@ package app
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/model"
 	jui "jijm/internal/ui"
 )
 
@@ -130,12 +130,11 @@ func (a *App) pathPickerLocations(p *pathPickerState, key *ui.Memo[string]) {
 		if start == "" {
 			start = p.path
 		}
-		locations := []string{"/"}
-		if filepath.IsAbs(start) && start != "/" {
-			if parent := filepath.Dir(start); parent != "/" {
-				locations = append(locations, parent)
-			}
-			locations = append(locations, start)
+		locations := pickerPathChain(start)
+		if len(locations) == 0 {
+			locations = []string{"/"}
+		} else if len(locations) > 3 {
+			locations = []string{locations[0], locations[len(locations)-2], locations[len(locations)-1]}
 		}
 		seen := make(map[string]bool, len(locations))
 		for _, path := range locations {
@@ -164,7 +163,7 @@ func (a *App) pathPickerLocationRow(p *pathPickerState, path, label string) {
 	b := ui.ButtonBase().Key(label+path).Style(s.Width(s.Fill), s.MinWidth(0), s.Justify(s.Start), s.Padding(jui.Space8), s.Gap(jui.Space8), s.Radius(jui.RadiusXS), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(label + path).
 		Tooltip(a.pathPickerSummary() + ":" + path).Children(func() {
 		ui.Icon(jui.IconFolder).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		ui.Text(filepath.Base(path)).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+		ui.Text(model.BaseEnvPath("", path)).Style(s.FontSize(textSize(textInterface, 0)), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 	})
 	if path == p.path {
 		b.Style(s.Background(s.Palette.SurfaceHover))
@@ -183,17 +182,14 @@ func (a *App) pathPickerNavigation(p *pathPickerState, key *ui.Memo[string]) {
 		ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(28)).Children(func() {
 				ui.Row().Style(s.Gap(jui.SpaceTight), s.Align(s.Center)).Children(func() {
-					parts := strings.Split(strings.Trim(path, "/"), "/")
-					paths := []string{"/"}
-					if path != "" && path != "/" {
-						for i := range parts {
-							paths = append(paths, "/"+strings.Join(parts[:i+1], "/"))
-						}
+					paths := pickerPathChain(path)
+					if len(paths) == 0 {
+						paths = []string{"/"}
 					}
 					for _, crumb := range paths {
 						crumb := crumb
 						b := ui.ButtonBase().Key(crumb).Style(s.Padding(jui.Space4, jui.Space4), s.Radius(jui.RadiusXS)).Label("breadcrumb " + crumb).Tooltip(crumb).Disabled(path == "").Children(func() {
-							ui.Text(filepath.Base(crumb)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							ui.Text(model.BaseEnvPath("", crumb)).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						})
 						b.OnClick(func() {
 							if p.chosen != nil {

@@ -131,12 +131,64 @@ func localPickerStart(value string) string {
 	return localPickerHome()
 }
 
+// isAbsPath reports whether path is absolute in the picker's target
+// environment. A Windows host path (C:\...) is not absolute to
+// filepath on macOS, so host/dir modes must use env-aware checks.
+func (p *pathPickerState) isAbsPath(path string) bool {
+	if p.hostID != "" {
+		return model.IsEnvAbs(p.env, path) || path == `\`
+	}
+	if p.mode == pathPickerModeFile || p.mode == pathPickerModeLocalDir {
+		return filepath.IsAbs(path)
+	}
+	return model.ValidDirListPath(path)
+}
+
+func (p *pathPickerState) cleanPath(path string) string {
+	if p.hostID != "" {
+		return model.CleanEnvPath(p.env, path)
+	}
+	if model.IsWindowsAbs(path) {
+		return model.CleanEnvPath("windows", path)
+	}
+	return filepath.Clean(path)
+}
+
+// pickerPathChain returns root..path by walking parents, env-aware
+// (POSIX, Windows drive and UNC separators all handled by pickerParentPath).
+func pickerPathChain(path string) []string {
+	if path == "" {
+		return nil
+	}
+	var rev []string
+	for cur := path; ; {
+		rev = append(rev, cur)
+		if model.IsWindowsAbs(cur) && len(strings.TrimRight(cur, `\`)) == 2 {
+			break // drive root (C:\); stop before the bare `\` parent
+		}
+		parent := pickerParentPath(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	chain := make([]string, len(rev))
+	for i, v := range rev {
+		chain[len(rev)-1-i] = v
+	}
+	return chain
+}
+
 func (p *pathPickerState) rememberRecent(on, path string) {
 	path = strings.TrimSpace(path)
-	if path == "" || !filepath.IsAbs(path) {
+	if path == "" || !model.ValidDirListPath(path) {
 		return
 	}
-	path = filepath.Clean(path)
+	if model.IsWindowsAbs(path) {
+		path = model.CleanEnvPath("windows", path)
+	} else {
+		path = filepath.Clean(path)
+	}
 	next := make([]pathPickerRecent, 0, len(p.recent)+1)
 	next = append(next, pathPickerRecent{on: on, path: path})
 	for _, recent := range p.recent {
@@ -417,7 +469,11 @@ func (a *App) loadPathPicker() {
 	p.entries = nil
 
 	path := strings.TrimSpace(p.path)
-	if path == "" || !filepath.IsAbs(path) {
+	if p.hostID != "" {
+		a.loadHostPathPicker(path)
+		return
+	}
+	if path == "" || !p.isAbsPath(path) {
 		p.loading = false
 		p.err = fmt.Sprintf(i18n.T("Not absolute: %q", "非绝对路径：%q"), path)
 		return
@@ -427,10 +483,6 @@ func (a *App) loadPathPicker() {
 			entries, err := readLocalDir(path)
 			a.submit(func() { a.applyPathListing(seq, path, entries, err) })
 		}()
-		return
-	}
-	if p.hostID != "" {
-		a.loadHostPathPicker(path)
 		return
 	}
 	client := a.hc
@@ -504,7 +556,7 @@ func (a *App) pathPickerConfirmReason() string {
 		return i18n.T("Select file", "选择文件")
 	case p.path == "":
 		return i18n.T("Path required", "须填路径")
-	case !filepath.IsAbs(p.path):
+	case !p.isAbsPath(p.path):
 		return i18n.T("Abs path", "须绝对路径")
 	}
 	return ""
@@ -540,7 +592,7 @@ func (a *App) confirmPathPicker() {
 		a.releaseProjectHostLinkIfUnused()
 		return
 	}
-	if p.path == "" || !filepath.IsAbs(p.path) {
+	if p.path == "" || !p.isAbsPath(p.path) {
 		return
 	}
 	a.setPathPickerValue(p.field, p.path)
@@ -566,11 +618,11 @@ func (p *pathPickerState) pickedOrPath() string {
 }
 
 func (a *App) navigatePathPicker(path string) {
-	if path == "" || !filepath.IsAbs(path) {
+	p := &a.pathPicker
+	if path == "" || !p.isAbsPath(path) {
 		return
 	}
-	p := &a.pathPicker
-	p.path, p.selected, p.scrollTop = filepath.Clean(path), -1, true
+	p.path, p.selected, p.scrollTop = p.cleanPath(path), -1, true
 	p.fieldErr = ""
 	a.loadPathPicker()
 }

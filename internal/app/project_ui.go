@@ -175,27 +175,22 @@ func (a *App) projectList() {
 func (a *App) projectCreateForm(t *ui.Theme) {
 	a.prefillProjectCreateName()
 	nameSig := a.bindString(&a.projectForm.Name)
-	nameErr := sel(a, func() string { return a.projectCreateNameError() })
-	pathErr := sel(a, func() string { return a.projectCreatePathError() })
+	// Errors stay hidden until the user interacts or a create attempt
+	// fails: a fresh form shows no red at all (clean, not noisy).
+	nameErr := sel(a, func() string {
+		if !a.projectPathEdit.createNameTouched && a.projectPathEdit.createNameErr == "" {
+			return ""
+		}
+		return a.projectCreateNameError()
+	})
+	pathErr := sel(a, func() string {
+		if strings.TrimSpace(a.projectForm.Path) == "" && a.projectPathEdit.createErr == "" {
+			return ""
+		}
+		return a.projectCreatePathError()
+	})
 	reason := sel(a, func() string { return a.projectCreateReason() })
 	ui.Column().Style(s.Gap(jui.Space12), s.Width(s.Fill), s.NoShrink(true)).Label("new project form").Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
-			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
-				ui.Icon(jui.IconHash).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true)).Tooltip("名称")
-				ui.TextInput(nameSig).Placeholder("目录名").OnChange(func() {
-					a.projectPathEdit.createNameTouched = true
-					a.projectPathEdit.createNameErr = ""
-					a.syncBindings()
-					a.publishUI()
-				}).OnFocus(func(in bool) {
-					a.projectPathEdit.createNameFocused = in
-				}).Label("project name").
-					Style(s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1)).AutoFocus().Disabled(a.projectSaving)
-			})
-			ui.Dynamic(func() {
-				inlineFieldError("project name error", nameErr.Get())
-			})
-		})
 		ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 			ui.Icon(jui.IconServer).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true)).Tooltip("机器")
 			a.projectTargetChooser()
@@ -234,30 +229,43 @@ func (a *App) projectCreateForm(t *ui.Theme) {
 				inlineFieldError("project path error", pathErr.Get())
 			})
 		})
+		ui.Column().Style(s.Width(s.Fill), s.Gap(jui.Space4)).Children(func() {
+			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
+				ui.Icon(jui.IconHash).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Width(16), s.NoShrink(true)).Tooltip("名称")
+				ui.TextInput(nameSig).Placeholder("目录名").OnChange(func() {
+					a.projectPathEdit.createNameTouched = true
+					a.projectPathEdit.createNameErr = ""
+					a.syncBindings()
+					a.publishUI()
+				}).OnFocus(func(in bool) {
+					a.projectPathEdit.createNameFocused = in
+				}).Label("project name").
+					Style(s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1)).Disabled(a.projectSaving)
+			})
+			ui.Dynamic(func() {
+				inlineFieldError("project name error", nameErr.Get())
+			})
+		})
 		ui.Dynamic(func() {
 			r := reason.Get()
-			if r == "" && a.projectSaving {
-				r = "正在创建项目"
-			}
 			ui.Row().Style(s.Gap(jui.Space8), s.Align(s.Center)).Children(func() {
 				if a.projectSaving {
 					a.spinner("saving-project", s.Palette.TextMuted)
 				}
-				if r != "" {
-					ui.Text(r).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Grow(1)).Label("create project reason").Tooltip(r)
-				} else {
-					ui.Spacer()
-				}
-				jui.IconButton(jui.IconEsc, "cancel new project", "取消新建", a.projectSaving,
-					func() {
-						a.projectCreating = false
-						a.publishUI()
-					})
+				ui.Spacer()
+				actionButton(actionNeutral, "取消", "cancel new project", "取消新建", a.projectSaving, func() {
+					a.projectCreating = false
+					a.publishUI()
+				})
 				tip := "新建项目"
 				if r != "" {
 					tip += "\n" + r
 				}
-				jui.IconButton(jui.IconCheck, "create project", tip, r != "", func() {
+				// Always clickable (unless saving): createProject validates
+				// and surfaces the one relevant error, instead of a dead
+				// grey check with the same message repeated three times.
+				actionButton(actionPrimary, i18n.T("Create project", "创建项目"), "create project", tip, a.projectSaving, func() {
+					a.projectPathEdit.createNameTouched = true
 					a.createProject()
 					a.publishUI()
 				})
@@ -339,9 +347,9 @@ func (a *App) projectDirectoryRow(label, browseLabel, machine, hostID string, br
 		if tip == "" {
 			tip = "选择目录\n" + summary
 		}
-		ui.TextInputBase(a.bindString(&a.projectForm.Path)).ReadOnly(true).Label(label).
+		ui.TextInputBase(a.bindString(&a.projectForm.Path)).ReadOnly(true).Label(label).Placeholder(i18n.T("Select directory", "选择目录")).
 			Style(s.FontSize(textSize(textCode, 0)), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.Padding(jui.Space4, 0), s.MinWidth(0), s.Grow(1)).Tooltip(tip)
-		ready, reason := a.projectTargetReady(machine, hostID)
+		_, reason := a.projectTargetReady(machine, hostID)
 		browseTip := "选择目录\n" + summary
 		if detail := strings.TrimSpace(summaryTip); detail != "" {
 			browseTip = "选择目录\n" + detail
@@ -349,11 +357,12 @@ func (a *App) projectDirectoryRow(label, browseLabel, machine, hostID string, br
 		if reason != "" {
 			browseTip += "\n" + reason
 		}
-		jui.IconButton(jui.IconFolder, browseLabel, browseTip,
-			a.projectSaving || !ready, func() {
-				browse()
-				a.publishUI()
-			})
+		// A visible text button, never a dead grey icon: when the target
+		// is not ready the picker still opens and offers retry there.
+		actionButton(actionSoft, i18n.T("Select directory", "选择目录"), browseLabel, browseTip, a.projectSaving, func() {
+			browse()
+			a.publishUI()
+		})
 	})
 }
 
@@ -364,7 +373,7 @@ func (a *App) projectTargetChooser() {
 	}
 	sel := ui.SelectBase(choice)
 	trigger := sel.Trigger.Label("machine").Tooltip("项目所在机器或 host").
-		Style(s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.MinWidth(0), s.Grow(1), s.Hover(s.Background(s.Palette.SurfaceHover))).Disabled(a.projectSaving)
+		Style(s.FontSize(textSize(textInterface, 0)), s.BorderWidth(0.5), s.Background(s.Palette.Surface), s.MinWidth(0), s.Grow(1), s.Hover(s.Background(s.Palette.SurfaceHover))).Disabled(a.projectSaving)
 	trigger.Children(func() {
 		ui.Text(func() string { return a.projectTargetLabel(choice.Get()) }).Style(s.FontSize(textSize(textInterface, 0)), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 		ui.Icon(jui.IconChevronDown).Style(s.FontSize(9), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))

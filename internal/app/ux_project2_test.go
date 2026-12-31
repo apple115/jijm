@@ -32,18 +32,26 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1000), float32(760))
 	tt.Frame()
 
-	if !tt.HasText("Name required") {
-		t.Fatalf("name error missing: %q", tt.Texts())
+	// A fresh form is clean: no required errors before any interaction.
+	if tt.HasText("Name required") || tt.HasText("Path required") {
+		t.Fatalf("fresh form showed errors: %q", tt.Texts())
 	}
-	if !tt.HasText("Path required") {
-		t.Fatalf("path error missing: %q", tt.Texts())
+	if !tt.HasText("Select directory") {
+		t.Fatalf("directory picker affordance missing: %q", tt.Texts())
 	}
 	info, ok := tt.AccessNamed("create project")
-	if !ok || !info.Disabled {
-		t.Fatalf("create action = %+v, ok=%v; want disabled", info, ok)
+	if !ok || info.Disabled {
+		t.Fatalf("create action = %+v, ok=%v; want enabled (click validates)", info, ok)
 	}
-	if !tt.HasText("Name required") {
-		t.Fatal("the disabled action has no reason beside it")
+	// Clicking create on an empty form surfaces each field's error once,
+	// inline under its field — not repeated in a bottom reason row.
+	a.docsOverride = &fakeDocStore{projects: cloneProjects(a.projects)}
+	if err := tt.Click("create project"); err != nil {
+		t.Fatalf("click create: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Path required") || !tt.HasText("Name required") {
+		t.Fatalf("errors missing after create attempt: %q", tt.Texts())
 	}
 
 	a.projectForm.Path = "/srv/app"
@@ -53,8 +61,13 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	if !tt.HasText("Name exists") {
 		t.Fatalf("duplicate error missing: %q", tt.Texts())
 	}
-	if info, _ := tt.AccessNamed("create project"); !info.Disabled {
-		t.Fatal("a duplicate name left create enabled")
+	// Duplicate is shown inline; clicking create refuses without saving.
+	if err := tt.Click("create project"); err != nil {
+		t.Fatalf("click create (duplicate): %v", err)
+	}
+	tt.Frame()
+	if a.projectSaving || !tt.HasText("Name exists") {
+		t.Fatalf("duplicate create saved or lost its error: saving=%v texts=%q", a.projectSaving, tt.Texts())
 	}
 
 	a.projectForm.Name = "fresh"
@@ -68,8 +81,12 @@ func TestUxProject2CreateValidationIsInline(t *testing.T) {
 	if !tt.HasText("Abs path") {
 		t.Fatalf("relative path error missing: %q", tt.Texts())
 	}
-	if info, _ := tt.AccessNamed("create project"); !info.Disabled {
-		t.Fatal("a relative path left create enabled")
+	if err := tt.Click("create project"); err != nil {
+		t.Fatalf("click create (relative): %v", err)
+	}
+	tt.Frame()
+	if a.projectSaving || !tt.HasText("Abs path") {
+		t.Fatalf("relative-path create saved or lost its error: saving=%v texts=%q", a.projectSaving, tt.Texts())
 	}
 }
 

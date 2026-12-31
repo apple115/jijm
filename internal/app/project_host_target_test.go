@@ -347,6 +347,48 @@ func TestHostPathPickerListsThroughDirList(t *testing.T) {
 	}
 }
 
+// A Windows jijm-host must be browsable from a macOS client: C:\ paths
+// are not filepath.IsAbs here, so navigation/confirm need env-aware checks.
+func TestHostPathPickerWindowsPathsSelectable(t *testing.T) {
+	a := New("")
+	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "win-box"))
+	caller := hostDirFixture(t, map[string]remote.DirListResult{
+		`C:\Users\me\work`:      {Entries: []remote.DirEntry{{Name: "proj", Dir: true}}},
+		`C:\Users\me\work\proj`: {Entries: []remote.DirEntry{{Name: "main.go", Size: 7}}},
+	})
+	a.projectHost = projectHostLink{hostID: remoteHostTestID, state: projectHostLinkOnline, rpc: caller}
+	a.projectForm = projectForm{HostID: remoteHostTestID, Env: "windows", Path: `C:\Users\me\work`}
+	a.projectCreating = true
+	posted := make(chan func(), 32)
+	a.post = func(fn func()) { posted <- fn }
+
+	if got, want := pickerPathChain(`C:\Users\me\work`), []string{`C:\`, `C:\Users`, `C:\Users\me`, `C:\Users\me\work`}; !slices.Equal(got, want) {
+		t.Fatalf("windows chain = %q, want %q", got, want)
+	}
+
+	a.openHostPathPicker(pathPickerProjectPath, remoteHostTestID, "windows")
+	waitPosted(t, posted, func() bool { return !a.pathPicker.loading })
+	if a.pathPicker.path != `C:\Users\me\work` || len(a.pathPicker.entries) != 1 {
+		t.Fatalf("windows listing = %q %+v", a.pathPicker.path, a.pathPicker.entries)
+	}
+
+	a.enterPathPickerDir("proj")
+	waitPosted(t, posted, func() bool { return !a.pathPicker.loading })
+	if a.pathPicker.path != `C:\Users\me\work\proj` {
+		t.Fatalf("windows child = %q (err=%q)", a.pathPicker.path, a.pathPicker.err)
+	}
+	if reason := a.pathPickerConfirmReason(); reason != "" {
+		t.Fatalf("windows confirm reason = %q, want selectable", reason)
+	}
+	a.confirmPathPicker()
+	if a.projectForm.Path != `C:\Users\me\work\proj` || a.projectForm.Name != "proj" {
+		t.Fatalf("confirmed = %+v, want path and name from directory", a.projectForm)
+	}
+	if len(a.pathPicker.recent) == 0 || a.pathPicker.recent[0].path != `C:\Users\me\work\proj` {
+		t.Fatalf("windows recents = %+v, want the chosen path remembered", a.pathPicker.recent)
+	}
+}
+
 func TestHostPathPickerRefusesToFallBackToHc(t *testing.T) {
 	a := New("")
 	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "workspace"))

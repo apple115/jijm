@@ -15,8 +15,11 @@ import (
 func pickerStartPath(ctx context.Context, exec execCaller, on, value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value != "" {
-		if !filepath.IsAbs(value) {
+		if !model.ValidDirListPath(value) {
 			return "", fmt.Errorf(i18n.T("Not absolute: %q", "非绝对路径：%q"), value)
+		}
+		if model.IsWindowsAbs(value) {
+			return model.CleanEnvPath("windows", value), nil
 		}
 		return filepath.Clean(value), nil
 	}

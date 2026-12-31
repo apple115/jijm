@@ -83,8 +83,10 @@ func TestManagementProjectCreateAndNestedPicker(t *testing.T) {
 		t.Fatal("create form must not be present before the plus is chosen")
 	}
 	managementClick(t, tt, "new project")
-	if !tt.Focused("project name") {
-		t.Fatal("new project name did not receive keyboard focus")
+	// The form opens calm (no autofocus-stealing red errors); the picker
+	// below is the primary action, the name field follows the directory.
+	if _, ok := tt.Find("project name"); !ok {
+		t.Fatal("create form did not open")
 	}
 	tt.Type("draft")
 	a.projectForm.Machine, a.projectForm.Path = "devbox", "/home/dev/work/draft"
