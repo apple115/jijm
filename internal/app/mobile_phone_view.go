@@ -19,7 +19,7 @@ import (
 func (a *App) mobilePhoneView() {
 	r := a.mobilePhoneRouter()
 	overlayOpen := sel(a, func() bool {
-		return a.mobileUI.castOpen || a.mobileUI.sketchOpen || a.mobileUI.qrOpen ||
+		return a.mobileUI.castOpen || a.mobileUI.castHostSheet || a.mobileUI.sketchOpen || a.mobileUI.qrOpen ||
 			a.mobileUI.phoneProjectSheet || a.mobileUI.phoneChatActionID != "" ||
 			a.mobileUI.phoneAssetActionID != "" || a.mobileUI.assetEditOpen ||
 			a.mobileUI.scrubber.expanded
@@ -261,7 +261,7 @@ func (a *App) mobilePhoneListView() {
 				m.Item(i18n.T("Reconnect", "重连")).Icon(jui.MenuIcon(jui.IconRefresh)).OnClick(a.mobileReconnectAll)
 				m.Separator()
 				m.Item(i18n.T("Screen Cast", "投屏")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
-					a.openScreenCast(a.mobilePrimaryHostID())
+					a.mobileOpenScreenCast("")
 				})
 				m.Item("Bot").Icon(jui.MenuIcon(jui.IconBot)).OnClick(func() {
 					a.mobileUI.phoneTab = phoneTabBot
@@ -1037,7 +1037,7 @@ func (a *App) mobilePhoneChatView() {
 						a.publishUI()
 					})
 					m.Item(i18n.T("Screen Cast", "投屏")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
-						a.openScreenCast(a.mobilePrimaryHostID())
+						a.mobileOpenScreenCast(a.mobileActiveChatCastHostID())
 					})
 					m.Item(i18n.T("Sketch", "画板")).Icon(jui.MenuIcon(jui.IconPencil)).OnClick(func() { a.mobileUI.sketchOpen = true; a.publishUI() })
 					m.Item(i18n.T("Find", "查找")).OnClick(a.openChatSearch)

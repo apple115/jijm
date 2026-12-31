@@ -243,6 +243,7 @@ func (a *App) mobileScreenCastBody() {
 						s.Position(s.Absolute), s.Top(10), s.Left(10), s.Right(10),
 						s.Gap(jui.Space8), s.Align(s.Center),
 					).Children(func() {
+						a.mobileScreenCastHostPill(v)
 						a.mobileScreenCastAppsButton(v)
 						ui.Spacer()
 						a.mobileScreenCastActionControls(v, true)
@@ -307,6 +308,13 @@ func (a *App) mobileScreenCastStage(v *castViewCtx, split bool) {
 		)
 		a.bindScreenCastStageGestures(v, overlay, split)
 		a.mobileScreenCastStageOverlays(v)
+		if a.mobileMode && split {
+			ui.Row().Label("cast.hostRow").Style(
+				s.Position(s.Absolute), s.Top(8), s.Left(8), s.ZIndex(6),
+			).Children(func() {
+				a.mobileScreenCastHostPill(v)
+			})
+		}
 	})
 }
 
@@ -630,6 +638,131 @@ func (a *App) mobileScreenCastStageOverlays(v *castViewCtx) {
 				a.mobilePillButton(i18n.T("Reconnect", "重连"), "cast.retry", true, func() {
 					a.startScreenCastSession(st.hostID)
 					a.publishUI()
+				})
+			})
+		})
+	})
+}
+
+func (a *App) mobileScreenCastHostPill(v *castViewCtx) {
+	st := v.st
+	hosts := a.mobileCastHosts()
+	multi := len(hosts) > 1
+	b := ui.ButtonBase().Label("cast.host").Tooltip(i18n.T("Cast host", "投屏主机")).Style(
+		s.Height(30), s.Padding(0, jui.Space8), s.Radius(jui.RadiusLG), s.Gap(jui.Space4), s.Align(s.Center), s.NoShrink(true),
+		s.Background(func() s.Color { return jui.ControlSurface(v.c.Theme()) }),
+		s.Hover(s.Background(s.Palette.SurfacePressed)),
+	)
+	b.Children(func() {
+		ui.Icon(jui.IconMonitor).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.NoShrink(true))
+		ui.Text(func() string { return a.mobileCastHostLabel(st.hostID) }).Style(
+			mobileFontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.MaxWidth(96),
+		)
+		if multi {
+			ui.Icon(jui.IconChevronDown).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		}
+	})
+	if multi {
+		b.OnClick(func() {
+			a.mobileUI.castHostSheet = true
+			a.publishUI()
+		})
+	}
+}
+
+func (a *App) mobileCastHostSheet() {
+	open := sel(a, func() bool { return a.mobileUI.castHostSheet })
+	rev := a.mobileUIRev()
+	closeSheet := func() {
+		a.mobileUI.castHostSheet = false
+		a.publishUI()
+	}
+	ui.Show(open, func() {
+		ui.Box().Label("phone.castHostSheet").Style(
+			s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.ZIndex(70),
+		).Children(func() {
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+				jui.ScrimMotion(), s.Background(s.Palette.Text), s.Opacity(0.28),
+			).OnClick(closeSheet)
+			ui.Column().Style(
+				jui.DrawerMotion(),
+				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
+				s.MaxHeight(460), s.Padding(jui.Space12, jui.Space16, jui.Space20, jui.Space16), s.Gap(jui.Space8),
+				s.Radius(20, 20, 0, 0), s.Background(s.Palette.Surface),
+			).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(0, 0, jui.SpaceTight, 0)).Children(func() {
+					ui.Box().Style(s.Width(36), s.Height(4), s.Radius(jui.RadiusXS), s.Background(s.Palette.Border))
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, jui.SpaceTight)).Children(func() {
+					ui.Text(i18n.T("Cast to", "选择投屏主机")).Style(s.Grow(1), mobileFontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
+					closeBtn := ui.ButtonBase().Label("castHostSheet.close").Style(
+						s.Width(30), s.Height(30), s.Radius(jui.RadiusLG),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.Background(func() s.Color { return jui.ControlSurface(ui.Current().Theme()) }),
+					)
+					closeBtn.Children(func() {
+						ui.Icon(jui.IconClose).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+					})
+					closeBtn.OnClick(closeSheet)
+				})
+				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					ui.Dynamic(func() {
+						rev.Get()
+						hosts := a.mobileCastHosts()
+						ui.Column().Style(s.Width(s.Fill)).Children(func() {
+							if len(hosts) == 0 {
+								ui.Text(i18n.T("No host supports screen cast", "没有支持投屏的主机")).Style(
+									s.Padding(jui.Space16, jui.Space8), mobileFontSize(13), s.TextColor(s.Palette.TextMuted),
+								)
+								return
+							}
+							for i, host := range hosts {
+								h := host
+								if i > 0 {
+									mobileHairline(34)
+								}
+								current := sel(a, func() bool { return a.mobileUI.castHostID == h.HostID })
+								row := ui.ButtonBase().Label("cast.host."+h.HostID).Style(
+									s.Width(s.Fill), s.MinHeight(52), s.Padding(0, jui.Space12), s.Radius(jui.RadiusMD),
+									s.Gap(jui.Space12), s.Align(s.Center),
+									s.Hover(s.Background(s.Palette.SurfaceHover)),
+								)
+								row.Children(func() {
+									ui.Icon(jui.IconMonitor).Style(s.FontSize(15), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(jui.SpaceTight)).Children(func() {
+										ui.Text(mobileCastHostName(h)).Style(
+											mobileFontSize(14.5), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true),
+										)
+										ui.Row().Style(s.Gap(jui.Space4), s.Align(s.Center)).Children(func() {
+											status := i18n.T("Online", "在线")
+											color := s.Palette.Success
+											if !h.Connected {
+												status = i18n.T("Offline", "离线")
+												color = s.Palette.TextMuted
+											}
+											ui.Box().Style(s.Width(6), s.Height(6), s.Radius(jui.RadiusXS), s.NoShrink(true), s.Background(color))
+											ui.Text(remoteHostKindLabel(h.Kind)+" · "+status).Style(
+												mobileFontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true),
+											)
+										})
+									})
+									ui.Show(current, func() {
+										ui.Icon(jui.IconCheck).Style(s.FontSize(14), s.TextColor(s.Palette.Text))
+									})
+								})
+								row.OnClick(func() {
+									if a.mobileUI.castOpen && a.castClient.hostID == h.HostID &&
+										(a.castClient.phase == castConnecting || a.castClient.phase == castPlaying) {
+										closeSheet()
+										return
+									}
+									a.mobileUI.castHostSheet = false
+									a.openScreenCast(h.HostID)
+								})
+							}
+						})
+					})
 				})
 			})
 		})

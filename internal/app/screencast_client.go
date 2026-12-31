@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"jijm/internal/i18n"
 	"jijm/internal/iosnative/ioscast"
 	"jijm/internal/remote"
 	"jijm/internal/screencast"
@@ -365,15 +366,115 @@ func preferredScreenCastCodec(hostKind string, advertised []string) string {
 	return "h264"
 }
 
+func mobileCastHostName(state RemoteHostState) string {
+	if name := strings.TrimSpace(state.Name); name != "" {
+		return name
+	}
+	return state.HostID
+}
+
+// mobileCastHosts returns the paired hosts that can serve a screen cast,
+// online first, then by display name. Phones can pair several machines,
+// only Mac and Windows hosts support casting.
+func (a *App) mobileCastHosts() []RemoteHostState {
+	states := a.castRemoteHostStates()
+	hosts := make([]RemoteHostState, 0, len(states))
+	for _, state := range states {
+		if state.HostID == "" || !hostSupportsScreenCast(state.Kind) {
+			continue
+		}
+		hosts = append(hosts, state)
+	}
+	sort.SliceStable(hosts, func(i, j int) bool {
+		if hosts[i].Connected != hosts[j].Connected {
+			return hosts[i].Connected
+		}
+		ni, nj := strings.ToLower(mobileCastHostName(hosts[i])), strings.ToLower(mobileCastHostName(hosts[j]))
+		if ni != nj {
+			return ni < nj
+		}
+		return hosts[i].HostID < hosts[j].HostID
+	})
+	return hosts
+}
+
+func (a *App) mobileCastHostLabel(hostID string) string {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return i18n.T("Host", "主机")
+	}
+	for _, state := range a.castRemoteHostStates() {
+		if state.HostID == hostID {
+			return mobileCastHostName(state)
+		}
+	}
+	if name := strings.TrimSpace(a.hostDisplayName(hostID)); name != "" {
+		return name
+	}
+	return hostID
+}
+
+func (a *App) defaultMobileCastHostID() string {
+	if hosts := a.mobileCastHosts(); len(hosts) > 0 {
+		return hosts[0].HostID
+	}
+	return a.mobilePrimaryHostID()
+}
+
+// mobileCastChoice picks the host to open directly, or reports that the
+// user needs the host picker (several castable hosts and no explicit one).
+func mobileCastChoice(hosts []RemoteHostState, preferredHostID string) (string, bool) {
+	preferredHostID = strings.TrimSpace(preferredHostID)
+	for _, host := range hosts {
+		if host.HostID == preferredHostID {
+			return preferredHostID, false
+		}
+	}
+	if len(hosts) == 1 {
+		return hosts[0].HostID, false
+	}
+	if len(hosts) > 1 {
+		return "", true
+	}
+	return "", false
+}
+
+func (a *App) mobileActiveChatCastHostID() string {
+	if chat := a.active(); chat != nil {
+		return a.chatHostID(chat)
+	}
+	return ""
+}
+
+func (a *App) mobileOpenScreenCast(preferredHostID string) {
+	hosts := a.mobileCastHosts()
+	if len(hosts) == 0 {
+		if a.mobileHasPairedHosts() {
+			a.notify(i18n.T("No host supports screen cast", "没有支持投屏的主机"), true)
+			return
+		}
+		a.openScreenCast("")
+		return
+	}
+	hostID, picker := mobileCastChoice(hosts, preferredHostID)
+	if picker {
+		a.mobileUI.castHostSheet = true
+		a.publishUI()
+		return
+	}
+	a.openScreenCast(hostID)
+}
+
 func (a *App) openScreenCast(hostID string) {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
-		hostID = a.mobilePrimaryHostID()
+		hostID = a.defaultMobileCastHostID()
 	}
 	if hostID == "" {
 		a.notify("尚未连接 Mac 主机", true)
 		return
 	}
+	a.mobileUI.castHostSheet = false
 	a.mobileUI.castOpen = true
 	a.mobileUI.castHostID = hostID
 	a.startScreenCastSession(hostID)
@@ -383,6 +484,7 @@ func (a *App) openScreenCast(hostID string) {
 func (a *App) closeScreenCast() {
 	a.stopScreenCastSession()
 	a.mobileUI.castOpen = false
+	a.mobileUI.castHostSheet = false
 	a.publishUI()
 }
 
@@ -703,7 +805,7 @@ func (a *App) loadScreenCastApps() {
 	st := &a.castClient
 	hostID := st.hostID
 	if hostID == "" {
-		hostID = a.mobilePrimaryHostID()
+		hostID = a.defaultMobileCastHostID()
 	}
 	link := a.remoteChatLinkForHost(hostID)
 	st.appsOpen = true

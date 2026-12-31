@@ -366,7 +366,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 				label: i18n.T("Screen Cast", "投屏"),
 				icon:  jui.IconMonitor,
 				run: func() {
-					a.openScreenCast(a.mobilePrimaryHostID())
+					a.mobileOpenScreenCast(a.mobileActiveChatCastHostID())
 				},
 			},
 			{
@@ -454,7 +454,7 @@ func (a *App) mobileScrubItemsForRoute(route phoneRoute) []mobileScrubItem {
 				label: i18n.T("Screen Cast", "投屏"),
 				icon:  jui.IconMonitor,
 				run: func() {
-					a.openScreenCast(a.mobilePrimaryHostID())
+					a.mobileOpenScreenCast("")
 				},
 			},
 			{
@@ -655,7 +655,7 @@ func (a *App) mobileScrubEnd(canceled bool) {
 }
 
 func (a *App) mobileScrubberEdgeActive(focusTakesText func() bool) bool {
-	if a.mobileUI.castOpen || a.mobileUI.sketchOpen || a.mobileUI.qrOpen ||
+	if a.mobileUI.castOpen || a.mobileUI.castHostSheet || a.mobileUI.sketchOpen || a.mobileUI.qrOpen ||
 		a.mobileUI.phoneProjectSheet || a.mobileUI.phoneChatActionID != "" {
 		return false
 	}

@@ -131,6 +131,7 @@ type mobileUIState struct {
 	qrOpen           bool
 	qrStatus         string
 	castOpen         bool
+	castHostSheet    bool
 	castHostID       string
 	sketchOpen       bool
 	composerOptsOpen bool
@@ -477,7 +478,7 @@ func (a *App) mobileTerminalEnsureOpen() {
 func (a *App) mobileOpenModule(mod mobileModule) {
 	switch mod {
 	case mobileModScreenCast:
-		a.openScreenCast(a.mobilePrimaryHostID())
+		a.mobileOpenScreenCast(a.mobileActiveChatCastHostID())
 		return
 	case mobileModSketch:
 		a.mobileUI.sketchOpen = true
@@ -517,7 +518,7 @@ func (a *App) mobilePhoneRouter() *ui.Router {
 	r.Animation = &anim
 	r.SystemStack = false
 	r.BeforeNavigate = func(ev ui.NavigationEvent) bool {
-		if a.mobileUI.castOpen || a.mobileUI.sketchOpen || a.mobileUI.qrOpen {
+		if a.mobileUI.castOpen || a.mobileUI.castHostSheet || a.mobileUI.sketchOpen || a.mobileUI.qrOpen {
 			return false
 		}
 		a.mobileUI.composerOptsOpen = false

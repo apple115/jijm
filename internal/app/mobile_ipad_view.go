@@ -107,7 +107,7 @@ func (a *App) mobileIPadStageHeader() {
 			ui.Show(sel(a, func() bool { return activeMod.Get() == mobileModChat }), func() {
 				a.mobileIconButton(jui.IconSearch, "pad.searchChat", i18n.T("Find", "查找"), nil, a.openChatSearch)
 				a.mobileIconButton(jui.IconMonitor, "pad.cast", i18n.T("Screen Cast", "投屏"), nil, func() {
-					a.openScreenCast(a.mobilePrimaryHostID())
+					a.mobileOpenScreenCast(a.mobileActiveChatCastHostID())
 				})
 				a.mobileIconButton(jui.IconPencil, "pad.sketch", i18n.T("Sketch", "画板"), nil, func() {
 					a.mobileUI.sketchOpen = true
