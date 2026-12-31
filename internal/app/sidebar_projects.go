@@ -422,13 +422,13 @@ func (a *App) sidebarChatMenuItems(m *ui.Menu, chat *chatState) {
 		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
 		a.publishUI()
 	})
-	m.Item(i18n.T("New web", "新建网页")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
+	m.Item(i18n.T("Web", "网页")).Icon(jui.MenuIcon(jui.IconGlobe)).OnClick(func() {
 		a.createQuickWebAssetForChat(chat.meta.ID)
 	})
-	m.Item(i18n.T("New RDP…", "新建 RDP…")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
+	m.Item("RDP…").Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
 		a.openAssetInlineAddForChat(chat.meta.ID, core.AssetKindRDP)
 	})
-	m.Item(i18n.T("New VNC…", "新建 VNC…")).Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
+	m.Item("VNC…").Icon(jui.MenuIcon(jui.IconMonitor)).OnClick(func() {
 		a.openAssetInlineAddForChat(chat.meta.ID, core.AssetKindVNC)
 	})
 	m.Item("更换 host…").Icon(jui.IconServerMenu).OnClick(func() {
