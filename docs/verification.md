@@ -67,6 +67,10 @@ make chat-e2e       # 真实 host 端到端
 - PR / push：`ci.yml` 的 lint、checks、formal（仅受影响路径）与 chat-e2e。
 - Nightly：`verify-nightly.yml` 跑 race、限时 fuzz、`VERIFY_STEPS=8 make formal`；不进入 preview / host 的发布门禁。
 
+## Windows 双环境主机
+
+验收标准与逐项判定见 [`docs/windows-host-acceptance.md`](windows-host-acceptance.md)；本机可复跑门禁为 `sh scripts/verify-windows-host.sh`（G0–G6 与反目标静态审计，`--full` 追加全量 `go test ./...` / `go vet ./...`）。Windows 实机与 4K 投屏量化项（`B`/`C` 级）在该文档中单列，未在实机测量前不得记为通过。
+
 ## 已知发现与边界
 
 - 2026-12-25 的 L2 工作发现并处理了两处问题：`encodeSnapshot` 在 `len(data) < snapshotCompressMin` 时原样透传，导致小于 32 KiB 且恰好以 `JIJMZ1\n` 开头的载荷在 `decodeSnapshot` 被当作 zstd 帧（`JIJMZ1\n` 静默解成空、`JIJMZ1\n...` 报解压错误）；已让带 magic 前缀的短载荷同样走压缩，并在 `snapshot_property_test.go` 加回归用例。另一处是 `internal/remote/hostgit_test.go` 测试假实现的并发读写，已加锁。
