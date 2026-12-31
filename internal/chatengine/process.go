@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +105,7 @@ func startProcess(ctx context.Context, id ID, path string, args []string, opts O
 	cmd.Dir = opts.Cwd
 	cmd.Stderr = opts.Stderr
 	baseEnv := os.Environ()
+	baseEnv = withStandardPath(baseEnv)
 	if id == Agy {
 		baseEnv = agyEnv(baseEnv)
 	}
@@ -221,6 +224,47 @@ func (p *process) Close() error {
 		}()
 	})
 	return nil
+}
+
+func withStandardPath(env []string) []string {
+	if runtime.GOOS == "windows" {
+		return env
+	}
+	dirs := make([]string, 0, 6)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+		)
+	}
+	dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
+	for i, kv := range env {
+		key, value, _ := strings.Cut(kv, "=")
+		if key != "PATH" {
+			continue
+		}
+		parts := filepath.SplitList(value)
+		present := make(map[string]bool, len(parts)+len(dirs))
+		for _, part := range parts {
+			present[part] = true
+		}
+		added := make([]string, 0, len(dirs))
+		for _, dir := range dirs {
+			if !present[dir] {
+				present[dir] = true
+				added = append(added, dir)
+			}
+		}
+		if len(added) == 0 {
+			return env
+		}
+		out := append([]string(nil), env...)
+		out[i] = "PATH=" + strings.Join(append(added, parts...), string(os.PathListSeparator))
+		return out
+	}
+	return append(env, "PATH="+strings.Join(dirs, string(os.PathListSeparator)))
 }
 
 func agyEnv(base []string) []string {

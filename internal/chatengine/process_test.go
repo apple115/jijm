@@ -3,6 +3,8 @@ package chatengine
 import (
 	"context"
 	"io"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +35,26 @@ func TestAgyEnvDisablesHTTP2ClientByDefault(t *testing.T) {
 	}
 	if got := agyEnv([]string{"GODEBUG=http2client=1"}); !slices.Equal(got, []string{"GODEBUG=http2client=1"}) {
 		t.Fatalf("agyEnv with explicit http2client = %q", got)
+	}
+}
+
+func TestWithStandardPathAddsToolDirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix PATH")
+	}
+	t.Setenv("HOME", "/fake/home")
+	sep := string(os.PathListSeparator)
+	want := strings.Join([]string{
+		"/fake/home/.local/bin", "/fake/home/bin", "/fake/home/.npm-global/bin", "/fake/home/.bun/bin",
+		"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
+	}, sep)
+	got := withStandardPath([]string{"HOME=/fake/home", "PATH=/usr/bin:/bin"})
+	if !slices.Contains(got, "PATH="+want) {
+		t.Fatalf("enriched PATH = %q, want %q", got, "PATH="+want)
+	}
+	doubled := withStandardPath([]string{"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin"})
+	if !slices.Contains(doubled, "PATH=/fake/home/.local/bin:/fake/home/bin:/fake/home/.npm-global/bin:/fake/home/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin") {
+		t.Fatalf("existing dirs duplicated = %q", doubled)
 	}
 }
 
