@@ -873,6 +873,12 @@ func (c *conn) authenticatedDeviceID() string {
 	return c.deviceID
 }
 
+func (c *conn) announcedDocDeviceID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.docDeviceID
+}
+
 func (s *Server) authenticateConn(c *conn, device Device, name string) bool {
 	s.mu.Lock()
 	paired := false

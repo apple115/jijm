@@ -149,6 +149,12 @@ type Policy struct {
 	// paired credential (a host relay and a phone), and the host identity
 	// is the stable binding for author checks.
 	PeerHost string
+
+	// PeerDoc is the document device announced by the connection holding
+	// this policy, when known. One paired credential may carry several
+	// document devices (phone and iPad), so peer engines are scoped to
+	// both the credential and this announced device.
+	PeerDoc string
 }
 
 type Watermark struct {

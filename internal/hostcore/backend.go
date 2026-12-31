@@ -62,22 +62,29 @@ func (b *StoreBackend) serviceAndCallback() (core.DocService, func(string)) {
 	return svc, b.onDocumentChanged
 }
 
-func (b *StoreBackend) engineLocked(svc core.DocService, deviceID string) *localsync.Engine {
+func syncEngineKey(deviceID string, policy localsync.Policy) string {
+	if policy.PeerDoc == "" {
+		return deviceID
+	}
+	return deviceID + "\x00" + policy.PeerDoc
+}
+
+func (b *StoreBackend) engineLocked(svc core.DocService, key string, policy localsync.Policy) *localsync.Engine {
 	workspaceID := svc.WorkspaceID()
 	if b.engines == nil || svc != b.syncService || workspaceID != b.syncWorkspaceID {
 		b.syncService = svc
 		b.syncWorkspaceID = workspaceID
 		b.engines = make(map[string]*localsync.Engine)
 	}
-	engine := b.engines[deviceID]
+	engine := b.engines[key]
 	if engine == nil {
 		store := newSyncStore(svc, true)
 		if store == nil {
 			return nil
 		}
 		engine = localsync.New(store, workspaceID, svc.DeviceID())
-		engine.SetPolicy(b.policies[deviceID])
-		b.engines[deviceID] = engine
+		engine.SetPolicy(policy)
+		b.engines[key] = engine
 	}
 	return engine
 }
@@ -89,7 +96,7 @@ func (b *StoreBackend) SetSyncPolicy(deviceID string, policy localsync.Policy) {
 		b.policies = make(map[string]localsync.Policy)
 	}
 	b.policies[deviceID] = policy
-	if engine := b.engines[deviceID]; engine != nil {
+	if engine := b.engines[syncEngineKey(deviceID, policy)]; engine != nil {
 		engine.SetPolicy(policy)
 	}
 }
@@ -125,7 +132,8 @@ func (b *StoreBackend) SyncWithPolicy(deviceID string, policy localsync.Policy, 
 }
 
 func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
-	engine := b.engineLocked(svc, deviceID)
+	policy := b.policies[deviceID]
+	engine := b.engineLocked(svc, syncEngineKey(deviceID, policy), policy)
 	if engine == nil {
 		return nil, ErrLocalDocumentsUnavailable
 	}
@@ -142,7 +150,8 @@ func (b *StoreBackend) syncLocked(svc core.DocService, deviceID string, messages
 			if errors.As(err, &mismatch) {
 				joinTried = true
 				if svc.AdoptWorkspace(mismatch.Remote) == nil {
-					engine = b.engineLocked(svc, deviceID)
+					policy = b.policies[deviceID]
+					engine = b.engineLocked(svc, syncEngineKey(deviceID, policy), policy)
 					b.applySyncPolicy(svc, engine, deviceID, msg)
 					replies, err = engine.Handle(msg)
 				}

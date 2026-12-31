@@ -923,6 +923,19 @@ func (c *conn) handleBlobRPC(req request) bool {
 	return true
 }
 
+func syncHelloDeviceID(messages []localsync.Message) string {
+	for _, msg := range messages {
+		if msg.Type != localsync.TypeHello {
+			continue
+		}
+		var hello localsync.Hello
+		if err := msg.Decode(&hello); err == nil && hello.DeviceID != "" {
+			return hello.DeviceID
+		}
+	}
+	return ""
+}
+
 func (c *conn) handleSyncRPC(req request) {
 	s := c.srv
 	go func() {
@@ -963,10 +976,15 @@ func (c *conn) handleSyncRPC(req request) {
 		}
 
 		trusted := c.local || (s.cfg.TrustedDevice != nil && s.cfg.TrustedDevice(deviceID))
+		peerDoc := c.announcedDocDeviceID()
+		if peerDoc == "" {
+			peerDoc = syncHelloDeviceID(params.Messages)
+		}
 		policy := localsync.Policy{
 			Epoch:       s.syncEpoch,
 			Trusted:     trusted,
 			BindAuthors: !trusted,
+			PeerDoc:     peerDoc,
 		}
 		var out []localsync.Message
 		var ok bool

@@ -2,6 +2,7 @@ package hostcore
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"jijm/internal/core"
@@ -346,5 +347,63 @@ func TestStoreBackendSnapshotImportAckMatchesPostCallVV(t *testing.T) {
 	}
 	if !ack.VV.Covers(postVV) || !postVV.Covers(ack.VV) {
 		t.Fatalf("snapshot ack vv %v diverged from post-call host vv %v", ack.VV, postVV)
+	}
+}
+
+// One paired credential may be held by two end devices (phone and iPad)
+// with distinct document devices. Each connection announces its own device;
+// the first one must not lock the other out of syncing on the shared credential.
+func TestStoreBackendSharedCredentialTwoEndDevicesSync(t *testing.T) {
+	host := openStoreBackendService(t)
+	backend := &StoreBackend{}
+	backend.Configure(func() core.DocService { return host }, nil)
+	const (
+		sharedAuth = "auth-shared"
+		phone      = "phone-device"
+		ipad       = "ipad-device"
+	)
+	policyFor := func(peerDoc string) localsync.Policy {
+		return localsync.Policy{Epoch: "epoch-1", BindAuthors: true, PeerDoc: peerDoc}
+	}
+	push := func(device string, seq uint64) localsync.Message {
+		t.Helper()
+		op, err := doc.NewOp("workspace", device, seq, doc.HLC{MS: int64(4000 + seq)}, "chat.upsert", map[string]any{
+			"id": fmt.Sprintf("%08x", seq), "title": device, "created_at": int64(4001), "updated_at": int64(4001),
+		})
+		if err != nil {
+			t.Fatalf("build %s op: %v", device, err)
+		}
+		msg, err := localsync.NewMessage(localsync.TypePush, localsync.Push{Doc: "workspace", Ops: []doc.Op{op}})
+		if err != nil {
+			t.Fatalf("build push: %v", err)
+		}
+		return msg
+	}
+	sync := func(peerDoc string, msgs ...localsync.Message) error {
+		t.Helper()
+		_, err := backend.SyncWithPolicy(sharedAuth, policyFor(peerDoc), msgs)
+		return err
+	}
+
+	if err := sync(phone, storeBackendHello(t, host.WorkspaceID(), phone)); err != nil {
+		t.Fatalf("phone hello: %v", err)
+	}
+	if err := sync(phone, push(phone, 1)); err != nil {
+		t.Fatalf("phone push: %v", err)
+	}
+	if err := sync(ipad, storeBackendHello(t, host.WorkspaceID(), ipad)); err != nil {
+		t.Fatalf("ipad hello on shared credential rejected: %v", err)
+	}
+	if err := sync(ipad, push(ipad, 2)); err != nil {
+		t.Fatalf("ipad push on shared credential rejected: %v", err)
+	}
+	if err := sync(phone, push(phone, 3)); err != nil {
+		t.Fatalf("phone push after ipad hello rejected: %v", err)
+	}
+	if err := sync(ipad, push(phone, 4)); !errors.Is(err, localsync.ErrForgedOp) {
+		t.Fatalf("forged push on ipad connection error = %v, want ErrForgedOp", err)
+	}
+	if err := sync(ipad, storeBackendHello(t, host.WorkspaceID(), phone)); !errors.Is(err, localsync.ErrPeerDevice) {
+		t.Fatalf("foreign hello on ipad connection error = %v, want ErrPeerDevice", err)
 	}
 }
