@@ -823,6 +823,9 @@ private final class MacCastViewImpl: NSView, CastView {
     private func updateCursorView() {
         let w = bounds.width
         let h = bounds.height
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         guard cursorVisible, !cursorHidden, w > 1, h > 1, cursorLogicalW > 0, cursorLogicalH > 0 else {
             cursorView.isHidden = true
             return

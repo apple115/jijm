@@ -251,6 +251,16 @@ func (a *App) bindDesktopScreenCastPointer(v *castViewCtx, overlay ui.Element) {
 	st := v.st
 	stagePad := v.stagePad
 	overlay.KeepFocus()
+	// While controlling a playing cast, the OS pointer is hidden and the
+	// native cast view draws the client-side virtual cursor at the local
+	// pointer position. Outside the stage, and in watch-only mode, the
+	// normal system pointer stays visible for the rest of the app.
+	overlay.Style(s.Cursor(sel(a, func() s.CursorShape {
+		if a.castClient.phase == castPlaying && !a.castClient.locked {
+			return s.CursorNone
+		}
+		return s.CursorDefault
+	})))
 	directPoint := func(lx, ly float64) (float64, float64) {
 		b := overlay.Bounds()
 		sw, sh := float64(b.W), float64(b.H)
@@ -310,6 +320,7 @@ func (a *App) bindDesktopScreenCastPointer(v *castViewCtx, overlay ui.Element) {
 			stagePad.dragging = false
 			nx, ny := directPoint(float64(ev.X), float64(ev.Y))
 			st.pointerX, st.pointerY = nx, ny
+			a.castUpdateLocalCursor()
 			if v.canControl() {
 				a.castPointer("up", nx, ny)
 			}
@@ -331,6 +342,7 @@ func (a *App) bindDesktopScreenCastPointer(v *castViewCtx, overlay ui.Element) {
 		}
 		nx, ny := directPoint(float64(ev.X), float64(ev.Y))
 		st.pointerX, st.pointerY = nx, ny
+		a.castUpdateLocalCursor()
 		dx, dy := scrollSteps(ev.DX, ev.Precise), scrollSteps(ev.DY, ev.Precise)
 		if dx == 0 && dy == 0 {
 			return false
