@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -114,19 +115,35 @@ func TestSettingsFrameMachinesGroupsProjectsByMachine(t *testing.T) {
 		t.Fatalf("projects not nested under their machine: local %+v jijm %+v devbox %+v design %+v", local, jijm, devbox, design)
 	}
 
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
 	if dir := os.Getenv("JIJM_DESK_SHOTS"); dir != "" {
 		saveShotCrop(t, filepath.Join(dir, "settings-machines.png"), tt, image.Rect(0, 0, 1180, 900))
 	}
-	// The per-machine + opens the new-project form targeted there.
+	// The per-machine + opens the new-project form inline in that group.
 	if err := tt.Click("machine new project devbox"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.settingsForm.section != settingsSectionProjects || !a.projectCreating || a.projectForm.Machine != "devbox" {
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if a.settingsForm.section != settingsSectionMachines || !a.projectCreating || a.projectForm.Machine != "devbox" {
 		t.Fatalf("new project on devbox not preselected: section=%v creating=%v form=%+v", a.settingsForm.section, a.projectCreating, a.projectForm)
 	}
 	if _, ok := tt.Find("new project form"); !ok {
 		t.Fatalf("new project form missing after machine plus: %q", tt.Texts())
+	}
+	editor := requireSidebarRect(t, tt, "project editor 新建项目")
+	group := requireSidebarRect(t, tt, "machine group devbox")
+	if editor.X < group.X || editor.X+editor.W > group.X+group.W ||
+		editor.Y < group.Y || editor.Y+editor.H > group.Y+group.H {
+		t.Fatalf("inline create form is not inside its machine group: editor=%+v group=%+v", editor, group)
+	}
+	if _, ok := tt.Find("machine"); ok {
+		t.Fatalf("inline create form should not repeat the machine chooser: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("settings nav projects"); ok {
+		t.Fatal("the Projects nav item is still present next to Machines")
 	}
 }
 

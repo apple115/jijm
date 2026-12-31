@@ -13,7 +13,7 @@ import (
 
 func openProjectSettingsForTest(a *App) {
 	a.settingsOpen = true
-	a.settingsForm.section = settingsSectionProjects
+	a.settingsForm.section = settingsSectionMachines
 }
 
 func managementFixture(screen, appearance string) *App {
@@ -200,9 +200,9 @@ func TestSettingsProjectsWideAndNarrowLayouts(t *testing.T) {
 			if size[0] < int(deskCompactBreakpoint) {
 				navLabel = "settings compact nav"
 			}
-			requireDialogBounds(t, tt, navLabel, "settings nav projects", "close settings")
+			requireDialogBounds(t, tt, navLabel, "settings nav machines", "close settings")
 			requireDialogBounds(t, tt, "settings frame", "new project")
-			requireDialogBounds(t, tt, "settings form", "project count", "project row jijm",
+			requireDialogBounds(t, tt, "settings form", "project row jijm",
 				"project row design-system", "project row research-notes-and-component-experiments")
 
 			managementClick(t, tt, "new project")

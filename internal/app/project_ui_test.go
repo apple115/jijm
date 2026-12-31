@@ -132,8 +132,8 @@ func TestSelectProjectSavesImmediatelyAndClosesTheModal(t *testing.T) {
 	if a.selectedProjectID != "abcdef01" {
 		t.Fatalf("selected = %q", a.selectedProjectID)
 	}
-	if a.settingsOpen && a.settingsForm.section == settingsSectionProjects {
-		t.Fatal("choosing a project must leave the project page")
+	if a.settingsOpen {
+		t.Fatal("choosing a project must close the settings frame")
 	}
 	waitSettings()
 	if got := loadSettings().SelectedProject; got != "abcdef01" {
@@ -348,8 +348,20 @@ func TestProjectsViewShowsNamesHostsAndPaths(t *testing.T) {
 		}
 	}
 
-	if _, ok := tt.Find("project host docs"); !ok {
-		t.Fatalf("the local project row lost its host label: %q", tt.Texts())
+	localGroup := requireSidebarRect(t, tt, "machine group local")
+	docs := requireSidebarRect(t, tt, "project row docs")
+	if docs.X < localGroup.X || docs.X+docs.W > localGroup.X+localGroup.W ||
+		docs.Y < localGroup.Y || docs.Y+docs.H > localGroup.Y+localGroup.H {
+		t.Fatalf("docs is not nested under the local machine: group=%+v row=%+v", localGroup, docs)
+	}
+	boxGroup := requireSidebarRect(t, tt, "machine group box")
+	jijm := requireSidebarRect(t, tt, "project row jijm")
+	if jijm.X < boxGroup.X || jijm.X+jijm.W > boxGroup.X+boxGroup.W ||
+		jijm.Y < boxGroup.Y || jijm.Y+jijm.H > boxGroup.Y+boxGroup.H {
+		t.Fatalf("jijm is not nested under the box machine: group=%+v row=%+v", boxGroup, jijm)
+	}
+	if !(localGroup.Y < docs.Y && docs.Y < boxGroup.Y && boxGroup.Y < jijm.Y) {
+		t.Fatalf("groups not ordered by machine: local=%+v docs=%+v box=%+v jijm=%+v", localGroup, docs, boxGroup, jijm)
 	}
 }
 
@@ -371,22 +383,28 @@ func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 	if !ok {
 		t.Fatalf("the Work row is missing: %q", tt.Texts())
 	}
+	group, ok := tt.Find("machine group host:" + remoteHostTestID)
+	if !ok {
+		t.Fatalf("the remote host group is missing: %q", tt.Texts())
+	}
 	host, ok := tt.Find("workspace")
-	if !ok || host.X < remoteRow.X || host.X+host.W > remoteRow.X+remoteRow.W ||
-		host.Y < remoteRow.Y || host.Y+host.H > remoteRow.Y+remoteRow.H {
-		t.Fatalf("the Work row does not name the bound host: host=%+v row=%+v texts=%q",
-			host, remoteRow, tt.Texts())
+	if !ok || host.X < group.X || host.X+host.W > group.X+group.W ||
+		host.Y < group.Y || host.Y+host.H > group.Y+group.H ||
+		remoteRow.X < group.X || remoteRow.X+remoteRow.W > group.X+group.W ||
+		remoteRow.Y < group.Y || remoteRow.Y+remoteRow.H > group.Y+group.H {
+		t.Fatalf("the Work row is not grouped under its bound host: host=%+v row=%+v group=%+v texts=%q",
+			host, remoteRow, group, tt.Texts())
 	}
 
-	localRow, ok := tt.Find("project row jijm")
+	localGroup, ok := tt.Find("machine group local")
 	if !ok {
-		t.Fatalf("the local project row is missing: %q", tt.Texts())
+		t.Fatalf("the local machine group is missing: %q", tt.Texts())
 	}
-	local, ok := tt.Find("project host jijm")
-	if !ok || local.X < localRow.X || local.X+local.W > localRow.X+localRow.W ||
-		local.Y < localRow.Y || local.Y+local.H > localRow.Y+localRow.H {
-		t.Fatalf("the local project row does not read local: local=%+v row=%+v texts=%q",
-			local, localRow, tt.Texts())
+	localRow, ok := tt.Find("project row jijm")
+	if !ok || localRow.X < localGroup.X || localRow.X+localRow.W > localGroup.X+localGroup.W ||
+		localRow.Y < localGroup.Y || localRow.Y+localRow.H > localGroup.Y+localGroup.H {
+		t.Fatalf("the jijm row is not grouped under local: group=%+v row=%+v texts=%q",
+			localGroup, localRow, tt.Texts())
 	}
 }
 
@@ -406,36 +424,35 @@ func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 	tt := ui.NewTester(a.View, float32(1100), float32(720))
 	tt.Frame()
 
+	deadGroup, ok := tt.Find("machine group host:" + orphanHostTestID)
+	if !ok {
+		t.Fatalf("the unpaired host group is missing: %q", tt.Texts())
+	}
+	deadAlert, ok := tt.Find("machine alert host:" + orphanHostTestID)
+	if !ok || deadAlert.X < deadGroup.X || deadAlert.X+deadAlert.W > deadGroup.X+deadGroup.W ||
+		deadAlert.Y < deadGroup.Y || deadAlert.Y+deadAlert.H > deadGroup.Y+deadGroup.H {
+		t.Fatalf("the unpaired host group has no alert: alert=%+v group=%+v texts=%q",
+			deadAlert, deadGroup, tt.Texts())
+	}
 	deadRow, ok := tt.Find("project row Work")
-	if !ok {
-		t.Fatalf("the Work row is missing: %q", tt.Texts())
-	}
-	dead, ok := tt.Find("workspace · 未配对")
-	if !ok || dead.X < deadRow.X || dead.X+dead.W > deadRow.X+deadRow.W ||
-		dead.Y < deadRow.Y || dead.Y+dead.H > deadRow.Y+deadRow.H {
-		t.Fatalf("the unpaired Work row does not say 未配对: host=%+v row=%+v texts=%q",
-			dead, deadRow, tt.Texts())
+	if !ok || deadRow.X < deadGroup.X || deadRow.X+deadRow.W > deadGroup.X+deadGroup.W ||
+		deadRow.Y < deadGroup.Y || deadRow.Y+deadRow.H > deadGroup.Y+deadGroup.H {
+		t.Fatalf("the Work row is missing from its unpaired host group: row=%+v group=%+v texts=%q",
+			deadRow, deadGroup, tt.Texts())
 	}
 
+	liveGroup, ok := tt.Find("machine group host:" + remoteHostTestID)
+	if !ok {
+		t.Fatalf("the paired host group is missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("machine alert host:" + remoteHostTestID); ok {
+		t.Fatalf("the paired host group falsely shows an alert: %q", tt.Texts())
+	}
 	liveRow, ok := tt.Find("project row box")
-	if !ok {
-		t.Fatalf("the box row is missing: %q", tt.Texts())
-	}
-	live, ok := tt.Find("workspace")
-	if !ok || live.X < liveRow.X || live.X+live.W > liveRow.X+liveRow.W ||
-		live.Y < liveRow.Y || live.Y+live.H > liveRow.Y+liveRow.H {
-		t.Fatalf("the paired box row does not name the host plainly: host=%+v row=%+v texts=%q",
-			live, liveRow, tt.Texts())
-	}
-
-	deadLines := 0
-	for _, text := range tt.Texts() {
-		if text == "workspace · 未配对" {
-			deadLines++
-		}
-	}
-	if deadLines != 1 {
-		t.Fatalf("未配对 appears %d times as a row, want once: %q", deadLines, tt.Texts())
+	if !ok || liveRow.X < liveGroup.X || liveRow.X+liveRow.W > liveGroup.X+liveGroup.W ||
+		liveRow.Y < liveGroup.Y || liveRow.Y+liveRow.H > liveGroup.Y+liveGroup.H {
+		t.Fatalf("the box row is missing from its paired host group: row=%+v group=%+v texts=%q",
+			liveRow, liveGroup, tt.Texts())
 	}
 }
 

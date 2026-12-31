@@ -128,8 +128,6 @@ func TestFontPickerSearchCommitCancelAndReset(t *testing.T) {
 		managementClick(t, tt, row.label)
 		tt.Key(ui.Cmd, ui.KeyA)
 		tt.Type("jijm-no-such-font-family")
-		tt.Key(0, ui.KeyEnter)
-		tt.Key(0, ui.KeyEscape)
 		tt.Key(0, ui.KeyTab)
 		tt.Frame()
 		if !a.settingsOpen || *a.cfg.Fonts.value(row.target) != row.font {

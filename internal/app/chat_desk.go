@@ -562,10 +562,7 @@ func (a *App) historyGroups() []historyGroup {
 // historyMachineKey is the sidebar grouping key for a project: its hc
 // machine, or the remote host it is bound to.
 func (a *App) historyMachineKey(p Project) string {
-	if id := a.remoteProjectHostID(p.Machine, p.HostID); id != "" && !a.isLocalHostID(id) {
-		return "host:" + id
-	}
-	return formMachine(p.Machine)
+	return a.projectMachineGroupKey(p.Machine, p.HostID)
 }
 
 // chatMachineKey is the sidebar grouping key for a project-less chat:

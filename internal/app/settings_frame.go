@@ -13,7 +13,6 @@ type settingsSection uint8
 const (
 	settingsSectionAppearance settingsSection = iota
 	settingsSectionNotifications
-	settingsSectionProjects
 	settingsSectionMachines
 	settingsSectionPaths
 	settingsSectionConnections
@@ -24,7 +23,6 @@ const (
 var settingsSections = [...]settingsSection{
 	settingsSectionAppearance,
 	settingsSectionNotifications,
-	settingsSectionProjects,
 	settingsSectionMachines,
 	settingsSectionPaths,
 	settingsSectionConnections,
@@ -38,8 +36,6 @@ func (s settingsSection) title() string {
 		return i18n.T("Appearance", "外观")
 	case settingsSectionNotifications:
 		return i18n.T("Notifications", "通知")
-	case settingsSectionProjects:
-		return i18n.T("Projects", "项目")
 	case settingsSectionMachines:
 		return i18n.T("Machines", "机器")
 	case settingsSectionPaths:
@@ -59,8 +55,6 @@ func (s settingsSection) navLabel() string {
 		return "appearance"
 	case settingsSectionNotifications:
 		return "notifications"
-	case settingsSectionProjects:
-		return "projects"
 	case settingsSectionMachines:
 		return "machines"
 	case settingsSectionPaths:
@@ -80,8 +74,6 @@ func (s settingsSection) icon() *ui.SVG {
 		return iconSun
 	case settingsSectionNotifications:
 		return iconBell
-	case settingsSectionProjects:
-		return iconFolder
 	case settingsSectionMachines:
 		return jui.IconServer
 	case settingsSectionPaths:
@@ -95,32 +87,11 @@ func (s settingsSection) icon() *ui.SVG {
 	}
 }
 
-func (s settingsSection) description() string {
-	switch s {
-	case settingsSectionAppearance:
-		return "Manage the default model, window theme, fonts and text size."
-	case settingsSectionNotifications:
-		return i18n.T("Alerts, sound, push.", "通知、音效、推送")
-	case settingsSectionProjects:
-		return "Manage projects, their machines and directories."
-	case settingsSectionMachines:
-		return i18n.T("Machines and the projects on each one.", "管理每台机器及其下面的项目")
-	case settingsSectionPaths:
-		return "Leave program paths blank to auto-detect."
-	case settingsSectionConnections:
-		return "Mobile access and remote host connections."
-	case settingsSectionDeveloper:
-		return "Developer tools, including the live motion tuning panel."
-	default:
-		return "jijm's version and runtime information."
-	}
-}
-
 func (s settingsSection) group() string {
 	switch s {
 	case settingsSectionAppearance, settingsSectionNotifications:
 		return "Personal"
-	case settingsSectionProjects, settingsSectionMachines, settingsSectionPaths:
+	case settingsSectionMachines, settingsSectionPaths:
 		return "Workspace"
 	case settingsSectionConnections:
 		return "Devices"
@@ -132,14 +103,11 @@ func (s settingsSection) group() string {
 }
 
 const (
-	settingsNavWidth      float32 = 176
 	formLabelBase                 = 128
 	settingsFormLabelBase float32 = 128
 	settingsContentWidth  float32 = 760
 
 	settingsFormMaxWidth float32 = 760
-
-	settingsProjectsMaxWidth float32 = 960
 )
 
 var _ = formLabelBase
@@ -165,13 +133,13 @@ func settingsSurfaceHover(t *ui.Theme) style.Color {
 }
 
 func settingsIconBox[C style.ColorValue](ic *ui.SVG, color C) ui.Element {
-	return ui.Box().Style(style.Width(18), style.Height(18), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-		ui.Icon(ic).Style(style.FontSize(15), style.TextColor(color))
+	return ui.Box().Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Icon(ic).Style(style.FontSize(18), style.TextColor(color))
 	})
 }
 
 func settingsSectionHeader(title, _ string) {
-	ui.Text(title).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(600), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }))
+	ui.Text(title).Style(style.FontSize(textSize(textInterface, 6)), style.FontWeight(600), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }))
 }
 
 func (a *App) settingsFormLabelWidth() float32 {
@@ -189,7 +157,7 @@ func (a *App) settingsRailBody() {
 	activeSection := sel(a, func() settingsSection { return a.settingsForm.section })
 	activeAbout := sel(a, func() bool { return a.settingsForm.section == settingsSectionAbout })
 	activeLang := sel(a, func() string { return string(i18n.Current()) })
-	back := ui.ButtonBase().Label("close settings").Style(style.Width(style.Fill), style.Height(30), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center), style.Background(func() style.Color { return settingsSurface(ui.Current().Theme()) }), style.Hover(style.Background(style.Palette.SurfaceHover))).Tooltip(func() string {
+	back := ui.ButtonBase().Label("close settings").Style(style.Width(style.Fill), style.Height(36), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center), style.Background(func() style.Color { return settingsSurface(ui.Current().Theme()) }), style.Hover(style.Background(style.Palette.SurfaceHover))).Tooltip(func() string {
 		_ = activeLang.Get()
 		return i18n.T("Back", "返回")
 	})
@@ -198,15 +166,15 @@ func (a *App) settingsRailBody() {
 		ui.Text(func() string {
 			_ = activeLang.Get()
 			return i18n.T("Back", "返回")
-		}).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(500), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }), style.SingleLine(true), style.Grow(1))
+		}).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(500), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }), style.SingleLine(true), style.Grow(1))
 	})
 	back.OnClick(func() {
 		a.closeSettings()
 		a.publishUI()
 	})
 
-	ui.ScrollView().Label("settings nav").Style(style.Grow(1), style.MinHeight(0), style.Padding(jui.Space12, 0, 0, 0)).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Gap(jui.SpaceTight)).Children(func() {
+	ui.ScrollView().Label("settings nav").Style(style.Grow(1), style.MinHeight(0), style.Padding(jui.Space16, 0, 0, 0)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space4)).Children(func() {
 			ui.Dynamic(func() {
 				_ = activeLang.Get()
 				section := activeSection.Get()
@@ -217,7 +185,7 @@ func (a *App) settingsRailBody() {
 					}
 					if g := item.group(); g != group {
 						if group != "" {
-							ui.Box().Style(style.Height(10))
+							ui.Box().Style(style.Height(jui.Space12))
 						}
 						group = g
 					}
@@ -231,7 +199,7 @@ func (a *App) settingsRailBody() {
 		ui.Dynamic(func() {
 			_ = activeLang.Get()
 			active := activeAbout.Get()
-			b := ui.ButtonBase().Label("settings nav about").Style(style.Width(style.Fill), style.Height(30), style.NoShrink(true), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center))
+			b := ui.ButtonBase().Label("settings nav about").Style(style.Width(style.Fill), style.Height(36), style.NoShrink(true), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center))
 			if active {
 				b.Style(style.Background(func() style.Color { return settingsSurface(ui.Current().Theme()) }))
 			} else {
@@ -244,7 +212,7 @@ func (a *App) settingsRailBody() {
 					iconColor, weight = func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }, 600
 				}
 				settingsIconBox(iconInfo, iconColor)
-				ui.Text(i18n.T("About", "关于")).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(style.Weight(weight)), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }), style.SingleLine(true))
+				ui.Text(i18n.T("About", "关于")).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(style.Weight(weight)), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }), style.SingleLine(true))
 			})
 			b.OnClick(func() {
 				a.settingsForm.section = settingsSectionAbout
@@ -257,7 +225,7 @@ func (a *App) settingsRailBody() {
 func (a *App) settingsNavRow(section settingsSection, active bool) {
 	t := ui.Current().Theme()
 	b := ui.ButtonBase().Label("settings nav "+section.navLabel()).
-		Style(style.Width(style.Fill), style.Height(30), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center))
+		Style(style.Width(style.Fill), style.Height(36), style.Radius(jui.RadiusSM), style.Padding(0, jui.Space8), style.Gap(jui.Space8), style.Align(style.Center))
 	if active {
 		b.Style(style.Background(settingsSurface(t)))
 	} else {
@@ -270,10 +238,10 @@ func (a *App) settingsNavRow(section settingsSection, active bool) {
 			iconColor, weight = settingsTextPrimary(t), 600
 		}
 		settingsIconBox(section.icon(), iconColor)
-		ui.Text(section.title()).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(style.Weight(weight)), style.TextColor(settingsTextPrimary(t)), style.SingleLine(true), style.Grow(1))
+		ui.Text(section.title()).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(style.Weight(weight)), style.TextColor(settingsTextPrimary(t)), style.SingleLine(true), style.Grow(1))
 	})
 	b.OnClick(func() {
-		if a.settingsForm.section == settingsSectionProjects && section != settingsSectionProjects {
+		if a.settingsForm.section == settingsSectionMachines && section != settingsSectionMachines {
 			a.leaveProjectSettings()
 		}
 		a.settingsForm.section = section
@@ -289,16 +257,15 @@ func (a *App) settingsFrame() {
 	ui.Column().Label("settings frame").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Show(compact, func() {
 			ui.Row().Label("settings compact nav").Style(
-				style.Width(style.Fill), style.Height(40), style.NoShrink(true),
+				style.Width(style.Fill), style.Height(48), style.NoShrink(true),
 				style.Padding(0, jui.Space8), style.Gap(jui.Space4), style.Align(style.Center),
-				style.BorderWidth(0, 0, 0.5, 0), style.BorderColor(style.Palette.Border),
 			).Children(func() {
-				jui.IconButton(iconArrowLeft, "close settings", i18n.T("Back", "返回"), false, func() {
+				settingsIconButton(iconArrowLeft, "close settings", i18n.T("Back", "返回"), false, func() {
 					a.closeSettings()
 					a.publishUI()
 				})
 				ui.ScrollView().Style(
-					style.Grow(1), style.MinWidth(0), style.Height(32),
+					style.Grow(1), style.MinWidth(0), style.Height(36),
 					style.Direction(style.Horizontal), style.Overflow(style.ScrollX),
 					style.Gap(jui.Space4), style.Align(style.Center),
 				).Children(func() {
@@ -310,7 +277,7 @@ func (a *App) settingsFrame() {
 							sec := item
 							selected := sec == cur
 							pill := ui.ButtonBase().Label("settings nav "+sec.navLabel()).Style(
-								style.Height(26), style.NoShrink(true), style.Padding(0, jui.Space8),
+								style.Height(32), style.NoShrink(true), style.Padding(0, jui.Space4),
 								style.Radius(jui.RadiusSM), style.Align(style.Center), style.Justify(style.Center),
 							)
 							if selected {
@@ -324,10 +291,10 @@ func (a *App) settingsFrame() {
 								if selected {
 									fg, wt = settingsTextPrimary(t), style.Weight(600)
 								}
-								ui.Text(sec.title()).Style(style.FontSize(textSize(textInterface, -1)), style.FontWeight(wt), style.TextColor(fg), style.SingleLine(true))
+								ui.Text(sec.title()).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(wt), style.TextColor(fg), style.SingleLine(true))
 							})
 							pill.OnClick(func() {
-								if a.settingsForm.section == settingsSectionProjects && sec != settingsSectionProjects {
+								if a.settingsForm.section == settingsSectionMachines && sec != settingsSectionMachines {
 									a.leaveProjectSettings()
 								}
 								a.settingsForm.section = sec
@@ -341,21 +308,21 @@ func (a *App) settingsFrame() {
 		ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Justify(style.Center)).Children(func() {
 			ui.ScrollView().Label("settings content").Style(style.Height(style.Fill), style.Width(style.Fill), style.MaxWidth(settingsContentWidth), style.MinWidth(0), style.Grow(1)).Children(func() {
 				ui.Column().Label("settings form").Style(style.Width(style.Fill), style.Padding(func() style.Edges {
-					top := float32(24)
+					top := float32(32)
 					if a.historyHidden(size.Get().Width) {
-						top = 12
+						top = 16
 					}
-					horiz := float32(28)
+					horiz := float32(40)
 					if a.deskCardWidth(size.Get().Width) < 480 {
-						horiz = 12
+						horiz = 16
 					}
-					return style.Pad(top, horiz, 36, horiz)
-				}), style.Gap(jui.Space20)).Children(func() {
+					return style.Pad(top, horiz, 48, horiz)
+				}), style.Gap(jui.Space32)).Children(func() {
 					ui.Dynamic(func() {
 						_ = activeLang.Get()
 						t := ui.Current().Theme()
 						current := section.Get()
-						ui.Text(current.title()).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(600), style.TextColor(settingsTextPrimary(t)))
+						ui.Text(current.title()).Style(style.FontSize(textSize(textInterface, 6)), style.FontWeight(600), style.TextColor(settingsTextPrimary(t)))
 						a.settingsSectionView(current)
 					})
 				})
@@ -365,11 +332,11 @@ func (a *App) settingsFrame() {
 }
 
 func settingsCard(build func()) {
-	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(0), style.Padding(0), style.Radius(jui.RadiusSM), style.Background(func() style.Color { return jui.GroupSurface(ui.Current().Theme()) }), style.Overflow(style.Clip)).Children(build)
+	ui.Column().Label("settings card").Style(style.Width(style.Fill), style.Gap(0), style.Padding(0), style.Radius(jui.RadiusMD), style.Background(func() style.Color { return jui.GroupSurface(ui.Current().Theme()) }), style.Overflow(style.Clip)).Children(build)
 }
 
 func (a *App) settingsSectionView(section settingsSection) {
-	ui.Column().Key("settings-section-"+section.navLabel()).Style(jui.PageInMotion(), style.Width(style.Fill), style.Gap(jui.Space20)).Children(func() {
+	ui.Column().Key("settings-section-"+section.navLabel()).Style(jui.PageInMotion(), style.Width(style.Fill), style.Gap(jui.Space32)).Children(func() {
 		switch section {
 		case settingsSectionAppearance:
 			ui.Column().Style(style.Width(style.Fill), style.Gap(jui.Space8)).Children(func() {
@@ -386,8 +353,6 @@ func (a *App) settingsSectionView(section settingsSection) {
 			})
 		case settingsSectionNotifications:
 			settingsCard(func() { a.settingsNotifications() })
-		case settingsSectionProjects:
-			a.settingsProjects()
 		case settingsSectionMachines:
 			a.settingsMachines()
 		case settingsSectionPaths:
@@ -424,12 +389,12 @@ func (a *App) settingsSectionView(section settingsSection) {
 }
 
 func settingsGroupHeading(text string) {
-	ui.Text(text).Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(600), style.TextColor(func() style.Color { return settingsTextSecondary(ui.Current().Theme()) }))
+	ui.Text(text).Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(600), style.TextColor(func() style.Color { return settingsTextSecondary(ui.Current().Theme()) }))
 }
 
 func (a *App) settingsFormRow(id, label string, control func()) {
-	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space16), style.Align(style.Center), style.MinHeight(44), style.Padding(jui.Space12, jui.Space16), style.BorderWidth(0, 0, 0.5, 0), style.BorderColor(style.Palette.Border)).Group().Label(id).Children(func() {
-		ui.Text(label).Label(id+" label").Style(style.FontSize(textSize(textInterface, -0.5)), style.FontWeight(500), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }), style.Width(func() float32 { return a.settingsFormLabelWidth() }), style.NoShrink(true), style.SingleLine(true))
+	ui.Row().Style(style.Width(style.Fill), style.Gap(jui.Space24), style.Align(style.Center), style.MinHeight(56), style.Padding(jui.Space16, jui.Space24)).Group().Label(id).Children(func() {
+		ui.Text(label).Label(id+" label").Style(style.FontSize(textSize(textInterface, 2)), style.FontWeight(500), style.TextColor(func() style.Color { return settingsTextPrimary(ui.Current().Theme()) }), style.Width(func() float32 { return a.settingsFormLabelWidth() }), style.NoShrink(true), style.SingleLine(true))
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(jui.Space8)).Children(control)
 	})
 }

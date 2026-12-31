@@ -443,7 +443,7 @@ func (a *App) openSettingsProjects() {
 	if !a.settingsOpen {
 		a.openSettings()
 	}
-	a.settingsForm.section = settingsSectionProjects
+	a.settingsForm.section = settingsSectionMachines
 	a.prepareProjectSettings()
 	a.loadProjects()
 }
@@ -456,6 +456,7 @@ func (a *App) prepareProjectSettings() {
 	a.projectPathEdit.createPathSeen = ""
 	a.sidebarFilter = ""
 	a.projectCreating = false
+	a.projectPathEdit.createGroup = ""
 	if a.projectForm.Machine == "" && a.projectForm.HostID == "" {
 		a.projectForm.Machine = "local"
 	}
@@ -463,13 +464,14 @@ func (a *App) prepareProjectSettings() {
 }
 
 func (a *App) projectSettingsOpen() bool {
-	return a.settingsOpen && a.settingsForm.section == settingsSectionProjects
+	return a.settingsOpen && a.settingsForm.section == settingsSectionMachines
 }
 
 func (a *App) leaveProjectSettings() {
 	a.closeProjectPathEdit()
 	a.closeProjectRename()
 	a.projectCreating = false
+	a.projectPathEdit.createGroup = ""
 	a.releaseProjectHostLinkIfUnused()
 }
 
@@ -487,6 +489,7 @@ type projectPathEditState struct {
 	createNameTouched bool
 	createNameFocused bool
 	createPathSeen    string
+	createGroup       string
 
 	renameOpen bool
 	renameID   string
@@ -951,6 +954,9 @@ func (a *App) createProject() {
 				a.projectPathEdit.createNameErr = ""
 				a.projectPathEdit.createNameTouched = false
 				a.projectPathEdit.createPathSeen = ""
+				a.projectPathEdit.createGroup = ""
+				a.projectCreating = false
+				a.releaseProjectHostLinkIfUnused()
 			})
 		})
 	}()
